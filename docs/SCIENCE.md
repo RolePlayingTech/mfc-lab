@@ -5,7 +5,11 @@ Status: proposed equations and test plan, not calibrated or approved. See RESEAR
 
 The current L1 kernel does **not** contain an anode-thickness parameter or spatial transport inside the porous anode. `electrodeAreaM2` is projected area and `anodeVolumeM3` is reactor liquid volume; neither represents anode-material volume. Do not claim that thickness changes L1 predictions. The proposed next step is a separate L2 1D porous-electrode / reaction-diffusion model, with explicit substrate and oxygen transport, accessible internal area, electronic/ionic conduction and current-collector boundary conditions. It must not assume a monotonic power increase with thickness. See the [English design specification](AIR_CATHODE_ANODE_THICKNESS_MODEL.md) and [Polish version](pl/MODEL_GRUBOSCI_ANODY_AIR_CATHODE.md).
 
-## Fidelity ladder
+## Cathode–anode coupling in Air-Cathode MFC
+
+The L1 engine includes a simplified cathode-material effect on activation loss and area-specific resistance, but it does not yet resolve cathode oxygen transport. In particular, its Air-Cathode GDL benefit is a fixed multiplier, its limiting-current estimate is scaled by anode specific surface area, and a single projected area is shared by both electrodes. These are explicit model limitations, not validated cathode physics. L2 must solve cathode ORR kinetics, GDL oxygen transport/flooding, independent cathode area, electrolyte oxygen crossover and the common anode–cathode operating point. Keep ORR consumption separate from oxygen crossover and do not double-count crossover in CE. See the [English thickness specification](AIR_CATHODE_ANODE_THICKNESS_MODEL.md) and [Polish specification](pl/MODEL_GRUBOSCI_ANODY_AIR_CATHODE.md).
+
+## Fidelity ladder## Fidelity ladder
 - L0: linear equivalent circuit, constant E_oc and R_int; analytic benchmark only.
 - L1: well-mixed batch or continuous stirred anode, reduced biological kinetics and COD balance, nonlinear losses if justified; explicit oxygen/cathode assumptions. Target v0.1. No spatial predictions.
 - L2: 1D reaction-diffusion biofilm, active/inactive biomass, ionic/electronic conductivity and substrate/potential profiles, pH only with buffer/speciation model or measured imposed pH. Compare numerical profiles with literature.
