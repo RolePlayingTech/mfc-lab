@@ -45,6 +45,7 @@ Ambicją wizualną projektu jest poziom interaktywnego eksponatu nowoczesnego mu
 ## Dokumentacja i katalogi — od czego zacząć
 
 ### Dokumentacja po polsku (`docs/pl/`)
+- [Model grubości anody w Air-Cathode MFC](docs/pl/MODEL_GRUBOSCI_ANODY_AIR_CATHODE.md)
 - [Architektura, audyt MESS-Simulations i plan dwóch trybów](docs/pl/ARCHITEKTURA_I_DECYZJE.md)
 - [Tłumaczenie README biblioteki MESS-Simulations (z uwagami audytowymi)](docs/pl/mess-simulations-README.pl.md)
 - [Tłumaczenie referencji równań MESS-Simulations (z uwagami audytowymi)](docs/pl/mess-simulations-equations.pl.md)
