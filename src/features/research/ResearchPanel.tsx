@@ -15,6 +15,7 @@ import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { runPhysicsSanityChecks } from '../../simulation/analytics.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import { validateConfig } from '../../simulation/engine.ts';
+import { parseSimulationJson, serializeSimulationJson } from '../../simulation/serialization.ts';
 import type { ModelFidelity, SavedRun, SimulationConfig } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import {
@@ -121,7 +122,7 @@ export function ResearchPanel({
     };
     downloadBlob(
       `mfc-lab-${config.topology}-manifest.json`,
-      JSON.stringify(manifest, null, 2),
+      serializeSimulationJson(manifest, 2),
       'application/json'
     );
   };
@@ -142,7 +143,7 @@ export function ResearchPanel({
     if (!file) return;
     setImportError(null);
     try {
-      const parsed = JSON.parse(await file.text()) as { config?: Partial<SimulationConfig> };
+      const parsed = parseSimulationJson<{ config?: Partial<SimulationConfig> }>(await file.text());
       const candidate: SimulationConfig = {
         ...config,
         ...(parsed.config ?? {}),

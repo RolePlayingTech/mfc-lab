@@ -117,9 +117,20 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
   try {
     switch (cmd.type) {
       case 'init': {
+        const candidate: SimulationConfig = { ...cmd.config, geometry: { ...cmd.config.geometry } };
+        const check = validateConfig(candidate);
+        if (!check.valid) {
+          const errMsg: WorkerMessage = {
+            type: 'error',
+            message: check.errors.join('; '),
+            requestId: reqId,
+          };
+          self.postMessage(errMsg);
+          return;
+        }
         stopLoop();
         running = false;
-        config = { ...cmd.config, geometry: { ...cmd.config.geometry } };
+        config = candidate;
         state = createInitialState(config);
         const snap = buildSnapshot(state, config);
         history = [toHistoryPoint(snap)];
@@ -144,11 +155,22 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         break;
       }
       case 'reset': {
+        const candidate: SimulationConfig = cmd.config
+          ? { ...cmd.config, geometry: { ...cmd.config.geometry } }
+          : { ...config, geometry: { ...config.geometry } };
+        const check = validateConfig(candidate);
+        if (!check.valid) {
+          const errMsg: WorkerMessage = {
+            type: 'error',
+            message: check.errors.join('; '),
+            requestId: reqId,
+          };
+          self.postMessage(errMsg);
+          return;
+        }
         stopLoop();
         running = false;
-        if (cmd.config) {
-          config = { ...cmd.config, geometry: { ...cmd.config.geometry } };
-        }
+        config = candidate;
         state = createInitialState(config);
         const snap = buildSnapshot(state, config);
         history = [toHistoryPoint(snap)];
@@ -218,15 +240,21 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           return;
         }
 
-        // D1 conservation guard: changing reactor working volume or initial COD mass mid-run
-        // alters the control volume S0*V; reset cleanly so COD mass conservation is never broken.
+        // D1 conservation guard: changing reactor working volume mid-run, initial COD at any time,
+        // or initial biomass at t = 0 alters initial mass/state; reset cleanly so COD mass conservation holds.
         const volumeChanged = Math.abs(candidate.anodeVolumeM3 - config.anodeVolumeM3) > 1e-12;
         const initialCodChanged =
           Math.abs(candidate.initialCodKgPerM3 - config.initialCodKgPerM3) > 1e-12;
+        const initialBiomassChanged =
+          Math.abs(candidate.initialBiomassKgPerM3 - config.initialBiomassKgPerM3) > 1e-12;
+        const mustResetState =
+          (volumeChanged && state.timeS > 0) ||
+          initialCodChanged ||
+          (initialBiomassChanged && state.timeS === 0);
 
         config = candidate;
         let snap: SimulationSnapshot;
-        if ((volumeChanged || initialCodChanged) && state.timeS > 0) {
+        if (mustResetState) {
           stopLoop();
           running = false;
           state = createInitialState(config);
@@ -234,6 +262,9 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           history = [toHistoryPoint(snap)];
         } else {
           snap = buildSnapshot(state, config);
+          if (state.timeS === 0 && history.length <= 1) {
+            history = [toHistoryPoint(snap)];
+          }
         }
         generation += 1;
         emitSnapshot(snap, reqId);

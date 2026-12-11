@@ -10,7 +10,7 @@ export const pl: TranslationDictionary = {
     themeLabel: 'Tło studia',
     themeLight: 'Jasne studio',
     themeDark: 'Ciemny grafit',
-    illustrativeBadge: 'Model poglądowy L1 · Otwarte katalogi Messai-io',
+    illustrativeBadge: 'Model poglądowy · Otwarte katalogi Messai-io',
     fidelityBadgePrefix: 'Poziom',
   },
   topologies: {

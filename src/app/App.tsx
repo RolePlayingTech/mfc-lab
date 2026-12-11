@@ -19,6 +19,7 @@ import type {
   SceneVisualMode,
   StudioTheme,
 } from '../scene/types.ts';
+import { parseSimulationJson, serializeSimulationJson } from '../simulation/serialization.ts';
 import type { ReactorTopology, SavedRun } from '../simulation/types.ts';
 import { useSimulationWorker } from '../worker/useSimulationWorker.ts';
 
@@ -56,7 +57,7 @@ function loadStoredRuns(): SavedRun[] {
   try {
     const raw = window.localStorage.getItem(RUNS_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as SavedRun[];
+    const parsed = parseSimulationJson<SavedRun[]>(raw);
     return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
   } catch {
     return [];
@@ -84,7 +85,7 @@ export function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(RUNS_STORAGE_KEY, JSON.stringify(runs.slice(0, 20)));
+      window.localStorage.setItem(RUNS_STORAGE_KEY, serializeSimulationJson(runs.slice(0, 20)));
     } catch {
       // Ignore storage quota errors in restricted browsing modes
     }

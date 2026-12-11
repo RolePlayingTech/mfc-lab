@@ -21,7 +21,11 @@ import {
   stepSimulation,
   validateConfig,
 } from '../../src/simulation/engine.ts';
-import type { SimulationConfig, SimulationState } from '../../src/simulation/types.ts';
+import {
+  parseSimulationJson,
+  serializeSimulationJson,
+} from '../../src/simulation/serialization.ts';
+import type { SavedRun, SimulationConfig, SimulationState } from '../../src/simulation/types.ts';
 
 function withPatch(cfg: SimulationConfig, patch: Partial<SimulationConfig>): SimulationConfig {
   const geometry = patch.geometry ? { ...cfg.geometry, ...patch.geometry } : { ...cfg.geometry };
@@ -243,6 +247,95 @@ describe('Issue #1 — D8: Complete config validation and L0 isolation', () => {
     expect(validateConfig(withPatch(AIR_CATHODE_MFC_PRESET, { cathodeMaterialId: 'unknown-cat' })).valid).toBe(false);
     expect(validateConfig(withPatch(AIR_CATHODE_MFC_PRESET, { membraneMaterialId: 'unknown-mem' })).valid).toBe(false);
     expect(validateConfig(withPatch(AIR_CATHODE_MFC_PRESET, { microbeId: 'unknown-bug' })).valid).toBe(false);
+
+    // Runtime enum domain guards for imported manifests
+    expect(
+      validateConfig({
+        ...AIR_CATHODE_MFC_PRESET,
+        topology: 'invalid-reactor' as SimulationConfig['topology'],
+      }).valid
+    ).toBe(false);
+    expect(
+      validateConfig({
+        ...AIR_CATHODE_MFC_PRESET,
+        fidelity: 'L9' as SimulationConfig['fidelity'],
+      }).valid
+    ).toBe(false);
+    expect(
+      validateConfig({
+        ...AIR_CATHODE_MFC_PRESET,
+        provenance: 'guessed' as SimulationConfig['provenance'],
+      }).valid
+    ).toBe(false);
+    expect(
+      validateConfig({
+        ...AIR_CATHODE_MFC_PRESET,
+        geometry: {
+          ...AIR_CATHODE_MFC_PRESET.geometry,
+          shape: 'hexagonal' as SimulationConfig['geometry']['shape'],
+        },
+      }).valid
+    ).toBe(false);
+
+    // stepSimulation safety guard on non-positive volume or negative flow
+    const validState = createInitialState(AIR_CATHODE_MFC_PRESET);
+    expect(() =>
+      stepSimulation(validState, { ...AIR_CATHODE_MFC_PRESET, anodeVolumeM3: 0 }, 60)
+    ).toThrow();
+    expect(() =>
+      stepSimulation(validState, { ...AIR_CATHODE_MFC_PRESET, flowRateM3PerS: -1e-9 }, 60)
+    ).toThrow();
+  });
+
+  it('preserves OCV Infinity across manifest and SavedRun JSON round-trips while rejecting raw null', () => {
+    for (const fidelity of ['L1', 'L0'] as const) {
+      const ocvCfg = withPatch(AIR_CATHODE_MFC_PRESET, {
+        fidelity,
+        externalResistanceOhm: Number.POSITIVE_INFINITY,
+      });
+      const st = createInitialState(ocvCfg);
+      const snap = buildSnapshot(st, ocvCfg);
+      const pol = computePolarizationCurve(st, ocvCfg);
+
+      const manifest = {
+        schemaVersion: ocvCfg.schemaVersion,
+        config: ocvCfg,
+        latestSnapshot: snap,
+        polarization: pol,
+      };
+      const manifestRaw = serializeSimulationJson(manifest, 2);
+      const parsedManifest = parseSimulationJson<typeof manifest>(manifestRaw);
+      expect(parsedManifest.config.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
+      expect(parsedManifest.polarization[0].externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
+      if (fidelity === 'L0') {
+        expect(parsedManifest.latestSnapshot.outputs.electronSupplyBoundA).toBe(
+          Number.POSITIVE_INFINITY
+        );
+      }
+      expect(validateConfig(parsedManifest.config).valid).toBe(true);
+
+      const savedRuns: SavedRun[] = [
+        {
+          id: `ocv-${fidelity}`,
+          name: `OCV ${fidelity}`,
+          createdAt: '2026-12-12T00:00:00Z',
+          config: ocvCfg,
+          snapshot: snap,
+          polarization: pol,
+        },
+      ];
+      const parsedRuns = parseSimulationJson<SavedRun[]>(serializeSimulationJson(savedRuns));
+      expect(parsedRuns[0].config.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
+      expect(validateConfig(parsedRuns[0].config).valid).toBe(true);
+    }
+
+    // Malformed payload with raw null externalResistanceOhm must NOT be revived to Infinity
+    const badRaw = JSON.stringify({
+      config: { ...AIR_CATHODE_MFC_PRESET, externalResistanceOhm: null },
+    });
+    const parsedBad = parseSimulationJson<{ config: SimulationConfig }>(badRaw);
+    expect(parsedBad.config.externalResistanceOhm).toBeNull();
+    expect(validateConfig(parsedBad.config).valid).toBe(false);
   });
 
   it('keeps L0 strictly independent of biology/materials/temperature/pH and suppresses L1 warnings', () => {

@@ -97,6 +97,11 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
   };
 }
 
+const VALID_TOPOLOGIES = new Set<string>(['air-cathode-mfc', 'dual-chamber-hcell']);
+const VALID_FIDELITIES = new Set<string>(['L0', 'L1']);
+const VALID_PROVENANCES = new Set<string>(['illustrative', 'literature', 'calibrated']);
+const VALID_CHAMBER_SHAPES = new Set<string>(['rectangular', 'cylindrical']);
+
 /**
  * Validates physical bounds and flags out-of-range conditions.
  * Never silently mutates invalid configs.
@@ -105,6 +110,15 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   const errors: string[] = [];
   const warnings: string[] = [];
 
+  if (!VALID_TOPOLOGIES.has(String(config.topology))) {
+    errors.push(`invalid topology: ${String(config.topology)}`);
+  }
+  if (!VALID_FIDELITIES.has(String(config.fidelity))) {
+    errors.push(`invalid fidelity: ${String(config.fidelity)}`);
+  }
+  if (!VALID_PROVENANCES.has(String(config.provenance))) {
+    errors.push(`invalid provenance: ${String(config.provenance)}`);
+  }
   if (!Number.isFinite(config.anodeVolumeM3) || config.anodeVolumeM3 <= 0) {
     errors.push('anodeVolumeM3 must be > 0');
   }
@@ -118,6 +132,8 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     errors.push('electrolyteConductivitySPerM must be > 0');
   }
   if (
+    !config.geometry ||
+    !VALID_CHAMBER_SHAPES.has(String(config.geometry.shape)) ||
     !Number.isFinite(config.geometry.widthM) ||
     config.geometry.widthM <= 0 ||
     !Number.isFinite(config.geometry.heightM) ||
@@ -125,7 +141,7 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     !Number.isFinite(config.geometry.depthM) ||
     config.geometry.depthM <= 0
   ) {
-    errors.push('geometry dimensions must be > 0');
+    errors.push('geometry shape and dimensions must be valid and > 0');
   }
   if (
     config.externalResistanceOhm !== Number.POSITIVE_INFINITY &&
@@ -665,6 +681,9 @@ export function stepSimulation(
 
   const V = config.anodeVolumeM3;
   const Q = config.flowRateM3PerS;
+  if (!Number.isFinite(V) || V <= 0 || !Number.isFinite(Q) || Q < 0) {
+    throw new Error('stepSimulation requires finite anodeVolumeM3 > 0 and flowRateM3PerS >= 0');
+  }
   const dilutionRate = Q / V;
   const hCfl = dilutionRate > 1e-12 ? MAX_CFL_DILUTION_STEP / dilutionRate : MAX_SUBSTEP_S;
   const hMax = Math.min(MAX_SUBSTEP_S, hCfl);

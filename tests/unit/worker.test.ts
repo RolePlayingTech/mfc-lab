@@ -107,4 +107,50 @@ describe('Simulation Web Worker protocol & Issue #1 regressions (D1, D2, D4, D8)
       );
     }
   });
+
+  it('keeps active worker config uncorrupted when init or reset receives an invalid config', () => {
+    const invalidCfg = {
+      ...AIR_CATHODE_MFC_PRESET,
+      externalResistanceOhm: -50,
+      anodeVolumeM3: -1,
+    };
+
+    dispatch({ type: 'reset', config: invalidCfg, requestId: 8 });
+    const resetErr = lastByType('error');
+    expect(resetErr?.requestId).toBe(8);
+    expect(lastByType('snapshot')).toBeUndefined();
+
+    posted.length = 0;
+    dispatch({ type: 'init', config: invalidCfg, requestId: 9 });
+    const initErr = lastByType('error');
+    expect(initErr?.requestId).toBe(9);
+    expect(lastByType('snapshot')).toBeUndefined();
+
+    // Subsequent valid step must still run cleanly against the uncorrupted previous config
+    posted.length = 0;
+    dispatch({ type: 'step', dtSeconds: 3600, requestId: 10 });
+    const stepSnap = lastByType('snapshot');
+    expect(stepSnap).toBeDefined();
+    if (stepSnap) {
+      expect(stepSnap.config.externalResistanceOhm).toBe(AIR_CATHODE_MFC_PRESET.externalResistanceOhm);
+      expect(stepSnap.config.anodeVolumeM3).toBeCloseTo(AIR_CATHODE_MFC_PRESET.anodeVolumeM3, 12);
+      expect(stepSnap.snapshot.state.timeS).toBeCloseTo(3600, 6);
+    }
+  });
+
+  it('keeps COD mass balance closed when updating initialCodKgPerM3 or initialBiomassKgPerM3 at t = 0', () => {
+    dispatch({
+      type: 'updateConfig',
+      patch: { initialCodKgPerM3: 2.2, influentCodKgPerM3: 2.2, initialBiomassKgPerM3: 0.4 },
+      requestId: 11,
+    });
+    const snap = lastByType('snapshot');
+    expect(snap).toBeDefined();
+    if (snap) {
+      expect(snap.snapshot.state.timeS).toBe(0);
+      expect(snap.snapshot.state.codKgPerM3).toBeCloseTo(2.2, 12);
+      expect(snap.snapshot.state.biomassKgPerM3).toBeCloseTo(0.4, 12);
+      expect(Math.abs(snap.snapshot.massBalanceResidualKg)).toBeLessThan(1e-15);
+    }
+  });
 });

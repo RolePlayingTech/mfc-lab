@@ -121,6 +121,7 @@ export function useSimulationWorker(
           cb(msg.result);
         }
       } else if (msg.type === 'error') {
+        callbacksMap.delete(msg.requestId);
         setError(msg.message);
       }
     };

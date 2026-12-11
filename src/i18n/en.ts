@@ -10,7 +10,7 @@ export const en: TranslationDictionary = {
     themeLabel: 'Studio backdrop',
     themeLight: 'Light Studio',
     themeDark: 'Dark Graphite',
-    illustrativeBadge: 'Illustrative L1 model · Open Messai-io catalogs',
+    illustrativeBadge: 'Illustrative model · Open Messai-io catalogs',
     fidelityBadgePrefix: 'Fidelity',
   },
   topologies: {
