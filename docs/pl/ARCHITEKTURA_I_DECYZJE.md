@@ -1,7 +1,20 @@
 # Architektura, audyt MESS-Simulations i plan dwóch trybów (PL)
 
 > **Wersja angielska:** [`docs/ARCHITECTURE_AND_DECISIONS.md`](../ARCHITECTURE_AND_DECISIONS.md)  
-> **Data:** `2026-12-10` | **Status:** dokument decyzyjny bazowy dla v0.1
+> **Decyzja architektury produkcyjnej (Issue #15):** [`docs/adr/0001-production-architecture-and-hosting.md`](../adr/0001-production-architecture-and-hosting.md)  
+> **Data:** `2026-12-10` (aktualizacja produkcyjna: `2026-12-11`) | **Status:** dokument decyzyjny bazowy + ADR-0001
+
+### Kierunek architektury produkcyjnej i hostingu statycznego (2026-12-11, ADR-0001)
+
+Na podstawie audytu zależności, testów wydajnościowych solwerów L1/L2 oraz weryfikacji statycznego serwowania paczki `dist/` ([ADR-0001](../adr/0001-production-architecture-and-hosting.md)) zatwierdzono następujące decyzje:
+
+- **Frontend i budowanie:** Pozostajemy przy **Vite SPA + React + ścisły TypeScript** w jednym pakiecie. Brak korzyści z SSR (Next.js) dla interaktywnej sceny WebGL2 i Web Workera; ewentualne strony informacyjne/SEO mogą powstać niezależnie (np. statyczny Astro).
+- **Silnik obliczeniowy (`Float64` w Web Workerze):** Czysty TypeScript bez zależności DOM/React/Three spełnia budżety z dużym zapasem dla L0, L1 (60 dni w `80–98 ms`) oraz prototypu 1D L2 reakcja-dyfuzja ($N=40$, błąd prądu `<0,014%`: `0,35 ms` dla punktu pracy, `12,7 ms` dla 30-punktowej krzywej polaryzacji, `2,72 s` dla 60 dni niejawnie). Rust/C++ WASM nie jest uzasadniony przed L3/L4.
+- **Renderer 3D:** Pozostajemy przy **Three.js + R3F WebGL2 + dostępny fallback 2D SVG**; WebGPU/TSL pozostaje osobnym spikiem na v0.3+, Babylon.js odrzucono, a `vtk.js` zarezerwowano wyłącznie na ewentualne siatki objętościowe CFD (L3/L4).
+- **Bezpieczeństwo zależności (etapowanie bez wersji alpha/rc):** Środowisko produkcyjne ma `0` podatności; w Etapie 1A zaktualizowano narzędzia developerskie (`vite@^7.3.8`, `@vitejs/plugin-react@^5.2.0`, `vitest@^5.1.2`, `@types/node@^22.15.0`, `typescript@~5.9.3`, pole `engines`), usuwając wszystkie `6` podatności `npm audit`. Etap 2 (atomowa migracja `React 19 + R3F 9 + Drei 10 + Three 0.187`) odroczono do czasu wdrożenia poprawek naukowych (#1, #2).
+- **Utwardzenie paczki i hosting:** Zastosowano `sourcemap: 'hidden'`, podział paczek Rollup `manualChunks` (`vendor-react`, `vendor-r3f`, `vendor-three`), ikonę `public/favicon.svg`, nagłówki `public/_headers` (ścisłe CSP bez `unsafe-inline`/`unsafe-eval`, brak COOP/COEP) oraz niezależny test statyczny `npm run smoke:static` (zamiast `vite preview`). Docelowo wspieramy niezależny od dostawcy statyczny HTTPS (**Cloudflare Workers Static Assets** lub **Caddy / Nginx**). Nieprzetestowane środowiska (prawdziwe GPU, Firefox, Safari/WebKit, urządzenia mobilne, zdalny HTTPS) pozostają jawnie odnotowane w ADR-0001.
+
+---
 
 Niniejszy dokument realizuje wymaganie noty decyzyjnej z [`AGENTS.md`](../../AGENTS.md): zawiera audyt pobranej migawki `Messai-io/MESS-Simulations`, wybór renderera oraz modelu naukowego dla pierwszego wycinka wertykalnego (v0.1), a także projekt architektury dla **dwóch grup odbiorców** (**Tryb Edukacyjny** vs **Laboratorium Naukowe**) wraz z obsługą języków `PL` i `EN`.
 

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="MFC Lab">
+  <rect width="64" height="64" rx="14" fill="#0f172a"/>
+  <!-- External electron circuit wire -->
+  <path d="M20 22 V13 H44 V22" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="13" r="3.4" fill="#38bdf8"/>
+  <!-- Reactor chamber -->
+  <rect x="11" y="21" width="42" height="31" rx="6" fill="#1e293b" stroke="#64748b" stroke-width="2.5"/>
+  <!-- Porous carbon anode -->
+  <rect x="16" y="26" width="8" height="21" rx="2" fill="#334155" stroke="#94a3b8" stroke-width="1.5"/>
+  <!-- Electrogenic biofilm layer -->
+  <path d="M24 28 C28 28 29 32 27 36 C29 40 28 45 24 45 Z" fill="#65a30d"/>
+  <!-- Ionic transport arrow -->
+  <path d="M31 36.5 H38 M35.5 33.5 L38.5 36.5 L35.5 39.5" fill="none" stroke="#f87171" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Air-cathode catalyst & GDL -->
+  <rect x="42" y="26" width="6" height="21" rx="1.8" fill="#94a3b8"/>
+</svg>

@@ -1,0 +1,14 @@
+# Portable static security & caching headers (e.g. Cloudflare Workers Static Assets)
+# Note: Do not enable COOP/COEP unless SharedArrayBuffer is explicitly required.
+# Also omit *.map files from public static uploads (vite build uses sourcemap: 'hidden').
+
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; worker-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
+  Cache-Control: no-cache, must-revalidate
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

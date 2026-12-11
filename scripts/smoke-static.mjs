@@ -1,0 +1,376 @@
+#!/usr/bin/env node
+/**
+ * Standalone Production Static HTTP Smoke Verification (NOT vite preview).
+ *
+ * Serves a freshly built dist/ directory with a minimal Node HTTP server enforcing
+ * production MIME types, gzip encoding, strict zero-'unsafe-inline' CSP, cache headers,
+ * path-traversal protection, and 404 blocking for *.map files.
+ *
+ * Verifies:
+ *   1. Entry HTML (200, text/html, no-cache, strict CSP & security headers)
+ *   2. Every referenced JS/CSS/modulepreload chunk & favicon.svg (200, exact MIME, immutable cache on /assets/*)
+ *   3. ES Module Web Worker asset extraction & HTTP 200 delivery
+ *   4. Zero `//# sourceMappingURL=` exposure in served JS bundles (sourcemap: 'hidden')
+ *   5. Zero `eval(` / `new Function(` / credential-like patterns in served JS bundles
+ *   6. Source map (.map) HTTP 404 blocking & path traversal rejection
+ *   7. Optional `--browser` flag: boots Playwright Chromium against the static server and verifies
+ *      0 CSP violations, 0 external network requests, 0 console/page errors, worker 30-day seek,
+ *      and 2D fallback toggle.
+ *
+ * Usage:
+ *   node scripts/smoke-static.mjs [--dir dist] [--base /] [--browser]
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+const args = process.argv.slice(2);
+function getArg(flag, fallback) {
+  const idx = args.indexOf(flag);
+  return idx !== -1 && args[idx + 1] ? args[idx + 1] : fallback;
+}
+
+const distDir = path.resolve(process.cwd(), getArg('--dir', 'dist'));
+const rawBase = getArg('--base', '/');
+const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+const runBrowser = args.includes('--browser');
+
+const STRICT_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data: blob:",
+  "worker-src 'self'",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.wasm': 'application/wasm',
+};
+
+const SECRET_PATTERNS = [
+  /\bsmm_[A-Za-z0-9_-]{12,}/,
+  /\bsk-[A-Za-z0-9]{16,}/,
+  /\bgh[po]_[A-Za-z0-9]{20,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+];
+
+function startStaticServer(rootDir, mountBase) {
+  const resolvedRoot = path.resolve(rootDir);
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let pathname;
+    try {
+      pathname = decodeURIComponent(reqUrl.pathname);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+
+    if (!pathname.startsWith(mountBase)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    let rel = pathname.slice(mountBase.length);
+    if (rel === '' || rel.endsWith('/')) rel += 'index.html';
+
+    const target = path.resolve(resolvedRoot, rel);
+    if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+
+    // Never expose source maps or Cloudflare _headers metadata publicly
+    if (target.endsWith('.map') || path.basename(target) === '_headers') {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    const ext = path.extname(target).toLowerCase();
+    const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+    const isHashedAsset =
+      rel.startsWith('assets/') && /-[A-Za-z0-9_-]{8,}\./.test(path.basename(target));
+
+    const headers = {
+      'Content-Type': contentType,
+      'Cache-Control': isHashedAsset
+        ? 'public, max-age=31536000, immutable'
+        : 'no-cache, must-revalidate',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Content-Security-Policy': STRICT_CSP,
+      Vary: 'Accept-Encoding',
+    };
+
+    const raw = fs.readFileSync(target);
+    const acceptEncoding = req.headers['accept-encoding'] ?? '';
+    if (acceptEncoding.includes('gzip') && raw.length > 256) {
+      const gz = zlib.gzipSync(raw);
+      headers['Content-Encoding'] = 'gzip';
+      headers['Content-Length'] = String(gz.length);
+      res.writeHead(200, headers);
+      res.end(gz);
+    } else {
+      headers['Content-Length'] = String(raw.length);
+      res.writeHead(200, headers);
+      res.end(raw);
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        reject(new Error('Failed to bind static smoke server'));
+        return;
+      }
+      resolve({
+        server,
+        origin: `http://127.0.0.1:${address.port}`,
+        baseUrl: `http://127.0.0.1:${address.port}${mountBase}`,
+      });
+    });
+  });
+}
+
+function assertCleanBundleText(label, text) {
+  assert.equal(
+    /\/\/#\s*sourceMappingURL=/.test(text),
+    false,
+    `${label} must not contain public sourceMappingURL comment`
+  );
+  assert.equal(/\beval\s*\(/.test(text), false, `${label} must not contain eval()`);
+  assert.equal(/\bnew\s+Function\s*\(/.test(text), false, `${label} must not contain new Function()`);
+  for (const rx of SECRET_PATTERNS) {
+    assert.equal(rx.test(text), false, `${label} matched secret-like pattern ${rx}`);
+  }
+}
+
+async function runBrowserSmoke(baseUrl) {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({
+    headless: true,
+    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'],
+  });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const origin = new URL(baseUrl).origin;
+    const externalRequests = [];
+    const consoleErrors = [];
+    const pageErrors = [];
+    let workerStatus = null;
+
+    await page.addInitScript(() => {
+      window.__cspViolations = [];
+      document.addEventListener('securitypolicyviolation', (e) => {
+        window.__cspViolations.push({
+          directive: e.effectiveDirective,
+          blockedURI: e.blockedURI,
+        });
+      });
+    });
+
+    page.on('request', (req) => {
+      const u = req.url();
+      if ((u.startsWith('http://') || u.startsWith('https://')) && !u.startsWith(origin)) {
+        externalRequests.push(u);
+      }
+    });
+    page.on('response', (res) => {
+      if (res.url().includes('simulation.worker-')) {
+        workerStatus = res.status();
+      }
+    });
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 30_000 });
+    await page.waitForSelector('header.top-bar', { timeout: 10_000 });
+    await page.waitForTimeout(500);
+
+    const canvasCount = await page.locator('canvas').count();
+    assert.ok(canvasCount > 0, 'Expected WebGL canvas to render on standalone static server');
+    assert.equal(workerStatus, 200, `Expected worker HTTP 200, got ${workerStatus}`);
+
+    // Verify worker responds to 30-day phase seek
+    const phaseButtons = page.locator('.timeline-phases button');
+    if ((await phaseButtons.count()) >= 5) {
+      await phaseButtons.nth(4).click();
+      await page.waitForTimeout(400);
+      const clockText = (await page.locator('.timeline-clock').textContent()) ?? '';
+      assert.ok(clockText.includes('30'), `Expected 30-day seek clock update, got "${clockText}"`);
+    }
+
+    // Verify 2D fallback toggle works under strict CSP
+    const toggle2D = page.locator('header.top-bar button', { hasText: /^2D$/ });
+    if ((await toggle2D.count()) > 0) {
+      await toggle2D.click();
+      await page.waitForTimeout(200);
+      assert.ok((await page.locator('.fallback-2d-svg').count()) > 0, '2D fallback did not render');
+    }
+
+    const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
+    assert.deepEqual(cspViolations, [], `Unexpected CSP violations: ${JSON.stringify(cspViolations)}`);
+    assert.deepEqual(externalRequests, [], `Unexpected external requests: ${JSON.stringify(externalRequests)}`);
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${JSON.stringify(consoleErrors)}`);
+    assert.deepEqual(pageErrors, [], `Unexpected page errors: ${JSON.stringify(pageErrors)}`);
+
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+}
+
+async function main() {
+  assert.ok(fs.existsSync(path.join(distDir, 'index.html')), `Missing ${path.join(distDir, 'index.html')} — run npm run build first`);
+
+  const { server, baseUrl } = await startStaticServer(distDir, basePath);
+  try {
+    // 1. Entry HTML check
+    const htmlRes = await fetch(baseUrl);
+    assert.equal(htmlRes.status, 200, `GET ${baseUrl} returned ${htmlRes.status}`);
+    assert.equal(htmlRes.headers.get('content-type'), 'text/html; charset=utf-8');
+    assert.match(htmlRes.headers.get('cache-control') ?? '', /no-cache/);
+    assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(htmlRes.headers.get('content-security-policy'), STRICT_CSP);
+
+    const html = await htmlRes.text();
+
+    // 2. Discover all referenced assets in index.html
+    const refs = new Set();
+    for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+      refs.add(m[1]);
+    }
+    assert.ok(refs.size >= 3, `Expected JS, CSS, and favicon references in index.html, found ${refs.size}`);
+
+    const checkedAssets = [];
+    const discoveredWorkers = new Set();
+    let entryJsUrl = null;
+
+    for (const ref of refs) {
+      const assetUrl = new URL(ref, baseUrl).href;
+      const res = await fetch(assetUrl);
+      assert.equal(res.status, 200, `Asset ${ref} (${assetUrl}) returned HTTP ${res.status}`);
+      const ctype = res.headers.get('content-type') ?? '';
+      const cache = res.headers.get('cache-control') ?? '';
+
+      if (ref.endsWith('.js')) {
+        assert.equal(ctype, 'text/javascript; charset=utf-8', `Wrong JS MIME for ${ref}: ${ctype}`);
+        assert.match(cache, /immutable/, `Expected immutable Cache-Control for hashed JS ${ref}`);
+        const text = await res.text();
+        assertCleanBundleText(ref, text);
+        if (!entryJsUrl && ref.includes('index-')) entryJsUrl = assetUrl;
+        for (const wm of text.matchAll(/simulation\.worker-[A-Za-z0-9_-]+\.js/g)) {
+          discoveredWorkers.add(wm[0]);
+        }
+        checkedAssets.push({ ref, status: res.status, bytes: Buffer.byteLength(text, 'utf8'), ctype });
+      } else if (ref.endsWith('.css')) {
+        assert.equal(ctype, 'text/css; charset=utf-8', `Wrong CSS MIME for ${ref}: ${ctype}`);
+        assert.match(cache, /immutable/, `Expected immutable Cache-Control for hashed CSS ${ref}`);
+        const text = await res.text();
+        checkedAssets.push({ ref, status: res.status, bytes: Buffer.byteLength(text, 'utf8'), ctype });
+      } else if (ref.endsWith('.svg')) {
+        assert.equal(ctype, 'image/svg+xml', `Wrong SVG MIME for ${ref}: ${ctype}`);
+        const text = await res.text();
+        assert.ok(text.includes('<svg'), `Invalid SVG payload for ${ref}`);
+        checkedAssets.push({ ref, status: res.status, bytes: Buffer.byteLength(text, 'utf8'), ctype });
+      }
+    }
+
+    // 3. Verify hashed Web Worker asset resolves & serves cleanly
+    assert.ok(discoveredWorkers.size >= 1, 'No hashed simulation.worker-*.js reference found in built JS chunks');
+    for (const workerFile of discoveredWorkers) {
+      const workerUrl = new URL(`assets/${workerFile}`, baseUrl).href;
+      const wRes = await fetch(workerUrl);
+      assert.equal(wRes.status, 200, `Worker ${workerUrl} returned HTTP ${wRes.status}`);
+      assert.equal(wRes.headers.get('content-type'), 'text/javascript; charset=utf-8');
+      assert.match(wRes.headers.get('cache-control') ?? '', /immutable/);
+      const wText = await wRes.text();
+      assertCleanBundleText(workerFile, wText);
+      checkedAssets.push({ ref: `assets/${workerFile}`, status: wRes.status, bytes: Buffer.byteLength(wText, 'utf8'), ctype: wRes.headers.get('content-type') });
+    }
+
+    // 4. Verify source maps & _headers are NOT publicly served (404) and path traversal is rejected
+    assert.ok(entryJsUrl, 'Entry index-*.js chunk not found');
+    const mapRes = await fetch(`${entryJsUrl}.map`);
+    assert.equal(mapRes.status, 404, `Expected 404 for public source map fetch, got ${mapRes.status}`);
+
+    const headersFileRes = await fetch(new URL('_headers', baseUrl).href);
+    assert.equal(headersFileRes.status, 404, `Expected 404 for _headers metadata file, got ${headersFileRes.status}`);
+
+    const traversalRes = await fetch(`${baseUrl}%2e%2e/package.json`);
+    assert.ok(
+      traversalRes.status === 403 || traversalRes.status === 404,
+      `Expected 403/404 for path traversal, got ${traversalRes.status}`
+    );
+
+    // 5. Verify public/_headers policy file was copied into dist/ with strict CSP
+    const headersOnDisk = path.join(distDir, '_headers');
+    if (fs.existsSync(headersOnDisk)) {
+      const rawHeaders = fs.readFileSync(headersOnDisk, 'utf8');
+      assert.ok(rawHeaders.includes("script-src 'self'"), '_headers missing strict script-src');
+      assert.ok(rawHeaders.includes('immutable'), '_headers missing immutable asset rule');
+    }
+
+    // 6. Optional real-browser verification against the standalone static server
+    if (runBrowser) {
+      await runBrowserSmoke(baseUrl);
+    }
+
+    console.log(
+      JSON.stringify(
+        {
+          status: 'ok',
+          distDir: path.relative(process.cwd(), distDir) || '.',
+          basePath,
+          browserVerified: runBrowser,
+          cspVerified: STRICT_CSP,
+          sourceMapsBlocked: true,
+          checkedAssets,
+        },
+        null,
+        2
+      )
+    );
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+}
+
+main().catch((err) => {
+  console.error('[smoke:static] FAILED:', err);
+  process.exit(1);
+});
