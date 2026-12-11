@@ -18,6 +18,8 @@ Research snapshot: 2026-12-10. This is a source-backed design investigation, not
 7. *A 1D mathematical model for a microbial fuel cell*. https://www.sciencedirect.com/science/article/pii/S0360544213007445 — coupled transport and electrode/biofilm phenomena.
 8. *Microbial fuel cells for wastewater treatment and electricity production: A multi-platform simulation workflow* (2026). https://doi.org/10.1371/journal.pone.0348078 — example of complementary modeling tools; spatial static-biofilm models and equilibrium bounds do not establish fully predictive dynamics.
 
+9. Ahn, Y. & Logan, B. E. (2013), *Altering Anode Thickness to Improve Power Production in Microbial Fuel Cells with Different Electrode Distances*. https://doi.org/10.1021/ef3015553 — direct experimental evidence that thickness effects depend on electrode spacing and oxygen crossover; do not treat its values as a universal calibration curve.
+
 Prioritize acquiring full papers and extracting exact equations, boundaries, parameter ranges, measured curves and uncertainty. Record source page/table/equation for every adopted value. Abstracts and repository claims are not validation evidence. Researcher review before promoting fidelity levels.
 
 ## Stack decision matrix
