@@ -1,0 +1,222 @@
+export type ModelFidelity = 'L0' | 'L1';
+
+export type ProvenanceStatus = 'illustrative' | 'literature' | 'calibrated';
+
+export type ReactorTopology = 'dual-chamber-hcell' | 'air-cathode-mfc';
+
+export type ChamberShape = 'rectangular' | 'cylindrical';
+
+export interface ChamberGeometry {
+  shape: ChamberShape;
+  /** Anode chamber width (or diameter if cylindrical) [m] */
+  widthM: number;
+  /** Anode chamber height [m] */
+  heightM: number;
+  /** Anode chamber depth (perpendicular to electrodes; unused when cylindrical) [m] */
+  depthM: number;
+}
+
+export interface SimulationConfig {
+  /** Schema version for manifest reproducibility */
+  schemaVersion: '0.2.0';
+  /** Flagship reactor topology */
+  topology: ReactorTopology;
+  /** Model fidelity level */
+  fidelity: ModelFidelity;
+  /** Deterministic seed for any stochastic/visual sampling */
+  seed: number;
+  /** Provenance label of this parameter set */
+  provenance: ProvenanceStatus;
+
+  /** Material & biological catalog selections (from open Messai-io catalogs) */
+  anodeMaterialId: string;
+  cathodeMaterialId: string;
+  surfaceTreatmentId: string;
+  membraneMaterialId: string;
+  microbeId: string;
+
+  /** Parametric chamber geometry synced with 3D model and working volume */
+  geometry: ChamberGeometry;
+
+  /** External load resistance R_ext [Ω] (Infinity represents open circuit) */
+  externalResistanceOhm: number;
+  /** Anode chamber working volume V [m³] (e.g. 0.0005 m³ = 500 mL) */
+  anodeVolumeM3: number;
+  /** Projected anode electrode area A [m²] (e.g. 0.0025 m² = 25 cm²) */
+  electrodeAreaM2: number;
+  /** Electrode spacing [m] (e.g. 0.04 m = 4 cm for H-cell, 0.02 m = 2 cm for Air-Cathode) */
+  electrodeSpacingM: number;
+  /** Electrolyte ionic conductivity σ [S/m] (e.g. 0.8 S/m ≈ 8 mS/cm for 50 mM PBS / wastewater) */
+  electrolyteConductivitySPerM: number;
+  /**
+   * When true (default in L1), ohmic resistance is derived physically from spacing,
+   * conductivity, electrode area, materials, and membrane. When false, uses explicit internalResistanceOhm.
+   */
+  deriveInternalResistance: boolean;
+
+  /** Operating temperature T [K] (e.g. 298.15 K = 25 °C) */
+  temperatureK: number;
+  /** Imposed anolyte pH [-] */
+  ph: number;
+  /** Influent volumetric flow rate Q [m³/s] (0 = batch mode) */
+  flowRateM3PerS: number;
+
+  /** Initial biodegradable COD concentration S0 [kg O2-eq/m³] (1 kg/m³ = 1000 mg/L) */
+  initialCodKgPerM3: number;
+  /** Influent biodegradable COD concentration S_in [kg O2-eq/m³] (used when Q > 0) */
+  influentCodKgPerM3: number;
+  /** Initial active anodic biomass concentration X0 [kg COD-eq/m³] */
+  initialBiomassKgPerM3: number;
+
+  /** L0/L1 reversible open-circuit potential baseline E_oc [V] */
+  openCircuitVoltageV: number;
+  /** Manual ohmic resistance fallback R_int [Ω] (used when fidelity='L0' or deriveInternalResistance=false) */
+  internalResistanceOhm: number;
+
+  /** L1 kinetic & electrochemical parameters (illustrative baseline) */
+  maxUptakeRatePerS: number; // q_max [kg COD / (kg biomass · s)]
+  halfSaturationCodKgPerM3: number; // K_S [kg COD/m³]
+  biomassYield: number; // Y [kg biomass / kg COD]
+  biomassDecayRatePerS: number; // b_d [1/s]
+  maxBiomassKgPerM3: number; // carrying capacity proxy [kg COD-eq/m³]
+  effectiveCoulombicFraction: number; // CE_eff upper fraction before O2 crossover [-]
+  exchangeCurrentDensityApm2: number; // fallback i_0 [A/m²]
+  limitingCurrentDensityApm2: number; // i_lim [A/m²]
+}
+
+export interface SimulationState {
+  /** Simulated elapsed time t [s] */
+  timeS: number;
+  /** Current biodegradable COD concentration S [kg O2-eq/m³] */
+  codKgPerM3: number;
+  /** Current active biomass concentration X [kg COD-eq/m³] */
+  biomassKgPerM3: number;
+  /** Cumulative biodegradable COD introduced via influent [kg O2-eq] */
+  cumulativeCodInKg: number;
+  /** Cumulative biodegradable COD leaving via effluent [kg O2-eq] */
+  cumulativeCodOutKg: number;
+  /** Cumulative COD oxidized/consumed by microbes [kg O2-eq] */
+  cumulativeCodConsumedKg: number;
+  /** Cumulative electric charge transferred through external circuit [C] */
+  cumulativeChargeC: number;
+  /** Cumulative gross electrical energy delivered to external load [J] */
+  cumulativeEnergyJ: number;
+}
+
+export interface DerivedOhmicBreakdown {
+  electrolyteOhm: number;
+  membraneOhm: number;
+  electrodesOhm: number;
+  contactsOhm: number;
+  totalOhmicOhm: number;
+}
+
+export interface LossBreakdown {
+  reversibleVoltageV: number;
+  terminalVoltageV: number;
+  anodeActivationLossV: number;
+  cathodeActivationLossV: number;
+  ohmicLossV: number;
+  concentrationLossV: number;
+  /** Residual E_rev - (V_term + all losses), should be ~0 for converged ok operating points */
+  voltageBalanceResidualV: number;
+}
+
+export interface CircuitOutputs {
+  voltageV: number;
+  currentA: number;
+  powerW: number;
+  currentDensityApm2: number;
+  powerDensityWpm2: number;
+  codUptakeRateKgPerM3S: number;
+  electronSupplyBoundA: number;
+  activationLossV: number;
+  anodeActivationLossV: number;
+  cathodeActivationLossV: number;
+  ohmicLossV: number;
+  concentrationLossV: number;
+  reversibleVoltageV: number;
+  effectiveInternalResistanceOhm: number;
+  ohmicBreakdown: DerivedOhmicBreakdown;
+  lossBreakdown: LossBreakdown;
+  effectiveCeCeiling: number;
+  /** Instantaneous faradaic recovery I / (4F/0.032 * r_COD * V) [0..1] */
+  instantaneousCe: number;
+  solverStatus: 'ok' | 'open_circuit' | 'supply_limited' | 'no_feasible_solution';
+}
+
+export interface SimulationSnapshot {
+  state: SimulationState;
+  outputs: CircuitOutputs;
+  /** Fraction of initial+influent COD consumed/removed [0..1] */
+  codRemovalFraction: number;
+  /** Integrated Coulombic efficiency based on charge vs consumed COD [0..1] */
+  coulombicEfficiency: number;
+  /** Mass balance residual [kg O2-eq]: (S0*V + COD_in) - (S*V + COD_out + COD_consumed) */
+  massBalanceResidualKg: number;
+  /** Normalized biofilm thickness proxy [0..1] for deterministic visual mapping */
+  biofilmCoverage: number;
+  /** Area-to-volume ratio A/V [m²/m³] */
+  areaToVolumeRatioPerM: number;
+  warnings: string[];
+}
+
+export interface PolarizationPoint {
+  externalResistanceOhm: number;
+  currentA: number;
+  currentDensityApm2: number;
+  voltageV: number;
+  powerW: number;
+  powerDensityWpm2: number;
+}
+
+export interface HistoryPoint {
+  timeS: number;
+  voltageV: number;
+  currentA: number;
+  powerW: number;
+  powerDensityWpm2: number;
+  codKgPerM3: number;
+  biomassKgPerM3: number;
+  coulombicEfficiency: number;
+}
+
+export interface SensitivityBar {
+  parameterId:
+    | 'externalResistanceOhm'
+    | 'temperatureK'
+    | 'ph'
+    | 'electrodeSpacingM'
+    | 'electrodeAreaM2'
+    | 'electrolyteConductivitySPerM'
+    | 'initialCodKgPerM3';
+  lowLabel: string;
+  highLabel: string;
+  baselinePowerDensityMWpm2: number;
+  lowPowerDensityMWpm2: number;
+  highPowerDensityMWpm2: number;
+  deltaLowMWpm2: number;
+  deltaHighMWpm2: number;
+  totalSwingMWpm2: number;
+}
+
+export interface PhysicsCheckItem {
+  id: 'power_identity' | 'ce_bound' | 'voltage_ceiling' | 'mass_conservation' | 'organism_window';
+  passed: boolean;
+  detail: string;
+}
+
+export interface SavedRun {
+  id: string;
+  name: string;
+  createdAt: string;
+  config: SimulationConfig;
+  snapshot: SimulationSnapshot;
+  polarization: PolarizationPoint[];
+}
+
+export interface ConfigValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}

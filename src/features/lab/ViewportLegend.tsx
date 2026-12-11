@@ -1,0 +1,92 @@
+import { useState } from 'react';
+import type { TranslationDictionary } from '../../i18n/types.ts';
+import type { ReactorPartId } from '../../scene/types.ts';
+import type { ReactorTopology } from '../../simulation/types.ts';
+
+interface ViewportLegendProps {
+  topology: ReactorTopology;
+  selectedPart: ReactorPartId | null;
+  onSelectPart: (part: ReactorPartId) => void;
+  t: TranslationDictionary;
+}
+
+interface LegendItem {
+  part?: ReactorPartId;
+  color: string;
+  label: string;
+}
+
+export function ViewportLegend({
+  topology,
+  selectedPart,
+  onSelectPart,
+  t,
+}: ViewportLegendProps) {
+  const [open, setOpen] = useState(false);
+
+  const items: LegendItem[] = [
+    { part: 'anodeElectrode', color: '#2d2d2d', label: t.reactorParts.anodeElectrode },
+    { part: 'biofilm', color: '#65a30d', label: t.reactorParts.biofilm },
+    { part: 'cathodeElectrode', color: '#94a3b8', label: t.reactorParts.cathodeElectrode },
+    ...(topology === 'dual-chamber-hcell'
+      ? [
+          { part: 'membrane' as const, color: '#a5b4fc', label: t.reactorParts.membrane },
+          { part: 'cathodeChamber' as const, color: '#38bdf8', label: t.reactorParts.cathodeChamber },
+        ]
+      : [
+          {
+            part: 'airCathodeWindow' as const,
+            color: '#cbd5e1',
+            label: t.reactorParts.airCathodeWindow,
+          },
+        ]),
+    { part: 'anodeChamber', color: '#8c6b3f', label: t.reactorParts.anodeChamber },
+    { part: 'externalCircuit', color: '#166534', label: t.reactorParts.externalCircuit },
+    { part: 'tieRods', color: '#94a3b8', label: t.reactorParts.tieRods },
+    { part: 'tubing', color: '#cfc5b4', label: t.reactorParts.tubing },
+    { part: 'referenceProbe', color: '#b91c1c', label: t.reactorParts.referenceProbe },
+    { color: '#06b6d4', label: 'e⁻ (external wire only)' },
+    { color: '#ef4444', label: 'H⁺ / cations (schematic)' },
+    { color: '#38bdf8', label: 'O₂ (cathode side only)' },
+  ];
+
+  return (
+    <div className="viewport-legend">
+      <button
+        type="button"
+        className="legend-toggle"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+      >
+        <span>
+          {t.visualModes.legend} ({items.length})
+        </span>
+        <strong>{open ? t.visualModes.hide : t.visualModes.show}</strong>
+      </button>
+
+      {open && (
+        <ul className="legend-list">
+          {items.map((item, idx) => (
+            <li key={idx}>
+              {item.part ? (
+                <button
+                  type="button"
+                  className={`legend-row ${selectedPart === item.part ? 'selected' : ''}`}
+                  onClick={() => onSelectPart(item.part!)}
+                >
+                  <span className="legend-swatch" style={{ background: item.color }} />
+                  <span>{item.label}</span>
+                </button>
+              ) : (
+                <div className="legend-row static-row">
+                  <span className="legend-swatch round" style={{ background: item.color }} />
+                  <span>{item.label}</span>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

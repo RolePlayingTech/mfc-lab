@@ -1,10 +1,21 @@
 # MFC Lab
 
+> **English** | **[Polski (README.pl.md)](README.pl.md)**
+
 **An interactive 3D laboratory for turning wastewater into electricity — and understanding why it works.**
 
 MFC Lab is a planned browser-based virtual laboratory for microbial fuel cells (MFCs). Its goal is to combine beautiful, interactive scientific visualization with a reproducible, progressively validated simulation engine. It should be compelling enough for a curious visitor and transparent enough for a researcher to inspect.
 
-**Status:** concept and research foundation. No working simulator or validated predictive model has been released yet.
+**Status:** runnable local-first v0.2 Studio preview (`Air-Cathode MFC` + `Dual-Chamber H-Cell`, L0/L1 Float64 ODE Web Worker, open `Messai-io` materials/microbes/p10–p90 catalogs, STL/OBJ & JSON/CSV export, Runs & Compare A/B, EN/PL). Models are illustrative and not yet lab-calibrated.
+
+## Quick start
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm run verify     # typecheck + lint + unit tests + production build
+npm run test:e2e   # Playwright end-to-end & visual verification
+```
 
 ## Experience
 
@@ -29,6 +40,9 @@ The visual ambition is closer to a premium interactive science museum exhibit th
 - [Research and technical references](docs/RESEARCH.md)
 - [Product vision, visual direction and delivery plan](docs/ROADMAP.md)
 - [Scientific model and validation plan](docs/SCIENCE.md)
+- [Architecture, MESS-Simulations audit and dual-mode decisions](docs/ARCHITECTURE_AND_DECISIONS.md)
+- [Polish documentation hub (`docs/pl/`)](README.pl.md)
+- [Third-party license notices](THIRD_PARTY_NOTICES.md)
 - [Agent development harness and quality gates](AGENTS.md)
 
 ## Principles
