@@ -75,13 +75,9 @@ export function ResearchPanel({
   const { config, snapshot, history, polarization, sensitivity } = sim;
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const lastFiniteResistanceRef = useRef<number>(
+  const [lastFiniteResistanceOhm, setLastFiniteResistanceOhm] = useState<number>(() =>
     Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 150
   );
-
-  if (Number.isFinite(config.externalResistanceOhm)) {
-    lastFiniteResistanceRef.current = config.externalResistanceOhm;
-  }
 
   const isL0 = config.fidelity === 'L0';
   const isOpenCircuit = !Number.isFinite(config.externalResistanceOhm);
@@ -105,8 +101,11 @@ export function ResearchPanel({
 
   const handleToggleOcv = () => {
     if (isOpenCircuit) {
-      sim.updateConfig({ externalResistanceOhm: lastFiniteResistanceRef.current });
+      sim.updateConfig({ externalResistanceOhm: lastFiniteResistanceOhm });
     } else {
+      if (Number.isFinite(config.externalResistanceOhm)) {
+        setLastFiniteResistanceOhm(config.externalResistanceOhm);
+      }
       sim.updateConfig({ externalResistanceOhm: Number.POSITIVE_INFINITY });
     }
   };
@@ -255,15 +254,23 @@ export function ResearchPanel({
                 max={3000}
                 step={10}
                 disabled={isOpenCircuit}
-                value={isOpenCircuit ? lastFiniteResistanceRef.current : config.externalResistanceOhm}
-                onChange={(e) => sim.updateConfig({ externalResistanceOhm: Number(e.target.value) })}
+                value={isOpenCircuit ? lastFiniteResistanceOhm : config.externalResistanceOhm}
+                onChange={(e) => {
+                  const nextResistance = Number(e.target.value);
+                  if (Number.isFinite(nextResistance)) {
+                    setLastFiniteResistanceOhm(nextResistance);
+                  }
+                  sim.updateConfig({ externalResistanceOhm: nextResistance });
+                }}
               />
               <CorpusRangeHint
                 range={CORPUS_RANGES.externalResistanceOhm}
                 snapLabel={t.parameters.snapMedian}
-                onSnapMedian={() =>
-                  sim.updateConfig({ externalResistanceOhm: CORPUS_RANGES.externalResistanceOhm.p50 })
-                }
+                onSnapMedian={() => {
+                  const median = CORPUS_RANGES.externalResistanceOhm.p50;
+                  setLastFiniteResistanceOhm(median);
+                  sim.updateConfig({ externalResistanceOhm: median });
+                }}
               />
             </div>
 
