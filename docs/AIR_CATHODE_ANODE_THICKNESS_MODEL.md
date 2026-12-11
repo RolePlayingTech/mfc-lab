@@ -28,6 +28,63 @@ In `src/data/catalogs/materials.ts`, the `specificSurfaceArea` and `conductivity
 
 **Conclusion:** if an anode-thickness slider is added before a field exists in `SimulationConfig` and a physical equation exists in the engine, it cannot affect the physical prediction. This is a missing model mechanism, not a UI refresh issue. L0 should also remain thickness-independent because it is only an analytic circuit benchmark.
 
+### 2.1. Cathode coupling and its effect on anode thickness
+
+The cathode is not an independent add-on to the anode model. Both electrodes operate in one circuit: the same current must pass through the anodic reaction, electrolyte and cathodic reaction. A cathode limitation can cap whole-cell current even when the anode has abundant active area and substrate.
+
+| Cathode parameter | Mechanism | Relevance when anode thickness changes |
+|---|---|---|
+| ORR catalyst activity, loading and ECSA | Oxygen-reduction kinetics and cathodic overpotential | A weak cathode can mask the benefit of extra active anode volume |
+| Cathode area relative to anode area | Local current density and cathode loading | A small cathode can become the bottleneck despite a large anode |
+| GDL thickness, porosity and tortuosity | Oxygen transport from air to the catalyst layer | Set the maximum current the cathode can support |
+| GDL hydrophobicity and water saturation | Flooding blocks gas transport; excessive hydrophobicity can impair ionic contact | Can move the bottleneck from anode to cathode |
+| Cathode/current-collector conductivity and contact resistance | Electronic losses and non-uniform potential | Extra anode area will not yield a proportional current increase |
+| Cathode–anode spacing and electrolyte conductivity | Ionic resistance and dissolved-oxygen transport | A thicker anode can reduce the electrolyte gap if it grows toward the cathode |
+| Air-side oxygen partial pressure, humidity and flow | Oxygen-supply boundary conditions at the GDL | Change cathodic current limitation independently of anodic biofilm |
+
+Keep two phenomena separate:
+1. **Cathodic ORR:** oxygen is electrochemically consumed at the cathode.
+2. **Oxygen crossover to the anode:** some oxygen enters the electrolyte and reaches the anode, where aerobic pathways may consume it instead of allowing electron recovery.
+
+Crossover must not be inferred solely from catalyst activity or equated with ORR current. A separate oxygen balance is required: gas-side supply, ORR consumption, transfer into the electrolyte and oxygen flux reaching the anode.
+
+**Geometry:** anode material thickness La and distance between active electrode surfaces dac are different parameters. If a thicker anode grows toward the cathode, it reduces the electrolyte gap and changes ionic resistance and oxygen-transport distance. If it grows in the opposite direction, the gap may remain constant. The model must define anode orientation and measure the distance between active surfaces.
+
+#### What the current code does — main audit
+
+The cathode already partially affects L1, but the implementation is highly simplified:
+
+- The selected cathode material affects cathodic exchange current density through exchangeCurrentDensityApm2 and specificSurfaceArea; areaSpecificResistanceOhmM2 also contributes to total electrode resistance.
+- For Air-Cathode topology, the engine multiplies cathodic i0 by a fixed cathodeGdlBoost = 1.8. This is a topology constant, not a calculation from actual GDL properties.
+- effectiveLimitingApm2 is not calculated from cathode parameters: it uses the shared limitingCurrentDensityApm2, a fixed topology multiplier of 1.45, and anode.specificSurfaceArea. Using anode specific surface area to scale the cathode-side oxygen-transport limit is not physically justified and needs redesign.
+- electrodeAreaM2 is shared by both electrodes. Anode and cathode areas cannot be set independently, so their area ratio cannot be studied.
+- openCircuitVoltageV is prescribed in config and adjusted by a fixed topology shift and a substrate-dependent term. Changing cathode material does not explicitly change the equilibrium ORR potential.
+- The catalogue contains transferCoefficientAlpha and tafelSlopeMvPerDecade, but activationOverpotential() uses a symmetric approximation with alpha = 0.5; those catalogue fields are not currently used in the overpotential calculation.
+- The catalogue does not explicitly describe catalyst-layer thickness, catalyst loading, GDL porosity/tortuosity, effective oxygen diffusivity, hydrophobicity or water saturation.
+- Oxygen crossover is approximated from the membraneless separator oxygenCrossoverFactor and electrode spacing. There is no computed oxygen concentration profile or oxygen flux at the anode.
+
+The current test showing a difference between Pt/C and plain carbon only confirms that catalyst choice affects the simplified activation-loss term. It does not validate predictions for GDL properties, oxygen limiting current, cathode area or oxygen crossover in a real Air-Cathode MFC.
+
+#### L2 requirements: coupled anode–cathode model
+
+1. **Independent geometry:** anodeAreaM2, cathodeAreaM2, anodeThicknessM, cathodeToAnodeDistanceM, with explicit projected and active area definitions.
+2. **Catalyst layer:** catalyst loading, accessible area/ECSA, ORR kinetics, charge-transfer parameters and contact resistance. Do not derive ECSA directly from BET.
+3. **GDL:** thickness, porosity, tortuosity, effective gas-phase oxygen diffusivity, hydrophobicity/wetting, water saturation and air-side boundary conditions.
+4. **Cathodic oxygen-transport limit:** derive it from actual oxygen flux to the catalyst layer. For a simple diffusion model, j_lim,O2 = 4 F J_O2, where J_O2 follows from D_eff,O2, layer thickness and oxygen concentration/pressure boundary conditions. Use the correct transport phase; do not insert gas concentration into a liquid-phase diffusion equation.
+5. **Crossover:** model oxygen transport through the electrolyte from cathode toward anode separately, with a C_O2(x) profile and oxygen consumption by competing anodic pathways.
+6. **Shared operating point:** current must satisfy the anodic electron/substrate supply, cathodic ORR and oxygen-supply limits, ionic/electronic conduction and external-circuit equation simultaneously. In simplified form, I <= min(I_anode, I_cathode,O2, I_circuit).
+7. **Coupling to thickness:** for each La, recalculate substrate and potential profiles in the anode, oxygen profile in electrolyte/anode, ionic resistance from the actual gap and the shared current from the cathode polarization relation. Do not calculate anode performance independently and then add an arbitrary cathode penalty.
+
+#### Minimum coupling tests
+
+- Changing cathode catalyst changes cathodic overpotential and operating point, but does not directly change biological COD uptake rate.
+- Changing GDL thickness, porosity or water saturation changes oxygen supply and cathodic transport limit, not merely a fixed i0 multiplier.
+- Changing cathode area while keeping anode area fixed changes cathodic current density and may move the cell bottleneck.
+- When oxygen transport at the cathode is limiting, increasing anode thickness should yield progressively smaller gains in external current.
+- After cathode improvement, anode-thickness effects may become more visible unless substrate transport, conductivity or oxygen crossover becomes limiting.
+- Thickness comparisons must hold the distance between active surfaces constant or explicitly update it from geometry.
+- The oxygen balance must distinguish ORR consumption from crossover and must not penalize CE twice for the same oxygen flux.
+
 ## 3. Definitions and units
 
 | Quantity | Symbol | SI unit | Meaning |
