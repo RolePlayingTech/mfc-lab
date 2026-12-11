@@ -40,6 +40,7 @@ The visual ambition is closer to a premium interactive science museum exhibit th
 - [Research and technical references](docs/RESEARCH.md)
 - [Product vision, visual direction and delivery plan](docs/ROADMAP.md)
 - [Scientific model and validation plan](docs/SCIENCE.md)
+- [Air-cathode anode-thickness model specification](docs/AIR_CATHODE_ANODE_THICKNESS_MODEL.md)
 - [Architecture, MESS-Simulations audit and dual-mode decisions](docs/ARCHITECTURE_AND_DECISIONS.md)
 - [Polish documentation hub (`docs/pl/`)](README.pl.md)
 - [Third-party license notices](THIRD_PARTY_NOTICES.md)
