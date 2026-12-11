@@ -51,6 +51,7 @@ Ambicją wizualną projektu jest poziom interaktywnego eksponatu nowoczesnego mu
 - [Tłumaczenie referencji równań MESS-Simulations (z uwagami audytowymi)](docs/pl/mess-simulations-equations.pl.md)
 
 ### Dokumentacja bazowa po angielsku (`docs/`)
+- [Air-cathode anode-thickness model specification](docs/AIR_CATHODE_ANODE_THICKNESS_MODEL.md)
 - [Research and technical references](docs/RESEARCH.md)
 - [Product vision, visual direction and delivery plan](docs/ROADMAP.md)
 - [Scientific model and validation plan](docs/SCIENCE.md)
