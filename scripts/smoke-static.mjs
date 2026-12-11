@@ -224,22 +224,21 @@ async function runBrowserSmoke(baseUrl) {
     assert.ok(canvasCount > 0, 'Expected WebGL canvas to render on standalone static server');
     assert.equal(workerStatus, 200, `Expected worker HTTP 200, got ${workerStatus}`);
 
-    // Verify worker responds to 30-day phase seek
+    // Verify worker responds to 30-day phase seek (mandatory check — fail if selectors drift)
     const phaseButtons = page.locator('.timeline-phases button');
-    if ((await phaseButtons.count()) >= 5) {
-      await phaseButtons.nth(4).click();
-      await page.waitForTimeout(400);
-      const clockText = (await page.locator('.timeline-clock').textContent()) ?? '';
-      assert.ok(clockText.includes('30'), `Expected 30-day seek clock update, got "${clockText}"`);
-    }
+    const phaseCount = await phaseButtons.count();
+    assert.ok(phaseCount >= 5, `Expected at least 5 timeline phase buttons, found ${phaseCount}`);
+    await phaseButtons.nth(4).click();
+    await page.waitForTimeout(400);
+    const clockText = (await page.locator('.timeline-clock').textContent()) ?? '';
+    assert.ok(clockText.includes('30'), `Expected 30-day seek clock update, got "${clockText}"`);
 
-    // Verify 2D fallback toggle works under strict CSP
+    // Verify 2D fallback toggle works under strict CSP (mandatory check)
     const toggle2D = page.locator('header.top-bar button', { hasText: /^2D$/ });
-    if ((await toggle2D.count()) > 0) {
-      await toggle2D.click();
-      await page.waitForTimeout(200);
-      assert.ok((await page.locator('.fallback-2d-svg').count()) > 0, '2D fallback did not render');
-    }
+    assert.ok((await toggle2D.count()) > 0, 'Expected 2D fallback toggle button in header.top-bar');
+    await toggle2D.click();
+    await page.waitForTimeout(200);
+    assert.ok((await page.locator('.fallback-2d-svg').count()) > 0, '2D fallback did not render');
 
     const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
     assert.deepEqual(cspViolations, [], `Unexpected CSP violations: ${JSON.stringify(cspViolations)}`);
@@ -336,13 +335,21 @@ async function main() {
       `Expected 403/404 for path traversal, got ${traversalRes.status}`
     );
 
-    // 5. Verify public/_headers policy file was copied into dist/ with strict CSP
+    // 5. Verify public/_headers policy file was copied into dist/ with strict CSP & clean cache override
     const headersOnDisk = path.join(distDir, '_headers');
-    if (fs.existsSync(headersOnDisk)) {
-      const rawHeaders = fs.readFileSync(headersOnDisk, 'utf8');
-      assert.ok(rawHeaders.includes("script-src 'self'"), '_headers missing strict script-src');
-      assert.ok(rawHeaders.includes('immutable'), '_headers missing immutable asset rule');
-    }
+    assert.ok(fs.existsSync(headersOnDisk), `Missing ${headersOnDisk} — public/_headers was not copied into dist/`);
+    const rawHeaders = fs.readFileSync(headersOnDisk, 'utf8');
+    const activeHeaderLines = rawHeaders
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== '' && !line.trim().startsWith('#'))
+      .join('\n');
+    assert.ok(activeHeaderLines.includes("script-src 'self'"), '_headers missing strict script-src');
+    assert.ok(activeHeaderLines.includes("style-src 'self'"), '_headers missing strict style-src');
+    assert.equal(activeHeaderLines.includes('unsafe-inline'), false, '_headers must not contain unsafe-inline');
+    assert.equal(activeHeaderLines.includes('unsafe-eval'), false, '_headers must not contain unsafe-eval');
+    assert.equal(/Cross-Origin-(Opener|Embedder)-Policy/i.test(activeHeaderLines), false, '_headers must not enable COOP/COEP');
+    assert.ok(activeHeaderLines.includes('! Cache-Control'), '_headers must detach Cache-Control under /assets/* before setting immutable');
+    assert.ok(activeHeaderLines.includes('immutable'), '_headers missing immutable asset rule');
 
     // 6. Optional real-browser verification against the standalone static server
     if (runBrowser) {

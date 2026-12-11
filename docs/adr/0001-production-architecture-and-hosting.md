@@ -17,7 +17,7 @@ MFC Lab is a browser-first, local-first interactive Microbial Fuel Cell laborato
 | **Frontend Build & Framework** | **Retain Vite SPA + React + strict TypeScript** (single package) | Vite is a build tool, not a runtime. Zero SSR value for an interactive WebGL2 + Web Worker workbench; verified sub-second cold load (`709–846 ms`) across `/`, `/mfc-lab/`, and `./` static deployments with strict zero-`unsafe-inline` CSP. |
 | **Simulation Core** | **Retain Pure TypeScript `Float64` in Web Worker** (NO Rust/C++ WASM for L0–L2) | `src/simulation/*` has 0 React/Three/DOM imports and bit-identical 60-day chunking (`Δ = 0.0`). L1 60-day seek runs in **80–98 ms**; coupled 4-field L2 1D FVM prototype ($N=40$, `<0.014%` current error) runs in **0.35 ms** per operating point, **12.7 ms** per 30-pt polarization curve, and **2.72 s** for 60 days implicit — 10×–200× inside interactive budgets with `~1e-15` conservation. |
 | **3D Renderer** | **Retain Three.js + R3F WebGL2 + 2D SVG fallback** | Universal browser & CI coverage; WebGPU/TSL stays a gated v0.3+ spike; Babylon.js rejected (high rewrite cost, zero physics gain); `vtk.js` reserved strictly for future L3/L4 imported volumetric CFD meshes. |
-| **Dependencies & Security** | **Staged isolated upgrades (zero alpha/rc deps)** | Prod runtime had 0 CVEs; dev tooling had **6 `npm audit` vulnerabilities** (2 critical `tinypool`/`vitest`, 1 high `vite`, 3 moderate `esbuild`/`@vitest/mocker`/`vite-node`). **Stage 1A (landed):** `vite@^7.3.8`, `@vitejs/plugin-react@^5.2.0`, `vitest@^5.1.2`, `@types/node@^22.15.0`, `typescript@~5.9.3`, `engines` → **0 vulnerabilities**, stays on Rollup 4. **Stage 1B / Stage 2:** isolated follow-up gates documented in §2.3. |
+| **Dependencies & Security** | **Staged isolated upgrades (zero alpha/rc deps)** | Prod runtime had 0 CVEs; dev tooling had **6 `npm audit` vulnerabilities** (2 critical `tinypool`/`vitest`, 1 high `vite`, 3 moderate `esbuild`/`@vitest/mocker`/`vite-node`). **Stage 1A (landed):** `vite@^7.3.8`, `@vitejs/plugin-react@^5.2.0`, `vitest@^5.1.2`, `@types/node@^22.15.0`, `typescript@~5.9.3`, `engines` → **0 vulnerabilities**, stays on Rollup 4. **Stage 1B (landed):** `eslint@^10.16.0` toolchain removes deprecated `eslint@9.39.5`. **Stage 2** (React 19 / R3F 9 / Drei 10 / Three 0.187) deferred post-#1/#2 per §2.2. |
 | **Production Static Hosting** | **Host-agnostic static HTTPS (`dist/`), NEVER `vite preview`** | Hardened with `sourcemap: 'hidden'`, Rollup `manualChunks` (`vendor-three`, `vendor-r3f`, `vendor-react`), `public/favicon.svg`, `public/_headers`, and `npm run smoke:static` standalone Node HTTP verification. Recommended targets: **Cloudflare Workers Static Assets** (public demos) or **Caddy / Nginx** (institutional/museum kiosks). |
 
 ---
@@ -118,7 +118,7 @@ To evaluate TS-in-Worker vs Rust/C++ WASM objectively, we benchmarked a standalo
 ## 6. Production Static Hosting Readiness & Hardening
 
 ### 6.1 Build Hardening & Bundle Split Results
-Baseline monolithic `index-*.js` was **`1,156.29 KB` raw (`322.13 KB` gzip)**, exceeding Vite's `900 kB` chunk warning, and `sourcemap: true` exposed **`3,832.36 KB`** of public `.map` files with `//# sourceMappingURL=` comments. Source-map attribution showed **84.3%** of `index-*.js` was the 3D stack (`three` 60.0%, `three-stdlib` 8.5%, `@react-three/fiber` + `react-reconciler` 8.7%, `src/scene` 3.0%, `@monogrid/gainmap-js` 2.8%, `@react-three/drei` 1.3%).
+Baseline monolithic `index-*.js` was **`1,183.54 kB` raw (`330.66 kB` gzip; Vite decimal `kB`)**, exceeding Vite's `900 kB` chunk warning, and `sourcemap: true` exposed **`3,924.34 kB` (`3.92 MB`)** of public `.map` files with `//# sourceMappingURL=` comments. Source-map attribution showed **84.3%** of `index-*.js` was the 3D stack (`three` 60.0%, `three-stdlib` 8.5%, `@react-three/fiber` + `react-reconciler` 8.7%, `src/scene` 3.0%, `@monogrid/gainmap-js` 2.8%, `@react-three/drei` 1.3%).
 
 **Hardening applied in this ADR's implementation:**
 1. **`vite.config.ts`:** Switched `build.sourcemap` from `true` to `'hidden'` (emits maps for optional private archival without embedding `sourceMappingURL` in public bundles) and added Rollup `manualChunks` separating `vendor-react`, `vendor-r3f`, and `vendor-three` (eliminating the `>900 kB` chunk warning and enabling immutable CDN caching of 3D libraries across app updates). *(Follow-up after parallel #1/#2 merge: wrap `StudioScene` in `React.lazy()` and lazy-import `STLExporter`/`OBJExporter` in `src/app/App.tsx` so 2D-fallback/mobile clients skip downloading `vendor-three` altogether.)*
@@ -150,7 +150,7 @@ mfc-lab.example.org {
   @immutable path /assets/*
   header @immutable Cache-Control "public, max-age=31536000, immutable"
   header {
-    Cache-Control "no-cache, must-revalidate"
+    ?Cache-Control "no-cache, must-revalidate"
     X-Content-Type-Options "nosniff"
     X-Frame-Options "DENY"
     Referrer-Policy "strict-origin-when-cross-origin"
@@ -160,9 +160,16 @@ mfc-lab.example.org {
   file_server
 }
 ```
+*(In Caddy v2, the `?` prefix on `?Cache-Control` sets the default only when not already set by `@immutable`, preserving immutable caching on `/assets/*`.)*
 
-#### Nginx Reference (`location` block)
+#### Nginx Reference (`http` + `server` blocks)
 ```nginx
+# Define in http {} so server-level add_header directives are inherited by all locations
+map $uri $mfc_cache_control {
+  ~^/assets/ "public, max-age=31536000, immutable";
+  default    "no-cache, must-revalidate";
+}
+
 server {
   listen 443 ssl http2;
   server_name mfc-lab.example.org;
@@ -171,6 +178,7 @@ server {
 
   location ~* (\.map$|^/_headers$) { return 404; }
 
+  add_header Cache-Control $mfc_cache_control always;
   add_header X-Content-Type-Options "nosniff" always;
   add_header X-Frame-Options "DENY" always;
   add_header Referrer-Policy "strict-origin-when-cross-origin" always;
@@ -178,16 +186,15 @@ server {
   add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; worker-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
 
   location ^~ /assets/ {
-    add_header Cache-Control "public, max-age=31536000, immutable" always;
     try_files $uri =404;
   }
 
   location / {
-    add_header Cache-Control "no-cache, must-revalidate" always;
     try_files $uri $uri/ =404;
   }
 }
 ```
+*(In Nginx, placing `add_header` inside a `location` block cancels inheritance of all `server`-level `add_header` directives; driving `Cache-Control` via `map` at the `server` level guarantees all security headers apply on every response.)*
 
 ---
 
@@ -201,9 +208,9 @@ Keep the frontend static and local-first until concrete product requirements jus
 
 ---
 
-## 8. Implementation Verification Record (`2026-12-11`, Stage 1A + Build Hardening)
+## 8. Implementation Verification Record (`2026-12-11`, Stage 1A + Stage 1B + Build Hardening)
 
-### Chunk Size Comparison (Before vs After Hardening)
+### Chunk Size Comparison (Before vs After Hardening, Vite Decimal `kB`)
 
 | Asset | Baseline (`vite@5.4.21`, `sourcemap: true`) | Hardened (`vite@7.3.8`, `sourcemap: 'hidden'` + `manualChunks`) |
 |---|---:|---:|
@@ -216,15 +223,16 @@ Keep the frontend static and local-first until concrete product requirements jus
 | `assets/vendor-three-*.js` | *(bundled in `index-*.js`)* | `752.21 kB` (`198.54 kB` gz) |
 | `assets/simulation.worker-*.js` | `46.27 kB` raw | `46.32 kB` raw |
 | Rollup `>900 kB` warnings | `1` | **`0`** |
-| `//# sourceMappingURL=` in served JS | Present (leaked `3.83 MB` public `.map`) | **Absent (`sourcemap: 'hidden'`, `.map` returns `404`)** |
+| `//# sourceMappingURL=` in served JS | Present (leaked `3.92 MB` public `.map`) | **Absent (`sourcemap: 'hidden'`, `.map` returns `404`)** |
 
 ### Exact Verification Gates Executed
-- `npm ci`: **exit 0** (`266` packages, down from `326`; zero peer-dependency errors, no `--legacy-peer-deps`).
+- **Lockfile footprint (like-for-like cross-OS `package-lock.json` entries):** baseline `96ce423` **`326`** total (`276` non-optional) → Stage 1A **`315`** total (`262` non-optional; Windows `npm ci`: `266` installed) → Stage 1B **`305`** total (`252` non-optional; Windows `npm ci`: `256` installed).
+- `npm ci`: **exit 0** (zero peer-dependency errors, no `--legacy-peer-deps`).
 - `npm audit`: **exit 0 — `0 vulnerabilities`** (prod & dev; down from 6 baseline dev advisories).
 - Lockfile prerelease audit: **0 production prereleases**, **0 direct prereleases**, **0 newly introduced prereleases** (only the two pre-existing upstream transitive dev packages from `@vitejs/plugin-react` / `@babel/core` present on baseline `96ce423`: `gensync@1.0.0-beta.2` and `@rolldown/pluginutils@1.0.0-rc.3`, updated from `1.0.0-beta.27`).
-- `npm run verify`: **exit 0** — `tsc --noEmit` (0 errors), `eslint src tests` (0 errors), `vitest run tests/unit` (**2/2 files, 14/14 passed** in `537 ms`), `vite build` (`4.70 s`, 0 chunk warnings).
-- `npm run smoke:static`: **exit 0** — standalone Node HTTP static server verified all 7 runtime assets, MIME types, `no-cache` vs `immutable` headers, zero `sourceMappingURL`/`eval`/`new Function`/secrets, `404` on `.map`/`_headers`, and path-traversal rejection.
-- Standalone static server + Playwright Chromium strict-CSP browser checks (`node scripts/smoke-static.mjs --browser`): **exit 0** across **root (`/`)**, **subpath (`--base /mfc-lab/`)**, and **relative (`--base ./` served at `/nested/demo/`)** — 0 CSP violations, 0 external network requests, 0 console/page errors, Web Worker `200`, 30-day seek & 2D fallback verified.
-- `npm run test:e2e`: **exit 0** (**1/1 passed** in `21.4 s`, 0 console/page errors; headless SwiftShader WebGL `p50 = 150.0 ms`, `p95 = 166.7 ms`; 30-day seek `476 ms`).
-- **Stage 1B (ESLint 10) status:** **Landed cleanly in Commit 2** (`eslint@^10.16.0`, `@eslint/js@^10.0.1`, `eslint-plugin-react-hooks@^7.1.1`, `globals@^17.15.0`, `typescript-eslint@^8.75.0`): `npm ci` exit `0` (`256` packages total, down from `326`; removes deprecated `eslint@9.39.5`), `npm audit` exit `0` (`0` vulnerabilities), `npm run verify` exit `0`, `npm run smoke:static` exit `0`, `npm run test:e2e` exit `0`.
+- `npm run verify`: **exit 0** — `tsc --noEmit` (0 errors), `eslint src tests` (0 errors under ESLint 10.16.0), `vitest run tests/unit` (**2/2 files, 14/14 passed** in `528–537 ms`), `vite build` (`4.70–5.36 s`, 0 chunk warnings).
+- `npm run smoke:static`: **exit 0** — standalone Node HTTP static server verified all 7 runtime assets, MIME types, `no-cache` vs `immutable` headers, `public/_headers` CSP & `! Cache-Control` detach rules, zero `sourceMappingURL`/`eval`/`new Function`/secrets, `404` on `.map`/`_headers`, and path-traversal rejection.
+- Standalone static server + Playwright Chromium strict-CSP browser checks (`node scripts/smoke-static.mjs --browser`): **exit 0** across **root (`/`)**, **subpath (`--base /mfc-lab/`)**, and **relative (`--base ./` served at `/nested/demo/`)** — 0 CSP violations, 0 external network requests, 0 console/page errors, Web Worker `200`, mandatory 30-day seek & 2D fallback assertions passed.
+- `npm run test:e2e`: **exit 0** (**1/1 passed** in `21.4–22.7 s`, 0 console/page errors; headless SwiftShader WebGL `p50 = 150.0 ms`, `p95 = 166.7 ms`).
+- **Stage 1B (ESLint 10) status:** **Landed cleanly in Commit 2** (`eslint@^10.16.0`, `@eslint/js@^10.0.1`, `eslint-plugin-react-hooks@^7.1.1`, `globals@^17.15.0`, `typescript-eslint@^8.75.0`), removing the deprecated `eslint@9.39.5` warning with zero edits to `eslint.config.js` or `src/`.
 
