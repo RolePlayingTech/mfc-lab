@@ -1,4 +1,22 @@
 # Product vision and implementation roadmap
+
+## Current delivery plan (2026-12-11)
+The [GitHub Issues backlog](https://github.com/RolePlayingTech/mfc-lab/issues) is the actionable plan. [AGENTS.md](../AGENTS.md) is mandatory for every iteration. The older milestone sequence below is historical design context, not a current completion checklist. The existing v0.2 Studio is illustrative, not calibrated; prioritize Air-Cathode MFC while preserving the H-Cell.
+
+The main lab must immediately compute predictions for an explicitly declared developed-biofilm reference state as controls change. Below it, an independent optional dynamic experiment reuses the selected configuration and supports fresh, partial and mature initial conditions. Do not equate reference predictions with a proven steady state. No Play requirement for reference results.
+
+| Order | Issue | Delivery focus |
+|---|---|---|
+| 1 | [#1](https://github.com/RolePlayingTech/mfc-lab/issues/1), [#13](https://github.com/RolePlayingTech/mfc-lab/issues/13) | Audit control-to-solver causality, sensitivity, numerical consistency and quality baseline |
+| 2 | [#2](https://github.com/RolePlayingTech/mfc-lab/issues/2) | Separate instant reference predictions and dynamic experiment |
+| 3 | [#3](https://github.com/RolePlayingTech/mfc-lab/issues/3) | Catalogue provenance and units |
+| 4 | [#4](https://github.com/RolePlayingTech/mfc-lab/issues/4), [#5](https://github.com/RolePlayingTech/mfc-lab/issues/5), [#6](https://github.com/RolePlayingTech/mfc-lab/issues/6), [#7](https://github.com/RolePlayingTech/mfc-lab/issues/7) | Coupled geometry, porous anode, cathode/ORR/GDL, pH/temperature and biology; stage mechanisms with evidence |
+| 5 | [#8](https://github.com/RolePlayingTech/mfc-lab/issues/8), [#9](https://github.com/RolePlayingTech/mfc-lab/issues/9) | Diagnostics, curves, measured data, calibration and independent validation (start data collection early) |
+| 6 | [#10](https://github.com/RolePlayingTech/mfc-lab/issues/10), [#11](https://github.com/RolePlayingTech/mfc-lab/issues/11), [#12](https://github.com/RolePlayingTech/mfc-lab/issues/12) | Comparative research, reproducibility, and scientific/educational visualization; maintain visual quality at every stage |
+| Deferred | [#14](https://github.com/RolePlayingTech/mfc-lab/issues/14) | Later extensions only after core validation and quality gates |
+
+Issue bodies map the 45 discussion identifiers (MFC-01–45) into 14 work packages; IDs are discussion references, not GitHub issue numbers. Dependencies are not a demand to complete entire large issues before useful smaller vertical slices. Update issues with evidence and remaining work; do not close merely on documentation. Quality gates apply continuously, not only to #13.
+
 ## Experience brief: a premium scientific exhibit
 The first screen is the lab itself: clean bright/neutral or dark graphite studio backdrop (test both); a convincing physical reactor, readable scientific typography, one accent per physical process, unobtrusive panels. No generic AI gradient cards, fake neon circuits, excessive bloom, motion without meaning or gratuitous visual complexity. 
 Desktop layout: large central 3D viewport, left experiment controls with basic/advanced disclosure, right live metrics and graphs, bottom transport timeline (play/pause, elapsed simulated day, speed, step/reset/seek). On narrow screens retain a usable viewport, accessible panel drawer and charts. 
