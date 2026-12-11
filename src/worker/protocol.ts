@@ -1,13 +1,21 @@
 import type {
+  DominantLossSummary,
+  ExperimentDurationDays,
+  ExperimentEvent,
+  ExperimentRunState,
   HistoryPoint,
+  InoculumConditionId,
+  PhysicsCheckItem,
   PolarizationPoint,
   SensitivityBar,
   SimulationConfig,
   SimulationSnapshot,
+  StabilizationAssessment,
 } from '../simulation/types.ts';
 
 export interface QuickPairComparisonResult {
   days: number;
+  mode: 'reference' | 'experiment';
   hcellConfig: SimulationConfig;
   hcellSnapshot: SimulationSnapshot;
   hcellPolarization: PolarizationPoint[];
@@ -16,44 +24,118 @@ export interface QuickPairComparisonResult {
   airPolarization: PolarizationPoint[];
 }
 
+export interface ReferenceDomainState {
+  config: SimulationConfig;
+  snapshot: SimulationSnapshot;
+  polarization: PolarizationPoint[];
+  sensitivity: SensitivityBar[];
+  dominantLoss: DominantLossSummary;
+  sanityChecks: PhysicsCheckItem[];
+  generation: number;
+}
+
+export interface ExperimentDomainState {
+  config: SimulationConfig;
+  initialConfig: SimulationConfig;
+  initialCondition: InoculumConditionId;
+  durationDays: ExperimentDurationDays;
+  snapshot: SimulationSnapshot;
+  history: HistoryPoint[];
+  events: ExperimentEvent[];
+  stabilization: StabilizationAssessment;
+  sanityChecks: PhysicsCheckItem[];
+  runState: ExperimentRunState;
+  running: boolean;
+  speedMultiplier: number;
+  generation: number;
+}
+
 export type WorkerCommand =
-  | { type: 'init'; config: SimulationConfig; requestId?: number }
-  | { type: 'play'; requestId?: number }
-  | { type: 'pause'; requestId?: number }
-  | { type: 'reset'; config?: SimulationConfig; requestId?: number }
-  | { type: 'step'; dtSeconds: number; requestId?: number }
-  | { type: 'seekToTime'; targetTimeS: number; requestId?: number }
-  | { type: 'setSpeed'; speedMultiplier: number; requestId?: number }
-  | { type: 'updateConfig'; patch: Partial<SimulationConfig>; requestId?: number }
-  | { type: 'runPolarization'; requestId?: number }
-  | { type: 'runAnalytics'; requestId?: number }
-  | { type: 'runQuickPairCompare'; days?: number; requestId?: number };
+  | {
+      type: 'init';
+      config: SimulationConfig;
+      initialCondition?: InoculumConditionId;
+      durationDays?: ExperimentDurationDays;
+      speedMultiplier?: number;
+      requestId?: number;
+    }
+  | {
+      type: 'updateLiveConfig';
+      patch: Partial<SimulationConfig>;
+      requestId?: number;
+    }
+  | {
+      type: 'setLiveConfig';
+      config: SimulationConfig;
+      requestId?: number;
+    }
+  | {
+      type: 'refreshReferenceAnalytics';
+      requestId?: number;
+    }
+  | {
+      type: 'expPlay';
+      requestId?: number;
+    }
+  | {
+      type: 'expPause';
+      requestId?: number;
+    }
+  | {
+      type: 'expStep';
+      dtSeconds: number;
+      requestId?: number;
+    }
+  | {
+      type: 'expSeek';
+      targetTimeS: number;
+      requestId?: number;
+    }
+  | {
+      type: 'expSetSpeed';
+      speedMultiplier: number;
+      requestId?: number;
+    }
+  | {
+      type: 'expSetInitialCondition';
+      initialCondition: InoculumConditionId;
+      requestId?: number;
+    }
+  | {
+      type: 'expSetDuration';
+      durationDays: ExperimentDurationDays;
+      requestId?: number;
+    }
+  | {
+      type: 'expReset';
+      syncFromLive?: boolean;
+      initialCondition?: InoculumConditionId;
+      durationDays?: ExperimentDurationDays;
+      speedMultiplier?: number;
+      autoPlay?: boolean;
+      requestId?: number;
+    }
+  | {
+      type: 'expApplyIntervention';
+      requestId?: number;
+    }
+  | {
+      type: 'runQuickPairCompare';
+      days?: number;
+      mode?: 'reference' | 'experiment';
+      requestId?: number;
+    };
 
 export type WorkerMessage =
   | {
-      type: 'snapshot';
-      snapshot: SimulationSnapshot;
-      history: HistoryPoint[];
-      running: boolean;
-      speedMultiplier: number;
-      config: SimulationConfig;
-      generation: number;
+      type: 'referenceResult';
+      reference: ReferenceDomainState;
       requestId: number;
     }
   | {
-      type: 'polarization';
-      points: PolarizationPoint[];
-      generation: number;
+      type: 'experimentSnapshot';
+      experiment: ExperimentDomainState;
       requestId: number;
-      stateTimeS: number;
-    }
-  | {
-      type: 'analytics';
-      points: PolarizationPoint[];
-      sensitivity: SensitivityBar[];
-      generation: number;
-      requestId: number;
-      stateTimeS: number;
     }
   | {
       type: 'quickPairResult';

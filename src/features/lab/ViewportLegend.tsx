@@ -45,9 +45,9 @@ export function ViewportLegend({
     { part: 'tieRods', color: '#94a3b8', label: t.reactorParts.tieRods },
     { part: 'tubing', color: '#cfc5b4', label: t.reactorParts.tubing },
     { part: 'referenceProbe', color: '#b91c1c', label: t.reactorParts.referenceProbe },
-    { color: '#06b6d4', label: 'e⁻ (external wire only)' },
-    { color: '#ef4444', label: 'H⁺ / cations (schematic)' },
-    { color: '#38bdf8', label: 'O₂ (cathode side only)' },
+    { color: '#06b6d4', label: t.visualModes.legendElectrons },
+    { color: '#ef4444', label: t.visualModes.legendIons },
+    { color: '#38bdf8', label: t.visualModes.legendOxygen },
   ];
 
   return (
@@ -72,6 +72,7 @@ export function ViewportLegend({
                 <button
                   type="button"
                   className={`legend-row ${selectedPart === item.part ? 'selected' : ''}`}
+                  aria-pressed={selectedPart === item.part}
                   onClick={() => onSelectPart(item.part!)}
                 >
                   <span className="legend-swatch" style={{ background: item.color }} />

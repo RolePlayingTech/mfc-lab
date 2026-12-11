@@ -180,11 +180,11 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     () => ({
       exportSTL: () => {
         if (!exportGroupRef.current) return;
-        exportObjectToSTL(exportGroupRef.current, `mfc-lab-${config.topology}.stl`);
+        void exportObjectToSTL(exportGroupRef.current, `mfc-lab-${config.topology}.stl`);
       },
       exportOBJ: () => {
         if (!exportGroupRef.current) return;
-        exportObjectToOBJ(exportGroupRef.current, `mfc-lab-${config.topology}.obj`);
+        void exportObjectToOBJ(exportGroupRef.current, `mfc-lab-${config.topology}.obj`);
       },
       resetCamera: () => {
         setInternalResetCount((c) => c + 1);

@@ -13,7 +13,12 @@ export interface TranslationDictionary {
     themeLight: string;
     themeDark: string;
     illustrativeBadge: string;
+    l0BenchmarkBadge: string;
     fidelityBadgePrefix: string;
+    jumpToExperiment: string;
+    switchTo2D: string;
+    switchTo3D: string;
+    loading3DScene: string;
   };
   topologies: {
     'air-cathode-mfc': {
@@ -40,6 +45,7 @@ export interface TranslationDictionary {
     };
   };
   visualModes: {
+    groupLabel: string;
     static: string;
     biofilm: string;
     flow: string;
@@ -49,6 +55,19 @@ export interface TranslationDictionary {
     exportStl: string;
     exportObj: string;
     resetCamera: string;
+    sceneSourceLabel: string;
+    sceneLiveReference: string;
+    sceneExperiment: string;
+    legendElectrons: string;
+    legendIons: string;
+    legendOxygen: string;
+  };
+  viewport2d: {
+    ambientOxygen: string;
+    gdlPtfe: string;
+    cationsFlow: string;
+    protonsFlow: string;
+    cathodeOxygenTag: string;
   };
   reactorParts: {
     anodeChamber: string;
@@ -64,12 +83,16 @@ export interface TranslationDictionary {
     referenceProbe: string;
     wastewaterInlet: string;
     effluentOutlet: string;
+    closeInspector: string;
   };
   parameters: {
+    fidelityL0Option: string;
+    fidelityL1Option: string;
     externalResistance: string;
     openCircuitToggle: string;
     manualInternalResistance: string;
     initialCod: string;
+    influentCod: string;
     currentCod: string;
     initialBiomass: string;
     reactorVolume: string;
@@ -82,6 +105,8 @@ export interface TranslationDictionary {
     anodeMaterial: string;
     cathodeMaterial: string;
     surfaceTreatment: string;
+    treatmentAreaShort: string;
+    treatmentBioShort: string;
     cathodeTreatmentDeferredNote: string;
     membraneType: string;
     microbeSpecies: string;
@@ -106,11 +131,116 @@ export interface TranslationDictionary {
     codRemaining: string;
     codRemoved: string;
     coulombicEfficiency: string;
+    instantaneousCe: string;
+    cumulativeCe: string;
     cumulativeEnergy: string;
+    cumulativeCharge: string;
     biomass: string;
+    biofilmProxy: string;
     openCircuitVoltage: string;
     internalResistance: string;
     areaToVolume: string;
+  };
+  reference: {
+    barAriaLabel: string;
+    badge: string;
+    stateDisclosureL1: string;
+    stateDisclosureL0: string;
+    normalizationPrefix: string;
+    projectedAnodeSuffix: string;
+    dominantLossPrefix: string;
+    mechanisms: {
+      ohmic: string;
+      anode_activation: string;
+      cathode_activation: string;
+      concentration: string;
+      supply_limited: string;
+      transport_limited: string;
+      open_circuit: string;
+      none: string;
+    };
+    analysisTitle: string;
+    jumpToTimeExperimentNote: string;
+  };
+  experiment: {
+    sectionTitle: string;
+    sectionSubtitle: string;
+    startupDisclosureTitle: string;
+    startupDisclosureBody: string;
+    initialConditionLabel: string;
+    inoculum: {
+      fresh: string;
+      partial: string;
+      mature: string;
+    };
+    durationLabel: string;
+    daysUnit: string;
+    configSnapshotLabel: string;
+    syncedBadge: string;
+    frozenBadge: string;
+    viewInScene: string;
+    viewingInScene: string;
+    saveTrajectory: string;
+    exportCsv: string;
+    exportJson: string;
+    runState: {
+      ready: string;
+      running: string;
+      paused: string;
+      completed: string;
+    };
+    stabilization: {
+      label: string;
+      too_early: string;
+      evolving: string;
+      stabilized: string;
+      depleted: string;
+      criterionCaption: string;
+      stabilizedAtPrefix: string;
+      maxDriftPrefix: string;
+    };
+    drift: {
+      title: string;
+      operatingHint: string;
+      structuralHint: string;
+      applyIntervention: string;
+      restartFromLive: string;
+      keepFrozen: string;
+      frozenDismissedPill: string;
+      reopenDrift: string;
+    };
+    controls: {
+      run: string;
+      pause: string;
+      reset: string;
+      seekLabel: string;
+      speedLabel: string;
+      progressLabel: string;
+      dayShort: string;
+      endMilestone: string;
+      speed1x: string;
+      speed1h: string;
+      speed6h: string;
+      speed30d60s: string;
+      speed1d: string;
+    };
+    charts: {
+      electricalTitle: string;
+      substrateBiologyTitle: string;
+      efficiencyEnergyTitle: string;
+      emptyPrompt: string;
+      compareTrajectoryLabel: string;
+      compareNone: string;
+      overlayDashedSuffix: string;
+      timeAxisDays: string;
+      eventMarkerPrefix: string;
+    };
+    events: {
+      title: string;
+      empty: string;
+      appliedAtDay: string;
+    };
+    ledgerTitle: string;
   };
   timeline: {
     play: string;
@@ -123,13 +253,6 @@ export interface TranslationDictionary {
     days: string;
     hours: string;
     preset30Days: string;
-    phases: {
-      inoculation: string;
-      nucleation: string;
-      maturation: string;
-      steady: string;
-      depletion: string;
-    };
   };
   explore: {
     guidedTitle: string;
@@ -146,6 +269,7 @@ export interface TranslationDictionary {
     scenarioAirVsHcell: string;
     analogyPowerLabel: string;
     analogyWaterLabel: string;
+    referenceFeedCodLabel: string;
     cameraViews: {
       overview: string;
       cutaway: string;
@@ -173,6 +297,7 @@ export interface TranslationDictionary {
       calibrated: string;
     };
     polarizationSweep: string;
+    refreshAnalyticsAria: string;
     lossBreakdown: string;
     sensitivityTornado: string;
     physicsChecks: string;
@@ -183,6 +308,9 @@ export interface TranslationDictionary {
     exportCsv: string;
     importManifest: string;
     twoDFallback: string;
+    chartMaxCurrent: string;
+    chartDashedTag: string;
+    chartOperatingPoint: string;
     lossLabels: {
       terminal: string;
       anodeAct: string;
@@ -207,13 +335,18 @@ export interface TranslationDictionary {
       savedRunsTitle: string;
       emptyRuns: string;
       compareTitle: string;
+      metricCol: string;
       assignA: string;
       assignB: string;
       loadRun: string;
       deleteRun: string;
       slotA: string;
       slotB: string;
+      voltageRunA: string;
+      powerRunA: string;
       deltaCol: string;
+      kindReference: string;
+      kindExperiment: string;
       attributionNote: string;
     };
   };
@@ -245,6 +378,8 @@ export interface TranslationDictionary {
     celsius: string;
     kelvin: string;
     wattHours: string;
+    milliwattHours: string;
+    coulombs: string;
     percent: string;
     centimeters: string;
     squareCm: string;

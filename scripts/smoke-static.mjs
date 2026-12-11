@@ -224,14 +224,28 @@ async function runBrowserSmoke(baseUrl) {
     assert.ok(canvasCount > 0, 'Expected WebGL canvas to render on standalone static server');
     assert.equal(workerStatus, 200, `Expected worker HTTP 200, got ${workerStatus}`);
 
-    // Verify worker responds to 30-day phase seek (mandatory check — fail if selectors drift)
-    const phaseButtons = page.locator('.timeline-phases button');
-    const phaseCount = await phaseButtons.count();
-    assert.ok(phaseCount >= 5, `Expected at least 5 timeline phase buttons, found ${phaseCount}`);
-    await phaseButtons.nth(4).click();
-    await page.waitForTimeout(400);
-    const clockText = (await page.locator('.timeline-clock').textContent()) ?? '';
-    assert.ok(clockText.includes('30'), `Expected 30-day seek clock update, got "${clockText}"`);
+    // Verify Band 1 Live Reference stays independent when Band 2 Experiment seeks to Day 30
+    const refPowerBefore = (
+      await page.locator('[data-metric-id="powerDensity"] .prediction-value').textContent()
+    )?.trim();
+    assert.ok(refPowerBefore && refPowerBefore.length > 0, 'Expected Band 1 Live Reference power density');
+
+    const endMilestone = page.locator('#dynamic-experiment button[data-exp-milestone="end"]');
+    assert.ok((await endMilestone.count()) === 1, 'Expected Band 2 Experiment End milestone seek button');
+    await endMilestone.click();
+    await page.waitForTimeout(450);
+
+    const clockText = (await page.locator('[data-testid="exp-clock"]').textContent()) ?? '';
+    assert.ok(clockText.includes('30'), `Expected 30-day Band 2 experiment clock update, got "${clockText}"`);
+
+    const refPowerAfter = (
+      await page.locator('[data-metric-id="powerDensity"] .prediction-value').textContent()
+    )?.trim();
+    assert.equal(
+      refPowerAfter,
+      refPowerBefore,
+      `Band 1 Live Reference power drifted after Band 2 seek: "${refPowerBefore}" -> "${refPowerAfter}"`
+    );
 
     // Verify 2D fallback toggle works under strict CSP (mandatory check)
     const toggle2D = page.locator('header.top-bar button', { hasText: /^2D$/ });

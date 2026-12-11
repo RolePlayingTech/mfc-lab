@@ -2,74 +2,16 @@ import type { CorpusRange } from '../../data/catalogs/corpusRanges.ts';
 import type { TranslationDictionary } from '../../i18n/types.ts';
 import type {
   DerivedOhmicBreakdown,
-  HistoryPoint,
   LossBreakdown,
   PolarizationPoint,
   SensitivityBar,
   SolverStatus,
 } from '../../simulation/types.ts';
 
-interface TimeSeriesChartProps {
-  history: HistoryPoint[];
-  powerLabel: string;
-  codLabel: string;
-}
-
-export function TimeSeriesChart({ history, powerLabel, codLabel }: TimeSeriesChartProps) {
-  const width = 340;
-  const height = 136;
-  const pad = 26;
-
-  if (history.length < 2) {
-    return (
-      <div className="chart-empty">
-        <span>Run or seek timeline to plot trajectories</span>
-      </div>
-    );
-  }
-
-  const maxT = Math.max(1, history[history.length - 1].timeS);
-  const maxPD = Math.max(1e-3, ...history.map((h) => h.powerDensityWpm2 * 1000));
-  const maxCod = Math.max(0.1, ...history.map((h) => h.codKgPerM3 * 1000));
-
-  const toX = (t: number) => pad + (t / maxT) * (width - pad * 2);
-  const toYP = (pMwM2: number) => height - pad - (pMwM2 / maxPD) * (height - pad * 2);
-  const toYCod = (codMgL: number) => height - pad - (codMgL / maxCod) * (height - pad * 2);
-
-  const powerPath = history
-    .map(
-      (h, i) =>
-        `${i === 0 ? 'M' : 'L'} ${toX(h.timeS).toFixed(1)} ${toYP(h.powerDensityWpm2 * 1000).toFixed(1)}`
-    )
-    .join(' ');
-  const codPath = history
-    .map(
-      (h, i) =>
-        `${i === 0 ? 'M' : 'L'} ${toX(h.timeS).toFixed(1)} ${toYCod(h.codKgPerM3 * 1000).toFixed(1)}`
-    )
-    .join(' ');
-
-  return (
-    <div className="chart-box">
-      <div className="chart-legend">
-        <span className="legend-item">
-          <i className="dot dot-teal" /> {powerLabel} ({maxPD.toFixed(1)} mW/m² max)
-        </span>
-        <span className="legend-item">
-          <i className="dot dot-amber" /> {codLabel} ({maxCod.toFixed(0)} mg/L)
-        </span>
-      </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="chart-svg">
-        <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--chart-axis)" />
-        <line x1={pad} y1={pad} x2={pad} y2={height - pad} stroke="var(--chart-axis)" />
-        <path d={codPath} fill="none" stroke="#d97706" strokeWidth="1.9" />
-        <path d={powerPath} fill="none" stroke="#0d9488" strokeWidth="2.3" />
-        <text x={width - pad} y={height - 6} textAnchor="end" fill="var(--muted)" fontSize="10">
-          {(maxT / 86400).toFixed(1)} d
-        </text>
-      </svg>
-    </div>
-  );
+export interface OperatingPointMarker {
+  currentDensityApm2: number;
+  voltageV: number;
+  powerDensityWpm2: number;
 }
 
 interface PolarizationChartProps {
@@ -78,6 +20,8 @@ interface PolarizationChartProps {
   compareLabel?: string;
   voltageLabel: string;
   powerLabel: string;
+  operatingPoint?: OperatingPointMarker;
+  t: TranslationDictionary;
 }
 
 export function PolarizationChart({
@@ -86,10 +30,17 @@ export function PolarizationChart({
   compareLabel,
   voltageLabel,
   powerLabel,
+  operatingPoint,
+  t,
 }: PolarizationChartProps) {
-  const width = 340;
-  const height = 148;
-  const pad = 28;
+  const width = 360;
+  const height = 166;
+  const padLeft = 36;
+  const padRight = 38;
+  const padTop = 14;
+  const padBottom = 26;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
 
   if (points.length < 2) {
     return (
@@ -100,9 +51,21 @@ export function PolarizationChart({
   }
 
   const allPts = comparePoints ? [...points, ...comparePoints] : points;
-  const maxJ = Math.max(0.05, ...allPts.map((p) => p.currentDensityApm2));
-  const maxV = Math.max(100, ...allPts.map((p) => p.voltageV * 1000));
-  const maxPD = Math.max(1, ...allPts.map((p) => p.powerDensityWpm2 * 1000));
+  const maxJ = Math.max(
+    0.05,
+    ...allPts.map((p) => p.currentDensityApm2),
+    operatingPoint ? operatingPoint.currentDensityApm2 : 0
+  );
+  const maxV = Math.max(
+    100,
+    ...allPts.map((p) => p.voltageV * 1000),
+    operatingPoint ? operatingPoint.voltageV * 1000 : 0
+  );
+  const maxPD = Math.max(
+    1,
+    ...allPts.map((p) => p.powerDensityWpm2 * 1000),
+    operatingPoint ? operatingPoint.powerDensityWpm2 * 1000 : 0
+  );
 
   const mainMaxV = Math.max(0, ...points.map((p) => p.voltageV * 1000));
   const mainMaxPD = Math.max(0, ...points.map((p) => p.powerDensityWpm2 * 1000));
@@ -111,16 +74,22 @@ export function PolarizationChart({
       ? Math.max(0, ...comparePoints.map((p) => p.powerDensityWpm2 * 1000))
       : null;
 
-  const toX = (j: number) => pad + (j / maxJ) * (width - pad * 2);
-  const toYV = (vMv: number) => height - pad - (vMv / maxV) * (height - pad * 2);
-  const toYP = (pMwM2: number) => height - pad - (pMwM2 / maxPD) * (height - pad * 2);
+  const toX = (j: number) => padLeft + (j / maxJ) * plotW;
+  const toYV = (vMv: number) => padTop + plotH - (vMv / maxV) * plotH;
+  const toYP = (pMwM2: number) => padTop + plotH - (pMwM2 / maxPD) * plotH;
 
   const buildPaths = (pts: PolarizationPoint[]) => ({
     vPath: pts
-      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.currentDensityApm2).toFixed(1)} ${toYV(p.voltageV * 1000).toFixed(1)}`)
+      .map(
+        (p, i) =>
+          `${i === 0 ? 'M' : 'L'} ${toX(p.currentDensityApm2).toFixed(1)} ${toYV(p.voltageV * 1000).toFixed(1)}`
+      )
       .join(' '),
     pPath: pts
-      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.currentDensityApm2).toFixed(1)} ${toYP(p.powerDensityWpm2 * 1000).toFixed(1)}`)
+      .map(
+        (p, i) =>
+          `${i === 0 ? 'M' : 'L'} ${toX(p.currentDensityApm2).toFixed(1)} ${toYP(p.powerDensityWpm2 * 1000).toFixed(1)}`
+      )
       .join(' '),
   });
 
@@ -131,30 +100,156 @@ export function PolarizationChart({
     <div className="chart-box">
       <div className="chart-legend">
         <span className="legend-item">
-          <i className="dot dot-emerald" /> {voltageLabel} ({mainMaxV.toFixed(0)} mV)
+          <i className="dot dot-blue" /> {voltageLabel} ({mainMaxV.toFixed(0)} {t.units.millivolts})
         </span>
         <span className="legend-item">
-          <i className="dot dot-teal" /> {powerLabel} ({mainMaxPD.toFixed(0)} mW/m²)
+          <i className="dot dot-teal" /> {powerLabel} ({mainMaxPD.toFixed(0)}{' '}
+          {t.units.milliwattsPerM2})
         </span>
         {cmp && compareLabel && cmpMaxPD !== null && (
           <span className="legend-item">
-            <i className="dot dot-violet" /> {compareLabel} ({cmpMaxPD.toFixed(0)} mW/m², dashed)
+            <i className="dot dot-magenta" /> {compareLabel} ({cmpMaxPD.toFixed(0)}{' '}
+            {t.units.milliwattsPerM2}, {t.research.chartDashedTag})
+          </span>
+        )}
+        {operatingPoint && (
+          <span className="legend-item">
+            <i className="dot dot-amber" /> {t.research.chartOperatingPoint}
           </span>
         )}
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="chart-svg">
-        <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--chart-axis)" />
-        <line x1={pad} y1={pad} x2={pad} y2={height - pad} stroke="var(--chart-axis)" />
-        <path d={main.vPath} fill="none" stroke="#10b981" strokeWidth="2" />
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="chart-svg"
+        role="img"
+        aria-label={t.research.polarizationSweep}
+      >
+        {/* Subtle horizontal gridlines */}
+        {[0.25, 0.5, 0.75, 1].map((frac) => {
+          const y = padTop + plotH * (1 - frac);
+          return (
+            <line
+              key={frac}
+              x1={padLeft}
+              y1={y}
+              x2={width - padRight}
+              y2={y}
+              stroke="var(--chart-axis)"
+              strokeOpacity="0.45"
+              strokeDasharray="2 3"
+            />
+          );
+        })}
+
+        {/* Primary axes */}
+        <line
+          x1={padLeft}
+          y1={padTop + plotH}
+          x2={width - padRight}
+          y2={padTop + plotH}
+          stroke="var(--chart-axis)"
+        />
+        <line x1={padLeft} y1={padTop} x2={padLeft} y2={padTop + plotH} stroke="var(--chart-axis)" />
+        <line
+          x1={width - padRight}
+          y1={padTop}
+          x2={width - padRight}
+          y2={padTop + plotH}
+          stroke="var(--chart-axis)"
+          strokeOpacity="0.6"
+        />
+
+        {/* Left Y ticks (Voltage mV) */}
+        <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fill="#2563eb" fontSize="9">
+          {maxV.toFixed(0)}
+        </text>
+        <text x={padLeft - 4} y={padTop + plotH * 0.5 + 3} textAnchor="end" fill="#2563eb" fontSize="9">
+          {(maxV * 0.5).toFixed(0)}
+        </text>
+        <text x={padLeft - 4} y={padTop + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="9">
+          0 mV
+        </text>
+
+        {/* Right Y ticks (Power density mW/m²) */}
+        <text x={width - padRight + 4} y={padTop + 4} textAnchor="start" fill="#0d9488" fontSize="9">
+          {maxPD.toFixed(0)}
+        </text>
+        <text
+          x={width - padRight + 4}
+          y={padTop + plotH * 0.5 + 3}
+          textAnchor="start"
+          fill="#0d9488"
+          fontSize="9"
+        >
+          {(maxPD * 0.5).toFixed(0)}
+        </text>
+        <text
+          x={width - padRight + 4}
+          y={padTop + plotH + 3}
+          textAnchor="start"
+          fill="var(--muted)"
+          fontSize="8.5"
+        >
+          mW/m²
+        </text>
+
+        {/* Curves */}
+        <path d={main.vPath} fill="none" stroke="#2563eb" strokeWidth="2.1" />
         <path d={main.pPath} fill="none" stroke="#0d9488" strokeWidth="2.3" />
         {cmp && (
           <>
-            <path d={cmp.vPath} fill="none" stroke="#8b5cf6" strokeWidth="1.7" strokeDasharray="4 3" />
-            <path d={cmp.pPath} fill="none" stroke="#7c3aed" strokeWidth="2" strokeDasharray="4 3" />
+            <path d={cmp.vPath} fill="none" stroke="#9333ea" strokeWidth="1.7" strokeDasharray="4 3" />
+            <path d={cmp.pPath} fill="none" stroke="#db2777" strokeWidth="2.1" strokeDasharray="4 3" />
           </>
         )}
-        <text x={width - pad} y={height - 6} textAnchor="end" fill="var(--muted)" fontSize="10">
-          j max: {maxJ.toFixed(2)} A/m²
+
+        {/* Active operating-point marker */}
+        {operatingPoint && (
+          <>
+            <line
+              x1={toX(operatingPoint.currentDensityApm2)}
+              y1={padTop}
+              x2={toX(operatingPoint.currentDensityApm2)}
+              y2={padTop + plotH}
+              stroke="#d97706"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+              strokeOpacity="0.7"
+            />
+            <circle
+              cx={toX(operatingPoint.currentDensityApm2)}
+              cy={toYV(operatingPoint.voltageV * 1000)}
+              r="3.5"
+              fill="#2563eb"
+              stroke="var(--surface)"
+              strokeWidth="1.5"
+            />
+            <circle
+              cx={toX(operatingPoint.currentDensityApm2)}
+              cy={toYP(operatingPoint.powerDensityWpm2 * 1000)}
+              r="3.8"
+              fill="#d97706"
+              stroke="var(--surface)"
+              strokeWidth="1.5"
+            />
+          </>
+        )}
+
+        {/* X ticks */}
+        <text x={padLeft} y={height - 6} textAnchor="start" fill="var(--muted)" fontSize="9">
+          0
+        </text>
+        <text
+          x={padLeft + plotW * 0.5}
+          y={height - 6}
+          textAnchor="middle"
+          fill="var(--muted)"
+          fontSize="9"
+        >
+          {(maxJ * 0.5).toFixed(2)}
+        </text>
+        <text x={width - padRight} y={height - 6} textAnchor="end" fill="var(--muted)" fontSize="9">
+          {t.research.chartMaxCurrent}: {maxJ.toFixed(2)} {t.units.amperesPerM2}
         </text>
       </svg>
     </div>
@@ -234,10 +329,10 @@ export function LossBreakdownChart({
     <div className="loss-breakdown">
       <div className="loss-header">
         <span className="muted">
-          E<sub>rev</sub> = {(lossBreakdown.reversibleVoltageV * 1000).toFixed(0)} mV
+          E<sub>rev</sub> = {(lossBreakdown.reversibleVoltageV * 1000).toFixed(0)} {t.units.millivolts}
         </span>
         <span className="muted">
-          R<sub>ohmic</sub> = {ohmicBreakdown.totalOhmicOhm.toFixed(1)} Ω
+          R<sub>ohmic</sub> = {ohmicBreakdown.totalOhmicOhm.toFixed(1)} {t.units.ohms}
         </span>
       </div>
 
@@ -252,7 +347,7 @@ export function LossBreakdownChart({
               key={seg.key}
               className="stacked-segment"
               style={{ width: `${pct}%`, background: seg.color }}
-              title={`${seg.label}: ${(seg.valueV * 1000).toFixed(1)} mV (${pct.toFixed(0)}%)`}
+              title={`${seg.label}: ${(seg.valueV * 1000).toFixed(1)} ${t.units.millivolts} (${pct.toFixed(0)}%)`}
             />
           );
         })}
@@ -265,23 +360,25 @@ export function LossBreakdownChart({
               <i className="dot" style={{ background: seg.color }} />
               {seg.label}
             </span>
-            <strong>{(seg.valueV * 1000).toFixed(1)} mV</strong>
+            <strong>
+              {(seg.valueV * 1000).toFixed(1)} {t.units.millivolts}
+            </strong>
           </div>
         ))}
       </div>
 
       <div className="ohmic-pills">
         <span>
-          {t.research.lossLabels.electrolyteR}: {ohmicBreakdown.electrolyteOhm.toFixed(1)} Ω
+          {t.research.lossLabels.electrolyteR}: {ohmicBreakdown.electrolyteOhm.toFixed(1)} {t.units.ohms}
         </span>
         <span>
-          {t.research.lossLabels.membraneR}: {ohmicBreakdown.membraneOhm.toFixed(1)} Ω
+          {t.research.lossLabels.membraneR}: {ohmicBreakdown.membraneOhm.toFixed(1)} {t.units.ohms}
         </span>
         <span>
-          {t.research.lossLabels.electrodesR}: {ohmicBreakdown.electrodesOhm.toFixed(1)} Ω
+          {t.research.lossLabels.electrodesR}: {ohmicBreakdown.electrodesOhm.toFixed(1)} {t.units.ohms}
         </span>
         <span>
-          {t.research.lossLabels.contactsR}: {ohmicBreakdown.contactsOhm.toFixed(1)} Ω
+          {t.research.lossLabels.contactsR}: {ohmicBreakdown.contactsOhm.toFixed(1)} {t.units.ohms}
         </span>
       </div>
     </div>
@@ -327,7 +424,8 @@ export function SensitivityTornadoChart({ bars, t }: SensitivityTornadoChartProp
             <div className="tornado-label-row">
               <span>{labelMap[bar.parameterId]}</span>
               <span className="tornado-nums">
-                {formatTornadoInteger(negVal)} / +{formatTornadoInteger(posVal)} mW/m²
+                {formatTornadoInteger(negVal)} / +{formatTornadoInteger(posVal)}{' '}
+                {t.units.milliwattsPerM2}
               </span>
             </div>
             <div className="tornado-track">

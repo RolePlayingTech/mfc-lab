@@ -1,9 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  DEFAULT_MFC_CONFIG,
-  getPresetForTopology,
-  TIMELINE_PHASES,
-} from '../data/presets.ts';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
+import { DynamicExperimentSection } from '../features/experiment/DynamicExperimentSection.tsx';
 import { ExplorePanel } from '../features/explore/ExplorePanel.tsx';
 import { LivePredictionBar } from '../features/lab/LivePredictionBar.tsx';
 import { ViewportLegend } from '../features/lab/ViewportLegend.tsx';
@@ -11,7 +8,6 @@ import { ResearchPanel, type ResearchTabId } from '../features/research/Research
 import { detectInitialLocale, getDictionary } from '../i18n/index.ts';
 import type { AppMode, Locale, TranslationDictionary } from '../i18n/types.ts';
 import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
-import { StudioScene } from '../scene/StudioScene.tsx';
 import type {
   CameraPreset,
   ReactorPartId,
@@ -19,9 +15,14 @@ import type {
   SceneVisualMode,
   StudioTheme,
 } from '../scene/types.ts';
+import { cloneConfig } from '../simulation/engine.ts';
 import { parseSimulationJson, serializeSimulationJson } from '../simulation/serialization.ts';
 import type { ReactorTopology, SavedRun } from '../simulation/types.ts';
 import { useSimulationWorker } from '../worker/useSimulationWorker.ts';
+
+const LazyStudioScene = lazy(() =>
+  import('../scene/StudioScene.tsx').then((m) => ({ default: m.StudioScene }))
+);
 
 function formatWarningMessage(code: string, t: TranslationDictionary): string {
   switch (code) {
@@ -42,7 +43,7 @@ function formatWarningMessage(code: string, t: TranslationDictionary): string {
   }
 }
 
-const RUNS_STORAGE_KEY = 'mfc-lab-saved-runs-v2';
+const RUNS_STORAGE_KEY = 'mfc-lab-saved-runs-v3';
 
 function isWebGLAvailable(): boolean {
   try {
@@ -73,6 +74,7 @@ export function App() {
   const [studioTheme, setStudioTheme] = useState<StudioTheme>('light');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('overview');
   const [visualMode, setVisualMode] = useState<SceneVisualMode>('flow');
+  const [sceneSource, setSceneSource] = useState<'reference' | 'experiment'>('reference');
   const [selectedPart, setSelectedPart] = useState<ReactorPartId | null>(null);
   const [use2D, setUse2D] = useState<boolean>(() => !isWebGLAvailable());
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
@@ -82,6 +84,19 @@ export function App() {
   const [slotBId, setSlotBId] = useState<string | null>(null);
 
   const sceneRef = useRef<SceneExportHandle>(null);
+  const sidePanelRef = useRef<HTMLElement>(null);
+
+  // Sync <html lang> with active locale for screen readers & hyphenation
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  // Reset side-panel scroll position cleanly whenever workspace mode or research tab switches
+  useEffect(() => {
+    if (sidePanelRef.current) {
+      sidePanelRef.current.scrollTop = 0;
+    }
+  }, [mode, researchTab]);
 
   useEffect(() => {
     try {
@@ -94,25 +109,65 @@ export function App() {
   const t = getDictionary(locale);
   const sim = useSimulationWorker(DEFAULT_MFC_CONFIG);
 
-  const elapsedDays = sim.snapshot.state.timeS / 86400;
-  const elapsedHours = (sim.snapshot.state.timeS % 86400) / 3600;
+  const liveCfg = sim.liveConfig;
+  const refSnap = sim.reference.snapshot;
+  const expState = sim.experiment;
+  const expDays = expState.snapshot.state.timeS / 86400;
 
-  const handleTopologySwitch = (topology: ReactorTopology) => {
-    if (sim.config.topology === topology) return;
-    sim.reset(getPresetForTopology(topology));
-    setSelectedPart(topology === 'air-cathode-mfc' ? 'airCathodeWindow' : 'membrane');
+  // Authoritative scene state depends strictly on explicit Scene Source toggle
+  const sceneConfig = sceneSource === 'experiment' ? expState.config : liveCfg;
+  const sceneSnapshot = sceneSource === 'experiment' ? expState.snapshot : refSnap;
+
+  const scrollToExperiment = () => {
+    const el = document.getElementById('dynamic-experiment');
+    if (el) {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    }
   };
 
-  const handleSaveCurrentRun = () => {
-    const id = `run-${Date.now()}`;
-    const name = `${t.topologies[sim.config.topology].shortName} (${elapsedDays.toFixed(1)}d)`;
+  const handleTopologySwitch = (topology: ReactorTopology) => {
+    if (liveCfg.topology === topology) return;
+    sim.setLiveConfig(getPresetForTopology(topology));
+    setSelectedPart(null);
+  };
+
+  const handleSaveReferenceRun = () => {
+    const id = `ref-${Date.now()}`;
+    const name = `${t.topologies[liveCfg.topology].shortName} (${t.research.runs.kindReference})`;
     const saved: SavedRun = {
       id,
       name,
       createdAt: new Date().toISOString(),
-      config: { ...sim.config, geometry: { ...sim.config.geometry } },
-      snapshot: sim.snapshot,
-      polarization: sim.polarization,
+      kind: 'reference',
+      config: cloneConfig(liveCfg),
+      snapshot: refSnap,
+      polarization: sim.reference.polarization,
+    };
+    setRuns((prev) => [saved, ...prev].slice(0, 20));
+    if (!slotAId) setSlotAId(id);
+    else if (!slotBId) setSlotBId(id);
+  };
+
+  const handleSaveExperimentTrajectory = () => {
+    const id = `exp-${Date.now()}`;
+    const condLabel = t.experiment.inoculum[expState.initialCondition];
+    const name = `${t.topologies[expState.config.topology].shortName} · ${condLabel} (${expDays.toFixed(1)}d)`;
+    const saved: SavedRun = {
+      id,
+      name,
+      createdAt: new Date().toISOString(),
+      kind: 'experiment',
+      config: cloneConfig(expState.config),
+      snapshot: expState.snapshot,
+      polarization: [],
+      initialCondition: expState.initialCondition,
+      durationDays: expState.durationDays,
+      history: [...expState.history],
+      events: [...expState.events],
+      stabilization: expState.stabilization,
     };
     setRuns((prev) => [saved, ...prev].slice(0, 20));
     if (!slotAId) setSlotAId(id);
@@ -120,37 +175,42 @@ export function App() {
   };
 
   const handleQuickPairCompare = () => {
-    // Deterministically simulate 5 days of both flagship reactors inside the Web Worker
-    sim.runQuickPairCompare((res) => {
-      const now = Date.now();
-      const createdAt = new Date().toISOString();
-      const runA: SavedRun = {
-        id: `pair-hcell-${now}`,
-        name: `${t.topologies['dual-chamber-hcell'].shortName} (d${res.days})`,
-        createdAt,
-        config: res.hcellConfig,
-        snapshot: res.hcellSnapshot,
-        polarization: res.hcellPolarization,
-      };
-      const runB: SavedRun = {
-        id: `pair-air-${now + 1}`,
-        name: `${t.topologies['air-cathode-mfc'].shortName} (d${res.days})`,
-        createdAt,
-        config: res.airConfig,
-        snapshot: res.airSnapshot,
-        polarization: res.airPolarization,
-      };
+    sim.runQuickPairCompare(
+      (res) => {
+        const now = Date.now();
+        const createdAt = new Date().toISOString();
+        const suffix = t.research.runs.kindReference;
+        const runA: SavedRun = {
+          id: `pair-hcell-${now}`,
+          name: `${t.topologies['dual-chamber-hcell'].shortName} (${suffix})`,
+          createdAt,
+          kind: 'reference',
+          config: res.hcellConfig,
+          snapshot: res.hcellSnapshot,
+          polarization: res.hcellPolarization,
+        };
+        const runB: SavedRun = {
+          id: `pair-air-${now + 1}`,
+          name: `${t.topologies['air-cathode-mfc'].shortName} (${suffix})`,
+          createdAt,
+          kind: 'reference',
+          config: res.airConfig,
+          snapshot: res.airSnapshot,
+          polarization: res.airPolarization,
+        };
 
-      setRuns((prev) => [runB, runA, ...prev].slice(0, 20));
-      setSlotAId(runA.id);
-      setSlotBId(runB.id);
-      setMode('research');
-      setResearchTab('runs');
-    }, 5);
+        setRuns((prev) => [runB, runA, ...prev].slice(0, 20));
+        setSlotAId(runA.id);
+        setSlotBId(runB.id);
+        setMode('research');
+        setResearchTab('runs');
+      },
+      { mode: 'reference' }
+    );
   };
 
   const handleLoadRun = (run: SavedRun) => {
-    sim.reset({ ...run.config, geometry: { ...run.config.geometry } });
+    sim.setLiveConfig(cloneConfig(run.config));
   };
 
   const handleDeleteRun = (id: string) => {
@@ -159,6 +219,11 @@ export function App() {
     if (slotBId === id) setSlotBId(null);
   };
 
+  const expPillStatusText =
+    expState.runState === 'ready'
+      ? t.experiment.runState.ready
+      : `${t.experiment.runState[expState.runState]} · ${expDays.toFixed(1)}${t.experiment.controls.dayShort}`;
+
   return (
     <div className={`lab-shell theme-${studioTheme}`}>
       {/* Primary Top Bar */}
@@ -166,7 +231,7 @@ export function App() {
         <div className="brand-group">
           <div className="brand">
             <strong>{t.app.title}</strong>
-            <span className="subtitle">{t.topologies[sim.config.topology].name}</span>
+            <span className="subtitle">{t.topologies[liveCfg.topology].name}</span>
           </div>
 
           <div className="segmented" role="group" aria-label={t.app.topologyLabel}>
@@ -174,7 +239,8 @@ export function App() {
               <button
                 key={topo}
                 type="button"
-                className={sim.config.topology === topo ? 'active' : ''}
+                className={liveCfg.topology === topo ? 'active' : ''}
+                aria-pressed={liveCfg.topology === topo}
                 onClick={() => handleTopologySwitch(topo)}
               >
                 {t.topologies[topo].shortName}
@@ -188,6 +254,7 @@ export function App() {
             <button
               type="button"
               className={mode === 'explore' ? 'active' : ''}
+              aria-pressed={mode === 'explore'}
               onClick={() => setMode('explore')}
             >
               {t.modes.explore.shortLabel}
@@ -195,6 +262,7 @@ export function App() {
             <button
               type="button"
               className={mode === 'research' ? 'active' : ''}
+              aria-pressed={mode === 'research'}
               onClick={() => setMode('research')}
             >
               {t.modes.research.shortLabel}
@@ -205,6 +273,9 @@ export function App() {
             <button
               type="button"
               className={studioTheme === 'light' ? 'active' : ''}
+              aria-pressed={studioTheme === 'light'}
+              aria-label={t.app.themeLight}
+              title={t.app.themeLight}
               onClick={() => setStudioTheme('light')}
             >
               ☀
@@ -212,6 +283,9 @@ export function App() {
             <button
               type="button"
               className={studioTheme === 'dark' ? 'active' : ''}
+              aria-pressed={studioTheme === 'dark'}
+              aria-label={t.app.themeDark}
+              title={t.app.themeDark}
               onClick={() => setStudioTheme('dark')}
             >
               ☾
@@ -222,6 +296,7 @@ export function App() {
             <button
               type="button"
               className={locale === 'pl' ? 'active' : ''}
+              aria-pressed={locale === 'pl'}
               onClick={() => setLocale('pl')}
             >
               PL
@@ -229,6 +304,7 @@ export function App() {
             <button
               type="button"
               className={locale === 'en' ? 'active' : ''}
+              aria-pressed={locale === 'en'}
               onClick={() => setLocale('en')}
             >
               EN
@@ -238,31 +314,46 @@ export function App() {
           <button
             type="button"
             className="btn-ghost"
+            aria-pressed={use2D}
+            aria-label={use2D ? t.app.switchTo3D : t.app.switchTo2D}
+            title={use2D ? t.app.switchTo3D : t.app.switchTo2D}
             onClick={() => setUse2D((prev) => !prev)}
           >
             {use2D ? '3D' : '2D'}
           </button>
 
           <span className="badge-illustrative">
-            {sim.config.fidelity} · {t.app.illustrativeBadge}
+            {liveCfg.fidelity} ·{' '}
+            {liveCfg.fidelity === 'L0' ? t.app.l0BenchmarkBadge : t.app.illustrativeBadge}
           </span>
+
+          <button
+            type="button"
+            className={`anchor-exp-pill status-${expState.runState}`}
+            data-testid="jump-to-experiment-pill"
+            onClick={scrollToExperiment}
+          >
+            <span>↓ {t.app.jumpToExperiment}</span>
+            <span className="anchor-exp-status">{expPillStatusText}</span>
+          </button>
         </div>
       </header>
 
-      {/* Main Workspace */}
-      <main className="workspace">
+      {/* Band 1: Primary Live-Reference Laboratory */}
+      <main className="workspace" aria-label={t.reference.badge}>
         <section className="viewport-area">
           {/* Studio Controls Bar */}
           <div className="viewport-toolbar">
             <div className="toolbar-left">
               {!use2D && (
                 <>
-                  <div className="segmented" role="group" aria-label="Visualization mode">
+                  <div className="segmented" role="group" aria-label={t.visualModes.groupLabel}>
                     {(['static', 'biofilm', 'flow'] as const).map((vm) => (
                       <button
                         key={vm}
                         type="button"
                         className={visualMode === vm ? 'active' : ''}
+                        aria-pressed={visualMode === vm}
                         onClick={() => setVisualMode(vm)}
                       >
                         {t.visualModes[vm]}
@@ -276,6 +367,7 @@ export function App() {
                         key={preset}
                         type="button"
                         className={cameraPreset === preset ? 'active' : ''}
+                        aria-pressed={cameraPreset === preset}
                         onClick={() => setCameraPreset(preset)}
                       >
                         {t.explore.cameraViews[preset]}
@@ -283,6 +375,7 @@ export function App() {
                     ))}
                     <button
                       type="button"
+                      aria-label={t.visualModes.resetCamera}
                       title={t.visualModes.resetCamera}
                       onClick={() => setCameraResetCounter((c) => c + 1)}
                     >
@@ -294,6 +387,31 @@ export function App() {
             </div>
 
             <div className="toolbar-right">
+              <div
+                className="segmented"
+                role="group"
+                aria-label={t.visualModes.sceneSourceLabel}
+                data-testid="scene-source-toggle"
+              >
+                <button
+                  type="button"
+                  className={sceneSource === 'reference' ? 'active' : ''}
+                  aria-pressed={sceneSource === 'reference'}
+                  onClick={() => setSceneSource('reference')}
+                >
+                  {t.visualModes.sceneLiveReference}
+                </button>
+                <button
+                  type="button"
+                  className={sceneSource === 'experiment' ? 'active' : ''}
+                  aria-pressed={sceneSource === 'experiment'}
+                  onClick={() => setSceneSource('experiment')}
+                >
+                  {t.visualModes.sceneExperiment} ({expDays.toFixed(1)}
+                  {t.experiment.controls.dayShort})
+                </button>
+              </div>
+
               {!use2D && (
                 <>
                   <button
@@ -312,22 +430,24 @@ export function App() {
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                className="btn-small"
-                onClick={handleQuickPairCompare}
-              >
+              <button type="button" className="btn-small" onClick={handleQuickPairCompare}>
                 A/B
               </button>
             </div>
           </div>
 
-          {/* 3D Canvas or Accessible 2D Fallback */}
+          {/* 3D Canvas (lazy-loaded) or Accessible 2D Fallback */}
           <div className="canvas-frame">
+            <div className="scene-source-overlay" data-testid="scene-source-overlay">
+              {sceneSource === 'experiment'
+                ? `${t.visualModes.sceneExperiment} · ${t.experiment.events.appliedAtDay} ${expDays.toFixed(1)} (${(sceneSnapshot.biofilmCoverage * 100).toFixed(0)}% ${t.metrics.biofilmProxy})`
+                : `${t.visualModes.sceneLiveReference} · ${sceneConfig.fidelity === 'L0' ? 'L0' : '65% X_max'}`}
+            </div>
+
             {use2D ? (
               <Reactor2DFallback
-                config={sim.config}
-                snapshot={sim.snapshot}
+                config={sceneConfig}
+                snapshot={sceneSnapshot}
                 studioTheme={studioTheme}
                 selectedPart={selectedPart}
                 onSelectPart={setSelectedPart}
@@ -335,19 +455,27 @@ export function App() {
               />
             ) : (
               <>
-                <StudioScene
-                  ref={sceneRef}
-                  config={sim.config}
-                  snapshot={sim.snapshot}
-                  cameraPreset={cameraPreset}
-                  visualMode={visualMode}
-                  studioTheme={studioTheme}
-                  selectedPart={selectedPart}
-                  onSelectPart={setSelectedPart}
-                  resetCounter={cameraResetCounter}
-                />
+                <Suspense
+                  fallback={
+                    <div className="scene-loading-fallback" role="status">
+                      {t.app.loading3DScene}
+                    </div>
+                  }
+                >
+                  <LazyStudioScene
+                    ref={sceneRef}
+                    config={sceneConfig}
+                    snapshot={sceneSnapshot}
+                    cameraPreset={cameraPreset}
+                    visualMode={visualMode}
+                    studioTheme={studioTheme}
+                    selectedPart={selectedPart}
+                    onSelectPart={setSelectedPart}
+                    resetCounter={cameraResetCounter}
+                  />
+                </Suspense>
                 <ViewportLegend
-                  topology={sim.config.topology}
+                  topology={sceneConfig.topology}
                   selectedPart={selectedPart}
                   onSelectPart={setSelectedPart}
                   t={t}
@@ -356,10 +484,14 @@ export function App() {
             )}
           </div>
 
-          {sim.error && <div className="banner-error">{sim.error}</div>}
-          {sim.snapshot.warnings.length > 0 && (
+          {sim.error && (
+            <div className="banner-error" role="alert">
+              {sim.error}
+            </div>
+          )}
+          {refSnap.warnings.length > 0 && (
             <div className="banner-warning" role="status">
-              {sim.snapshot.warnings.map((code) => (
+              {refSnap.warnings.map((code) => (
                 <div key={code} data-warning-code={code}>
                   {formatWarningMessage(code, t)}
                 </div>
@@ -367,14 +499,26 @@ export function App() {
             </div>
           )}
 
-          {/* Live Prediction KPI Strip with real MESS-Parameters p10-p90 overlays */}
-          <LivePredictionBar snapshot={sim.snapshot} t={t} />
+          {/* Live Developed-Biofilm Reference KPI Strip with Literature p10-p90 Overlays */}
+          <LivePredictionBar
+            config={liveCfg}
+            snapshot={refSnap}
+            dominantLoss={sim.reference.dominantLoss}
+            t={t}
+          />
         </section>
 
-        {/* Right Workbench Panel */}
-        <aside className="side-panel">
+        {/* Right Workbench Side Panel */}
+        <aside className="side-panel" ref={sidePanelRef}>
           {mode === 'explore' ? (
-            <ExplorePanel sim={sim} t={t} locale={locale} selectedPart={selectedPart} />
+            <ExplorePanel
+              sim={sim}
+              t={t}
+              locale={locale}
+              selectedPart={selectedPart}
+              onClearSelectedPart={() => setSelectedPart(null)}
+              onScrollToExperiment={scrollToExperiment}
+            />
           ) : (
             <ResearchPanel
               sim={sim}
@@ -382,10 +526,13 @@ export function App() {
               locale={locale}
               activeTab={researchTab}
               onTabChange={setResearchTab}
+              selectedPart={selectedPart}
+              onClearSelectedPart={() => setSelectedPart(null)}
+              onScrollToExperiment={scrollToExperiment}
               runs={runs}
               slotAId={slotAId}
               slotBId={slotBId}
-              onSaveCurrentRun={handleSaveCurrentRun}
+              onSaveCurrentRun={handleSaveReferenceRun}
               onQuickPairCompare={handleQuickPairCompare}
               onAssignA={setSlotAId}
               onAssignB={setSlotBId}
@@ -396,67 +543,15 @@ export function App() {
         </aside>
       </main>
 
-      {/* Bottom Simulation Transport & Phase Seek Bar */}
-      <footer className="timeline-bar">
-        <div className="timeline-actions">
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => (sim.running ? sim.pause() : sim.play())}
-          >
-            {sim.running ? t.timeline.pause : t.timeline.play}
-          </button>
-          <button type="button" onClick={() => sim.step(3600)}>
-            +1h
-          </button>
-          <button type="button" onClick={() => sim.step(86400)}>
-            +1d
-          </button>
-          <button type="button" onClick={() => sim.reset()}>
-            {t.timeline.reset}
-          </button>
-        </div>
-
-        <div className="timeline-phases" aria-label={t.timeline.seek}>
-          {TIMELINE_PHASES.map((phase) => (
-            <button
-              key={phase.id}
-              type="button"
-              className={Math.abs(elapsedDays - phase.targetDay) < 0.4 ? 'active' : ''}
-              onClick={() => sim.seekToTime(phase.targetDay * 86400)}
-            >
-              {t.timeline.phases[phase.id]}
-            </button>
-          ))}
-        </div>
-
-        <div className="timeline-right">
-          <div className="timeline-speeds">
-            {[
-              { label: '1×', value: 1 },
-              { label: '1h/s', value: 3600 },
-              { label: t.timeline.preset30Days, value: 43200 },
-            ].map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className={sim.speedMultiplier === opt.value ? 'active' : ''}
-                onClick={() => sim.setSpeed(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="timeline-clock">
-            <strong>
-              {Math.floor(elapsedDays)}
-              {t.timeline.days} {elapsedHours.toFixed(1)}
-              {t.timeline.hours}
-            </strong>
-          </div>
-        </div>
-      </footer>
+      {/* Band 2: Separate Optional Time-Dependent Experiment Section */}
+      <DynamicExperimentSection
+        sim={sim}
+        t={t}
+        sceneSource={sceneSource}
+        onSceneSourceChange={setSceneSource}
+        savedRuns={runs}
+        onSaveExperimentTrajectory={handleSaveExperimentTrajectory}
+      />
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from 'react';
 import type { TranslationDictionary } from '../i18n/types.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
 import type { ReactorPartId, StudioTheme } from './types.ts';
@@ -25,7 +26,7 @@ export function Reactor2DFallback({
   const currentMa = (snapshot.outputs.currentA * 1000).toFixed(2);
   const powerDensityMw = (snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1);
   const codMgL = (snapshot.state.codKgPerM3 * 1000).toFixed(0);
-  const biofilmWidth = snapshot.biofilmCoverage <= 0 ? 0 : 10 + snapshot.biofilmCoverage * 24;
+  const biofilmWidth = snapshot.biofilmCoverage <= 0 ? 0 : 8 + snapshot.biofilmCoverage * 26;
 
   const strokePrimary = isLight ? '#334155' : '#64748b';
   const textPrimary = isLight ? '#0f172a' : '#e2e8f0';
@@ -34,39 +35,52 @@ export function Reactor2DFallback({
   const strokeFor = (part: ReactorPartId, fallback: string) =>
     selectedPart === part ? '#0284c7' : fallback;
 
+  const interactiveProps = (part: ReactorPartId) => ({
+    className: 'clickable-svg',
+    tabIndex: 0,
+    role: 'button' as const,
+    'aria-label': t.reactorParts[part],
+    'aria-pressed': selectedPart === part,
+    onClick: () => onSelectPart(part),
+    onKeyDown: (e: KeyboardEvent<SVGElement>) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onSelectPart(part);
+      }
+    },
+  });
+
   return (
     <div
       className={`fallback-2d-container ${isLight ? 'theme-light' : 'theme-dark'}`}
       role="region"
       aria-label={t.research.twoDFallback}
     >
-      <svg viewBox="0 0 660 350" className="fallback-2d-svg">
+      <svg viewBox="0 0 660 356" className="fallback-2d-svg">
         {/* External Circuit Path */}
         <path
           d={isAirCathode ? 'M 190 120 L 190 52 L 470 52 L 470 120' : 'M 155 125 L 155 52 L 505 52 L 505 125'}
           fill="none"
           stroke={strokeFor('externalCircuit', '#0ea5e9')}
           strokeWidth="4"
-          className="clickable-svg"
-          onClick={() => onSelectPart('externalCircuit')}
+          {...interactiveProps('externalCircuit')}
         />
         <rect
-          x="265"
-          y="30"
-          width="130"
-          height="42"
+          x="252"
+          y="28"
+          width="156"
+          height="46"
           rx="6"
           fill={isLight ? '#ffffff' : '#1e293b'}
           stroke={strokeFor('externalCircuit', '#0284c7')}
           strokeWidth="2"
-          className="clickable-svg"
-          onClick={() => onSelectPart('externalCircuit')}
+          {...interactiveProps('externalCircuit')}
         />
-        <text x="330" y="48" textAnchor="middle" fill={textPrimary} fontSize="12" fontWeight="700">
-          {voltageMv} mV · {currentMa} mA
+        <text x="330" y="47" textAnchor="middle" fill={textPrimary} fontSize="13" fontWeight="700">
+          {voltageMv} {t.units.millivolts} · {currentMa} {t.units.milliamperes}
         </text>
-        <text x="330" y="64" textAnchor="middle" fill="#0284c7" fontSize="11">
-          {powerDensityMw} mW/m² · e⁻ →
+        <text x="330" y="65" textAnchor="middle" fill="#0284c7" fontSize="12" fontWeight="600">
+          {powerDensityMw} {t.units.milliwattsPerM2} · e⁻ →
         </text>
 
         {isAirCathode ? (
@@ -82,8 +96,7 @@ export function Reactor2DFallback({
               fillOpacity={isLight ? 0.5 : 0.85}
               stroke={strokeFor('anodeChamber', strokePrimary)}
               strokeWidth="2.5"
-              className="clickable-svg"
-              onClick={() => onSelectPart('anodeChamber')}
+              {...interactiveProps('anodeChamber')}
             />
             {/* Anode Electrode */}
             <rect
@@ -95,23 +108,23 @@ export function Reactor2DFallback({
               fill="#1f2937"
               stroke={strokeFor('anodeElectrode', '#475569')}
               strokeWidth="2"
-              className="clickable-svg"
-              onClick={() => onSelectPart('anodeElectrode')}
+              {...interactiveProps('anodeElectrode')}
             />
             {/* Biofilm */}
-            <rect
-              x="204"
-              y="142"
-              width={biofilmWidth}
-              height="126"
-              rx="5"
-              fill="#65a30d"
-              fillOpacity="0.82"
-              stroke={strokeFor('biofilm', '#4d7c0f')}
-              strokeWidth="1.5"
-              className="clickable-svg"
-              onClick={() => onSelectPart('biofilm')}
-            />
+            {biofilmWidth > 0 && (
+              <rect
+                x="204"
+                y="142"
+                width={biofilmWidth}
+                height="126"
+                rx="5"
+                fill="#65a30d"
+                fillOpacity="0.82"
+                stroke={strokeFor('biofilm', '#4d7c0f')}
+                strokeWidth="1.5"
+                {...interactiveProps('biofilm')}
+              />
+            )}
             {/* Air-Cathode Catalyst + GDL on right wall */}
             <rect
               x="454"
@@ -122,34 +135,33 @@ export function Reactor2DFallback({
               fill="#64748b"
               stroke={strokeFor('cathodeElectrode', '#334155')}
               strokeWidth="2.5"
-              className="clickable-svg"
-              onClick={() => onSelectPart('cathodeElectrode')}
+              {...interactiveProps('cathodeElectrode')}
             />
             {/* Ambient Air O2 Zone */}
             <rect
               x="488"
               y="128"
-              width="95"
+              width="104"
               height="154"
               rx="8"
               fill="none"
               stroke="#0284c7"
               strokeDasharray="5 4"
               strokeWidth="1.5"
-              className="clickable-svg"
-              onClick={() => onSelectPart('airCathodeWindow')}
+              {...interactiveProps('airCathodeWindow')}
             />
-            <text x="535" y="195" textAnchor="middle" fill="#0284c7" fontSize="13" fontWeight="700">
-              O₂ (Air)
+            <text x="540" y="196" textAnchor="middle" fill="#0284c7" fontSize="13.5" fontWeight="700">
+              {t.viewport2d.ambientOxygen}
             </text>
-            <text x="535" y="214" textAnchor="middle" fill={textMuted} fontSize="11">
-              GDL / PTFE
+            <text x="540" y="216" textAnchor="middle" fill={textMuted} fontSize="12">
+              {t.viewport2d.gdlPtfe}
             </text>
-            <text x="325" y="210" textAnchor="middle" fill="#dc2626" fontSize="12" fontWeight="600">
-              H⁺ / cations →
+            <text x="330" y="210" textAnchor="middle" fill="#dc2626" fontSize="13" fontWeight="600">
+              {t.viewport2d.cationsFlow}
             </text>
-            <text x="295" y="324" textAnchor="middle" fill={textPrimary} fontSize="12">
-              {t.reactorParts.anodeChamber} ({codMgL} mg/L COD · {(config.electrodeSpacingM * 100).toFixed(1)} cm)
+            <text x="295" y="328" textAnchor="middle" fill={textPrimary} fontSize="13">
+              {t.reactorParts.anodeChamber} ({codMgL} {t.units.mgPerL} COD ·{' '}
+              {(config.electrodeSpacingM * 100).toFixed(1)} {t.units.centimeters})
             </text>
           </>
         ) : (
@@ -165,8 +177,7 @@ export function Reactor2DFallback({
               fillOpacity={isLight ? 0.55 : 0.85}
               stroke={strokeFor('anodeChamber', strokePrimary)}
               strokeWidth="2.5"
-              className="clickable-svg"
-              onClick={() => onSelectPart('anodeChamber')}
+              {...interactiveProps('anodeChamber')}
             />
             <rect
               x="340"
@@ -178,8 +189,7 @@ export function Reactor2DFallback({
               fillOpacity={isLight ? 0.65 : 0.85}
               stroke={strokeFor('cathodeChamber', strokePrimary)}
               strokeWidth="2.5"
-              className="clickable-svg"
-              onClick={() => onSelectPart('cathodeChamber')}
+              {...interactiveProps('cathodeChamber')}
             />
             {/* PEM Membrane */}
             <rect
@@ -190,8 +200,7 @@ export function Reactor2DFallback({
               fill="#a5b4fc"
               stroke={strokeFor('membrane', '#6366f1')}
               strokeWidth="2"
-              className="clickable-svg"
-              onClick={() => onSelectPart('membrane')}
+              {...interactiveProps('membrane')}
             />
             {/* Anode */}
             <rect
@@ -203,23 +212,23 @@ export function Reactor2DFallback({
               fill="#1f2937"
               stroke={strokeFor('anodeElectrode', '#475569')}
               strokeWidth="2"
-              className="clickable-svg"
-              onClick={() => onSelectPart('anodeElectrode')}
+              {...interactiveProps('anodeElectrode')}
             />
             {/* Biofilm */}
-            <rect
-              x="166"
-              y="145"
-              width={biofilmWidth}
-              height="122"
-              rx="5"
-              fill="#65a30d"
-              fillOpacity="0.82"
-              stroke={strokeFor('biofilm', '#4d7c0f')}
-              strokeWidth="1.5"
-              className="clickable-svg"
-              onClick={() => onSelectPart('biofilm')}
-            />
+            {biofilmWidth > 0 && (
+              <rect
+                x="166"
+                y="145"
+                width={biofilmWidth}
+                height="122"
+                rx="5"
+                fill="#65a30d"
+                fillOpacity="0.82"
+                stroke={strokeFor('biofilm', '#4d7c0f')}
+                strokeWidth="1.5"
+                {...interactiveProps('biofilm')}
+              />
+            )}
             {/* Cathode */}
             <rect
               x="492"
@@ -230,17 +239,16 @@ export function Reactor2DFallback({
               fill="#64748b"
               stroke={strokeFor('cathodeElectrode', '#334155')}
               strokeWidth="2"
-              className="clickable-svg"
-              onClick={() => onSelectPart('cathodeElectrode')}
+              {...interactiveProps('cathodeElectrode')}
             />
-            <text x="330" y="210" textAnchor="middle" fill="#dc2626" fontSize="12" fontWeight="700">
-              H⁺ →
+            <text x="330" y="210" textAnchor="middle" fill="#dc2626" fontSize="13" fontWeight="700">
+              {t.viewport2d.protonsFlow}
             </text>
-            <text x="200" y="324" textAnchor="middle" fill={textPrimary} fontSize="12">
-              {t.reactorParts.anodeChamber} ({codMgL} mg/L COD)
+            <text x="200" y="328" textAnchor="middle" fill={textPrimary} fontSize="13">
+              {t.reactorParts.anodeChamber} ({codMgL} {t.units.mgPerL})
             </text>
-            <text x="460" y="324" textAnchor="middle" fill={textPrimary} fontSize="12">
-              {t.reactorParts.cathodeChamber} (O₂)
+            <text x="460" y="328" textAnchor="middle" fill={textPrimary} fontSize="13">
+              {t.reactorParts.cathodeChamber} ({t.viewport2d.cathodeOxygenTag})
             </text>
           </>
         )}

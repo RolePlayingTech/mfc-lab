@@ -695,7 +695,7 @@ export function ExternalResistorAssembly({
       </mesh>
 
       {/* Cyan electron flow pulses strictly on external circuit */}
-      <instancedMesh ref={pulseMeshRef} args={[undefined, undefined, pulseCount]}>
+      <instancedMesh ref={pulseMeshRef} args={[undefined, undefined, pulseCount]} frustumCulled={false}>
         <sphereGeometry args={[0.038, 12, 12]} />
         <meshStandardMaterial
           color="#06b6d4"
@@ -811,7 +811,7 @@ export function SiliconeTubingPort({
           metalness={0.05}
         />
       </mesh>
-      <instancedMesh ref={tracerRef} args={[undefined, undefined, tracerCount]}>
+      <instancedMesh ref={tracerRef} args={[undefined, undefined, tracerCount]} frustumCulled={false}>
         <sphereGeometry args={[0.028, 10, 10]} />
         <meshStandardMaterial color="#0284c7" emissive="#0369a1" emissiveIntensity={0.6} />
       </instancedMesh>
@@ -915,6 +915,17 @@ export function BiofilmColonies({
   useEffect(() => {
     const mesh = meshRef.current;
     if (!mesh) return;
+    if (coverage <= 0) {
+      for (let idx = 0; idx < seeds.length; idx++) {
+        scratch.position.set(0, 0, 0);
+        scratch.scale.setScalar(0);
+        scratch.updateMatrix();
+        mesh.setMatrixAt(idx, scratch.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      return;
+    }
+
     const modeBoost = visualMode === 'biofilm' ? 1.24 : 1.0;
     const scaleFactor = (0.38 + coverage * 1.08) * modeBoost;
 
@@ -951,7 +962,10 @@ export function BiofilmColonies({
       ref={meshRef}
       name="electrogenic_biofilm"
       args={[undefined, undefined, count]}
+      visible={coverage > 0}
+      frustumCulled={false}
       onClick={(e) => {
+        if (coverage <= 0) return;
         e.stopPropagation();
         onSelect();
       }}
@@ -1027,7 +1041,7 @@ export function IonTransportStream({
   });
 
   return (
-    <instancedMesh ref={ref} name="ionic_transport_markers" args={[undefined, undefined, count]}>
+    <instancedMesh ref={ref} name="ionic_transport_markers" args={[undefined, undefined, count]} frustumCulled={false}>
       <sphereGeometry args={[0.036, 10, 10]} />
       <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.45} roughness={0.3} />
     </instancedMesh>

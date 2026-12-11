@@ -22,6 +22,14 @@ function fmtSigned(val: number, digits = 1, unit = ''): string {
   return `${prefix}${val.toFixed(digits)}${unit ? ' ' + unit : ''}`;
 }
 
+function displayCePct(run: SavedRun): string {
+  const val =
+    run.snapshot.snapshotKind === 'reference'
+      ? run.snapshot.outputs.instantaneousCe
+      : run.snapshot.coulombicEfficiency;
+  return `${(val * 100).toFixed(1)}%`;
+}
+
 export function RunsCompareTab({
   runs,
   slotAId,
@@ -62,7 +70,7 @@ export function RunsCompareTab({
           <table className="compare-table">
             <thead>
               <tr>
-                <th>Metric</th>
+                <th>{t.research.runs.metricCol}</th>
                 <th>{t.research.runs.slotA}</th>
                 <th>{t.research.runs.slotB}</th>
                 <th>{t.research.runs.deltaCol}</th>
@@ -71,41 +79,61 @@ export function RunsCompareTab({
             <tbody>
               <tr>
                 <td>{t.metrics.voltage}</td>
-                <td>{(runA.snapshot.outputs.voltageV * 1000).toFixed(0)} mV</td>
-                <td>{(runB.snapshot.outputs.voltageV * 1000).toFixed(0)} mV</td>
+                <td>
+                  {(runA.snapshot.outputs.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+                </td>
+                <td>
+                  {(runB.snapshot.outputs.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+                </td>
                 <td className={comparison.deltaVoltageMv >= 0 ? 'delta-pos' : 'delta-neg'}>
-                  {fmtSigned(comparison.deltaVoltageMv, 0, 'mV')}
+                  {fmtSigned(comparison.deltaVoltageMv, 0, t.units.millivolts)}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.currentDensity}</td>
-                <td>{runA.snapshot.outputs.currentDensityApm2.toFixed(2)} A/m²</td>
-                <td>{runB.snapshot.outputs.currentDensityApm2.toFixed(2)} A/m²</td>
+                <td>
+                  {runA.snapshot.outputs.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                </td>
+                <td>
+                  {runB.snapshot.outputs.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                </td>
                 <td className={comparison.deltaCurrentDensityApm2 >= 0 ? 'delta-pos' : 'delta-neg'}>
                   {fmtSigned(comparison.deltaCurrentDensityApm2, 2)}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.powerDensity}</td>
-                <td>{(runA.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)} mW/m²</td>
-                <td>{(runB.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)} mW/m²</td>
+                <td>
+                  {(runA.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+                  {t.units.milliwattsPerM2}
+                </td>
+                <td>
+                  {(runB.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+                  {t.units.milliwattsPerM2}
+                </td>
                 <td className={comparison.deltaPowerDensityMWpm2 >= 0 ? 'delta-pos' : 'delta-neg'}>
                   {fmtSigned(comparison.deltaPowerDensityMWpm2, 1)}
-                  {comparison.deltaPowerPct !== null ? ` (${fmtSigned(comparison.deltaPowerPct, 0, '%')})` : ''}
+                  {comparison.deltaPowerPct !== null
+                    ? ` (${fmtSigned(comparison.deltaPowerPct, 0, '%')})`
+                    : ''}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.internalResistance}</td>
-                <td>{runA.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} Ω</td>
-                <td>{runB.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} Ω</td>
+                <td>
+                  {runA.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} {t.units.ohms}
+                </td>
+                <td>
+                  {runB.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} {t.units.ohms}
+                </td>
                 <td className={comparison.deltaOhmicOhm <= 0 ? 'delta-pos' : 'delta-neg'}>
-                  {fmtSigned(comparison.deltaOhmicOhm, 1, 'Ω')}
+                  {fmtSigned(comparison.deltaOhmicOhm, 1, t.units.ohms)}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.coulombicEfficiency}</td>
-                <td>{(runA.snapshot.coulombicEfficiency * 100).toFixed(1)}%</td>
-                <td>{(runB.snapshot.coulombicEfficiency * 100).toFixed(1)}%</td>
+                <td>{displayCePct(runA)}</td>
+                <td>{displayCePct(runB)}</td>
                 <td className={comparison.deltaCePctPoints >= 0 ? 'delta-pos' : 'delta-neg'}>
                   {fmtSigned(comparison.deltaCePctPoints, 1, 'pp')}
                 </td>
@@ -113,15 +141,18 @@ export function RunsCompareTab({
             </tbody>
           </table>
 
-          <div style={{ marginTop: 10 }}>
-            <PolarizationChart
-              points={runA.polarization}
-              comparePoints={runB.polarization}
-              compareLabel="Run B"
-              voltageLabel="V (Run A)"
-              powerLabel="P (Run A)"
-            />
-          </div>
+          {runA.polarization.length > 1 && (
+            <div style={{ marginTop: 10 }}>
+              <PolarizationChart
+                points={runA.polarization}
+                comparePoints={runB.polarization.length > 1 ? runB.polarization : undefined}
+                compareLabel={t.research.runs.slotB}
+                voltageLabel={t.research.runs.voltageRunA}
+                powerLabel={t.research.runs.powerRunA}
+                t={t}
+              />
+            </div>
+          )}
         </section>
       )}
 
@@ -136,22 +167,28 @@ export function RunsCompareTab({
             {runs.map((run) => {
               const anode = getAnodeMaterial(run.config.anodeMaterialId);
               const cathode = getCathodeMaterial(run.config.cathodeMaterialId);
+              const isExpRun = run.kind === 'experiment' || (run.history && run.history.length > 1);
               return (
                 <div className="run-item" key={run.id}>
                   <div className="run-item-head">
                     <strong>{run.name}</strong>
                     <span className="pill">
-                      {(run.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)} mW/m²
+                      {(run.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+                      {t.units.milliwattsPerM2}
                     </span>
                   </div>
                   <div className="run-item-meta">
-                    {t.topologies[run.config.topology].shortName} · {anode.name} / {cathode.name} ·{' '}
-                    {(run.snapshot.state.timeS / 86400).toFixed(1)} d
+                    <span className="pill">
+                      {isExpRun ? t.research.runs.kindExperiment : t.research.runs.kindReference}
+                    </span>{' '}
+                    {t.topologies[run.config.topology].shortName} · {anode.name} / {cathode.name}
+                    {isExpRun ? ` · ${(run.snapshot.state.timeS / 86400).toFixed(1)} d` : ''}
                   </div>
                   <div className="run-item-buttons">
                     <button
                       type="button"
                       className={`btn-small ${slotAId === run.id ? 'active-a' : ''}`}
+                      aria-pressed={slotAId === run.id}
                       onClick={() => onAssignA(run.id)}
                     >
                       {t.research.runs.assignA}
@@ -159,6 +196,7 @@ export function RunsCompareTab({
                     <button
                       type="button"
                       className={`btn-small ${slotBId === run.id ? 'active-b' : ''}`}
+                      aria-pressed={slotBId === run.id}
                       onClick={() => onAssignB(run.id)}
                     >
                       {t.research.runs.assignB}
@@ -169,6 +207,8 @@ export function RunsCompareTab({
                     <button
                       type="button"
                       className="btn-small btn-danger-ghost"
+                      aria-label={t.research.runs.deleteRun}
+                      title={t.research.runs.deleteRun}
                       onClick={() => onDeleteRun(run.id)}
                     >
                       ×

@@ -1,58 +1,115 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_MFC_CONFIG } from '../data/presets.ts';
-import { computeSensitivityTornado } from '../simulation/analytics.ts';
+import {
+  classifyDominantLoss,
+  computeSensitivityTornado,
+  diffExperimentConfig,
+  evaluateStabilization,
+  runPhysicsSanityChecks,
+} from '../simulation/analytics.ts';
 import {
   buildSnapshot,
+  cloneConfig,
   computeGeometryVolumeM3,
   computePolarizationCurve,
-  createInitialState,
+  createDevelopedReferenceState,
+  createExperimentInitialState,
+  snapshotToHistoryPoint,
   validateConfig,
 } from '../simulation/engine.ts';
 import type {
-  HistoryPoint,
-  PolarizationPoint,
-  SensitivityBar,
+  ConfigDiffResult,
+  ExperimentDurationDays,
+  InoculumConditionId,
   SimulationConfig,
-  SimulationSnapshot,
 } from '../simulation/types.ts';
 import type {
+  ExperimentDomainState,
   QuickPairComparisonResult,
+  ReferenceDomainState,
   WorkerCommand,
   WorkerMessage,
 } from './protocol.ts';
 
-function toInitialHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
+function createInitialReferenceDomain(config: SimulationConfig): ReferenceDomainState {
+  const cfg = cloneConfig(config);
+  const st = createDevelopedReferenceState(cfg);
+  const snapshot = buildSnapshot(st, cfg, 'reference');
   return {
-    timeS: snap.state.timeS,
-    voltageV: snap.outputs.voltageV,
-    currentA: snap.outputs.currentA,
-    powerW: snap.outputs.powerW,
-    powerDensityWpm2: snap.outputs.powerDensityWpm2,
-    codKgPerM3: snap.state.codKgPerM3,
-    biomassKgPerM3: snap.state.biomassKgPerM3,
-    coulombicEfficiency: snap.coulombicEfficiency,
+    config: cfg,
+    snapshot,
+    polarization: computePolarizationCurve(st, cfg),
+    sensitivity: computeSensitivityTornado(st, cfg),
+    dominantLoss: classifyDominantLoss(snapshot),
+    sanityChecks: runPhysicsSanityChecks(snapshot, cfg),
+    generation: 0,
+  };
+}
+
+function createInitialExperimentDomain(
+  config: SimulationConfig,
+  initialCondition: InoculumConditionId = 'fresh',
+  durationDays: ExperimentDurationDays = 30
+): ExperimentDomainState {
+  const cfg = cloneConfig(config);
+  const st = createExperimentInitialState(cfg, initialCondition);
+  const snapshot = buildSnapshot(st, cfg, 'experiment');
+  const history = [snapshotToHistoryPoint(snapshot)];
+  return {
+    config: cfg,
+    initialConfig: cloneConfig(cfg),
+    initialCondition,
+    durationDays,
+    snapshot,
+    history,
+    events: [],
+    stabilization: evaluateStabilization(history, cfg),
+    sanityChecks: runPhysicsSanityChecks(snapshot, cfg),
+    runState: 'ready',
+    running: false,
+    speedMultiplier: 43200,
+    generation: 0,
   };
 }
 
 export interface SimulationController {
-  config: SimulationConfig;
-  snapshot: SimulationSnapshot;
-  history: HistoryPoint[];
-  polarization: PolarizationPoint[];
-  sensitivity: SensitivityBar[];
-  running: boolean;
-  speedMultiplier: number;
+  /** Authoritative live laboratory config driving Domain A (Reference) */
+  liveConfig: SimulationConfig;
+  /** Domain A: Live developed-biofilm reference predictions (never affected by experiment clock) */
+  reference: ReferenceDomainState;
+  /** Domain B: Independent optional time-dependent experiment */
+  experiment: ExperimentDomainState;
+  /** Structural vs operating difference between liveConfig and experiment.config */
+  configDiff: ConfigDiffResult;
   error: string | null;
-  play: () => void;
-  pause: () => void;
-  reset: (newConfig?: SimulationConfig) => void;
-  step: (dtSeconds: number) => void;
-  seekToTime: (targetTimeS: number) => void;
-  setSpeed: (multiplier: number) => void;
-  updateConfig: (patch: Partial<SimulationConfig>) => void;
-  runPolarization: () => void;
-  runAnalytics: () => void;
-  runQuickPairCompare: (onResult: (result: QuickPairComparisonResult) => void, days?: number) => void;
+
+  // Domain A actions
+  updateLiveConfig: (patch: Partial<SimulationConfig>) => void;
+  setLiveConfig: (newConfig: SimulationConfig) => void;
+  refreshReferenceAnalytics: () => void;
+
+  // Domain B actions
+  expPlay: () => void;
+  expPause: () => void;
+  expStep: (dtSeconds: number) => void;
+  expSeek: (targetTimeS: number) => void;
+  expSetSpeed: (multiplier: number) => void;
+  expSetInitialCondition: (condition: InoculumConditionId) => void;
+  expSetDuration: (days: ExperimentDurationDays) => void;
+  expReset: (options?: {
+    syncFromLive?: boolean;
+    initialCondition?: InoculumConditionId;
+    durationDays?: ExperimentDurationDays;
+    speedMultiplier?: number;
+    autoPlay?: boolean;
+  }) => void;
+  expApplyIntervention: () => void;
+
+  // Worker utility
+  runQuickPairCompare: (
+    onResult: (result: QuickPairComparisonResult) => void,
+    options?: { days?: number; mode?: 'reference' | 'experiment' }
+  ) => void;
 }
 
 export function useSimulationWorker(
@@ -60,26 +117,21 @@ export function useSimulationWorker(
 ): SimulationController {
   const workerRef = useRef<Worker | null>(null);
   const nextRequestIdRef = useRef(1);
-  const latestGenerationRef = useRef(0);
+  const latestRefGenRef = useRef(0);
+  const latestExpGenRef = useRef(0);
   const quickPairCallbacksRef = useRef<Map<number, (result: QuickPairComparisonResult) => void>>(
     new Map()
   );
 
-  const [config, setConfig] = useState<SimulationConfig>(initialConfig);
-  const [snapshot, setSnapshot] = useState<SimulationSnapshot>(() =>
-    buildSnapshot(createInitialState(initialConfig), initialConfig)
+  const [liveConfig, setLiveConfigState] = useState<SimulationConfig>(() =>
+    cloneConfig(initialConfig)
   );
-  const [history, setHistory] = useState<HistoryPoint[]>(() => [
-    toInitialHistoryPoint(buildSnapshot(createInitialState(initialConfig), initialConfig)),
-  ]);
-  const [polarization, setPolarization] = useState<PolarizationPoint[]>(() =>
-    computePolarizationCurve(createInitialState(initialConfig), initialConfig)
+  const [reference, setReference] = useState<ReferenceDomainState>(() =>
+    createInitialReferenceDomain(initialConfig)
   );
-  const [sensitivity, setSensitivity] = useState<SensitivityBar[]>(() =>
-    computeSensitivityTornado(createInitialState(initialConfig), initialConfig)
+  const [experiment, setExperiment] = useState<ExperimentDomainState>(() =>
+    createInitialExperimentDomain(initialConfig)
   );
-  const [running, setRunning] = useState(false);
-  const [speedMultiplier, setSpeedMultiplier] = useState(3600);
   const [error, setError] = useState<string | null>(null);
 
   const post = useCallback((command: WorkerCommand): number => {
@@ -93,27 +145,23 @@ export function useSimulationWorker(
       type: 'module',
     });
     workerRef.current = worker;
-    latestGenerationRef.current = 0;
+    latestRefGenRef.current = 0;
+    latestExpGenRef.current = 0;
     const callbacksMap = quickPairCallbacksRef.current;
 
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
       const msg = event.data;
-      if (msg.type === 'snapshot') {
-        if (msg.generation < latestGenerationRef.current) return;
-        latestGenerationRef.current = msg.generation;
-        setSnapshot(msg.snapshot);
-        setHistory(msg.history);
-        setRunning(msg.running);
-        setSpeedMultiplier(msg.speedMultiplier);
-        setConfig(msg.config);
+      if (msg.type === 'referenceResult') {
+        if (msg.reference.generation < latestRefGenRef.current) return;
+        latestRefGenRef.current = msg.reference.generation;
+        setReference(msg.reference);
+        setLiveConfigState(msg.reference.config);
         setError(null);
-      } else if (msg.type === 'polarization') {
-        if (msg.generation < latestGenerationRef.current) return;
-        setPolarization(msg.points);
-      } else if (msg.type === 'analytics') {
-        if (msg.generation < latestGenerationRef.current) return;
-        setPolarization(msg.points);
-        setSensitivity(msg.sensitivity);
+      } else if (msg.type === 'experimentSnapshot') {
+        if (msg.experiment.generation < latestExpGenRef.current) return;
+        latestExpGenRef.current = msg.experiment.generation;
+        setExperiment(msg.experiment);
+        setError(null);
       } else if (msg.type === 'quickPairResult') {
         const cb = callbacksMap.get(msg.requestId);
         if (cb) {
@@ -133,7 +181,10 @@ export function useSimulationWorker(
     const initReqId = nextRequestIdRef.current++;
     worker.postMessage({
       type: 'init',
-      config: initialConfig,
+      config: cloneConfig(initialConfig),
+      initialCondition: 'fresh',
+      durationDays: 30,
+      speedMultiplier: 43200,
       requestId: initReqId,
     } satisfies WorkerCommand);
 
@@ -144,39 +195,9 @@ export function useSimulationWorker(
     };
   }, [initialConfig]);
 
-  const play = useCallback(() => {
-    post({ type: 'play' });
-  }, [post]);
-  const pause = useCallback(() => {
-    post({ type: 'pause' });
-  }, [post]);
-  const reset = useCallback(
-    (newConfig?: SimulationConfig) => {
-      post({ type: 'reset', config: newConfig });
-    },
-    [post]
-  );
-  const step = useCallback(
-    (dtSeconds: number) => {
-      post({ type: 'step', dtSeconds });
-    },
-    [post]
-  );
-  const seekToTime = useCallback(
-    (targetTimeS: number) => {
-      post({ type: 'seekToTime', targetTimeS });
-    },
-    [post]
-  );
-  const setSpeed = useCallback(
-    (multiplier: number) => {
-      post({ type: 'setSpeed', speedMultiplier: multiplier });
-    },
-    [post]
-  );
-  const updateConfig = useCallback(
+  const updateLiveConfig = useCallback(
     (patch: Partial<SimulationConfig>) => {
-      setConfig((prev) => {
+      setLiveConfigState((prev) => {
         const mergedGeometry = patch.geometry
           ? { ...prev.geometry, ...patch.geometry }
           : { ...prev.geometry };
@@ -190,42 +211,124 @@ export function useSimulationWorker(
         }
         return validateConfig(candidate).valid ? candidate : prev;
       });
-      post({ type: 'updateConfig', patch });
+      post({ type: 'updateLiveConfig', patch });
     },
     [post]
   );
-  const runPolarization = useCallback(() => {
-    post({ type: 'runPolarization' });
+
+  const setLiveConfig = useCallback(
+    (newConfig: SimulationConfig) => {
+      const cloned = cloneConfig(newConfig);
+      if (validateConfig(cloned).valid) {
+        setLiveConfigState(cloned);
+      }
+      post({ type: 'setLiveConfig', config: cloned });
+    },
+    [post]
+  );
+
+  const refreshReferenceAnalytics = useCallback(() => {
+    post({ type: 'refreshReferenceAnalytics' });
   }, [post]);
-  const runAnalytics = useCallback(() => {
-    post({ type: 'runAnalytics' });
+
+  const expPlay = useCallback(() => {
+    post({ type: 'expPlay' });
   }, [post]);
+
+  const expPause = useCallback(() => {
+    post({ type: 'expPause' });
+  }, [post]);
+
+  const expStep = useCallback(
+    (dtSeconds: number) => {
+      post({ type: 'expStep', dtSeconds });
+    },
+    [post]
+  );
+
+  const expSeek = useCallback(
+    (targetTimeS: number) => {
+      post({ type: 'expSeek', targetTimeS });
+    },
+    [post]
+  );
+
+  const expSetSpeed = useCallback(
+    (multiplier: number) => {
+      post({ type: 'expSetSpeed', speedMultiplier: multiplier });
+    },
+    [post]
+  );
+
+  const expSetInitialCondition = useCallback(
+    (condition: InoculumConditionId) => {
+      post({ type: 'expSetInitialCondition', initialCondition: condition });
+    },
+    [post]
+  );
+
+  const expSetDuration = useCallback(
+    (days: ExperimentDurationDays) => {
+      post({ type: 'expSetDuration', durationDays: days });
+    },
+    [post]
+  );
+
+  const expReset = useCallback(
+    (options?: {
+      syncFromLive?: boolean;
+      initialCondition?: InoculumConditionId;
+      durationDays?: ExperimentDurationDays;
+      speedMultiplier?: number;
+      autoPlay?: boolean;
+    }) => {
+      post({ type: 'expReset', ...options });
+    },
+    [post]
+  );
+
+  const expApplyIntervention = useCallback(() => {
+    post({ type: 'expApplyIntervention' });
+  }, [post]);
+
   const runQuickPairCompare = useCallback(
-    (onResult: (result: QuickPairComparisonResult) => void, days = 5) => {
-      const reqId = post({ type: 'runQuickPairCompare', days });
+    (
+      onResult: (result: QuickPairComparisonResult) => void,
+      options?: { days?: number; mode?: 'reference' | 'experiment' }
+    ) => {
+      const reqId = post({
+        type: 'runQuickPairCompare',
+        days: options?.days,
+        mode: options?.mode ?? 'reference',
+      });
       quickPairCallbacksRef.current.set(reqId, onResult);
     },
     [post]
   );
 
+  const configDiff = useMemo(
+    () => diffExperimentConfig(liveConfig, experiment.config),
+    [liveConfig, experiment.config]
+  );
+
   return {
-    config,
-    snapshot,
-    history,
-    polarization,
-    sensitivity,
-    running,
-    speedMultiplier,
+    liveConfig,
+    reference,
+    experiment,
+    configDiff,
     error,
-    play,
-    pause,
-    reset,
-    step,
-    seekToTime,
-    setSpeed,
-    updateConfig,
-    runPolarization,
-    runAnalytics,
+    updateLiveConfig,
+    setLiveConfig,
+    refreshReferenceAnalytics,
+    expPlay,
+    expPause,
+    expStep,
+    expSeek,
+    expSetSpeed,
+    expSetInitialCondition,
+    expSetDuration,
+    expReset,
+    expApplyIntervention,
     runQuickPairCompare,
   };
 }

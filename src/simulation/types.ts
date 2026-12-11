@@ -1,10 +1,86 @@
 export type ModelFidelity = 'L0' | 'L1';
 
+export type SchemaVersion = '0.2.0' | '0.3.0';
+
+export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.3.0';
+
 export type ProvenanceStatus = 'illustrative' | 'literature' | 'calibrated';
 
 export type ReactorTopology = 'dual-chamber-hcell' | 'air-cathode-mfc';
 
 export type ChamberShape = 'rectangular' | 'cylindrical';
+
+export type SnapshotKind = 'reference' | 'experiment';
+
+export type InoculumConditionId = 'fresh' | 'partial' | 'mature';
+
+export type ExperimentDurationDays = 7 | 14 | 30 | 60;
+
+export type ExperimentRunState = 'ready' | 'running' | 'paused' | 'completed';
+
+export type StabilizationStatus = 'too_early' | 'evolving' | 'stabilized' | 'depleted';
+
+export type DominantLossMechanism =
+  | 'ohmic'
+  | 'anode_activation'
+  | 'cathode_activation'
+  | 'concentration'
+  | 'supply_limited'
+  | 'transport_limited'
+  | 'open_circuit'
+  | 'none';
+
+export interface DominantLossSummary {
+  mechanism: DominantLossMechanism;
+  lossV: number;
+  shareOfReversible: number;
+}
+
+export type ConfigDiffCategory = 'operating' | 'structural';
+
+export type ConfigDiffSeverity = 'none' | 'operating' | 'structural';
+
+export interface ConfigDiffField {
+  key: string;
+  category: ConfigDiffCategory;
+  previousValue: string | number | boolean;
+  currentValue: string | number | boolean;
+}
+
+export interface ConfigDiffResult {
+  severity: ConfigDiffSeverity;
+  hasDiff: boolean;
+  fields: ConfigDiffField[];
+  canApplyAsIntervention: boolean;
+}
+
+export interface ExperimentEvent {
+  id: string;
+  timeS: number;
+  changes: ConfigDiffField[];
+}
+
+export interface StabilizationCriteria {
+  minHours: number;
+  windowHours: number;
+  maxVoltageDriftPct: number;
+  maxBiomassDriftPct: number;
+  maxPowerDriftPct: number;
+  maxCodDriftPct: number;
+  depletedCodFraction: number;
+}
+
+export interface StabilizationAssessment {
+  status: StabilizationStatus;
+  windowHours: number;
+  stabilizedAtTimeS: number | null;
+  voltageDriftPct: number | null;
+  powerDriftPct: number | null;
+  biomassDriftPct: number | null;
+  codDriftPct: number | null;
+  maxRelativeDriftPct: number | null;
+  criteria: StabilizationCriteria;
+}
 
 export interface ChamberGeometry {
   shape: ChamberShape;
@@ -18,7 +94,7 @@ export interface ChamberGeometry {
 
 export interface SimulationConfig {
   /** Schema version for manifest reproducibility */
-  schemaVersion: '0.2.0';
+  schemaVersion: SchemaVersion;
   /** Flagship reactor topology */
   topology: ReactorTopology;
   /** Model fidelity level */
@@ -153,6 +229,8 @@ export interface CircuitOutputs {
 }
 
 export interface SimulationSnapshot {
+  /** Whether this snapshot represents the developed-biofilm live reference or a time-dependent experiment */
+  snapshotKind: SnapshotKind;
   state: SimulationState;
   outputs: CircuitOutputs;
   /** Fraction of initial+influent COD consumed/removed [0..1] */
@@ -183,11 +261,17 @@ export interface HistoryPoint {
   timeS: number;
   voltageV: number;
   currentA: number;
+  currentDensityApm2: number;
   powerW: number;
   powerDensityWpm2: number;
   codKgPerM3: number;
+  codRemovalFraction: number;
   biomassKgPerM3: number;
+  biofilmCoverage: number;
   coulombicEfficiency: number;
+  instantaneousCe: number;
+  cumulativeChargeC: number;
+  cumulativeEnergyJ: number;
 }
 
 export interface SensitivityBar {
@@ -225,9 +309,30 @@ export interface SavedRun {
   id: string;
   name: string;
   createdAt: string;
+  kind?: SnapshotKind;
   config: SimulationConfig;
   snapshot: SimulationSnapshot;
   polarization: PolarizationPoint[];
+  initialCondition?: InoculumConditionId;
+  durationDays?: ExperimentDurationDays;
+  history?: HistoryPoint[];
+  events?: ExperimentEvent[];
+  stabilization?: StabilizationAssessment;
+}
+
+export interface ExperimentManifest {
+  schemaVersion: SchemaVersion;
+  exportedAt: string;
+  kind: SnapshotKind;
+  config: SimulationConfig;
+  latestSnapshot: SimulationSnapshot;
+  polarization?: PolarizationPoint[];
+  initialCondition?: InoculumConditionId;
+  durationDays?: ExperimentDurationDays;
+  events?: ExperimentEvent[];
+  stabilization?: StabilizationAssessment;
+  historyPoints?: number;
+  history?: HistoryPoint[];
 }
 
 export interface ConfigValidationResult {

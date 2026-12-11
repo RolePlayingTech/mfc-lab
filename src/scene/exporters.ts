@@ -1,6 +1,4 @@
-import * as THREE from 'three';
-import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
-import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import type * as THREE from 'three';
 
 function triggerDownload(filename: string, data: string | BlobPart, mime: string): void {
   const blob = new Blob([data], { type: mime });
@@ -13,10 +11,11 @@ function triggerDownload(filename: string, data: string | BlobPart, mime: string
 }
 
 /**
- * Exports the active Three.js reactor assembly group to binary STL (for 3D printing / CAD).
+ * Dynamically loads Three.js STLExporter on demand and exports the active reactor assembly to binary STL.
  */
-export function exportObjectToSTL(root: THREE.Object3D, filename: string): void {
+export async function exportObjectToSTL(root: THREE.Object3D, filename: string): Promise<void> {
   root.updateMatrixWorld(true);
+  const { STLExporter } = await import('three/examples/jsm/exporters/STLExporter.js');
   const exporter = new STLExporter();
   const binary = exporter.parse(root, { binary: true });
   const buffer = binary instanceof DataView ? binary.buffer : binary;
@@ -24,10 +23,11 @@ export function exportObjectToSTL(root: THREE.Object3D, filename: string): void 
 }
 
 /**
- * Exports the active Three.js reactor assembly group to Wavefront OBJ.
+ * Dynamically loads Three.js OBJExporter on demand and exports the active reactor assembly to Wavefront OBJ.
  */
-export function exportObjectToOBJ(root: THREE.Object3D, filename: string): void {
+export async function exportObjectToOBJ(root: THREE.Object3D, filename: string): Promise<void> {
   root.updateMatrixWorld(true);
+  const { OBJExporter } = await import('three/examples/jsm/exporters/OBJExporter.js');
   const exporter = new OBJExporter();
   const objText = exporter.parse(root);
   triggerDownload(filename, objText, 'text/plain;charset=utf-8');

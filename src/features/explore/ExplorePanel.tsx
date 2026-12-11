@@ -8,6 +8,7 @@ import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
+import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
 import { CorpusRangeHint } from '../research/MiniCharts.tsx';
 
 interface ExplorePanelProps {
@@ -15,39 +16,20 @@ interface ExplorePanelProps {
   t: TranslationDictionary;
   locale: Locale;
   selectedPart: ReactorPartId | null;
+  onClearSelectedPart: () => void;
+  onScrollToExperiment: () => void;
 }
 
-const PART_EXPLANATIONS: Record<Locale, Record<ReactorPartId, string>> = {
-  pl: {
-    anodeChamber: 'Beztlenowa komora ze ściekami — brak tlenu zmusza bakterie do oddawania elektronów na elektrodę.',
-    cathodeChamber: 'Napowietrzana komora katodowa, gdzie elektrony, protony i tlen łączą się, tworząc wodę.',
-    anodeElectrode: 'Porowata elektroda węglowa lub szczotka grafitowa zbierająca elektrony z biofilmu.',
-    cathodeElectrode: 'Elektroda katodowa z katalizatorem (np. Pt/C lub MnO₂), na której zachodzi redukcja tlenu.',
-    membrane: 'Membrana jonowymienna (PEM/CEM) przepuszcza jony utrzymujące równowagę ładunku, oddzielając tlen od anody.',
-    biofilm: 'Żywa warstwa bakterii elektrogenicznych (np. Geobacter / Shewanella), które utleniają związki organiczne.',
-    externalCircuit: 'Przewód zewnętrzny z rezystorem obciążenia — tędy płyną elektrony, wykonując pracę elektryczną.',
-    airCathodeWindow: 'Otwarte okno dyfuzyjne PTFE (GDL) dostarczające tlen bezpośrednio z powietrza bez napowietrzania cieczy.',
-    tieRods: 'Cztery stalowe pręty gwintowane ze śrubami ściskające płyty akrylowe i uszczelki EPDM.',
-    tubing: 'Silikonowe przewody doprowadzające ścieki i odprowadzające oczyszczony odpływ w trybie przepływowym.',
-    referenceProbe: 'Elektroda referencyjna Ag/AgCl pozwalająca mierzyć potencjał samej anody podczas badań.',
-  },
-  en: {
-    anodeChamber: 'Oxygen-free wastewater chamber — lack of oxygen forces microbes to donate electrons to the electrode.',
-    cathodeChamber: 'Aerated cathode chamber where electrons, protons, and dissolved oxygen combine to form water.',
-    anodeElectrode: 'Porous carbon fabric or graphite fiber brush harvesting electrons from the microbial biofilm.',
-    cathodeElectrode: 'Catalyzed cathode (e.g. Pt/C or MnO₂) where oxygen reduction completes the circuit.',
-    membrane: 'Ion-exchange separator (PEM/CEM) letting balancing ions cross while limiting oxygen crossover.',
-    biofilm: 'Living layer of electrogenic microbes (e.g. Geobacter / Shewanella) oxidizing organic wastewater.',
-    externalCircuit: 'External copper wire and axial load resistor — electrons travel here to deliver electrical work.',
-    airCathodeWindow: 'Open-air PTFE gas-diffusion frame letting ambient O₂ reach the cathode without liquid aeration.',
-    tieRods: 'Four stainless-steel threaded tie rods and hex nuts clamping the acrylic plates and EPDM gaskets.',
-    tubing: 'Silicone feed and effluent hoses carrying wastewater during continuous-flow operation.',
-    referenceProbe: 'Ag/AgCl reference probe used in laboratory MFCs to measure individual electrode potentials.',
-  },
-};
-
-export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps) {
-  const { config, snapshot } = sim;
+export function ExplorePanel({
+  sim,
+  t,
+  locale,
+  selectedPart,
+  onClearSelectedPart,
+  onScrollToExperiment,
+}: ExplorePanelProps) {
+  const { liveConfig: config, reference } = sim;
+  const { snapshot } = reference;
   const powerDensityMwM2 = snapshot.outputs.powerDensityWpm2 * 1000;
   const tempC = UnitConversions.kelvinToCelsius(config.temperatureK);
   const codMgL = UnitConversions.kgPerM3ToMgPerL(config.initialCodKgPerM3);
@@ -71,9 +53,19 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
     const base = scenario.configOverrides.topology
       ? getPresetForTopology(scenario.configOverrides.topology)
       : { ...DEFAULT_MFC_CONFIG, geometry: { ...DEFAULT_MFC_CONFIG.geometry } };
-    sim.reset({ ...base, ...scenario.configOverrides });
-    sim.setSpeed(scenario.speedMultiplier);
-    sim.play();
+    const nextCfg = { ...base, ...scenario.configOverrides };
+    sim.setLiveConfig(nextCfg);
+
+    if (scenario.targetBand === 'experiment') {
+      sim.expReset({
+        syncFromLive: true,
+        initialCondition: scenario.initialCondition ?? 'fresh',
+        durationDays: scenario.durationDays ?? 30,
+        speedMultiplier: scenario.speedMultiplier,
+        autoPlay: true,
+      });
+      onScrollToExperiment();
+    }
   };
 
   return (
@@ -124,7 +116,7 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
             max={2000}
             step={10}
             value={Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 2000}
-            onChange={(e) => sim.updateConfig({ externalResistanceOhm: Number(e.target.value) })}
+            onChange={(e) => sim.updateLiveConfig({ externalResistanceOhm: Number(e.target.value) })}
           />
         </label>
 
@@ -142,7 +134,7 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
             step={1}
             value={tempC}
             onChange={(e) =>
-              sim.updateConfig({
+              sim.updateLiveConfig({
                 temperatureK: UnitConversions.celsiusToKelvin(Number(e.target.value)),
               })
             }
@@ -151,7 +143,7 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
             range={CORPUS_RANGES.temperatureC}
             snapLabel={t.parameters.snapMedian}
             onSnapMedian={() =>
-              sim.updateConfig({
+              sim.updateLiveConfig({
                 temperatureK: UnitConversions.celsiusToKelvin(CORPUS_RANGES.temperatureC.p50),
               })
             }
@@ -171,13 +163,13 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
             max={2500}
             step={50}
             value={codMgL}
-            onChange={(e) =>
-              sim.reset({
-                ...config,
-                initialCodKgPerM3: UnitConversions.mgPerLToKgPerM3(Number(e.target.value)),
-                influentCodKgPerM3: UnitConversions.mgPerLToKgPerM3(Number(e.target.value)),
-              })
-            }
+            onChange={(e) => {
+              const kgPerM3 = UnitConversions.mgPerLToKgPerM3(Number(e.target.value));
+              sim.updateLiveConfig({
+                initialCodKgPerM3: kgPerM3,
+                influentCodKgPerM3: kgPerM3,
+              });
+            }}
           />
         </label>
       </section>
@@ -192,12 +184,12 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
             <small>{powerAnalogy}</small>
           </div>
           <div className="kpi">
-            <span className="kpi-label">{t.explore.analogyWaterLabel}</span>
+            <span className="kpi-label">{t.explore.referenceFeedCodLabel}</span>
             <strong className="kpi-value">
-              {(snapshot.codRemovalFraction * 100).toFixed(1)} {t.units.percent}
+              {codMgL.toFixed(0)} {t.units.mgPerL}
             </strong>
             <small>
-              {UnitConversions.kgPerM3ToMgPerL(snapshot.state.codKgPerM3).toFixed(0)} {t.units.mgPerL}
+              {t.metrics.biofilmProxy}: {(snapshot.biofilmCoverage * 100).toFixed(0)}%
             </small>
           </div>
         </div>
@@ -205,7 +197,17 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
 
       {selectedPart && (
         <section className="card card-accent">
-          <h4>{t.reactorParts[selectedPart]}</h4>
+          <div className="row-between">
+            <h4>{t.reactorParts[selectedPart]}</h4>
+            <button
+              type="button"
+              className="btn-small"
+              aria-label={t.reactorParts.closeInspector}
+              onClick={onClearSelectedPart}
+            >
+              ×
+            </button>
+          </div>
           <p className="anatomy-text">{PART_EXPLANATIONS[locale][selectedPart]}</p>
         </section>
       )}

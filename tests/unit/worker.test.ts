@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AIR_CATHODE_MFC_PRESET } from '../../src/data/presets.ts';
 import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
 
-describe('Simulation Web Worker protocol & Issue #1 regressions (D1, D2, D4, D8)', () => {
+describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', () => {
   let posted: WorkerMessage[];
   let dispatch: (cmd: WorkerCommand) => void;
 
@@ -23,11 +23,19 @@ describe('Simulation Web Worker protocol & Issue #1 regressions (D1, D2, D4, D8)
     dispatch = (cmd: WorkerCommand) => {
       mockSelf.onmessage?.({ data: cmd } as MessageEvent<WorkerCommand>);
     };
-    dispatch({ type: 'init', config: AIR_CATHODE_MFC_PRESET, requestId: 1 });
+    dispatch({
+      type: 'init',
+      config: AIR_CATHODE_MFC_PRESET,
+      initialCondition: 'fresh',
+      durationDays: 30,
+      requestId: 1,
+    });
     posted.length = 0;
   });
 
-  const lastByType = <T extends WorkerMessage['type']>(type: T): Extract<WorkerMessage, { type: T }> | undefined => {
+  const lastByType = <T extends WorkerMessage['type']>(
+    type: T
+  ): Extract<WorkerMessage, { type: T }> | undefined => {
     for (let i = posted.length - 1; i >= 0; i--) {
       const m = posted[i];
       if (m.type === type) return m as Extract<WorkerMessage, { type: T }>;
@@ -35,122 +43,160 @@ describe('Simulation Web Worker protocol & Issue #1 regressions (D1, D2, D4, D8)
     return undefined;
   };
 
-  it('D1: resets state cleanly on mid-run geometry/volume change so COD mass conservation never breaks', () => {
-    dispatch({ type: 'seekToTime', targetTimeS: 10 * 86400, requestId: 2 });
-    const snap10 = lastByType('snapshot');
-    expect(snap10).toBeDefined();
-    if (snap10) {
-      expect(snap10.snapshot.state.timeS).toBeCloseTo(10 * 86400, 6);
-      expect(Math.abs(snap10.snapshot.massBalanceResidualKg)).toBeLessThan(1e-13);
-    }
+  it('keeps Domain A live reference 100% independent of Domain B experiment clock, seek, step, and reset', () => {
+    dispatch({ type: 'refreshReferenceAnalytics', requestId: 2 });
+    const initialRef = lastByType('referenceResult')?.reference;
+    expect(initialRef).toBeDefined();
+    const refPowerBefore = initialRef!.snapshot.outputs.powerDensityWpm2;
+    const refBiofilmBefore = initialRef!.snapshot.biofilmCoverage;
 
     posted.length = 0;
-    dispatch({
-      type: 'updateConfig',
-      patch: { geometry: { ...AIR_CATHODE_MFC_PRESET.geometry, widthM: 0.12 } },
-      requestId: 3,
-    });
-    const snapAfter = lastByType('snapshot');
-    const analyticsAfter = lastByType('analytics');
-    expect(snapAfter).toBeDefined();
-    expect(analyticsAfter).toBeDefined();
-    if (snapAfter) {
-      expect(snapAfter.snapshot.state.timeS).toBe(0);
-      expect(Math.abs(snapAfter.snapshot.massBalanceResidualKg)).toBeLessThan(1e-15);
-      expect(snapAfter.config.anodeVolumeM3).toBeGreaterThan(AIR_CATHODE_MFC_PRESET.anodeVolumeM3);
-    }
+    dispatch({ type: 'expSeek', targetTimeS: 15 * 86400, requestId: 3 });
+    expect(lastByType('referenceResult')).toBeUndefined();
+    const exp15 = lastByType('experimentSnapshot')?.experiment;
+    expect(exp15).toBeDefined();
+    expect(exp15!.snapshot.state.timeS).toBeCloseTo(15 * 86400, 6);
+
+    posted.length = 0;
+    dispatch({ type: 'expStep', dtSeconds: 86400, requestId: 4 });
+    expect(lastByType('referenceResult')).toBeUndefined();
+
+    // Re-querying reference confirms identical developed-biofilm snapshot
+    posted.length = 0;
+    dispatch({ type: 'refreshReferenceAnalytics', requestId: 5 });
+    const refAfter = lastByType('referenceResult')?.reference;
+    expect(refAfter!.snapshot.outputs.powerDensityWpm2).toBeCloseTo(refPowerBefore, 12);
+    expect(refAfter!.snapshot.biofilmCoverage).toBeCloseTo(refBiofilmBefore, 12);
   });
 
-  it('D2/D8: rejects cathode-scoped treatments and unknown catalog IDs via worker error message', () => {
+  it('auto-syncs experiment when idle at t = 0, but freezes experiment & prevents silent history overwrite once active', () => {
+    // At t = 0 (idle), updateLiveConfig updates BOTH live reference and idle experiment config
     dispatch({
-      type: 'updateConfig',
+      type: 'updateLiveConfig',
+      patch: { externalResistanceOhm: 220 },
+      requestId: 6,
+    });
+    expect(lastByType('referenceResult')?.reference.config.externalResistanceOhm).toBe(220);
+    expect(lastByType('experimentSnapshot')?.experiment.config.externalResistanceOhm).toBe(220);
+
+    // Advance experiment to Day 5
+    posted.length = 0;
+    dispatch({ type: 'expSeek', targetTimeS: 5 * 86400, requestId: 7 });
+    const expDay5 = lastByType('experimentSnapshot')?.experiment;
+    expect(expDay5).toBeDefined();
+    const historyLenAtDay5 = expDay5!.history.length;
+    const codAtDay5 = expDay5!.snapshot.state.codKgPerM3;
+
+    // Now edit liveConfig (both structural geometry and R_ext): Reference updates immediately, Experiment stays untouched!
+    posted.length = 0;
+    dispatch({
+      type: 'updateLiveConfig',
+      patch: {
+        externalResistanceOhm: 500,
+        geometry: { ...AIR_CATHODE_MFC_PRESET.geometry, widthM: 0.12 },
+      },
+      requestId: 8,
+    });
+    const refUpdated = lastByType('referenceResult')?.reference;
+    expect(refUpdated?.config.externalResistanceOhm).toBe(500);
+    expect(refUpdated?.config.anodeVolumeM3).toBeGreaterThan(AIR_CATHODE_MFC_PRESET.anodeVolumeM3);
+    // Experiment must NOT be silently reset or overwritten
+    expect(lastByType('experimentSnapshot')).toBeUndefined();
+
+    // Attempting to apply structural change as intervention MUST error cleanly
+    posted.length = 0;
+    dispatch({ type: 'expApplyIntervention', requestId: 9 });
+    expect(lastByType('error')?.message).toContain('Structural');
+
+    // Stepping experiment confirms past history and frozen config (220 Ω) are intact with exact mass balance
+    posted.length = 0;
+    dispatch({ type: 'expStep', dtSeconds: 3600, requestId: 10 });
+    const expAfterStep = lastByType('experimentSnapshot')?.experiment;
+    expect(expAfterStep!.config.externalResistanceOhm).toBe(220);
+    expect(expAfterStep!.history.length).toBe(historyLenAtDay5 + 1);
+    expect(expAfterStep!.history[historyLenAtDay5 - 1].codKgPerM3).toBeCloseTo(codAtDay5, 12);
+    expect(Math.abs(expAfterStep!.snapshot.massBalanceResidualKg)).toBeLessThan(1e-12);
+  });
+
+  it('logs operating-only mid-run interventions without rewriting past history and replays them deterministically on seek', () => {
+    dispatch({ type: 'expSeek', targetTimeS: 5 * 86400, requestId: 11 });
+    const preHistory = [...(lastByType('experimentSnapshot')?.experiment.history ?? [])];
+    expect(preHistory.length).toBeGreaterThan(10);
+
+    // Change only operating parameter R_ext in Band 1
+    posted.length = 0;
+    dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 480 }, requestId: 12 });
+    expect(lastByType('referenceResult')?.reference.config.externalResistanceOhm).toBe(480);
+
+    // Apply operating change as logged intervention at Day 5
+    posted.length = 0;
+    dispatch({ type: 'expApplyIntervention', requestId: 13 });
+    const postInt = lastByType('experimentSnapshot')?.experiment;
+    expect(postInt).toBeDefined();
+    expect(postInt!.events.length).toBe(1);
+    expect(postInt!.events[0].timeS).toBeCloseTo(5 * 86400, 6);
+    expect(postInt!.config.externalResistanceOhm).toBe(480);
+    // Pre-intervention history is strictly untouched
+    expect(postInt!.history[0].voltageV).toBeCloseTo(preHistory[0].voltageV, 12);
+    expect(postInt!.history[preHistory.length - 1].voltageV).toBeCloseTo(
+      preHistory[preHistory.length - 1].voltageV,
+      12
+    );
+    expect(Math.abs(postInt!.snapshot.massBalanceResidualKg)).toBeLessThan(1e-12);
+
+    // Seeking forward to Day 12 replays the Day 5 intervention deterministically
+    posted.length = 0;
+    dispatch({ type: 'expSeek', targetTimeS: 12 * 86400, requestId: 14 });
+    const day12 = lastByType('experimentSnapshot')?.experiment;
+    expect(day12!.events.length).toBe(1);
+    expect(day12!.config.externalResistanceOhm).toBe(480);
+    expect(day12!.snapshot.state.timeS).toBeCloseTo(12 * 86400, 6);
+    expect(Math.abs(day12!.snapshot.massBalanceResidualKg)).toBeLessThan(1e-12);
+  });
+
+  it('D2/D8: rejects cathode-scoped treatments and invalid configs without corrupting either domain', () => {
+    dispatch({
+      type: 'updateLiveConfig',
       patch: { surfaceTreatmentId: 'waterproofing' },
-      requestId: 4,
+      requestId: 15,
     });
     const err = lastByType('error');
-    expect(err).toBeDefined();
-    if (err) {
-      expect(err.requestId).toBe(4);
-      expect(err.message).toContain('cathode-scoped');
-    }
+    expect(err?.requestId).toBe(15);
+    expect(err?.message).toContain('cathode-scoped');
+
+    posted.length = 0;
+    const invalidCfg = { ...AIR_CATHODE_MFC_PRESET, externalResistanceOhm: -50, anodeVolumeM3: -1 };
+    dispatch({ type: 'setLiveConfig', config: invalidCfg, requestId: 16 });
+    expect(lastByType('error')?.requestId).toBe(16);
+    expect(lastByType('referenceResult')).toBeUndefined();
+
+    // Subsequent valid step still runs cleanly against uncorrupted config
+    posted.length = 0;
+    dispatch({ type: 'expStep', dtSeconds: 3600, requestId: 17 });
+    const stepExp = lastByType('experimentSnapshot')?.experiment;
+    expect(stepExp!.config.externalResistanceOhm).toBe(AIR_CATHODE_MFC_PRESET.externalResistanceOhm);
+    expect(stepExp!.snapshot.state.timeS).toBeCloseTo(3600, 6);
   });
 
-  it('D4: emits fresh analytics on pause with monotonic generation and runs Quick A/B inside worker', () => {
-    dispatch({ type: 'step', dtSeconds: 86400, requestId: 5 });
-    const genAfterStep = lastByType('snapshot');
-    expect(genAfterStep).toBeDefined();
-    const stepGen = genAfterStep ? genAfterStep.generation : 0;
-
-    posted.length = 0;
-    dispatch({ type: 'pause', requestId: 6 });
-    const pauseSnap = lastByType('snapshot');
-    const pauseAnalytics = lastByType('analytics');
-    expect(pauseSnap).toBeDefined();
-    expect(pauseAnalytics).toBeDefined();
-    if (pauseSnap && pauseAnalytics) {
-      expect(pauseSnap.generation).toBeGreaterThan(stepGen);
-      expect(pauseAnalytics.generation).toBe(pauseSnap.generation);
-      expect(pauseAnalytics.stateTimeS).toBeCloseTo(86400, 6);
-    }
-
-    posted.length = 0;
-    dispatch({ type: 'runQuickPairCompare', days: 5, requestId: 7 });
+  it('runs Quick A/B pair comparison inside worker and clamps experiment step to selected duration', () => {
+    dispatch({ type: 'runQuickPairCompare', mode: 'reference', requestId: 18 });
     const pairMsg = lastByType('quickPairResult');
     expect(pairMsg).toBeDefined();
-    if (pairMsg) {
-      expect(pairMsg.requestId).toBe(7);
-      expect(pairMsg.result.days).toBe(5);
-      expect(pairMsg.result.airPolarization.length).toBe(49);
-      expect(pairMsg.result.hcellPolarization.length).toBe(49);
-      expect(pairMsg.result.airSnapshot.outputs.effectiveInternalResistanceOhm).toBeLessThan(
-        pairMsg.result.hcellSnapshot.outputs.effectiveInternalResistanceOhm
-      );
-    }
-  });
+    expect(pairMsg!.requestId).toBe(18);
+    expect(pairMsg!.result.airPolarization.length).toBe(49);
+    expect(pairMsg!.result.hcellPolarization.length).toBe(49);
+    expect(pairMsg!.result.airSnapshot.snapshotKind).toBe('reference');
+    expect(pairMsg!.result.airSnapshot.outputs.effectiveInternalResistanceOhm).toBeLessThan(
+      pairMsg!.result.hcellSnapshot.outputs.effectiveInternalResistanceOhm
+    );
 
-  it('keeps active worker config uncorrupted when init or reset receives an invalid config', () => {
-    const invalidCfg = {
-      ...AIR_CATHODE_MFC_PRESET,
-      externalResistanceOhm: -50,
-      anodeVolumeM3: -1,
-    };
-
-    dispatch({ type: 'reset', config: invalidCfg, requestId: 8 });
-    const resetErr = lastByType('error');
-    expect(resetErr?.requestId).toBe(8);
-    expect(lastByType('snapshot')).toBeUndefined();
-
+    // Duration clamp check: set 7d duration, seek 7d -> completed
     posted.length = 0;
-    dispatch({ type: 'init', config: invalidCfg, requestId: 9 });
-    const initErr = lastByType('error');
-    expect(initErr?.requestId).toBe(9);
-    expect(lastByType('snapshot')).toBeUndefined();
-
-    // Subsequent valid step must still run cleanly against the uncorrupted previous config
-    posted.length = 0;
-    dispatch({ type: 'step', dtSeconds: 3600, requestId: 10 });
-    const stepSnap = lastByType('snapshot');
-    expect(stepSnap).toBeDefined();
-    if (stepSnap) {
-      expect(stepSnap.config.externalResistanceOhm).toBe(AIR_CATHODE_MFC_PRESET.externalResistanceOhm);
-      expect(stepSnap.config.anodeVolumeM3).toBeCloseTo(AIR_CATHODE_MFC_PRESET.anodeVolumeM3, 12);
-      expect(stepSnap.snapshot.state.timeS).toBeCloseTo(3600, 6);
-    }
-  });
-
-  it('keeps COD mass balance closed when updating initialCodKgPerM3 or initialBiomassKgPerM3 at t = 0', () => {
-    dispatch({
-      type: 'updateConfig',
-      patch: { initialCodKgPerM3: 2.2, influentCodKgPerM3: 2.2, initialBiomassKgPerM3: 0.4 },
-      requestId: 11,
-    });
-    const snap = lastByType('snapshot');
-    expect(snap).toBeDefined();
-    if (snap) {
-      expect(snap.snapshot.state.timeS).toBe(0);
-      expect(snap.snapshot.state.codKgPerM3).toBeCloseTo(2.2, 12);
-      expect(snap.snapshot.state.biomassKgPerM3).toBeCloseTo(0.4, 12);
-      expect(Math.abs(snap.snapshot.massBalanceResidualKg)).toBeLessThan(1e-15);
-    }
+    dispatch({ type: 'expSetDuration', durationDays: 7, requestId: 19 });
+    dispatch({ type: 'expSeek', targetTimeS: 10 * 86400, requestId: 20 });
+    const clamped = lastByType('experimentSnapshot')?.experiment;
+    expect(clamped!.snapshot.state.timeS).toBeCloseTo(7 * 86400, 6);
+    expect(clamped!.runState).toBe('completed');
+    expect(clamped!.running).toBe(false);
   });
 });

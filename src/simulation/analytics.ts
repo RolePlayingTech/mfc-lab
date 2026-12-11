@@ -1,13 +1,29 @@
 import { getMicrobe } from '../data/catalogs/microbes.ts';
 import { evaluateCircuit } from './engine.ts';
 import type {
+  ConfigDiffField,
+  ConfigDiffResult,
+  DominantLossSummary,
+  HistoryPoint,
   PhysicsCheckItem,
   SavedRun,
   SensitivityBar,
   SimulationConfig,
   SimulationSnapshot,
   SimulationState,
+  StabilizationAssessment,
+  StabilizationCriteria,
 } from './types.ts';
+
+export const DEFAULT_STABILIZATION_CRITERIA: StabilizationCriteria = {
+  minHours: 48,
+  windowHours: 24,
+  maxVoltageDriftPct: 1.0,
+  maxBiomassDriftPct: 1.0,
+  maxPowerDriftPct: 2.0,
+  maxCodDriftPct: 2.0,
+  depletedCodFraction: 0.02,
+};
 
 /**
  * Computes a ranked sensitivity tornado chart (±20% or bounded perturbation around
@@ -136,6 +152,8 @@ export function runPhysicsSanityChecks(
   const vResidual = outputs.lossBreakdown.voltageBalanceResidualV;
   const isClosedBranch = outputs.solverStatus === 'ok' || outputs.solverStatus === 'open_circuit';
   const voltageBalanceOk = isClosedBranch && Math.abs(vResidual) <= 1e-5;
+  const isReference = snapshot.snapshotKind === 'reference';
+  const ceValue = isReference ? outputs.instantaneousCe : snapshot.coulombicEfficiency;
 
   const checks: PhysicsCheckItem[] = [
     {
@@ -145,8 +163,8 @@ export function runPhysicsSanityChecks(
     },
     {
       id: 'ce_bound',
-      passed: snapshot.coulombicEfficiency >= 0 && snapshot.coulombicEfficiency <= 1 + 1e-9,
-      detail: `CE = ${(snapshot.coulombicEfficiency * 100).toFixed(1)}% ≤ 100%`,
+      passed: ceValue >= 0 && ceValue <= 1 + 1e-9,
+      detail: `${isReference ? 'CE_inst' : 'CE'} = ${(ceValue * 100).toFixed(1)}% ≤ 100%`,
     },
     {
       id: 'voltage_ceiling',
@@ -186,6 +204,384 @@ export function runPhysicsSanityChecks(
   return checks;
 }
 
+/**
+ * Classifies the dominant modelled voltage loss or active operating constraint
+ * directly from solver output without tuning or fabricated rankings.
+ */
+export function classifyDominantLoss(snapshot: SimulationSnapshot): DominantLossSummary {
+  const { outputs } = snapshot;
+  const eRev = Math.max(1e-6, outputs.reversibleVoltageV);
+
+  if (outputs.solverStatus === 'open_circuit') {
+    return { mechanism: 'open_circuit', lossV: 0, shareOfReversible: 0 };
+  }
+  if (outputs.solverStatus === 'supply_limited') {
+    const surplus = Math.max(0, outputs.lossBreakdown.voltageBalanceResidualV);
+    return { mechanism: 'supply_limited', lossV: surplus, shareOfReversible: surplus / eRev };
+  }
+  if (outputs.solverStatus === 'transport_limited') {
+    const surplus = Math.max(0, outputs.lossBreakdown.voltageBalanceResidualV);
+    return { mechanism: 'transport_limited', lossV: surplus, shareOfReversible: surplus / eRev };
+  }
+
+  const candidates: Array<{ mechanism: DominantLossSummary['mechanism']; lossV: number }> = [
+    { mechanism: 'ohmic', lossV: outputs.ohmicLossV },
+    { mechanism: 'anode_activation', lossV: outputs.anodeActivationLossV },
+    { mechanism: 'cathode_activation', lossV: outputs.cathodeActivationLossV },
+    { mechanism: 'concentration', lossV: outputs.concentrationLossV },
+  ];
+
+  let best = candidates[0];
+  for (const c of candidates) {
+    if (c.lossV > best.lossV) best = c;
+  }
+
+  if (best.lossV <= 1e-6) {
+    return { mechanism: 'none', lossV: 0, shareOfReversible: 0 };
+  }
+
+  return {
+    mechanism: best.mechanism,
+    lossV: best.lossV,
+    shareOfReversible: best.lossV / eRev,
+  };
+}
+
+function relativeWindowDriftPct(values: number[], floor: number): number {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const v of values) {
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const end = values[values.length - 1];
+  const denom = Math.max(Math.abs(end), floor);
+  return ((max - min) / denom) * 100;
+}
+
+function isWindowStabilized(
+  windowPts: HistoryPoint[],
+  config: SimulationConfig,
+  criteria: StabilizationCriteria
+): {
+  stabilized: boolean;
+  voltageDriftPct: number;
+  powerDriftPct: number;
+  biomassDriftPct: number;
+  codDriftPct: number;
+} {
+  const last = windowPts[windowPts.length - 1];
+  const voltageDriftPct = relativeWindowDriftPct(
+    windowPts.map((p) => p.voltageV),
+    0.01
+  );
+  const powerDriftPct = relativeWindowDriftPct(
+    windowPts.map((p) => p.powerDensityWpm2),
+    1e-4
+  );
+  const biomassDriftPct =
+    config.fidelity === 'L0'
+      ? 0
+      : relativeWindowDriftPct(
+          windowPts.map((p) => p.biomassKgPerM3),
+          1e-4
+        );
+  const codDriftPct =
+    config.fidelity === 'L0'
+      ? 0
+      : relativeWindowDriftPct(
+          windowPts.map((p) => p.codKgPerM3),
+          1e-4
+        );
+
+  const hasActivePotential = last.voltageV > 0.01;
+  const stabilized =
+    hasActivePotential &&
+    voltageDriftPct <= criteria.maxVoltageDriftPct &&
+    biomassDriftPct <= criteria.maxBiomassDriftPct &&
+    powerDriftPct <= criteria.maxPowerDriftPct &&
+    codDriftPct <= criteria.maxCodDriftPct;
+
+  return { stabilized, voltageDriftPct, powerDriftPct, biomassDriftPct, codDriftPct };
+}
+
+function extractTrailingWindow(history: HistoryPoint[], endIdx: number, windowSeconds: number): HistoryPoint[] {
+  const endTime = history[endIdx].timeS;
+  const startCutoff = endTime - windowSeconds;
+  let startIdx = endIdx;
+  while (startIdx > 0 && history[startIdx].timeS > startCutoff) {
+    startIdx -= 1;
+  }
+  return history.slice(startIdx, endIdx + 1);
+}
+
+/**
+ * Evaluates time-dependent experiment stabilization using an explicit, documented 24h rolling-window criterion:
+ * - Depleted (batch only, L1): S < 2% S_0 (or < 0.01 kg/m³ when S_0 > 0)
+ * - Too early: elapsed time < 48 h or < 2 samples spanning the trailing window
+ * - Stabilized: t >= 48 h, V > 10 mV, and over trailing 24 h:
+ *   |ΔV/V| <= 1%, |ΔX/X| <= 1%, |ΔP/P| <= 2%, |ΔS/S| <= 2%
+ * - Evolving: otherwise.
+ */
+export function evaluateStabilization(
+  history: HistoryPoint[],
+  config: SimulationConfig,
+  criteria: StabilizationCriteria = DEFAULT_STABILIZATION_CRITERIA,
+  lastInterventionTimeS = 0
+): StabilizationAssessment {
+  const windowSeconds = criteria.windowHours * 3600;
+  const minSeconds = criteria.minHours * 3600;
+
+  if (history.length === 0) {
+    return {
+      status: 'too_early',
+      windowHours: criteria.windowHours,
+      stabilizedAtTimeS: null,
+      voltageDriftPct: null,
+      powerDriftPct: null,
+      biomassDriftPct: null,
+      codDriftPct: null,
+      maxRelativeDriftPct: null,
+      criteria,
+    };
+  }
+
+  const last = history[history.length - 1];
+  const isBatch = config.flowRateM3PerS <= 1e-15;
+  if (
+    config.fidelity === 'L1' &&
+    isBatch &&
+    config.initialCodKgPerM3 > 1e-9 &&
+    (last.codKgPerM3 < criteria.depletedCodFraction * config.initialCodKgPerM3 ||
+      last.codKgPerM3 < 0.01)
+  ) {
+    return {
+      status: 'depleted',
+      windowHours: criteria.windowHours,
+      stabilizedAtTimeS: null,
+      voltageDriftPct: null,
+      powerDriftPct: null,
+      biomassDriftPct: null,
+      codDriftPct: null,
+      maxRelativeDriftPct: null,
+      criteria,
+    };
+  }
+
+  const effectiveElapsed = last.timeS - lastInterventionTimeS;
+  if (history.length < 2 || last.timeS < minSeconds || effectiveElapsed < windowSeconds) {
+    return {
+      status: 'too_early',
+      windowHours: criteria.windowHours,
+      stabilizedAtTimeS: null,
+      voltageDriftPct: null,
+      powerDriftPct: null,
+      biomassDriftPct: null,
+      codDriftPct: null,
+      maxRelativeDriftPct: null,
+      criteria,
+    };
+  }
+
+  const trailing = extractTrailingWindow(history, history.length - 1, windowSeconds);
+  const trailingSpanS = trailing[trailing.length - 1].timeS - trailing[0].timeS;
+  if (trailing.length < 2 || trailingSpanS < windowSeconds * 0.75) {
+    return {
+      status: 'too_early',
+      windowHours: criteria.windowHours,
+      stabilizedAtTimeS: null,
+      voltageDriftPct: null,
+      powerDriftPct: null,
+      biomassDriftPct: null,
+      codDriftPct: null,
+      maxRelativeDriftPct: null,
+      criteria,
+    };
+  }
+
+  const currentEval = isWindowStabilized(trailing, config, criteria);
+  const maxRelativeDriftPct = Math.max(
+    currentEval.voltageDriftPct,
+    currentEval.powerDriftPct,
+    currentEval.biomassDriftPct,
+    currentEval.codDriftPct
+  );
+
+  if (!currentEval.stabilized) {
+    return {
+      status: 'evolving',
+      windowHours: criteria.windowHours,
+      stabilizedAtTimeS: null,
+      voltageDriftPct: currentEval.voltageDriftPct,
+      powerDriftPct: currentEval.powerDriftPct,
+      biomassDriftPct: currentEval.biomassDriftPct,
+      codDriftPct: currentEval.codDriftPct,
+      maxRelativeDriftPct,
+      criteria,
+    };
+  }
+
+  // Locate earliest time >= max(minSeconds, lastInterventionTimeS + windowSeconds) where criterion held
+  let stabilizedAtTimeS = last.timeS;
+  const earliestEligibleS = Math.max(minSeconds, lastInterventionTimeS + windowSeconds);
+  for (let idx = 1; idx < history.length; idx++) {
+    if (history[idx].timeS < earliestEligibleS) continue;
+    const win = extractTrailingWindow(history, idx, windowSeconds);
+    if (win.length >= 2 && win[win.length - 1].timeS - win[0].timeS >= windowSeconds * 0.75) {
+      if (isWindowStabilized(win, config, criteria).stabilized) {
+        stabilizedAtTimeS = history[idx].timeS;
+        break;
+      }
+    }
+  }
+
+  return {
+    status: 'stabilized',
+    windowHours: criteria.windowHours,
+    stabilizedAtTimeS,
+    voltageDriftPct: currentEval.voltageDriftPct,
+    powerDriftPct: currentEval.powerDriftPct,
+    biomassDriftPct: currentEval.biomassDriftPct,
+    codDriftPct: currentEval.codDriftPct,
+    maxRelativeDriftPct,
+    criteria,
+  };
+}
+
+function valuesEqual(a: string | number | boolean, b: string | number | boolean): boolean {
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) {
+      return a === b;
+    }
+    const scale = Math.max(1, Math.abs(a), Math.abs(b));
+    return Math.abs(a - b) <= 1e-10 * scale;
+  }
+  return a === b;
+}
+
+const OPERATING_CONFIG_KEYS = [
+  'externalResistanceOhm',
+  'temperatureK',
+  'ph',
+  'flowRateM3PerS',
+  'influentCodKgPerM3',
+] as const;
+
+const STRUCTURAL_CONFIG_KEYS = [
+  'topology',
+  'fidelity',
+  'anodeMaterialId',
+  'cathodeMaterialId',
+  'surfaceTreatmentId',
+  'membraneMaterialId',
+  'microbeId',
+  'anodeVolumeM3',
+  'electrodeAreaM2',
+  'electrodeSpacingM',
+  'electrolyteConductivitySPerM',
+  'deriveInternalResistance',
+  'initialCodKgPerM3',
+  'openCircuitVoltageV',
+  'internalResistanceOhm',
+  'maxUptakeRatePerS',
+  'halfSaturationCodKgPerM3',
+  'biomassYield',
+  'biomassDecayRatePerS',
+  'maxBiomassKgPerM3',
+  'effectiveCoulombicFraction',
+  'limitingCurrentDensityApm2',
+] as const;
+
+/**
+ * Compares the live laboratory config against an active experiment's frozen config.
+ * Classifies differences into operating-only (safe to apply mid-run as a logged intervention
+ * without breaking mass conservation) vs structural (requires explicit restart from t = 0).
+ */
+export function diffExperimentConfig(
+  liveConfig: SimulationConfig,
+  experimentConfig: SimulationConfig
+): ConfigDiffResult {
+  const fields: ConfigDiffField[] = [];
+
+  for (const key of OPERATING_CONFIG_KEYS) {
+    const prev = experimentConfig[key];
+    const curr = liveConfig[key];
+    if (!valuesEqual(prev, curr)) {
+      fields.push({
+        key,
+        category: 'operating',
+        previousValue: prev,
+        currentValue: curr,
+      });
+    }
+  }
+
+  for (const key of STRUCTURAL_CONFIG_KEYS) {
+    const prev = experimentConfig[key];
+    const curr = liveConfig[key];
+    if (!valuesEqual(prev, curr)) {
+      fields.push({
+        key,
+        category: 'structural',
+        previousValue: prev,
+        currentValue: curr,
+      });
+    }
+  }
+
+  if (liveConfig.geometry.shape !== experimentConfig.geometry.shape) {
+    fields.push({
+      key: 'geometry.shape',
+      category: 'structural',
+      previousValue: experimentConfig.geometry.shape,
+      currentValue: liveConfig.geometry.shape,
+    });
+  }
+  for (const gKey of ['widthM', 'heightM', 'depthM'] as const) {
+    if (!valuesEqual(experimentConfig.geometry[gKey], liveConfig.geometry[gKey])) {
+      fields.push({
+        key: `geometry.${gKey}`,
+        category: 'structural',
+        previousValue: experimentConfig.geometry[gKey],
+        currentValue: liveConfig.geometry[gKey],
+      });
+    }
+  }
+
+  if (fields.length === 0) {
+    return {
+      severity: 'none',
+      hasDiff: false,
+      fields: [],
+      canApplyAsIntervention: false,
+    };
+  }
+
+  const hasStructural = fields.some((f) => f.category === 'structural');
+  return {
+    severity: hasStructural ? 'structural' : 'operating',
+    hasDiff: true,
+    fields,
+    canApplyAsIntervention: !hasStructural,
+  };
+}
+
+/**
+ * Extracts only the operating-parameter patch from liveConfig relative to experimentConfig.
+ */
+export function extractOperatingPatch(
+  liveConfig: SimulationConfig,
+  experimentConfig: SimulationConfig
+): Partial<SimulationConfig> {
+  const patch: Partial<SimulationConfig> = {};
+  for (const key of OPERATING_CONFIG_KEYS) {
+    if (!valuesEqual(experimentConfig[key], liveConfig[key])) {
+      patch[key] = liveConfig[key];
+    }
+  }
+  return patch;
+}
+
 export interface RunComparisonSummary {
   deltaVoltageMv: number;
   deltaCurrentDensityApm2: number;
@@ -194,6 +590,10 @@ export interface RunComparisonSummary {
   deltaCePctPoints: number;
   deltaCodRemovalPctPoints: number;
   deltaOhmicOhm: number;
+}
+
+function effectiveRunCe(snap: SimulationSnapshot): number {
+  return snap.snapshotKind === 'reference' ? snap.outputs.instantaneousCe : snap.coulombicEfficiency;
 }
 
 export function compareRuns(runA: SavedRun, runB: SavedRun): RunComparisonSummary {
@@ -205,7 +605,7 @@ export function compareRuns(runA: SavedRun, runB: SavedRun): RunComparisonSummar
       runB.snapshot.outputs.currentDensityApm2 - runA.snapshot.outputs.currentDensityApm2,
     deltaPowerDensityMWpm2: pB - pA,
     deltaPowerPct: pA > 1e-6 ? ((pB - pA) / pA) * 100 : null,
-    deltaCePctPoints: (runB.snapshot.coulombicEfficiency - runA.snapshot.coulombicEfficiency) * 100,
+    deltaCePctPoints: (effectiveRunCe(runB.snapshot) - effectiveRunCe(runA.snapshot)) * 100,
     deltaCodRemovalPctPoints:
       (runB.snapshot.codRemovalFraction - runA.snapshot.codRemovalFraction) * 100,
     deltaOhmicOhm:

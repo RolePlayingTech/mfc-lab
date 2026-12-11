@@ -3,6 +3,8 @@ const INFINITY_TOKEN = 'Infinity';
 const INFINITY_ALLOWED_KEYS = new Set<string>([
   'externalResistanceOhm',
   'electronSupplyBoundA',
+  'previousValue',
+  'currentValue',
 ]);
 
 /**

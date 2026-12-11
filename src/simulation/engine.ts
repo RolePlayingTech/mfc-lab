@@ -17,15 +17,46 @@ import type {
   CircuitOutputs,
   ConfigValidationResult,
   DerivedOhmicBreakdown,
+  HistoryPoint,
+  InoculumConditionId,
   PolarizationPoint,
   SimulationConfig,
   SimulationSnapshot,
   SimulationState,
+  SnapshotKind,
   SolverStatus,
 } from './types.ts';
 
 const MAX_SUBSTEP_S = 180; // 3-minute canonical max ODE substep for strict speed invariance (< 1e-6)
 const MAX_CFL_DILUTION_STEP = 0.25; // Ensures Q/V * h <= 0.25 (zero washout overshoot or mass violation)
+
+/**
+ * Explicitly declared developed-biofilm reference biomass fraction (65% of X_max).
+ * This defines a transparent snapshot reference state — NOT a computed steady state.
+ */
+export const DEVELOPED_REFERENCE_BIOMASS_FRACTION = 0.65;
+
+/**
+ * Independent initial biomass fractions for the optional time-dependent experiment.
+ * - fresh (4%): early inoculation; OCV remains non-zero per Nernst baseline while loaded I is supply-limited.
+ * - partial (30%): partially colonized anode.
+ * - mature (65%): aligns with developed-biofilm reference for transparent t=0 comparison.
+ */
+export const INOCULUM_BIOMASS_FRACTIONS: Record<InoculumConditionId, number> = {
+  fresh: 0.04,
+  partial: 0.3,
+  mature: DEVELOPED_REFERENCE_BIOMASS_FRACTION,
+};
+
+/**
+ * Deep-clones a SimulationConfig (preserving nested geometry immutability).
+ */
+export function cloneConfig(config: SimulationConfig): SimulationConfig {
+  return {
+    ...config,
+    geometry: { ...config.geometry },
+  };
+}
 
 function resolveAnodeTreatment(surfaceTreatmentId: string) {
   const entry = getSurfaceTreatment(surfaceTreatmentId);
@@ -250,6 +281,74 @@ export function createInitialState(config: SimulationConfig): SimulationState {
     cumulativeCodConsumedKg: 0,
     cumulativeChargeC: 0,
     cumulativeEnergyJ: 0,
+  };
+}
+
+/**
+ * Creates the explicitly declared developed-biofilm reference state for live primary-lab predictions:
+ * 65% X_max active biomass proxy and bulk feed COD = initialCodKgPerM3, independent of experiment clock.
+ */
+export function createDevelopedReferenceState(config: SimulationConfig): SimulationState {
+  const check = validateConfig(config);
+  if (!check.valid) {
+    throw new Error(`Invalid MFC configuration: ${check.errors.join('; ')}`);
+  }
+  return {
+    timeS: 0,
+    codKgPerM3: config.initialCodKgPerM3,
+    biomassKgPerM3: DEVELOPED_REFERENCE_BIOMASS_FRACTION * config.maxBiomassKgPerM3,
+    cumulativeCodInKg: 0,
+    cumulativeCodOutKg: 0,
+    cumulativeCodConsumedKg: 0,
+    cumulativeChargeC: 0,
+    cumulativeEnergyJ: 0,
+  };
+}
+
+/**
+ * Creates an independent t = 0 state for the optional time-dependent experiment
+ * using the selected inoculum condition ('fresh' | 'partial' | 'mature').
+ */
+export function createExperimentInitialState(
+  config: SimulationConfig,
+  condition: InoculumConditionId
+): SimulationState {
+  const check = validateConfig(config);
+  if (!check.valid) {
+    throw new Error(`Invalid MFC configuration: ${check.errors.join('; ')}`);
+  }
+  const fraction = INOCULUM_BIOMASS_FRACTIONS[condition];
+  return {
+    timeS: 0,
+    codKgPerM3: config.initialCodKgPerM3,
+    biomassKgPerM3: fraction * config.maxBiomassKgPerM3,
+    cumulativeCodInKg: 0,
+    cumulativeCodOutKg: 0,
+    cumulativeCodConsumedKg: 0,
+    cumulativeChargeC: 0,
+    cumulativeEnergyJ: 0,
+  };
+}
+
+/**
+ * Converts a SimulationSnapshot into an expanded time-series HistoryPoint.
+ */
+export function snapshotToHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
+  return {
+    timeS: snap.state.timeS,
+    voltageV: snap.outputs.voltageV,
+    currentA: snap.outputs.currentA,
+    currentDensityApm2: snap.outputs.currentDensityApm2,
+    powerW: snap.outputs.powerW,
+    powerDensityWpm2: snap.outputs.powerDensityWpm2,
+    codKgPerM3: snap.state.codKgPerM3,
+    codRemovalFraction: snap.codRemovalFraction,
+    biomassKgPerM3: snap.state.biomassKgPerM3,
+    biofilmCoverage: snap.biofilmCoverage,
+    coulombicEfficiency: snap.coulombicEfficiency,
+    instantaneousCe: snap.outputs.instantaneousCe,
+    cumulativeChargeC: snap.state.cumulativeChargeC,
+    cumulativeEnergyJ: snap.state.cumulativeEnergyJ,
   };
 }
 
@@ -611,7 +710,11 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 /**
  * Builds an immutable snapshot with conservation diagnostics from current state and config.
  */
-export function buildSnapshot(state: SimulationState, config: SimulationConfig): SimulationSnapshot {
+export function buildSnapshot(
+  state: SimulationState,
+  config: SimulationConfig,
+  snapshotKind: SnapshotKind = 'experiment'
+): SimulationSnapshot {
   const outputs = evaluateCircuit(state, config);
   const check = validateConfig(config);
   const warnings = [...check.warnings];
@@ -649,11 +752,12 @@ export function buildSnapshot(state: SimulationState, config: SimulationConfig):
   const biofilmCoverage =
     state.biomassKgPerM3 <= 0
       ? 0
-      : Math.min(1, Math.max(0.05, state.biomassKgPerM3 / Math.max(1e-6, config.maxBiomassKgPerM3)));
+      : Math.min(1, Math.max(0, state.biomassKgPerM3 / Math.max(1e-6, config.maxBiomassKgPerM3)));
 
   const areaToVolumeRatioPerM = config.electrodeAreaM2 / Math.max(1e-9, V);
 
   return {
+    snapshotKind,
     state: { ...state },
     outputs,
     codRemovalFraction,

@@ -14,6 +14,9 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('vite/preload-helper')) {
+            return 'vendor-react';
+          }
           if (!normalized.includes('/node_modules/')) return undefined;
           if (
             normalized.includes('/node_modules/react/') ||
@@ -33,6 +36,9 @@ export default defineConfig({
             normalized.includes('/node_modules/use-sync-external-store/')
           ) {
             return 'vendor-r3f';
+          }
+          if (normalized.includes('/node_modules/three/examples/jsm/exporters/')) {
+            return undefined;
           }
           if (
             normalized.includes('/node_modules/three/') ||

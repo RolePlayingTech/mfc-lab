@@ -20,7 +20,18 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     const enKeys = collectKeys(dictionaries.en as unknown as Record<string, unknown>);
     const plKeys = collectKeys(dictionaries.pl as unknown as Record<string, unknown>);
     expect(plKeys).toEqual(enKeys);
-    expect(enKeys.length).toBeGreaterThan(80);
+    expect(enKeys.length).toBeGreaterThan(150);
+  });
+
+  it('localizes legend transport labels, 2D labels, and Band 2 experiment copy cleanly in Polish', () => {
+    expect(dictionaries.pl.visualModes.legendElectrons).toContain('przewód zewnętrzny');
+    expect(dictionaries.pl.visualModes.legendIons).toContain('kationy');
+    expect(dictionaries.pl.visualModes.legendOxygen).toContain('katody');
+    expect(dictionaries.pl.viewport2d.ambientOxygen).toContain('powietrze');
+    expect(dictionaries.pl.parameters.fidelityL0Option).toContain('Obwód');
+    expect(dictionaries.pl.research.runs.metricCol).toBe('Metryka');
+    expect(dictionaries.pl.experiment.sectionTitle).toContain('Eksperyment w czasie');
+    expect(dictionaries.pl.reference.stateDisclosureL1).toContain('nie stan ustalony');
   });
 
   it('detects Polish and English browser locales cleanly', () => {
