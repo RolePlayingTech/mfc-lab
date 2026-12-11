@@ -85,6 +85,103 @@ The current test showing a difference between Pt/C and plain carbon only confirm
 - Thickness comparisons must hold the distance between active surfaces constant or explicitly update it from geometry.
 - The oxygen balance must distinguish ORR consumption from crossover and must not penalize CE twice for the same oxygen flux.
 
+### 2.2. Cathode configuration principle: select materials first, expose manual parameters only in Research Mode
+
+**Design decision:** in the default workflow, users select the cathode material and architecture. The engine retrieves the associated properties from the catalogue. Users should not need to enter ORR kinetic parameters to run an ordinary experiment. Model-level parameters remain available for explicit overrides in a separate research workflow.
+
+#### A. Standard Experiment: user-facing choices
+
+1. **Catalyst / catalyst-layer formulation** — e.g. Pt/C, MnO₂, Fe–N–C, activated carbon or plain carbon. A catalogue entry must describe a specific formulation, not merely a broad chemical name.
+2. **Catalyst loading** [mg/cm²] — catalyst mass deposited per geometric cathode area. This should be an explicit experimental control because the same chemistry at different loadings can have different accessible area and performance.
+3. **GDL / gas-diffusion layer** — select a material or ready-made GDL configuration from the catalogue. For a custom electrode, users may change thickness, porosity or wetting state when data and model support it.
+4. **Cathode geometry** — projected area, number of active faces and current-collector contact arrangement.
+5. **Air-side conditions** — at minimum temperature, oxygen partial pressure and humidity when supported by the selected model fidelity.
+
+In an ordinary experiment, users do **not** directly set ORR exchange current density, charge-transfer coefficients, effective oxygen diffusivity or ECSA. These are properties derived from the selected formulation, its loading, layer architecture and operating conditions—or unknown data that must be explicitly labelled as such.
+
+#### B. What should come from the material catalogue
+
+A specific catalyst-formulation record should contain, where available:
+
+- composition, support and preparation method / formulation identifier;
+- loading range for which supporting data exist;
+- measured ORR activity and measurement conditions (electrolyte, pH, temperature, potential, method and normalization);
+- kinetic parameters required by the solver, e.g. i0 or a measured kinetic curve, transfer coefficients and electron number where the mechanism is justified;
+- ECSA or its measurement method; do not automatically derive ECSA from BET;
+- layer conductivity/resistance and contact resistance where measured;
+- source, uncertainty, validity range and data status.
+
+**Important:** the label “Pt/C” alone does not define one unique i0, ECSA or ORR curve. Particle size, support, binder, dispersion, loading and electrode preparation can all change performance. The catalogue must distinguish specific formulations and measurement conditions. If reliable data are unavailable, show “data unavailable” or a clearly labelled illustrative value—never false precision.
+
+#### C. How the engine should calculate ORR
+
+ORR is **not a slider that directly sets performance**. It is a reaction calculated by the engine from kinetic and transport models. In simplified terms:
+
+1. formulation selection supplies baseline kinetic data;
+2. loading and surface accessibility determine catalyst amount and accessible active area, where data support that conversion;
+3. operating conditions and local oxygen concentration determine transport limitations;
+4. local potential/overpotential, temperature and kinetics determine the local ORR rate;
+5. the solver couples the cathode polarization relation to the anode, resistances and external load to find the shared operating point.
+
+Do not assume a simple linear loading → ECSA → i0 conversion without data demonstrating catalyst utilization. If such a correlation is used, document and calibrate it explicitly. Otherwise, use measured parameters for the complete catalyst layer.
+
+#### D. GDL and complete cathode architecture
+
+The catalyst and GDL are separate components. Selecting Pt/C must not silently define the GDL. A GDL/component catalogue entry should describe:
+
+- material and structure (e.g. carbon cloth, carbon paper, carbon felt, PTFE-treated layer);
+- thickness and compression state;
+- porosity, tortuosity and, if known, effective oxygen diffusivity;
+- hydrophobicity / PTFE content and wetting behaviour under stated conditions;
+- conductivity and contact resistance;
+- water saturation/flooding data, where available.
+
+The target workflow should allow users to select a ready-made **Cathode Assembly Preset** (catalyst + loading + catalyst layer + GDL/MPL + collector) and then replace individual components. Every preset must show which properties are measured, literature-sourced, estimated or illustrative.
+
+#### E. Research Mode — explicit parameter overrides
+
+Advanced users may enable manual overrides for selected parameters, for example:
+
+- ORR exchange current density or a directly measured ORR curve;
+- transfer coefficients and kinetic-model parameters;
+- ECSA / catalyst utilization;
+- effective oxygen diffusivity and GDL transport parameters;
+- conductivity and contact resistance;
+- wetting / water-saturation parameters.
+
+Every override must:
+- retain the catalogue value as a reference;
+- show the overridden value, unit, range and source;
+- be marked user override / custom;
+- state whether it is measured, literature-derived, fitted or hypothetical;
+- pass unit and range validation;
+- be stored in the experiment manifest so the result is reproducible.
+
+An override must not silently modify the global material catalogue record; it applies only to that experiment.
+
+#### F. Proposed domain data model
+
+Working names to adapt to the project's existing types:
+
+- CathodeCatalystMaterial — formulation identity and baseline ORR data;
+- CathodeCatalystLayerConfig — loading, binder, thickness and catalyst accessibility;
+- GasDiffusionLayerMaterial — GDL material properties;
+- CathodeAssemblyPreset — combination of catalyst layer, GDL/MPL and collector;
+- ParameterProvenance — unit, source, measurement method, uncertainty, range and status;
+- ExperimentParameterOverride — experiment-local parameter override.
+
+This is a proposed domain contract, not a claim that these types already exist in code.
+
+#### G. Acceptance criteria
+
+- Selecting a catalyst changes results through data associated with its specific formulation, not an arbitrary bonus attached to its material name.
+- Changing loading affects calculations only through a documented accessible-catalyst/surface model or a measured layer characteristic.
+- Changing GDL affects oxygen transport and flooding, not intrinsic catalyst kinetics.
+- Temperature affects kinetics and transport through stated relationships, not one universal multiplier.
+- ORR is a calculated output and may be displayed on a polarization plot; it is not an ordinary slider.
+- Research Mode supports controlled overrides with full data provenance.
+- Missing data remain visible and are not silently replaced by unlabelled defaults.
+
 ## 3. Definitions and units
 
 | Quantity | Symbol | SI unit | Meaning |
