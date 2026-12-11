@@ -1,6 +1,10 @@
 # Scientific model: progressive fidelity and validation
 Status: proposed equations and test plan, not calibrated or approved. See RESEARCH.md for references. The first release is an educational simulator, not an engineering design tool or a measured digital twin.
 
+## Air-cathode anode-thickness work package
+
+The current L1 kernel does **not** contain an anode-thickness parameter or spatial transport inside the porous anode. `electrodeAreaM2` is projected area and `anodeVolumeM3` is reactor liquid volume; neither represents anode-material volume. Do not claim that thickness changes L1 predictions. The proposed next step is a separate L2 1D porous-electrode / reaction-diffusion model, with explicit substrate and oxygen transport, accessible internal area, electronic/ionic conduction and current-collector boundary conditions. It must not assume a monotonic power increase with thickness. See the [English design specification](AIR_CATHODE_ANODE_THICKNESS_MODEL.md) and [Polish version](pl/MODEL_GRUBOSCI_ANODY_AIR_CATHODE.md).
+
 ## Fidelity ladder
 - L0: linear equivalent circuit, constant E_oc and R_int; analytic benchmark only.
 - L1: well-mixed batch or continuous stirred anode, reduced biological kinetics and COD balance, nonlinear losses if justified; explicit oxygen/cathode assumptions. Target v0.1. No spatial predictions.
