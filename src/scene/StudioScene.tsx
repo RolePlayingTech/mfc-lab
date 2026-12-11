@@ -1,4 +1,12 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+} from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Lightformer, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
@@ -6,6 +14,10 @@ import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.t
 import { exportObjectToOBJ, exportObjectToSTL } from './exporters.ts';
 import { AirCathodeAssembly } from './reactors/AirCathodeAssembly.tsx';
 import { DualChamberAssembly } from './reactors/DualChamberAssembly.tsx';
+import {
+  computeAirCathodeLayout,
+  computeDualChamberLayout,
+} from './reactors/sharedHardware.tsx';
 import type {
   CameraPreset,
   ReactorPartId,
@@ -25,49 +37,117 @@ interface StudioSceneProps {
   resetCounter: number;
 }
 
-const CAMERA_TARGETS: Record<
-  CameraPreset,
-  { pos: [number, number, number]; target: [number, number, number] }
-> = {
-  overview: { pos: [3.2, 2.45, 4.7], target: [0, 0.12, 0.1] },
-  cutaway: { pos: [0.22, 0.85, 4.85], target: [0, 0.12, 0] },
-  exploded: { pos: [2.7, 2.5, 5.85], target: [0, 0.12, 0.1] },
-  microscope: { pos: [-0.35, 0.18, 1.38], target: [-0.45, 0.0, 0] },
-};
+interface CameraPose {
+  pos: [number, number, number];
+  target: [number, number, number];
+}
+
+/**
+ * Computes exact camera pose & OrbitControls target for every preset from the live
+ * parametric reactor layout so Microscope view frames the porous anode + biofilm
+ * cleanly across both topologies and all spacing/geometry configurations.
+ */
+function computeCameraPose(config: SimulationConfig, preset: CameraPreset): CameraPose {
+  if (config.topology === 'air-cathode-mfc') {
+    const layout = computeAirCathodeLayout(config, preset);
+    if (preset === 'microscope') {
+      const targetX = layout.anodeX + (layout.isBrush ? layout.anodeHalfX * 0.25 : layout.anodeHalfX + 0.015);
+      const gap = Math.max(0.2, layout.cathodeX - layout.anodeX);
+      // Aim cleanly through the open cutaway face at a 3/4 macro angle without hitting cathode or wires
+      const offsetX = THREE.MathUtils.clamp(gap * 0.42, 0.14, 0.26);
+      const camZ = THREE.MathUtils.clamp(layout.electrodeSide * 0.96, 0.84, 1.18);
+      return {
+        pos: [targetX + offsetX, 0.08, camZ],
+        target: [targetX, 0.02, 0],
+      };
+    }
+    if (preset === 'cutaway') {
+      return { pos: [0.2, 0.82, 5.0], target: [0, 0.18, 0] };
+    }
+    if (preset === 'exploded') {
+      return { pos: [2.75, 2.45, 5.85], target: [0, 0.14, 0.1] };
+    }
+    return { pos: [3.15, 2.35, 4.65], target: [0, 0.12, 0.1] };
+  }
+
+  // Dual-Chamber H-Cell
+  const layout = computeDualChamberLayout(config, preset);
+  if (preset === 'microscope') {
+    const targetX = layout.anodeX + (layout.isBrush ? layout.anodeHalfX * 0.25 : layout.anodeHalfX + 0.015);
+    // Keep camera on the anode side of the central PEM flange gasket (x <= -0.14)
+    const maxOffsetX = Math.max(0.08, -0.14 - targetX);
+    const offsetX = Math.min(0.22, maxOffsetX);
+    const camZ = THREE.MathUtils.clamp(layout.electrodeSide * 0.98, 0.86, 1.18);
+    return {
+      pos: [targetX + offsetX, 0.08, camZ],
+      target: [targetX, 0.02, 0],
+    };
+  }
+  if (preset === 'cutaway') {
+    return { pos: [0.18, 0.82, 5.15], target: [0, 0.16, 0] };
+  }
+  if (preset === 'exploded') {
+    return { pos: [2.8, 2.5, 6.0], target: [0, 0.1, 0.1] };
+  }
+  return { pos: [3.3, 2.45, 5.05], target: [0, 0.1, 0.1] };
+}
 
 function CameraRig({
+  pose,
   preset,
+  topology,
   resetCounter,
 }: {
+  pose: CameraPose;
   preset: CameraPreset;
+  topology: SimulationConfig['topology'];
   resetCounter: number;
 }) {
   const { camera } = useThree();
-  const goalPos = useRef(new THREE.Vector3(...CAMERA_TARGETS.overview.pos));
+  const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
+  const goalPos = useRef(new THREE.Vector3(...pose.pos));
+  const goalTarget = useRef(new THREE.Vector3(...pose.target));
   const animating = useRef(true);
 
+  const [px, py, pz] = pose.pos;
+  const [tx, ty, tz] = pose.target;
+
+  // Animate cleanly on preset switch, topology switch, explicit camera reset,
+  // or when geometry/spacing shifts the anode while actively in Microscope mode.
   useEffect(() => {
-    const cfg = CAMERA_TARGETS[preset];
-    goalPos.current.set(...cfg.pos);
+    goalPos.current.set(px, py, pz);
+    goalTarget.current.set(tx, ty, tz);
     animating.current = true;
-  }, [preset, resetCounter]);
+  }, [preset, topology, resetCounter, px, py, pz, tx, ty, tz]);
 
   useFrame((_, delta) => {
     if (!animating.current) return;
-    const alpha = Math.min(1, delta * 5.2);
+    const controls = controlsRef.current;
+    const alpha = Math.min(1, delta * 5.6);
+
     camera.position.lerp(goalPos.current, alpha);
-    if (camera.position.distanceTo(goalPos.current) < 0.015) {
+    if (controls) {
+      controls.target.lerp(goalTarget.current, alpha);
+      controls.update();
+    }
+
+    const posDone = camera.position.distanceTo(goalPos.current) < 0.01;
+    const targetDone = !controls || controls.target.distanceTo(goalTarget.current) < 0.01;
+    if (posDone && targetDone) {
       camera.position.copy(goalPos.current);
+      if (controls) {
+        controls.target.copy(goalTarget.current);
+        controls.update();
+      }
       animating.current = false;
     }
   });
 
-  const target = CAMERA_TARGETS[preset].target;
   return (
     <OrbitControls
+      ref={controlsRef}
       makeDefault
-      target={target}
-      minDistance={0.95}
+      minDistance={0.55}
       maxDistance={12}
       enableDamping
       onStart={() => {
@@ -76,6 +156,8 @@ function CameraRig({
     />
   );
 }
+
+const INITIAL_CAMERA_POS: [number, number, number] = [3.15, 2.35, 4.65];
 
 export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(function StudioScene(
   {
@@ -91,7 +173,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   ref
 ) {
   const exportGroupRef = useRef<THREE.Group>(null);
-  const internalResetRef = useRef(0);
+  const [internalResetCount, setInternalResetCount] = useState(0);
 
   useImperativeHandle(
     ref,
@@ -105,7 +187,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         exportObjectToOBJ(exportGroupRef.current, `mfc-lab-${config.topology}.obj`);
       },
       resetCamera: () => {
-        internalResetRef.current += 1;
+        setInternalResetCount((c) => c + 1);
       },
     }),
     [config.topology]
@@ -116,10 +198,17 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   const gridCellColor = isLight ? '#cbd9e8' : '#1e293b';
   const gridSectionColor = isLight ? '#9fb8d4' : '#334155';
 
-  // Ground plane Y aligns neatly under the reactor baseplate
-  const scale = config.topology === 'air-cathode-mfc' ? 20 : 18;
-  const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * scale, 1.0, 2.2);
-  const floorY = -chamberH * 0.5 - 0.245;
+  // Compute ground plane Y and active camera pose from the shared parametric layout
+  const floorY = useMemo(() => {
+    return config.topology === 'air-cathode-mfc'
+      ? computeAirCathodeLayout(config, cameraPreset).floorY
+      : computeDualChamberLayout(config, cameraPreset).floorY;
+  }, [config, cameraPreset]);
+
+  const cameraPose = useMemo(
+    () => computeCameraPose(config, cameraPreset),
+    [config, cameraPreset]
+  );
 
   return (
     <Canvas
@@ -131,7 +220,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         toneMapping: THREE.ACESFilmicToneMapping,
         toneMappingExposure: isLight ? 1.08 : 1.0,
       }}
-      camera={{ position: CAMERA_TARGETS.overview.pos, fov: 40 }}
+      camera={{ position: INITIAL_CAMERA_POS, fov: 40 }}
     >
       <color attach="background" args={[bgColor]} />
       <fog attach="fog" args={[bgColor, 11, 24]} />
@@ -198,7 +287,12 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         far={4.5}
       />
 
-      <CameraRig preset={cameraPreset} resetCounter={resetCounter} />
+      <CameraRig
+        pose={cameraPose}
+        preset={cameraPreset}
+        topology={config.topology}
+        resetCounter={resetCounter + internalResetCount}
+      />
     </Canvas>
   );
 });

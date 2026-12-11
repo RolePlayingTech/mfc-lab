@@ -10,11 +10,14 @@ import type { SimulationConfig, SimulationSnapshot } from '../../simulation/type
 import type { CameraPreset, ReactorPartId, SceneVisualMode } from '../types.ts';
 import {
   BiofilmColonies,
+  computeDualChamberLayout,
   createSeededRng,
   ExternalResistorAssembly,
+  getSelectionMaterialProps,
+  GraphiteBrushAnode,
+  HollowFramePlate,
   IonTransportStream,
   ReferenceProbeHardware,
-  selectTint,
   SiliconeTubingPort,
   TieRodFrame,
 } from './sharedHardware.tsx';
@@ -27,8 +30,6 @@ interface DualChamberAssemblyProps {
   selectedPart: ReactorPartId | null;
   onSelectPart: (part: ReactorPartId) => void;
 }
-
-const SCALE = 18;
 
 /** Rising dissolved O2 aeration micro-bubbles strictly inside the aerobic cathode chamber */
 function CathodeAerationBubbles({
@@ -92,6 +93,8 @@ function CathodeAerationBubbles({
   );
 }
 
+const NO_RAYCAST = () => null;
+
 export function DualChamberAssembly({
   config,
   snapshot,
@@ -104,33 +107,30 @@ export function DualChamberAssembly({
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
   const membraneMat = getMembraneMaterial(config.membraneMaterialId);
 
-  const explode = cameraPreset === 'exploded' ? 0.52 : 0;
-  const cutaway = cameraPreset === 'cutaway';
-
-  // Parametric chamber dimensions per half-cell
-  const halfCellLenX = THREE.MathUtils.clamp(config.geometry.depthM * SCALE, 0.95, 1.85);
-  const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * SCALE, 1.0, 2.0);
-  const chamberZ = THREE.MathUtils.clamp(config.geometry.widthM * SCALE, 1.0, 2.0);
-  const bridgeGap = THREE.MathUtils.clamp(config.electrodeSpacingM * SCALE * 0.32, 0.14, 0.45);
-
-  const halfH = chamberH * 0.5;
-  const halfZ = chamberZ * 0.5;
-  const baseY = -halfH - 0.14;
-
-  const leftCenterX = -(halfCellLenX * 0.5 + bridgeGap * 0.5 + explode);
-  const rightCenterX = +(halfCellLenX * 0.5 + bridgeGap * 0.5 + explode);
-  const outerHalfX = Math.abs(rightCenterX) + halfCellLenX * 0.5;
-
-  const electrodeSide = THREE.MathUtils.clamp(
-    Math.sqrt(config.electrodeAreaM2) * SCALE,
-    0.45,
-    Math.min(chamberH, chamberZ) * 0.74
+  const layout = useMemo(
+    () => computeDualChamberLayout(config, cameraPreset),
+    [config, cameraPreset]
   );
 
-  // Electrode X positions honor spacing around the central membrane
-  const halfSpacing = THREE.MathUtils.clamp(config.electrodeSpacingM * SCALE * 0.5, 0.25, outerHalfX - 0.22);
-  const anodeX = -halfSpacing - explode * 0.7;
-  const cathodeX = halfSpacing + explode * 0.7;
+  const {
+    isBrush,
+    halfCellLenX,
+    chamberH,
+    chamberZ,
+    halfH,
+    halfZ,
+    baseY,
+    leftCenterX,
+    rightCenterX,
+    outerHalfX,
+    electrodeSide,
+    anodeHalfX,
+    anodeX,
+    cathodeX,
+  } = layout;
+
+  const hideFrontWall = cameraPreset === 'cutaway' || cameraPreset === 'microscope';
+  const isMicroscope = cameraPreset === 'microscope';
 
   const codRatio = Math.min(1, Math.max(0, snapshot.state.codKgPerM3 / 1.5));
   const anolyteColor = useMemo(() => {
@@ -138,6 +138,29 @@ export function DualChamberAssembly({
     const high = new THREE.Color('#8a683a');
     return low.clone().lerp(high, codRatio);
   }, [codRatio]);
+
+  const anodeChamberSelected = selectedPart === 'anodeChamber';
+  const cathodeChamberSelected = selectedPart === 'cathodeChamber';
+  const anodeWallStyle = getSelectionMaterialProps(anodeChamberSelected, '#dbe7f2', 'acrylic');
+  const anodeEndStyle = getSelectionMaterialProps(anodeChamberSelected, '#e2ecf5', 'acrylic');
+  const cathodeWallStyle = getSelectionMaterialProps(cathodeChamberSelected, '#dbe7f2', 'acrylic');
+  const cathodeEndStyle = getSelectionMaterialProps(cathodeChamberSelected, '#e2ecf5', 'acrylic');
+
+  const membraneStyle = getSelectionMaterialProps(
+    selectedPart === 'membrane',
+    membraneMat.color,
+    'membrane'
+  );
+  const anodePlateStyle = getSelectionMaterialProps(
+    selectedPart === 'anodeElectrode',
+    anodeMat.color,
+    'solid'
+  );
+  const cathodePlateStyle = getSelectionMaterialProps(
+    selectedPart === 'cathodeElectrode',
+    cathodeMat.color,
+    'solid'
+  );
 
   return (
     <group name="dual_chamber_hcell_reactor">
@@ -169,9 +192,11 @@ export function DualChamberAssembly({
         <mesh position={[-halfCellLenX * 0.5 - 0.05, 0, 0]} castShadow>
           <boxGeometry args={[0.1, chamberH + 0.24, chamberZ + 0.24]} />
           <meshPhysicalMaterial
-            color={selectTint(selectedPart, 'anodeChamber', '#e2ecf5')}
+            color={anodeEndStyle.color}
+            emissive={anodeEndStyle.emissive}
+            emissiveIntensity={anodeEndStyle.emissiveIntensity}
             transparent
-            opacity={0.42}
+            opacity={anodeChamberSelected ? 0.48 : 0.38}
             roughness={0.08}
             depthWrite={false}
           />
@@ -179,35 +204,61 @@ export function DualChamberAssembly({
         {/* Back, Bottom, Top acrylic walls */}
         <mesh position={[0, 0, -halfZ - 0.025]}>
           <boxGeometry args={[halfCellLenX, chamberH + 0.04, 0.05]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.34} roughness={0.1} depthWrite={false} />
+          <meshPhysicalMaterial
+            color={anodeWallStyle.color}
+            emissive={anodeWallStyle.emissive}
+            emissiveIntensity={anodeWallStyle.emissiveIntensity}
+            transparent
+            opacity={anodeChamberSelected ? 0.42 : 0.32}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
         <mesh position={[0, -halfH - 0.025, 0]}>
           <boxGeometry args={[halfCellLenX, 0.05, chamberZ + 0.06]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.38} roughness={0.1} depthWrite={false} />
+          <meshPhysicalMaterial
+            color={anodeWallStyle.color}
+            emissive={anodeWallStyle.emissive}
+            emissiveIntensity={anodeWallStyle.emissiveIntensity}
+            transparent
+            opacity={anodeChamberSelected ? 0.44 : 0.36}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
         <mesh position={[0, halfH + 0.025, 0]}>
           <boxGeometry args={[halfCellLenX, 0.05, chamberZ + 0.06]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.32} roughness={0.1} depthWrite={false} />
+          <meshPhysicalMaterial
+            color={anodeWallStyle.color}
+            emissive={anodeWallStyle.emissive}
+            emissiveIntensity={anodeWallStyle.emissiveIntensity}
+            transparent
+            opacity={anodeChamberSelected ? 0.4 : 0.3}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
-        {!cutaway && (
-          <mesh position={[0, 0, halfZ + 0.025]}>
+        {!hideFrontWall && (
+          <mesh position={[0, 0, halfZ + 0.025]} raycast={NO_RAYCAST}>
             <boxGeometry args={[halfCellLenX, chamberH + 0.04, 0.05]} />
             <meshPhysicalMaterial
-              color={selectTint(selectedPart, 'anodeChamber', '#e5eff8')}
+              color={anodeWallStyle.color}
+              emissive={anodeWallStyle.emissive}
+              emissiveIntensity={anodeWallStyle.emissiveIntensity}
               transparent
-              opacity={0.22}
+              opacity={anodeChamberSelected ? 0.28 : 0.2}
               roughness={0.08}
               depthWrite={false}
             />
           </mesh>
         )}
         {/* Anaerobic anolyte fluid */}
-        <mesh position={[0, -0.04, 0]}>
-          <boxGeometry args={[halfCellLenX - 0.1, chamberH - 0.16, chamberZ - 0.1]} />
+        <mesh position={[0, -0.04, 0]} raycast={NO_RAYCAST}>
+          <boxGeometry args={[halfCellLenX - 0.12, chamberH - 0.16, chamberZ - 0.12]} />
           <meshPhysicalMaterial
             color={anolyteColor}
             transparent
-            opacity={visualMode === 'biofilm' ? 0.24 : 0.46}
+            opacity={isMicroscope ? 0.12 : visualMode === 'biofilm' ? 0.22 : 0.42}
             roughness={0.14}
             depthWrite={false}
           />
@@ -226,51 +277,79 @@ export function DualChamberAssembly({
         <mesh position={[halfCellLenX * 0.5 + 0.05, 0, 0]} castShadow>
           <boxGeometry args={[0.1, chamberH + 0.24, chamberZ + 0.24]} />
           <meshPhysicalMaterial
-            color={selectTint(selectedPart, 'cathodeChamber', '#e2ecf5')}
+            color={cathodeEndStyle.color}
+            emissive={cathodeEndStyle.emissive}
+            emissiveIntensity={cathodeEndStyle.emissiveIntensity}
             transparent
-            opacity={0.42}
+            opacity={cathodeChamberSelected ? 0.48 : 0.38}
             roughness={0.08}
             depthWrite={false}
           />
         </mesh>
         <mesh position={[0, 0, -halfZ - 0.025]}>
           <boxGeometry args={[halfCellLenX, chamberH + 0.04, 0.05]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.34} roughness={0.1} depthWrite={false} />
+          <meshPhysicalMaterial
+            color={cathodeWallStyle.color}
+            emissive={cathodeWallStyle.emissive}
+            emissiveIntensity={cathodeWallStyle.emissiveIntensity}
+            transparent
+            opacity={cathodeChamberSelected ? 0.42 : 0.32}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
         <mesh position={[0, -halfH - 0.025, 0]}>
           <boxGeometry args={[halfCellLenX, 0.05, chamberZ + 0.06]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.38} roughness={0.1} depthWrite={false} />
+          <meshPhysicalMaterial
+            color={cathodeWallStyle.color}
+            emissive={cathodeWallStyle.emissive}
+            emissiveIntensity={cathodeWallStyle.emissiveIntensity}
+            transparent
+            opacity={cathodeChamberSelected ? 0.44 : 0.36}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
         <mesh position={[0, halfH + 0.025, 0]}>
           <boxGeometry args={[halfCellLenX, 0.05, chamberZ + 0.06]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.32} roughness={0.1} depthWrite={false} />
+          <meshPhysicalMaterial
+            color={cathodeWallStyle.color}
+            emissive={cathodeWallStyle.emissive}
+            emissiveIntensity={cathodeWallStyle.emissiveIntensity}
+            transparent
+            opacity={cathodeChamberSelected ? 0.4 : 0.3}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
-        {!cutaway && (
-          <mesh position={[0, 0, halfZ + 0.025]}>
+        {!hideFrontWall && (
+          <mesh position={[0, 0, halfZ + 0.025]} raycast={NO_RAYCAST}>
             <boxGeometry args={[halfCellLenX, chamberH + 0.04, 0.05]} />
             <meshPhysicalMaterial
-              color={selectTint(selectedPart, 'cathodeChamber', '#e5eff8')}
+              color={cathodeWallStyle.color}
+              emissive={cathodeWallStyle.emissive}
+              emissiveIntensity={cathodeWallStyle.emissiveIntensity}
               transparent
-              opacity={0.22}
+              opacity={cathodeChamberSelected ? 0.28 : 0.2}
               roughness={0.08}
               depthWrite={false}
             />
           </mesh>
         )}
         {/* Aerobic catholyte fluid */}
-        <mesh position={[0, -0.04, 0]}>
-          <boxGeometry args={[halfCellLenX - 0.1, chamberH - 0.16, chamberZ - 0.1]} />
+        <mesh position={[0, -0.04, 0]} raycast={NO_RAYCAST}>
+          <boxGeometry args={[halfCellLenX - 0.12, chamberH - 0.16, chamberZ - 0.12]} />
           <meshPhysicalMaterial
             color="#38bdf8"
             transparent
-            opacity={0.26}
+            opacity={0.25}
             roughness={0.12}
             depthWrite={false}
           />
         </mesh>
       </group>
 
-      {/* CENTRAL PEM / CEM / CERAMIC MEMBRANE + EPDM CLAMPING GASKETS */}
+      {/* CENTRAL PEM / CEM / CERAMIC MEMBRANE + HOLLOW EPDM CLAMPING GASKETS */}
       <group
         name="proton_exchange_membrane"
         position={[0, 0, 0]}
@@ -280,38 +359,33 @@ export function DualChamberAssembly({
         }}
       >
         <mesh castShadow>
-          <boxGeometry args={[0.045, chamberH - 0.04, chamberZ - 0.04]} />
+          <boxGeometry args={[0.042, chamberH - 0.04, chamberZ - 0.04]} />
           <meshPhysicalMaterial
-            color={selectTint(selectedPart, 'membrane', membraneMat.color)}
+            color={membraneStyle.color}
+            emissive={membraneStyle.emissive}
+            emissiveIntensity={membraneStyle.emissiveIntensity}
             transparent
             opacity={config.membraneMaterialId === 'membraneless' ? 0.14 : 0.76}
             roughness={0.28}
           />
         </mesh>
-        {/* Twin black EPDM flange gaskets */}
-        {[-0.045, 0.045].map((gx, idx) => (
-          <group key={idx} position={[gx, 0, 0]}>
-            <mesh position={[0, halfH + 0.03, 0]}>
-              <boxGeometry args={[0.035, 0.12, chamberZ + 0.22]} />
-              <meshStandardMaterial color="#18181b" roughness={0.82} />
-            </mesh>
-            <mesh position={[0, -halfH - 0.03, 0]}>
-              <boxGeometry args={[0.035, 0.12, chamberZ + 0.22]} />
-              <meshStandardMaterial color="#18181b" roughness={0.82} />
-            </mesh>
-            <mesh position={[0, 0, halfZ + 0.05]}>
-              <boxGeometry args={[0.035, chamberH + 0.1, 0.12]} />
-              <meshStandardMaterial color="#18181b" roughness={0.82} />
-            </mesh>
-            <mesh position={[0, 0, -halfZ - 0.05]}>
-              <boxGeometry args={[0.035, chamberH + 0.1, 0.12]} />
-              <meshStandardMaterial color="#18181b" roughness={0.82} />
-            </mesh>
-          </group>
+        {/* Twin hollow black EPDM flange gaskets */}
+        {[-0.044, 0.044].map((gx, idx) => (
+          <HollowFramePlate
+            key={idx}
+            name={`membrane_epdm_gasket_${idx}`}
+            position={[gx, 0, 0]}
+            outerY={chamberH + 0.2}
+            outerZ={chamberZ + 0.2}
+            innerY={chamberH - 0.08}
+            innerZ={chamberZ - 0.08}
+            thicknessX={0.032}
+            variant="epdm"
+          />
         ))}
       </group>
 
-      {/* ANODE ELECTRODE */}
+      {/* ANODE ELECTRODE (supports realistic Graphite Brush OR Porous Carbon Plate) */}
       <group
         name="anode_electrode"
         position={[anodeX, 0, 0]}
@@ -320,23 +394,38 @@ export function DualChamberAssembly({
           onSelectPart('anodeElectrode');
         }}
       >
-        <mesh castShadow>
-          <boxGeometry args={[0.085, electrodeSide, electrodeSide]} />
-          <meshStandardMaterial
-            color={selectTint(selectedPart, 'anodeElectrode', anodeMat.color)}
-            roughness={0.85}
-            metalness={0.14}
+        {isBrush ? (
+          <GraphiteBrushAnode
+            electrodeSide={electrodeSide}
+            brushRadius={anodeHalfX}
+            halfH={halfH}
+            baseColor={anodeMat.color}
+            seed={config.seed}
+            selected={selectedPart === 'anodeElectrode'}
           />
-        </mesh>
-        <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
-          <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
-          <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
-        </mesh>
+        ) : (
+          <>
+            <mesh castShadow>
+              <boxGeometry args={[0.084, electrodeSide, electrodeSide]} />
+              <meshStandardMaterial
+                color={anodePlateStyle.color}
+                emissive={anodePlateStyle.emissive}
+                emissiveIntensity={anodePlateStyle.emissiveIntensity}
+                roughness={0.85}
+                metalness={0.14}
+              />
+            </mesh>
+            <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
+              <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
+              <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
+            </mesh>
+          </>
+        )}
       </group>
 
       {/* DETERMINISTIC BIOFILM ON ANODE */}
       <BiofilmColonies
-        centerX={anodeX + 0.055}
+        centerX={isBrush ? anodeX : anodeX + anodeHalfX + 0.012}
         widthY={electrodeSide}
         widthZ={electrodeSide}
         coverage={snapshot.biofilmCoverage}
@@ -344,6 +433,8 @@ export function DualChamberAssembly({
         visualMode={visualMode}
         selected={selectedPart === 'biofilm'}
         onSelect={() => onSelectPart('biofilm')}
+        shape={isBrush ? 'brush' : 'plate'}
+        brushRadius={anodeHalfX}
       />
 
       {/* CATHODE ELECTRODE */}
@@ -356,9 +447,11 @@ export function DualChamberAssembly({
         }}
       >
         <mesh castShadow>
-          <boxGeometry args={[0.085, electrodeSide, electrodeSide]} />
+          <boxGeometry args={[0.084, electrodeSide, electrodeSide]} />
           <meshStandardMaterial
-            color={selectTint(selectedPart, 'cathodeElectrode', cathodeMat.color)}
+            color={cathodePlateStyle.color}
+            emissive={cathodePlateStyle.emissive}
+            emissiveIntensity={cathodePlateStyle.emissiveIntensity}
             roughness={0.42}
             metalness={0.5}
           />
@@ -371,7 +464,7 @@ export function DualChamberAssembly({
 
       {/* Reference Probe on Anode Chamber */}
       <ReferenceProbeHardware
-        position={[leftCenterX - 0.12, halfH + 0.14, -0.18]}
+        position={[leftCenterX - 0.08, halfH + 0.14, -halfZ * 0.42]}
         selected={selectedPart === 'referenceProbe'}
         onSelect={() => onSelectPart('referenceProbe')}
       />
@@ -410,7 +503,7 @@ export function DualChamberAssembly({
 
       {/* Schematic Ion Transport across Membrane */}
       <IonTransportStream
-        startX={anodeX + 0.12}
+        startX={anodeX + anodeHalfX + 0.06}
         endX={cathodeX - 0.12}
         spanY={electrodeSide}
         spanZ={electrodeSide}

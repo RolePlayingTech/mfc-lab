@@ -6,11 +6,14 @@ import type { SimulationConfig, SimulationSnapshot } from '../../simulation/type
 import type { CameraPreset, ReactorPartId, SceneVisualMode } from '../types.ts';
 import {
   BiofilmColonies,
+  computeAirCathodeLayout,
   createSeededRng,
   ExternalResistorAssembly,
+  getSelectionMaterialProps,
+  GraphiteBrushAnode,
+  HollowFramePlate,
   IonTransportStream,
   ReferenceProbeHardware,
-  selectTint,
   SiliconeTubingPort,
   TieRodFrame,
 } from './sharedHardware.tsx';
@@ -23,8 +26,6 @@ interface ReactorAssemblyProps {
   selectedPart: ReactorPartId | null;
   onSelectPart: (part: ReactorPartId) => void;
 }
-
-const SCALE = 20; // 1 m -> 20 scene units (0.08 m = 1.6 units)
 
 /** Ambient O2 molecules approaching the exterior face of the air-cathode (never inside anode) */
 function AmbientOxygenCloud({
@@ -85,6 +86,8 @@ function AmbientOxygenCloud({
   );
 }
 
+const NO_RAYCAST = () => null;
+
 export function AirCathodeAssembly({
   config,
   snapshot,
@@ -96,30 +99,31 @@ export function AirCathodeAssembly({
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
 
-  const explode = cameraPreset === 'exploded' ? 0.48 : 0;
-  const cutaway = cameraPreset === 'cutaway';
-
-  // Parametric physical dimensions clamped to readable studio scale
-  const chamberLenX = THREE.MathUtils.clamp(
-    Math.max(config.geometry.depthM, config.electrodeSpacingM + 0.025) * SCALE,
-    1.1,
-    2.5
+  const layout = useMemo(
+    () => computeAirCathodeLayout(config, cameraPreset),
+    [config, cameraPreset]
   );
-  const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * SCALE, 1.0, 2.2);
-  const chamberZ = THREE.MathUtils.clamp(config.geometry.widthM * SCALE, 1.0, 2.2);
-  const spacingScene = THREE.MathUtils.clamp(config.electrodeSpacingM * SCALE, 0.28, chamberLenX - 0.28);
 
-  const halfX = chamberLenX * 0.5;
-  const halfH = chamberH * 0.5;
-  const halfZ = chamberZ * 0.5;
-  const baseY = -halfH - 0.14;
+  const {
+    explode,
+    isBrush,
+    chamberLenX,
+    chamberH,
+    chamberZ,
+    halfX,
+    halfH,
+    halfZ,
+    baseY,
+    electrodeSide,
+    anodeHalfX,
+    anodeX,
+    cathodeX,
+    baseWidthX,
+    baseDepthZ,
+  } = layout;
 
-  // Electrode positions along X inside the single chamber
-  const cathodeX = halfX - 0.06 + explode * 0.9;
-  const anodeX = Math.max(-halfX + 0.24, cathodeX - spacingScene - explode * 0.9) - explode * 0.45;
-
-  // Electrode height/width scaled from projected electrode area
-  const electrodeSide = THREE.MathUtils.clamp(Math.sqrt(config.electrodeAreaM2) * SCALE, 0.45, Math.min(chamberH, chamberZ) * 0.78);
+  const hideFrontWall = cameraPreset === 'cutaway' || cameraPreset === 'microscope';
+  const isMicroscope = cameraPreset === 'microscope';
 
   const codRatio = Math.min(1, Math.max(0, snapshot.state.codKgPerM3 / 1.5));
   const anolyteColor = useMemo(() => {
@@ -128,9 +132,26 @@ export function AirCathodeAssembly({
     return low.clone().lerp(high, codRatio);
   }, [codRatio]);
 
-  const isBrush = config.anodeMaterialId === 'graphite-brush';
-  const baseWidthX = chamberLenX + 1.5 + explode * 1.6;
-  const baseDepthZ = chamberZ + 1.65;
+  const chamberSelected = selectedPart === 'anodeChamber';
+  const chamberWallStyle = getSelectionMaterialProps(chamberSelected, '#dbe7f2', 'acrylic');
+  const chamberEndStyle = getSelectionMaterialProps(chamberSelected, '#e2ecf5', 'acrylic');
+  const anodePlateStyle = getSelectionMaterialProps(
+    selectedPart === 'anodeElectrode',
+    anodeMat.color,
+    'solid'
+  );
+  const cathodeSelected = selectedPart === 'cathodeElectrode';
+  const cathodeStyle = getSelectionMaterialProps(cathodeSelected, cathodeMat.color, 'solid');
+  const ptfeStyle = getSelectionMaterialProps(cathodeSelected, '#e2e8f0', 'solid');
+
+  // Keep top reference probe & sampling septum strictly inside the top acrylic plate
+  const probeX = THREE.MathUtils.clamp((anodeX + cathodeX) * 0.5 - 0.12, -halfX + 0.2, halfX - 0.28);
+  const septumX = THREE.MathUtils.clamp(probeX + 0.34, -halfX + 0.24, halfX - 0.22);
+  const topPortZ = -halfZ * 0.42;
+
+  // Exposed stainless mesh collector filaments across the open-air PTFE diffusion face
+  const meshOffsets = [-0.32, -0.11, 0.11, 0.32];
+  const windowInner = Math.max(0.28, electrodeSide - 0.06);
 
   return (
     <group name="air_cathode_mfc_reactor">
@@ -142,16 +163,17 @@ export function AirCathodeAssembly({
 
       {/* Four stainless-steel threaded tie rods + hex nuts clamping the acrylic reactor */}
       <TieRodFrame
-        halfX={halfX + explode * 0.6}
+        halfX={halfX + explode * 0.65}
         halfY={halfH + 0.06}
         halfZ={halfZ + 0.06}
         selected={selectedPart === 'tieRods'}
         onSelect={() => onSelectPart('tieRods')}
       />
 
-      {/* Left acrylic endplate + black EPDM gasket */}
-      <group position={[-halfX - 0.08 - explode * 0.9, 0, 0]}>
+      {/* Left clear acrylic endplate + hollow perimeter EPDM rubber gasket */}
+      <group position={[-halfX - 0.08 - explode * 0.85, 0, 0]}>
         <mesh
+          name="left_acrylic_endplate"
           castShadow
           onClick={(e) => {
             e.stopPropagation();
@@ -160,21 +182,29 @@ export function AirCathodeAssembly({
         >
           <boxGeometry args={[0.12, chamberH + 0.28, chamberZ + 0.28]} />
           <meshPhysicalMaterial
-            color={selectTint(selectedPart, 'anodeChamber', '#e2ecf5')}
+            color={chamberEndStyle.color}
+            emissive={chamberEndStyle.emissive}
+            emissiveIntensity={chamberEndStyle.emissiveIntensity}
             transparent
-            opacity={0.42}
+            opacity={chamberSelected ? 0.48 : 0.38}
             roughness={0.08}
-            metalness={0.05}
+            metalness={0.04}
             depthWrite={false}
           />
         </mesh>
-        <mesh position={[0.065, 0, 0]}>
-          <boxGeometry args={[0.025, chamberH + 0.04, chamberZ + 0.04]} />
-          <meshStandardMaterial color="#18181b" roughness={0.8} />
-        </mesh>
+        <HollowFramePlate
+          name="left_epdm_gasket"
+          position={[0.074, 0, 0]}
+          outerY={chamberH + 0.08}
+          outerZ={chamberZ + 0.08}
+          innerY={chamberH - 0.14}
+          innerZ={chamberZ - 0.14}
+          thicknessX={0.024}
+          variant="epdm"
+        />
       </group>
 
-      {/* Main acrylic body walls (back, bottom, top; front hidden in cutaway mode) */}
+      {/* Main acrylic body walls (back, bottom, top; front hidden in cutaway & microscope modes) */}
       <group
         name="anode_chamber_walls"
         onClick={(e) => {
@@ -184,26 +214,52 @@ export function AirCathodeAssembly({
       >
         {/* Back wall */}
         <mesh position={[0, 0, -halfZ - 0.03]}>
-          <boxGeometry args={[chamberLenX, chamberH + 0.06, 0.06]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.34} roughness={0.1} depthWrite={false} />
+          <boxGeometry args={[chamberLenX - 0.02, chamberH + 0.06, 0.06]} />
+          <meshPhysicalMaterial
+            color={chamberWallStyle.color}
+            emissive={chamberWallStyle.emissive}
+            emissiveIntensity={chamberWallStyle.emissiveIntensity}
+            transparent
+            opacity={chamberSelected ? 0.42 : 0.32}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
         {/* Bottom & top walls */}
         <mesh position={[0, -halfH - 0.03, 0]}>
-          <boxGeometry args={[chamberLenX, 0.06, chamberZ + 0.08]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.38} roughness={0.1} depthWrite={false} />
+          <boxGeometry args={[chamberLenX - 0.02, 0.06, chamberZ + 0.08]} />
+          <meshPhysicalMaterial
+            color={chamberWallStyle.color}
+            emissive={chamberWallStyle.emissive}
+            emissiveIntensity={chamberWallStyle.emissiveIntensity}
+            transparent
+            opacity={chamberSelected ? 0.44 : 0.36}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
         <mesh position={[0, halfH + 0.03, 0]}>
-          <boxGeometry args={[chamberLenX, 0.06, chamberZ + 0.08]} />
-          <meshPhysicalMaterial color="#dbe7f2" transparent opacity={0.32} roughness={0.1} depthWrite={false} />
+          <boxGeometry args={[chamberLenX - 0.02, 0.06, chamberZ + 0.08]} />
+          <meshPhysicalMaterial
+            color={chamberWallStyle.color}
+            emissive={chamberWallStyle.emissive}
+            emissiveIntensity={chamberWallStyle.emissiveIntensity}
+            transparent
+            opacity={chamberSelected ? 0.4 : 0.3}
+            roughness={0.1}
+            depthWrite={false}
+          />
         </mesh>
-        {/* Front wall (omitted cleanly in cutaway mode) */}
-        {!cutaway && (
-          <mesh position={[0, 0, halfZ + 0.03]}>
-            <boxGeometry args={[chamberLenX, chamberH + 0.06, 0.06]} />
+        {/* Front viewing window (omitted in cutaway/microscope; non-blocking to internal raycasts) */}
+        {!hideFrontWall && (
+          <mesh position={[0, 0, halfZ + 0.03]} raycast={NO_RAYCAST}>
+            <boxGeometry args={[chamberLenX - 0.02, chamberH + 0.06, 0.06]} />
             <meshPhysicalMaterial
-              color={selectTint(selectedPart, 'anodeChamber', '#e5eff8')}
+              color={chamberWallStyle.color}
+              emissive={chamberWallStyle.emissive}
+              emissiveIntensity={chamberWallStyle.emissiveIntensity}
               transparent
-              opacity={0.22}
+              opacity={chamberSelected ? 0.28 : 0.2}
               roughness={0.08}
               depthWrite={false}
             />
@@ -211,20 +267,13 @@ export function AirCathodeAssembly({
         )}
       </group>
 
-      {/* Anaerobic wastewater anolyte volume */}
-      <mesh
-        name="anolyte_fluid"
-        position={[0, -0.04, 0]}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelectPart('anodeChamber');
-        }}
-      >
-        <boxGeometry args={[chamberLenX - 0.14, chamberH - 0.16, chamberZ - 0.12]} />
+      {/* Anaerobic wastewater anolyte volume (non-blocking so internal parts stay directly clickable) */}
+      <mesh name="anolyte_fluid" position={[0, -0.04, 0]} raycast={NO_RAYCAST}>
+        <boxGeometry args={[chamberLenX - 0.16, chamberH - 0.16, chamberZ - 0.14]} />
         <meshPhysicalMaterial
           color={anolyteColor}
           transparent
-          opacity={visualMode === 'biofilm' ? 0.24 : 0.44}
+          opacity={isMicroscope ? 0.12 : visualMode === 'biofilm' ? 0.22 : 0.38}
           roughness={0.14}
           depthWrite={false}
         />
@@ -240,47 +289,38 @@ export function AirCathodeAssembly({
         }}
       >
         {isBrush ? (
-          <group>
-            {/* Titanium twisted core wire */}
-            <mesh castShadow>
-              <cylinderGeometry args={[0.025, 0.025, electrodeSide + 0.48, 12]} />
-              <meshStandardMaterial color="#94a3b8" metalness={0.85} roughness={0.25} />
-            </mesh>
-            {/* Carbon-fiber radial brush segments */}
-            {Array.from({ length: 14 }, (_, idx) => {
-              const y = ((idx / 13) - 0.5) * electrodeSide * 0.92;
-              return (
-                <mesh key={idx} position={[0, y, 0]} castShadow>
-                  <cylinderGeometry args={[0.16, 0.16, 0.055, 16]} />
-                  <meshStandardMaterial
-                    color={selectTint(selectedPart, 'anodeElectrode', anodeMat.color)}
-                    roughness={0.9}
-                    metalness={0.12}
-                  />
-                </mesh>
-              );
-            })}
-          </group>
+          <GraphiteBrushAnode
+            electrodeSide={electrodeSide}
+            brushRadius={anodeHalfX}
+            halfH={halfH}
+            baseColor={anodeMat.color}
+            seed={config.seed}
+            selected={selectedPart === 'anodeElectrode'}
+          />
         ) : (
-          <mesh castShadow>
-            <boxGeometry args={[0.08, electrodeSide, electrodeSide]} />
-            <meshStandardMaterial
-              color={selectTint(selectedPart, 'anodeElectrode', anodeMat.color)}
-              roughness={0.84}
-              metalness={0.14}
-            />
-          </mesh>
+          <>
+            <mesh castShadow>
+              <boxGeometry args={[0.08, electrodeSide, electrodeSide]} />
+              <meshStandardMaterial
+                color={anodePlateStyle.color}
+                emissive={anodePlateStyle.emissive}
+                emissiveIntensity={anodePlateStyle.emissiveIntensity}
+                roughness={0.84}
+                metalness={0.14}
+              />
+            </mesh>
+            {/* Current collector stem extending through top acrylic plate */}
+            <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
+              <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
+              <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
+            </mesh>
+          </>
         )}
-        {/* Current collector stem extending through top acrylic plate */}
-        <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
-          <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
-          <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
-        </mesh>
       </group>
 
       {/* Deterministic Seeded Electrogenic Biofilm on Anode */}
       <BiofilmColonies
-        centerX={anodeX + (isBrush ? 0.12 : 0.055)}
+        centerX={isBrush ? anodeX : anodeX + anodeHalfX + 0.012}
         widthY={electrodeSide}
         widthZ={electrodeSide}
         coverage={snapshot.biofilmCoverage}
@@ -288,94 +328,107 @@ export function AirCathodeAssembly({
         visualMode={visualMode}
         selected={selectedPart === 'biofilm'}
         onSelect={() => onSelectPart('biofilm')}
+        shape={isBrush ? 'brush' : 'plate'}
+        brushRadius={anodeHalfX}
       />
 
-      {/* Open-Air Cathode Assembly (Catalyst layer + PTFE GDL + Black Gasket Window Frame) */}
-      <group
-        name="air_cathode_assembly"
-        position={[cathodeX, 0, 0]}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelectPart('cathodeElectrode');
-        }}
-      >
-        {/* Inner catalyst layer facing electrolyte */}
-        <mesh position={[-0.02, 0, 0]} castShadow>
-          <boxGeometry args={[0.05, electrodeSide, electrodeSide]} />
-          <meshStandardMaterial
-            color={selectTint(selectedPart, 'cathodeElectrode', cathodeMat.color)}
-            roughness={0.45}
-            metalness={0.48}
-          />
-        </mesh>
-        {/* Outer PTFE gas-diffusion layer (white/silver mesh exposed to ambient air) */}
-        <mesh position={[0.03, 0, 0]}>
-          <boxGeometry args={[0.035, electrodeSide + 0.08, electrodeSide + 0.08]} />
-          <meshStandardMaterial color="#cbd5e1" roughness={0.6} metalness={0.25} />
-        </mesh>
-        {/* Cathode titanium collector tab extending upward */}
-        <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
-          <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
-          <meshStandardMaterial color="#b45309" metalness={0.82} roughness={0.28} />
-        </mesh>
-
-        {/* Clamping acrylic window frame with open air aperture */}
+      {/* Open-Air Cathode Assembly (Catalyst layer + PTFE GDL + Hollow EPDM Gasket + Hollow Acrylic Window) */}
+      <group name="air_cathode_assembly" position={[cathodeX, 0, 0]}>
         <group
-          position={[0.12, 0, 0]}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectPart('cathodeElectrode');
+          }}
+        >
+          {/* Inner catalyst layer facing electrolyte */}
+          <mesh position={[-0.024, 0, 0]} castShadow>
+            <boxGeometry args={[0.04, electrodeSide, electrodeSide]} />
+            <meshStandardMaterial
+              color={cathodeStyle.color}
+              emissive={cathodeStyle.emissive}
+              emissiveIntensity={cathodeStyle.emissiveIntensity}
+              roughness={0.45}
+              metalness={0.48}
+            />
+          </mesh>
+          {/* Outer PTFE gas-diffusion layer (white/silver hydrophobic diffusion sheet exposed to ambient air) */}
+          <mesh position={[0.016, 0, 0]}>
+            <boxGeometry args={[0.036, electrodeSide + 0.06, electrodeSide + 0.06]} />
+            <meshStandardMaterial
+              color={ptfeStyle.color}
+              emissive={ptfeStyle.emissive}
+              emissiveIntensity={ptfeStyle.emissiveIntensity * 0.6}
+              roughness={0.56}
+              metalness={0.18}
+            />
+          </mesh>
+          {/* Subtle woven stainless steel collector mesh filaments visible through the open-air window */}
+          <group position={[0.036, 0, 0]}>
+            {meshOffsets.map((frac, idx) => (
+              <group key={idx}>
+                <mesh position={[0, frac * windowInner, 0]}>
+                  <boxGeometry args={[0.005, 0.006, windowInner]} />
+                  <meshStandardMaterial color="#cbd5e1" metalness={0.82} roughness={0.28} />
+                </mesh>
+                <mesh position={[0.002, 0, frac * windowInner]}>
+                  <boxGeometry args={[0.005, windowInner, 0.006]} />
+                  <meshStandardMaterial color="#cbd5e1" metalness={0.82} roughness={0.28} />
+                </mesh>
+              </group>
+            ))}
+          </group>
+          {/* Cathode collector tab extending upward */}
+          <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
+            <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
+            <meshStandardMaterial color="#b45309" metalness={0.82} roughness={0.28} />
+          </mesh>
+        </group>
+
+        {/* Hollow Black EPDM window gasket — seals outer perimeter while leaving PTFE GDL fully open to air */}
+        <HollowFramePlate
+          name="air_cathode_epdm_gasket"
+          position={[0.052, 0, 0]}
+          outerY={chamberH + 0.08}
+          outerZ={chamberZ + 0.08}
+          innerY={windowInner}
+          innerZ={windowInner}
+          thicknessX={0.024}
+          variant="epdm"
+        />
+
+        {/* Unified Hollow Clear Acrylic Clamping Window Plate (open air aperture, zero corner overlap) */}
+        <HollowFramePlate
+          name="air_cathode_window_frame"
+          position={[0.128, 0, 0]}
+          outerY={chamberH + 0.28}
+          outerZ={chamberZ + 0.28}
+          innerY={windowInner}
+          innerZ={windowInner}
+          thicknessX={0.12}
+          variant="acrylic"
+          selected={selectedPart === 'airCathodeWindow'}
+          castShadow
           onClick={(e) => {
             e.stopPropagation();
             onSelectPart('airCathodeWindow');
           }}
-        >
-          {/* Top/Bottom/Front/Back bars forming open-air window */}
-          <mesh position={[0, (chamberH + electrodeSide) * 0.25 + 0.04, 0]}>
-            <boxGeometry args={[0.12, (chamberH - electrodeSide) * 0.5 + 0.22, chamberZ + 0.28]} />
-            <meshPhysicalMaterial
-              color={selectTint(selectedPart, 'airCathodeWindow', '#d8e4f0')}
-              transparent
-              opacity={0.48}
-              roughness={0.1}
-            />
-          </mesh>
-          <mesh position={[0, -(chamberH + electrodeSide) * 0.25 - 0.04, 0]}>
-            <boxGeometry args={[0.12, (chamberH - electrodeSide) * 0.5 + 0.22, chamberZ + 0.28]} />
-            <meshPhysicalMaterial
-              color={selectTint(selectedPart, 'airCathodeWindow', '#d8e4f0')}
-              transparent
-              opacity={0.48}
-              roughness={0.1}
-            />
-          </mesh>
-          <mesh position={[0, 0, (chamberZ + electrodeSide) * 0.25 + 0.04]}>
-            <boxGeometry args={[0.12, electrodeSide + 0.06, (chamberZ - electrodeSide) * 0.5 + 0.22]} />
-            <meshPhysicalMaterial color="#d8e4f0" transparent opacity={0.48} roughness={0.1} />
-          </mesh>
-          <mesh position={[0, 0, -(chamberZ + electrodeSide) * 0.25 - 0.04]}>
-            <boxGeometry args={[0.12, electrodeSide + 0.06, (chamberZ - electrodeSide) * 0.5 + 0.22]} />
-            <meshPhysicalMaterial color="#d8e4f0" transparent opacity={0.48} roughness={0.1} />
-          </mesh>
-          {/* Black EPDM window gasket */}
-          <mesh position={[-0.065, 0, 0]}>
-            <boxGeometry args={[0.02, electrodeSide + 0.14, electrodeSide + 0.14]} />
-            <meshStandardMaterial color="#18181b" roughness={0.85} wireframe={false} />
-          </mesh>
-        </group>
+        />
       </group>
 
       {/* Reference electrode probe + top sampling septum plug */}
       <ReferenceProbeHardware
-        position={[-0.12, halfH + 0.14, -0.18]}
+        position={[probeX, halfH + 0.14, topPortZ]}
         selected={selectedPart === 'referenceProbe'}
         onSelect={() => onSelectPart('referenceProbe')}
       />
-      <mesh position={[0.28, halfH + 0.09, -0.2]} castShadow>
-        <cylinderGeometry args={[0.075, 0.07, 0.1, 14]} />
+      <mesh position={[septumX, halfH + 0.09, topPortZ]} castShadow>
+        <cylinderGeometry args={[0.072, 0.068, 0.1, 14]} />
         <meshStandardMaterial color="#27272a" roughness={0.7} />
       </mesh>
 
       {/* Silicone feed tubing port on the left acrylic endplate */}
       <SiliconeTubingPort
-        portPosition={[-halfX - 0.16 - explode * 0.9, 0.05, 0.08]}
+        portPosition={[-halfX - 0.16 - explode * 0.85, 0.05, 0.08]}
         outletDirection={-1}
         baseY={baseY}
         flowRateM3PerS={config.flowRateM3PerS}
@@ -398,7 +451,7 @@ export function AirCathodeAssembly({
 
       {/* Schematic internal ion stream (anode -> air-cathode) */}
       <IonTransportStream
-        startX={anodeX + 0.14}
+        startX={anodeX + anodeHalfX + 0.06}
         endX={cathodeX - 0.08}
         spanY={electrodeSide}
         spanZ={electrodeSide}
@@ -409,7 +462,7 @@ export function AirCathodeAssembly({
 
       {/* Ambient O2 markers approaching ONLY the outer air-breathing cathode face */}
       <AmbientOxygenCloud
-        faceX={cathodeX + 0.16}
+        faceX={cathodeX + 0.2}
         spanY={electrodeSide}
         spanZ={electrodeSide}
         active={visualMode === 'flow'}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { ReactorPartId, SceneVisualMode } from '../types.ts';
+import type { SimulationConfig } from '../../simulation/types.ts';
+import type { CameraPreset, ReactorPartId, SceneVisualMode } from '../types.ts';
 
 /** Deterministic PRNG (Mulberry32) so 3D visual placement never uses Math.random() */
 export function createSeededRng(seed: number): () => number {
@@ -13,6 +14,435 @@ export function createSeededRng(seed: number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+export interface AirCathodeLayout {
+  scale: number;
+  explode: number;
+  isBrush: boolean;
+  chamberLenX: number;
+  chamberH: number;
+  chamberZ: number;
+  halfX: number;
+  halfH: number;
+  halfZ: number;
+  baseY: number;
+  floorY: number;
+  electrodeSide: number;
+  anodeHalfX: number;
+  spacingScene: number;
+  anodeX: number;
+  cathodeX: number;
+  baseWidthX: number;
+  baseDepthZ: number;
+}
+
+export interface DualChamberLayout {
+  scale: number;
+  explode: number;
+  isBrush: boolean;
+  halfCellLenX: number;
+  chamberH: number;
+  chamberZ: number;
+  bridgeGap: number;
+  halfH: number;
+  halfZ: number;
+  baseY: number;
+  floorY: number;
+  leftCenterX: number;
+  rightCenterX: number;
+  outerHalfX: number;
+  electrodeSide: number;
+  anodeHalfX: number;
+  anodeX: number;
+  cathodeX: number;
+}
+
+/**
+ * Single source of truth for Air-Cathode parametric 3D layout (consumed by both
+ * AirCathodeAssembly and StudioScene camera targeting so Microscope framing never drifts).
+ */
+export function computeAirCathodeLayout(
+  config: SimulationConfig,
+  cameraPreset: CameraPreset
+): AirCathodeLayout {
+  const scale = 20;
+  const explode = cameraPreset === 'exploded' ? 0.46 : 0;
+  const isBrush = config.anodeMaterialId === 'graphite-brush';
+
+  const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * scale, 1.0, 2.2);
+  const chamberZ = THREE.MathUtils.clamp(config.geometry.widthM * scale, 1.0, 2.2);
+  const electrodeSide = THREE.MathUtils.clamp(
+    Math.sqrt(config.electrodeAreaM2) * scale,
+    0.44,
+    Math.min(chamberH, chamberZ) * 0.74
+  );
+
+  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(electrodeSide * 0.155, 0.085, 0.16) : 0.042;
+  const minSpacingScene = anodeHalfX + 0.16;
+
+  const chamberLenX = THREE.MathUtils.clamp(
+    Math.max(config.geometry.depthM, config.electrodeSpacingM + 0.028) * scale,
+    Math.max(1.1, minSpacingScene + 0.54),
+    2.6
+  );
+
+  const halfX = chamberLenX * 0.5;
+  const halfH = chamberH * 0.5;
+  const halfZ = chamberZ * 0.5;
+  const baseY = -halfH - 0.14;
+  const floorY = -halfH - 0.245;
+
+  const cathodeBaseX = halfX - 0.06;
+  const maxSpacingScene = Math.max(minSpacingScene, chamberLenX - 0.34 - anodeHalfX);
+  const spacingScene = THREE.MathUtils.clamp(
+    config.electrodeSpacingM * scale,
+    minSpacingScene,
+    maxSpacingScene
+  );
+  const anodeBaseX = cathodeBaseX - spacingScene;
+
+  const cathodeX = cathodeBaseX + explode * 0.85;
+  const anodeX = anodeBaseX - explode * 0.35;
+
+  const baseWidthX = chamberLenX + 1.55 + explode * 1.55;
+  const baseDepthZ = chamberZ + 1.65;
+
+  return {
+    scale,
+    explode,
+    isBrush,
+    chamberLenX,
+    chamberH,
+    chamberZ,
+    halfX,
+    halfH,
+    halfZ,
+    baseY,
+    floorY,
+    electrodeSide,
+    anodeHalfX,
+    spacingScene,
+    anodeX,
+    cathodeX,
+    baseWidthX,
+    baseDepthZ,
+  };
+}
+
+/**
+ * Single source of truth for Dual-Chamber H-Cell parametric 3D layout.
+ */
+export function computeDualChamberLayout(
+  config: SimulationConfig,
+  cameraPreset: CameraPreset
+): DualChamberLayout {
+  const scale = 18;
+  const explode = cameraPreset === 'exploded' ? 0.5 : 0;
+  const isBrush = config.anodeMaterialId === 'graphite-brush';
+
+  const halfCellLenX = THREE.MathUtils.clamp(config.geometry.depthM * scale, 0.95, 1.85);
+  const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * scale, 1.0, 2.0);
+  const chamberZ = THREE.MathUtils.clamp(config.geometry.widthM * scale, 1.0, 2.0);
+  const bridgeGap = THREE.MathUtils.clamp(config.electrodeSpacingM * scale * 0.3, 0.16, 0.44);
+
+  const halfH = chamberH * 0.5;
+  const halfZ = chamberZ * 0.5;
+  const baseY = -halfH - 0.14;
+  const floorY = -halfH - 0.245;
+
+  const leftCenterX = -(halfCellLenX * 0.5 + bridgeGap * 0.5 + explode);
+  const rightCenterX = +(halfCellLenX * 0.5 + bridgeGap * 0.5 + explode);
+  const outerHalfX = Math.abs(rightCenterX) + halfCellLenX * 0.5;
+
+  const electrodeSide = THREE.MathUtils.clamp(
+    Math.sqrt(config.electrodeAreaM2) * scale,
+    0.44,
+    Math.min(chamberH, chamberZ) * 0.72
+  );
+  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(electrodeSide * 0.145, 0.08, 0.145) : 0.043;
+
+  // Keep anode and cathode strictly inside their respective acrylic chambers across all slider values
+  const leftMinX = leftCenterX - halfCellLenX * 0.5 + anodeHalfX + 0.13;
+  const leftMaxX = leftCenterX + halfCellLenX * 0.5 - anodeHalfX - 0.13;
+  const rightMinX = rightCenterX - halfCellLenX * 0.5 + 0.13;
+  const rightMaxX = rightCenterX + halfCellLenX * 0.5 - 0.13;
+
+  const desiredHalfSpacing = config.electrodeSpacingM * scale * 0.5;
+  const anodeX = THREE.MathUtils.clamp(-desiredHalfSpacing - explode * 0.65, leftMinX, leftMaxX);
+  const cathodeX = THREE.MathUtils.clamp(desiredHalfSpacing + explode * 0.65, rightMinX, rightMaxX);
+
+  return {
+    scale,
+    explode,
+    isBrush,
+    halfCellLenX,
+    chamberH,
+    chamberZ,
+    bridgeGap,
+    halfH,
+    halfZ,
+    baseY,
+    floorY,
+    leftCenterX,
+    rightCenterX,
+    outerHalfX,
+    electrodeSide,
+    anodeHalfX,
+    anodeX,
+    cathodeX,
+  };
+}
+
+const SELECTION_BLEND_COLOR = new THREE.Color('#38bdf8');
+const SELECTION_SCRATCH_COLOR = new THREE.Color();
+
+/**
+ * Precision selection material styling: keeps real physical colors legible while giving
+ * unmistakable restrained feedback ONLY on the selected component (no neon-cyan plastic bleed).
+ */
+export function getSelectionMaterialProps(
+  selected: boolean,
+  baseColor: string,
+  kind: 'solid' | 'acrylic' | 'membrane' = 'solid'
+): { color: string; emissive: string; emissiveIntensity: number } {
+  if (!selected) {
+    return { color: baseColor, emissive: '#000000', emissiveIntensity: 0 };
+  }
+  if (kind === 'acrylic') {
+    return { color: '#bae6fd', emissive: '#0284c7', emissiveIntensity: 0.2 };
+  }
+  if (kind === 'membrane') {
+    return { color: baseColor, emissive: '#0284c7', emissiveIntensity: 0.42 };
+  }
+  // Gently lift dark materials toward slate-blue without erasing material identity
+  SELECTION_SCRATCH_COLOR.set(baseColor).lerp(SELECTION_BLEND_COLOR, 0.3);
+  return {
+    color: `#${SELECTION_SCRATCH_COLOR.getHexString()}`,
+    emissive: '#0284c7',
+    emissiveIntensity: 0.48,
+  };
+}
+
+/**
+ * Legacy helper retained for compatibility — now returns restrained selection tint.
+ */
+export function selectTint(selectedPart: ReactorPartId | null, part: ReactorPartId, baseColor: string): string {
+  return getSelectionMaterialProps(selectedPart === part, baseColor, 'solid').color;
+}
+
+/**
+ * Builds a clean hollow rectangular frame extruded along X (open window facing ±X).
+ * Used for both die-cut black EPDM perimeter gaskets and CNC clear-acrylic clamping window plates.
+ * Properly disposes its ExtrudeGeometry on dimension change or unmount.
+ */
+export function HollowFramePlate({
+  outerY,
+  outerZ,
+  innerY,
+  innerZ,
+  thicknessX,
+  position = [0, 0, 0],
+  variant,
+  selected = false,
+  castShadow = false,
+  name,
+  onClick,
+}: {
+  outerY: number;
+  outerZ: number;
+  innerY: number;
+  innerZ: number;
+  thicknessX: number;
+  position?: [number, number, number];
+  variant: 'epdm' | 'acrylic';
+  selected?: boolean;
+  castShadow?: boolean;
+  name?: string;
+  onClick?: (e: ThreeEvent<MouseEvent>) => void;
+}) {
+  const geometry = useMemo(() => {
+    const safeOuterZ = Math.max(0.24, outerZ);
+    const safeOuterY = Math.max(0.24, outerY);
+    const safeInnerZ = THREE.MathUtils.clamp(innerZ, 0.12, safeOuterZ - 0.06);
+    const safeInnerY = THREE.MathUtils.clamp(innerY, 0.12, safeOuterY - 0.06);
+
+    const hz = safeOuterZ * 0.5;
+    const hy = safeOuterY * 0.5;
+    const ihz = safeInnerZ * 0.5;
+    const ihy = safeInnerY * 0.5;
+
+    const shape = new THREE.Shape();
+    shape.moveTo(-hz, -hy);
+    shape.lineTo(hz, -hy);
+    shape.lineTo(hz, hy);
+    shape.lineTo(-hz, hy);
+    shape.closePath();
+
+    const hole = new THREE.Path();
+    hole.moveTo(-ihz, -ihy);
+    hole.lineTo(-ihz, ihy);
+    hole.lineTo(ihz, ihy);
+    hole.lineTo(ihz, -ihy);
+    hole.closePath();
+    shape.holes.push(hole);
+
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: thicknessX,
+      bevelEnabled: false,
+      curveSegments: 1,
+    });
+    // Center thickness at 0 and orient the aperture normal along ±X
+    geo.translate(0, 0, -thicknessX * 0.5);
+    geo.rotateY(Math.PI / 2);
+    geo.computeVertexNormals();
+    return geo;
+  }, [outerY, outerZ, innerY, innerZ, thicknessX]);
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+    };
+  }, [geometry]);
+
+  const acrylicStyle = getSelectionMaterialProps(selected, '#dce8f3', 'acrylic');
+
+  return (
+    <mesh
+      name={name}
+      position={position}
+      geometry={geometry}
+      castShadow={castShadow}
+      onClick={onClick}
+    >
+      {variant === 'epdm' ? (
+        <meshStandardMaterial color="#18181b" roughness={0.86} metalness={0.05} />
+      ) : (
+        <meshPhysicalMaterial
+          color={acrylicStyle.color}
+          emissive={acrylicStyle.emissive}
+          emissiveIntensity={acrylicStyle.emissiveIntensity}
+          transparent
+          opacity={selected ? 0.5 : 0.42}
+          roughness={0.09}
+          metalness={0.04}
+          depthWrite={false}
+        />
+      )}
+    </mesh>
+  );
+}
+
+/**
+ * Laboratory carbon-fiber bottle-brush anode (Logan et al., ES&T 2007):
+ * twisted twin-strand titanium core wire + solid dark porous graphite core (clean CAD/STL export)
+ * + instanced radial carbon-fiber bristle whorls (1 draw call).
+ */
+export function GraphiteBrushAnode({
+  electrodeSide,
+  brushRadius,
+  halfH,
+  baseColor,
+  seed,
+  selected,
+}: {
+  electrodeSide: number;
+  brushRadius: number;
+  halfH: number;
+  baseColor: string;
+  seed: number;
+  selected: boolean;
+}) {
+  const bristleCount = 264;
+  const bristleRef = useRef<THREE.InstancedMesh>(null);
+  const scratch = useMemo(() => new THREE.Object3D(), []);
+  const upAxis = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const dirVec = useMemo(() => new THREE.Vector3(), []);
+
+  const brushHeight = electrodeSide * 0.92;
+  const bristles = useMemo(() => {
+    const rng = createSeededRng(seed + 5151);
+    return Array.from({ length: bristleCount }, (_, idx) => {
+      const frac = idx / Math.max(1, bristleCount - 1);
+      // Helical bottle-brush distribution along the twisted core wire
+      const y = (frac - 0.5) * brushHeight * 0.96 + (rng() - 0.5) * 0.012;
+      const theta = idx * 2.39996323 + (rng() - 0.5) * 0.24; // golden-angle spiral
+      const pitch = (rng() - 0.5) * 0.3;
+      const length = brushRadius * (0.84 + rng() * 0.24);
+      const thickness = 0.0046 + rng() * 0.0028;
+      return { y, theta, pitch, length, thickness };
+    });
+  }, [seed, brushHeight, brushRadius]);
+
+  useEffect(() => {
+    const mesh = bristleRef.current;
+    if (!mesh) return;
+    for (let i = 0; i < bristleCount; i++) {
+      const b = bristles[i];
+      const cosP = Math.cos(b.pitch);
+      dirVec.set(Math.cos(b.theta) * cosP, Math.sin(b.pitch), Math.sin(b.theta) * cosP).normalize();
+      // Place cylinder midpoint halfway out from the twisted titanium core
+      scratch.position.set(
+        dirVec.x * (b.length * 0.5 + 0.016),
+        b.y + dirVec.y * (b.length * 0.5),
+        dirVec.z * (b.length * 0.5 + 0.016)
+      );
+      scratch.quaternion.setFromUnitVectors(upAxis, dirVec);
+      scratch.scale.set(b.thickness, b.length, b.thickness);
+      scratch.updateMatrix();
+      mesh.setMatrixAt(i, scratch.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }, [bristles, scratch, upAxis, dirVec]);
+
+  const fiberStyle = getSelectionMaterialProps(selected, baseColor, 'solid');
+  const coreSpan = brushHeight + 0.24;
+
+  return (
+    <group name="graphite_brush_anode">
+      {/* Twisted twin-strand titanium core wires */}
+      <mesh position={[-0.012, 0, -0.008]} castShadow>
+        <cylinderGeometry args={[0.017, 0.017, coreSpan, 10]} />
+        <meshStandardMaterial color="#94a3b8" metalness={0.86} roughness={0.24} />
+      </mesh>
+      <mesh position={[0.012, 0, 0.008]} castShadow>
+        <cylinderGeometry args={[0.017, 0.017, coreSpan, 10]} />
+        <meshStandardMaterial color="#cbd5e1" metalness={0.86} roughness={0.24} />
+      </mesh>
+      {/* Dense inner porous carbon core (adds volume & watertight STL/OBJ brush body) */}
+      <mesh castShadow>
+        <cylinderGeometry args={[brushRadius * 0.42, brushRadius * 0.42, brushHeight, 16]} />
+        <meshStandardMaterial
+          color={fiberStyle.color}
+          emissive={fiberStyle.emissive}
+          emissiveIntensity={fiberStyle.emissiveIntensity}
+          roughness={0.92}
+          metalness={0.1}
+        />
+      </mesh>
+      {/* Radial carbon-fiber bristle whorls (single instanced draw call) */}
+      <instancedMesh
+        ref={bristleRef}
+        name="graphite_brush_bristles"
+        args={[undefined, undefined, bristleCount]}
+        castShadow
+      >
+        <cylinderGeometry args={[0.72, 1.0, 1.0, 6]} />
+        <meshStandardMaterial
+          color={fiberStyle.color}
+          emissive={fiberStyle.emissive}
+          emissiveIntensity={fiberStyle.emissiveIntensity}
+          roughness={0.88}
+          metalness={0.14}
+        />
+      </instancedMesh>
+      {/* Current collector titanium stem extending through top acrylic plate */}
+      <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
+        <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
+        <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
+      </mesh>
+    </group>
+  );
 }
 
 /**
@@ -39,7 +469,7 @@ export function TieRodFrame({
     [halfY, halfZ],
   ];
 
-  const steelColor = selected ? '#38bdf8' : '#cbd5e1';
+  const steelStyle = getSelectionMaterialProps(selected, '#cbd5e1', 'solid');
 
   return (
     <group
@@ -54,7 +484,13 @@ export function TieRodFrame({
           {/* Threaded rod along X */}
           <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
             <cylinderGeometry args={[0.026, 0.026, rodLength, 14]} />
-            <meshStandardMaterial color={steelColor} metalness={0.86} roughness={0.24} />
+            <meshStandardMaterial
+              color={steelStyle.color}
+              emissive={steelStyle.emissive}
+              emissiveIntensity={steelStyle.emissiveIntensity}
+              metalness={0.86}
+              roughness={0.24}
+            />
           </mesh>
           {/* Left & right hex nuts + black washers */}
           {[-1, 1].map((side) => (
@@ -65,7 +501,13 @@ export function TieRodFrame({
               </mesh>
               <mesh position={[side * 0.036, 0, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
                 <cylinderGeometry args={[0.056, 0.056, 0.052, 6]} />
-                <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.22} />
+                <meshStandardMaterial
+                  color={steelStyle.color}
+                  emissive={steelStyle.emissive}
+                  emissiveIntensity={steelStyle.emissiveIntensity}
+                  metalness={0.88}
+                  roughness={0.22}
+                />
               </mesh>
             </group>
           ))}
@@ -177,6 +619,10 @@ export function ExternalResistorAssembly({
     mesh.instanceMatrix.needsUpdate = true;
   });
 
+  const pcbStyle = getSelectionMaterialProps(selected, '#166534', 'solid');
+  const blackWireStyle = getSelectionMaterialProps(selected, '#18181b', 'solid');
+  const redWireStyle = getSelectionMaterialProps(selected, '#b91c1c', 'solid');
+
   return (
     <group
       name="external_circuit"
@@ -190,7 +636,9 @@ export function ExternalResistorAssembly({
         <mesh castShadow receiveShadow>
           <boxGeometry args={[0.92, 0.14, 0.38]} />
           <meshStandardMaterial
-            color={selected ? '#10b981' : '#166534'}
+            color={pcbStyle.color}
+            emissive={pcbStyle.emissive}
+            emissiveIntensity={pcbStyle.emissiveIntensity}
             roughness={0.42}
             metalness={0.12}
           />
@@ -228,10 +676,22 @@ export function ExternalResistorAssembly({
 
       {/* Black anode wire & Red cathode wire */}
       <mesh geometry={blackWireGeo} castShadow>
-        <meshStandardMaterial color={selected ? '#38bdf8' : '#18181b'} roughness={0.45} metalness={0.15} />
+        <meshStandardMaterial
+          color={blackWireStyle.color}
+          emissive={blackWireStyle.emissive}
+          emissiveIntensity={blackWireStyle.emissiveIntensity}
+          roughness={0.45}
+          metalness={0.15}
+        />
       </mesh>
       <mesh geometry={redWireGeo} castShadow>
-        <meshStandardMaterial color={selected ? '#fb7185' : '#b91c1c'} roughness={0.42} metalness={0.15} />
+        <meshStandardMaterial
+          color={redWireStyle.color}
+          emissive={redWireStyle.emissive}
+          emissiveIntensity={redWireStyle.emissiveIntensity}
+          roughness={0.42}
+          metalness={0.15}
+        />
       </mesh>
 
       {/* Cyan electron flow pulses strictly on external circuit */}
@@ -319,6 +779,9 @@ export function SiliconeTubingPort({
     mesh.instanceMatrix.needsUpdate = true;
   });
 
+  const fittingStyle = getSelectionMaterialProps(selected, '#1f2937', 'solid');
+  const hoseStyle = getSelectionMaterialProps(selected, '#cfc5b4', 'solid');
+
   return (
     <group
       name="silicone_tubing"
@@ -330,12 +793,20 @@ export function SiliconeTubingPort({
       {/* Black polypropylene barbed fitting */}
       <mesh position={portPosition} rotation={[0, 0, Math.PI / 2]} castShadow>
         <cylinderGeometry args={[0.072, 0.062, 0.14, 14]} />
-        <meshStandardMaterial color={selected ? '#38bdf8' : '#1f2937'} roughness={0.5} metalness={0.2} />
+        <meshStandardMaterial
+          color={fittingStyle.color}
+          emissive={fittingStyle.emissive}
+          emissiveIntensity={fittingStyle.emissiveIntensity}
+          roughness={0.5}
+          metalness={0.2}
+        />
       </mesh>
       {/* Translucent silicone hose */}
       <mesh geometry={tubeGeo} castShadow>
         <meshStandardMaterial
-          color={selected ? '#7dd3fc' : '#cfc5b4'}
+          color={hoseStyle.color}
+          emissive={hoseStyle.emissive}
+          emissiveIntensity={hoseStyle.emissiveIntensity}
           roughness={0.52}
           metalness={0.05}
         />
@@ -349,7 +820,7 @@ export function SiliconeTubingPort({
 }
 
 /**
- * Top Ag/AgCl reference electrode probe + black rubber sampling septum plug.
+ * Top Ag/AgCl reference electrode probe.
  */
 export function ReferenceProbeHardware({
   position,
@@ -360,6 +831,7 @@ export function ReferenceProbeHardware({
   selected: boolean;
   onSelect: () => void;
 }) {
+  const capStyle = getSelectionMaterialProps(selected, '#b91c1c', 'solid');
   return (
     <group
       name="reference_electrode_probe"
@@ -377,7 +849,12 @@ export function ReferenceProbeHardware({
       {/* Red cap + silver contact pin */}
       <mesh position={[0, 0.22, 0]} castShadow>
         <cylinderGeometry args={[0.048, 0.042, 0.1, 14]} />
-        <meshStandardMaterial color={selected ? '#38bdf8' : '#b91c1c'} roughness={0.35} />
+        <meshStandardMaterial
+          color={capStyle.color}
+          emissive={capStyle.emissive}
+          emissiveIntensity={capStyle.emissiveIntensity}
+          roughness={0.35}
+        />
       </mesh>
       <mesh position={[0, 0.42, 0]}>
         <cylinderGeometry args={[0.012, 0.012, 0.34, 10]} />
@@ -388,7 +865,8 @@ export function ReferenceProbeHardware({
 }
 
 /**
- * Deterministic seeded instanced biofilm colony layer mounted onto an electrode surface.
+ * Deterministic seeded instanced biofilm colony layer mounted onto a flat plate
+ * OR wrapped around a radial carbon-fiber graphite brush anode.
  */
 export function BiofilmColonies({
   centerX,
@@ -399,6 +877,8 @@ export function BiofilmColonies({
   visualMode,
   selected,
   onSelect,
+  shape = 'plate',
+  brushRadius = 0.14,
 }: {
   centerX: number;
   widthY: number;
@@ -408,19 +888,25 @@ export function BiofilmColonies({
   visualMode: SceneVisualMode;
   selected: boolean;
   onSelect: () => void;
+  shape?: 'plate' | 'brush';
+  brushRadius?: number;
 }) {
-  const count = 160;
+  const count = 180;
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const seeds = useMemo(() => {
     const rng = createSeededRng(seed + 1337);
     return Array.from({ length: count }, () => ({
       y: (rng() - 0.5) * widthY * 0.86,
       z: (rng() - 0.5) * widthZ * 0.86,
-      xOff: (rng() - 0.2) * 0.065,
-      r: 0.022 + rng() * 0.032,
+      xOff: (rng() - 0.15) * 0.055,
+      // Brush mantle angles (full circumference with richer colonization on +X/+Z side)
+      theta: (rng() - 0.35) * Math.PI * 1.85,
+      radialFrac: 0.72 + rng() * 0.34,
+      r: 0.018 + rng() * 0.026,
+      rotX: rng() * Math.PI,
       rotY: rng() * Math.PI,
       rotZ: rng() * Math.PI,
-      stretch: 0.8 + rng() * 0.9,
+      stretch: 0.85 + rng() * 0.95,
     }));
   }, [seed, widthY, widthZ]);
 
@@ -429,19 +915,36 @@ export function BiofilmColonies({
   useEffect(() => {
     const mesh = meshRef.current;
     if (!mesh) return;
-    const modeBoost = visualMode === 'biofilm' ? 1.28 : 1.0;
-    const scaleFactor = (0.35 + coverage * 1.15) * modeBoost;
+    const modeBoost = visualMode === 'biofilm' ? 1.24 : 1.0;
+    const scaleFactor = (0.38 + coverage * 1.08) * modeBoost;
+
     seeds.forEach((c, idx) => {
-      scratch.position.set(centerX + c.xOff * scaleFactor, c.y, c.z);
-      scratch.rotation.set(0, c.rotY, c.rotZ);
-      scratch.scale.set(c.r * scaleFactor * 0.9, c.r * scaleFactor * c.stretch, c.r * scaleFactor);
+      if (shape === 'brush') {
+        const radialR = brushRadius * c.radialFrac + 0.012 * coverage;
+        scratch.position.set(
+          centerX + Math.cos(c.theta) * radialR,
+          c.y,
+          Math.sin(c.theta) * radialR
+        );
+      } else {
+        scratch.position.set(centerX + c.xOff * scaleFactor, c.y, c.z);
+      }
+      scratch.rotation.set(c.rotX, c.rotY, c.rotZ);
+      scratch.scale.set(
+        c.r * scaleFactor * 0.88,
+        c.r * scaleFactor * c.stretch,
+        c.r * scaleFactor * 0.88
+      );
       scratch.updateMatrix();
       mesh.setMatrixAt(idx, scratch.matrix);
     });
     mesh.instanceMatrix.needsUpdate = true;
-  }, [centerX, coverage, seeds, scratch, visualMode]);
+  }, [centerX, coverage, seeds, scratch, visualMode, shape, brushRadius]);
 
-  const highlight = visualMode === 'biofilm' || selected;
+  const biofilmBoost = visualMode === 'biofilm';
+  const color = selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#4d7c0f';
+  const emissive = selected ? '#0284c7' : biofilmBoost ? '#365314' : '#1a2e05';
+  const emissiveIntensity = selected ? 0.52 : biofilmBoost ? 0.45 : 0.18;
 
   return (
     <instancedMesh
@@ -453,12 +956,12 @@ export function BiofilmColonies({
         onSelect();
       }}
     >
-      <capsuleGeometry args={[0.7, 0.9, 6, 10]} />
+      <capsuleGeometry args={[0.68, 0.92, 6, 10]} />
       <meshStandardMaterial
-        color={highlight ? '#65a30d' : '#4d7c0f'}
-        emissive={highlight ? '#365314' : '#1a2e05'}
-        emissiveIntensity={highlight ? 0.55 : 0.18}
-        roughness={0.62}
+        color={color}
+        emissive={emissive}
+        emissiveIntensity={emissiveIntensity}
+        roughness={0.58}
       />
     </instancedMesh>
   );
@@ -529,11 +1032,4 @@ export function IonTransportStream({
       <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.45} roughness={0.3} />
     </instancedMesh>
   );
-}
-
-/**
- * Helper to style selection outline tint without ugly neon artifacts.
- */
-export function selectTint(selectedPart: ReactorPartId | null, part: ReactorPartId, baseColor: string): string {
-  return selectedPart === part ? '#0ea5e9' : baseColor;
 }
