@@ -9,6 +9,10 @@ The current L1 kernel does **not** contain an anode-thickness parameter or spati
 
 The L1 engine includes a simplified cathode-material effect on activation loss and area-specific resistance, but it does not yet resolve cathode oxygen transport. In particular, its Air-Cathode GDL benefit is a fixed multiplier, its limiting-current estimate is scaled by anode specific surface area, and a single projected area is shared by both electrodes. These are explicit model limitations, not validated cathode physics. L2 must solve cathode ORR kinetics, GDL oxygen transport/flooding, independent cathode area, electrolyte oxygen crossover and the common anode–cathode operating point. Keep ORR consumption separate from oxygen crossover and do not double-count crossover in CE. See the [English thickness specification](AIR_CATHODE_ANODE_THICKNESS_MODEL.md) and [Polish specification](pl/MODEL_GRUBOSCI_ANODY_AIR_CATHODE.md).
 
+## Cathode configuration UX and parameter provenance
+
+Default workflow is catalogue-first: users select a specific catalyst formulation, catalyst loading, GDL/material architecture and cathode geometry. The engine obtains ORR kinetic and transport properties from the selected records and calculates ORR; ORR exchange current density, transfer coefficients, ECSA and effective oxygen diffusivity are not ordinary user-facing sliders. A separate Research Mode may expose experiment-local overrides with units, ranges, source, uncertainty and provenance, while preserving the catalogue baseline. Missing material data must remain visible rather than being silently replaced by precise-looking defaults. The detailed interaction and domain-data contract is specified in the [Air-Cathode model document](AIR_CATHODE_ANODE_THICKNESS_MODEL.md).
+
 ## Fidelity ladder## Fidelity ladder
 - L0: linear equivalent circuit, constant E_oc and R_int; analytic benchmark only.
 - L1: well-mixed batch or continuous stirred anode, reduced biological kinetics and COD balance, nonlinear losses if justified; explicit oxygen/cathode assumptions. Target v0.1. No spatial predictions.
