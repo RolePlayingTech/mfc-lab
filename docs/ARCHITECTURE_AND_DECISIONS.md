@@ -1,13 +1,14 @@
 # Architecture, MESS-Simulations Audit & Dual-Mode Decisions
 
-## Production architecture direction (2026-12-11, provisional)
+## Production architecture direction (2026-12-11, ADR-0001)
 Retain Vite + React + TypeScript as the default production frontend, with Three.js/R3F WebGL2 and an accessible 2D fallback, and a portable headless Float64 simulation core behind a typed Web Worker protocol. Vite is a build tool, not a graphics or numerical runtime. Prefer static HTTPS deployment of the production dist artifact, not vite preview. Keep the current single package until a demonstrated need for multiple independently consumed packages. Public educational/SEO pages may be pre-rendered separately; add routing, authentication, persistence or a server-side compute service only when product needs justify them. Do not couple the solver to framework or graphics APIs.
 
-[Issue #15](https://github.com/RolePlayingTech/mfc-lab/issues/15) requires a targeted architecture and dependency-lifecycle review, production hosting smoke tests, representative solver/renderer benchmarks and a short evidence-backed ADR before broad architectural expansion. Evaluate supported stable upgrades from the current Vite 5 / React 18 / R3F 8 baseline; do not adopt experimental versions or rewrite without measured benefit. WebGPU, Rust/C++ WASM and vtk.js remain optional candidates subject to numerical correctness, compatibility, profiling and regression tests. No production deployment or paid infrastructure is authorized by this decision alone. See AGENTS.md for mandatory gates.
+The [Issue #15](https://github.com/RolePlayingTech/mfc-lab/issues/15) architecture, dependency-lifecycle, benchmark, and hosting review is recorded in [**ADR-0001: Production Architecture, Dependency Lifecycle, and Static Hosting**](adr/0001-production-architecture-and-hosting.md). **Stage 1A** (`vite@^7.3.8`, `@vitejs/plugin-react@^5.2.0`, `vitest@^5.1.2`, `typescript@~5.9.3`, `sourcemap: 'hidden'`, Rollup `manualChunks`, `public/favicon.svg`, `public/_headers`, and `npm run smoke:static`) and **Stage 1B** (`eslint@^10.16.0` toolchain) have landed with `0` `npm audit` vulnerabilities; **Stage 2** (`React 19 + R3F 9 + Drei 10 + Three 0.187`) remains deferred behind core scientific work. WebGPU, Rust/C++ WASM, and `vtk.js` remain optional future candidates gated by profiling and regression tests. No production deployment or paid infrastructure is authorized by this decision alone. See `AGENTS.md` for mandatory gates.
 
 
 > **Polish version:** [`docs/pl/ARCHITEKTURA_I_DECYZJE.md`](./pl/ARCHITEKTURA_I_DECYZJE.md)  
-> **Date:** `2026-12-10` | **Status:** Baseline decision note for v0.1
+> **Production ADR (Issue #15):** [`docs/adr/0001-production-architecture-and-hosting.md`](./adr/0001-production-architecture-and-hosting.md)  
+> **Date:** `2026-12-10` (updated `2026-12-11`) | **Status:** Baseline decision note + ADR-0001
 
 This document fulfills the decision-note requirement in [`AGENTS.md`](../AGENTS.md): it audits the pinned `Messai-io/MESS-Simulations` snapshot, compares candidate renderers and scientific models for the first vertical slice, and defines the dual-audience architecture (**Explore** for curious visitors / education vs. **Research Lab** for scientists / engineers) plus bilingual (`EN` / `PL`) support.
 
