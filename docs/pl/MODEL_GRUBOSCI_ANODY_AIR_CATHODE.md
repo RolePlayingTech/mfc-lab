@@ -28,6 +28,63 @@ W katalogu `src/data/catalogs/materials.ts` pola `specificSurfaceArea` i `conduc
 
 **Wniosek:** jeżeli w MFC Lab pojawi się suwak grubości przed dodaniem pola do `SimulationConfig` i równania w silniku, zmiana nie może wpływać na wynik fizyczny. To nie jest problem odświeżania UI — to brak mechanizmu w modelu. L0 również nie powinien reagować na grubość, ponieważ jest wyłącznie analitycznym benchmarkiem obwodu.
 
+### 2.1. Sprzężenie katody z anodą i wpływ na efekt grubości
+
+Katoda nie jest niezależnym dodatkiem do modelu anody. Obie elektrody pracują w jednym obwodzie: ten sam prąd musi przejść przez reakcję anodową, elektrolit i reakcję katodową. Ograniczenie katody może więc ograniczyć prąd całego ogniwa nawet wtedy, gdy anoda ma dużą powierzchnię i wystarczającą ilość substratu.
+
+| Parametr katody | Mechanizm | Znaczenie przy zmianie grubości anody |
+|---|---|---|
+| Aktywność katalizatora ORR, loading i ECSA | Kinetyka redukcji tlenu i nadpotencjał katodowy | Słaba katoda może ograniczyć korzyść z dodatkowej aktywnej objętości anody |
+| Powierzchnia katody względem anody | Gęstość prądu i obciążenie katody | Mała katoda może stać się ograniczeniem mimo dużej anody |
+| Grubość, porowatość i krętość GDL | Transport tlenu z powietrza do warstwy katalitycznej | Wyznaczają maksymalny prąd, który katoda może obsłużyć |
+| Hydrofobowość i nasycenie wodą GDL | Zalanie porów ogranicza transport gazowego tlenu; zbyt duża hydrofobowość może pogorszyć kontakt jonowy | Może przesunąć ograniczenie z anody na katodę |
+| Przewodność katody i kolektora, opór kontaktu | Straty elektronowe i nierównomierny potencjał | Dodatkowa powierzchnia anody nie da proporcjonalnego wzrostu prądu |
+| Odległość katoda–anoda i przewodność elektrolitu | Opór jonowy oraz transport rozpuszczonego tlenu | Grubsza anoda może zmniejszyć szczelinę elektrolitu, jeśli rośnie w kierunku katody |
+| Warunki po stronie powietrza: ciśnienie parcjalne O₂, wilgotność i przepływ | Warunki brzegowe dostarczania tlenu do GDL | Zmieniają limit prądu katodowego niezależnie od biofilmu na anodzie |
+
+Należy rozdzielić dwa zjawiska:
+1. **ORR na katodzie** — tlen jest zużywany elektrochemicznie.
+2. **Crossover tlenu do anody** — część tlenu przechodzi do elektrolitu i dociera do anody, gdzie może być zużywana przez procesy tlenowe zamiast wspierać odzysk elektronów.
+
+Crossover nie może być wyprowadzany wyłącznie z aktywności katalizatora ani utożsamiany z prądem ORR. Potrzebny jest osobny bilans tlenu: dopływ z fazy gazowej, zużycie w ORR, transport do elektrolitu i strumień docierający do anody.
+
+**Geometria:** grubość materiału anody La i odległość między aktywnymi powierzchniami elektrod dac to różne parametry. Jeśli grubsza anoda rośnie w kierunku katody, zmniejsza szczelinę elektrolitu i zmienia opór jonowy oraz drogę transportu tlenu. Jeśli rośnie w przeciwnym kierunku, szczelina może pozostać stała. Model musi jawnie określać orientację anody i mierzyć odległość między aktywnymi powierzchniami.
+
+#### Co robi obecny kod — audyt main
+
+Katoda już częściowo wpływa na L1, ale model jest mocno uproszczony:
+
+- Wybrany materiał katody wpływa na katodową gęstość prądu wymiany przez exchangeCurrentDensityApm2 i specificSurfaceArea, a areaSpecificResistanceOhmM2 wchodzi do całkowitego oporu elektrod.
+- Dla Air-Cathode silnik mnoży katodowe i0 przez stały cathodeGdlBoost = 1.8. To stała topologii, a nie obliczenie z rzeczywistych właściwości GDL.
+- effectiveLimitingApm2 nie jest wyznaczane z parametrów katody: wykorzystuje wspólne limitingCurrentDensityApm2, stały mnożnik topologii 1.45 oraz anode.specificSurfaceArea. Użycie powierzchni właściwej anody do skalowania limitu transportu tlenu po stronie katody jest fizycznie nieuzasadnione i wymaga przebudowy.
+- electrodeAreaM2 jest wspólne dla obu elektrod. Nie można niezależnie ustawić powierzchni katody i anody ani zbadać ich stosunku.
+- openCircuitVoltageV jest zadane w konfiguracji i korygowane stałą zmianą topologii oraz członem zależnym od substratu. Zmiana materiału katody nie zmienia jawnie równowagowego potencjału ORR.
+- Katalog ma pola transferCoefficientAlpha i tafelSlopeMvPerDecade, ale obecna funkcja activationOverpotential() stosuje symetryczne przybliżenie z alfa = 0.5; te dwa pola nie są obecnie wykorzystywane w obliczeniu nadpotencjału.
+- Katalog nie opisuje jawnie grubości warstwy katalitycznej, loadingu katalizatora, porowatości/krętości GDL, efektywnej dyfuzji tlenu, hydrofobowości ani stopnia zalania.
+- Crossover tlenu jest przybliżony przez oxygenCrossoverFactor separatora bezmembranowego i odległość elektrod. Nie ma obliczanego profilu stężenia tlenu ani strumienia tlenu przy anodzie.
+
+Obecny test pokazujący różnicę między Pt/C i plain carbon potwierdza jedynie, że katalizator wpływa na uproszczoną stratę aktywacyjną. Nie potwierdza poprawności predykcji GDL, limitu tlenowego, pola katody ani crossoveru w rzeczywistym Air-Cathode MFC.
+
+#### Wymagania dla L2: sprzężony model anoda–katoda
+
+1. **Osobna geometria:** anodeAreaM2, cathodeAreaM2, anodeThicknessM, cathodeToAnodeDistanceM; jednoznaczne definicje powierzchni rzutowanej i aktywnej.
+2. **Warstwa katalityczna:** loading katalizatora, dostępna powierzchnia/ECSA, kinetyka ORR, parametry transferu ładunku i opór kontaktu. Nie wyprowadzać ECSA bezpośrednio z BET.
+3. **GDL:** grubość, porowatość, krętość, efektywna dyfuzja tlenu w fazie gazowej, hydrofobowość/zwilżanie, nasycenie wodą i warunki brzegowe po stronie powietrza.
+4. **Katodowy limit transportu tlenu:** wynika z rzeczywistego strumienia tlenu do warstwy katalitycznej. Dla prostego modelu dyfuzyjnego j_lim,O2 = 4 F J_O2, gdzie J_O2 wynika z D_eff,O2, grubości warstwy i warunku stężenia/ciśnienia tlenu. Trzeba użyć właściwej fazy transportu; nie wolno wstawiać stężenia gazowego do równania dla dyfuzji w cieczy.
+5. **Crossover:** osobny transport tlenu przez elektrolit od katody w kierunku anody, z profilem C_O2(x) i zużyciem tlenu przez konkurencyjne procesy anodowe.
+6. **Wspólny punkt pracy:** prąd musi jednocześnie spełniać ograniczenie dostawy elektronów/substratu po stronie anody, ograniczenie ORR i dostawy tlenu po stronie katody, przewodzenie jonowe/elektronowe oraz równanie obwodu. W uproszczeniu I <= min(I_anode, I_cathode,O2, I_circuit).
+7. **Sprzężenie z grubością:** dla każdego La solver ponownie oblicza profile substratu i potencjału w anodzie, profil tlenu w elektrolicie/anodzie, opór jonowy wynikający z rzeczywistej szczeliny oraz wspólny prąd z charakterystyki katodowej. Nie obliczać niezależnie „wydajności anody”, a następnie nie dodawać arbitralnej katodowej kary procentowej.
+
+#### Minimalne testy sprzężenia
+
+- Zmiana katalizatora katody zmienia katodowy nadpotencjał i punkt pracy, ale nie zmienia bezpośrednio biologicznego tempa zużycia ChZT.
+- Zmiana GDL (grubość, porowatość, nasycenie wodą) zmienia dostawę tlenu i katodowy limit transportu, a nie tylko stały mnożnik i0.
+- Zmiana powierzchni katody przy stałej powierzchni anody zmienia gęstość prądu katodowego i może przesunąć ograniczenie ogniwa.
+- Przy katodzie ograniczającej transport tlenu zwiększanie grubości anody powinno dawać coraz mniejszy przyrost prądu zewnętrznego.
+- Po poprawie katody wpływ grubości anody może stać się wyraźniejszy, o ile nie ogranicza go transport substratu, przewodnictwo lub crossover.
+- Porównanie różnych grubości musi utrzymywać stałą odległość między aktywnymi powierzchniami albo jawnie aktualizować ją zgodnie z geometrią.
+- Bilans tlenu musi rozdzielać zużycie ORR od crossoveru i nie może podwójnie obniżać CE za ten sam strumień tlenu.
+
 ## 3. Rozdzielenie pojęć i jednostek
 
 | Wielkość | Symbol | Jednostka SI | Znaczenie |
