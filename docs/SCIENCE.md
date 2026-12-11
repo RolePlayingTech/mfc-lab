@@ -1,6 +1,9 @@
 # Scientific model: progressive fidelity and validation
 Status: proposed equations and test plan, not calibrated or approved. See RESEARCH.md for references. The first release is an educational simulator, not an engineering design tool or a measured digital twin.
 
+## Biological model: inoculum, pure cultures and mixed consortia
+The biological-model requirements are specified in [MICROBIOLOGY_MODEL.md](MICROBIOLOGY_MODEL.md), with a Polish version in [docs/pl/MODEL_BIOLOGICZNY.md](pl/MODEL_BIOLOGICZNY.md). The current L1 microorganism catalogue uses illustrative uptake and coulombic-efficiency multipliers plus simplified temperature/pH response factors; it does not yet resolve organism-specific EET kinetics, biofilm structure or community interactions. L0 remains independent of microorganism selection. Do not present current catalogue comparisons as calibrated strain rankings. Future work must distinguish pure cultures from mixed consortia, substrate conversion from electron recovery, and anode biology from cathode ORR; use catalogue-first parameter profiles with explicit provenance and advanced experiment-local overrides.
+
 ## Air-cathode anode-thickness work package
 
 The current L1 kernel does **not** contain an anode-thickness parameter or spatial transport inside the porous anode. `electrodeAreaM2` is projected area and `anodeVolumeM3` is reactor liquid volume; neither represents anode-material volume. Do not claim that thickness changes L1 predictions. The proposed next step is a separate L2 1D porous-electrode / reaction-diffusion model, with explicit substrate and oxygen transport, accessible internal area, electronic/ionic conduction and current-collector boundary conditions. It must not assume a monotonic power increase with thickness. See the [English design specification](AIR_CATHODE_ANODE_THICKNESS_MODEL.md) and [Polish version](pl/MODEL_GRUBOSCI_ANODY_AIR_CATHODE.md).
