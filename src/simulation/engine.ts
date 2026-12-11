@@ -3,8 +3,14 @@ import {
   getCathodeMaterial,
   getMembraneMaterial,
   getSurfaceTreatment,
+  hasAnodeMaterial,
+  hasCathodeMaterial,
+  hasMembraneMaterial,
+  hasSurfaceTreatment,
+  isAnodeSurfaceTreatment,
+  SURFACE_TREATMENTS,
 } from '../data/catalogs/materials.ts';
-import { getMicrobe } from '../data/catalogs/microbes.ts';
+import { getMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
 import { Kinetics, PHYSICAL_CONSTANTS } from './constants.ts';
 import type {
   ChamberGeometry,
@@ -15,9 +21,17 @@ import type {
   SimulationConfig,
   SimulationSnapshot,
   SimulationState,
+  SolverStatus,
 } from './types.ts';
 
-const MAX_SUBSTEP_S = 600; // 10 minutes max ODE substep for numerical stability
+const MAX_SUBSTEP_S = 180; // 3-minute canonical max ODE substep for strict speed invariance (< 1e-6)
+const MAX_CFL_DILUTION_STEP = 0.25; // Ensures Q/V * h <= 0.25 (zero washout overshoot or mass violation)
+
+function resolveAnodeTreatment(surfaceTreatmentId: string) {
+  const entry = getSurfaceTreatment(surfaceTreatmentId);
+  // Defensive guard: cathode-only treatments must never be applied to the anode
+  return entry.scope === 'cathode' ? SURFACE_TREATMENTS[0] : entry;
+}
 
 /**
  * Computes chamber working volume [m³] from parametric chamber geometry.
@@ -47,7 +61,7 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
 
   const anode = getAnodeMaterial(config.anodeMaterialId);
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
-  const treatment = getSurfaceTreatment(config.surfaceTreatmentId);
+  const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const membrane =
     config.topology === 'air-cathode-mfc'
       ? getMembraneMaterial('membraneless')
@@ -128,8 +142,36 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   if (!Number.isFinite(config.initialCodKgPerM3) || config.initialCodKgPerM3 < 0) {
     errors.push('initialCodKgPerM3 must be >= 0');
   }
+  if (!Number.isFinite(config.influentCodKgPerM3) || config.influentCodKgPerM3 < 0) {
+    errors.push('influentCodKgPerM3 must be >= 0');
+  }
   if (!Number.isFinite(config.initialBiomassKgPerM3) || config.initialBiomassKgPerM3 < 0) {
     errors.push('initialBiomassKgPerM3 must be >= 0');
+  }
+  if (!Number.isFinite(config.maxBiomassKgPerM3) || config.maxBiomassKgPerM3 <= 0) {
+    errors.push('maxBiomassKgPerM3 must be > 0');
+  }
+  if (!Number.isFinite(config.maxUptakeRatePerS) || config.maxUptakeRatePerS < 0) {
+    errors.push('maxUptakeRatePerS must be >= 0');
+  }
+  if (!Number.isFinite(config.halfSaturationCodKgPerM3) || config.halfSaturationCodKgPerM3 <= 0) {
+    errors.push('halfSaturationCodKgPerM3 must be > 0');
+  }
+  if (!Number.isFinite(config.biomassYield) || config.biomassYield < 0) {
+    errors.push('biomassYield must be >= 0');
+  }
+  if (!Number.isFinite(config.biomassDecayRatePerS) || config.biomassDecayRatePerS < 0) {
+    errors.push('biomassDecayRatePerS must be >= 0');
+  }
+  if (
+    !Number.isFinite(config.effectiveCoulombicFraction) ||
+    config.effectiveCoulombicFraction < 0 ||
+    config.effectiveCoulombicFraction > 1
+  ) {
+    errors.push('effectiveCoulombicFraction must be within [0, 1]');
+  }
+  if (!Number.isFinite(config.limitingCurrentDensityApm2) || config.limitingCurrentDensityApm2 <= 0) {
+    errors.push('limitingCurrentDensityApm2 must be > 0');
   }
   if (!Number.isFinite(config.flowRateM3PerS) || config.flowRateM3PerS < 0) {
     errors.push('flowRateM3PerS must be >= 0');
@@ -141,17 +183,38 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     errors.push('ph must be within [2, 12]');
   }
 
-  // Empirical & organism validity warnings
-  const microbe = getMicrobe(config.microbeId);
-  const tempC = config.temperatureK - 273.15;
-  if (tempC < microbe.tempMinC || tempC > microbe.tempMaxC) {
-    warnings.push('temperature_out_of_organism_range');
+  // Catalog integrity validation (reject unknown IDs or cathode-only treatments on the anode)
+  if (!hasAnodeMaterial(config.anodeMaterialId)) {
+    errors.push(`unknown anodeMaterialId: ${config.anodeMaterialId}`);
   }
-  if (config.ph < microbe.phMin || config.ph > microbe.phMax) {
-    warnings.push('ph_out_of_organism_range');
+  if (!hasCathodeMaterial(config.cathodeMaterialId)) {
+    errors.push(`unknown cathodeMaterialId: ${config.cathodeMaterialId}`);
   }
-  if (config.topology === 'air-cathode-mfc' && config.electrodeSpacingM < 0.01) {
-    warnings.push('tight_spacing_oxygen_crossover');
+  if (!hasSurfaceTreatment(config.surfaceTreatmentId)) {
+    errors.push(`unknown surfaceTreatmentId: ${config.surfaceTreatmentId}`);
+  } else if (!isAnodeSurfaceTreatment(config.surfaceTreatmentId)) {
+    errors.push(`surfaceTreatmentId "${config.surfaceTreatmentId}" is cathode-scoped and cannot be applied to the anode`);
+  }
+  if (!hasMembraneMaterial(config.membraneMaterialId)) {
+    errors.push(`unknown membraneMaterialId: ${config.membraneMaterialId}`);
+  }
+  if (!hasMicrobe(config.microbeId)) {
+    errors.push(`unknown microbeId: ${config.microbeId}`);
+  }
+
+  // Empirical & organism validity warnings apply only to L1 (L0 is biology- and spacing-independent)
+  if (config.fidelity === 'L1') {
+    const microbe = getMicrobe(config.microbeId);
+    const tempC = config.temperatureK - 273.15;
+    if (tempC < microbe.tempMinC || tempC > microbe.tempMaxC) {
+      warnings.push('temperature_out_of_organism_range');
+    }
+    if (config.ph < microbe.phMin || config.ph > microbe.phMax) {
+      warnings.push('ph_out_of_organism_range');
+    }
+    if (config.topology === 'air-cathode-mfc' && config.electrodeSpacingM < 0.01) {
+      warnings.push('tight_spacing_oxygen_crossover');
+    }
   }
 
   return { valid: errors.length === 0, errors, warnings };
@@ -253,7 +316,7 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
   // L1: Well-mixed biological uptake + material/microbe-coupled nonlinear electrochemistry
   const anode = getAnodeMaterial(config.anodeMaterialId);
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
-  const treatment = getSurfaceTreatment(config.surfaceTreatmentId);
+  const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const membrane =
     config.topology === 'air-cathode-mfc'
       ? getMembraneMaterial('membraneless')
@@ -375,9 +438,16 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     Math.min(2.0, Math.pow(Math.max(0.5, anode.specificSurfaceArea), 0.15));
 
   const iTransportMaxA = effectiveLimitingApm2 * area * 0.9999;
+  const isTransportBound = iTransportMaxA < electronSupplyBoundA;
   const iUpperA = Math.min(electronSupplyBoundA, iTransportMaxA);
 
   if (iUpperA <= 1e-12 || eRev <= 1e-9) {
+    const cappedStatus: SolverStatus =
+      eRev <= 1e-9
+        ? 'no_feasible_solution'
+        : isTransportBound
+          ? 'transport_limited'
+          : 'supply_limited';
     return {
       voltageV: 0,
       currentA: 0,
@@ -405,7 +475,7 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       },
       effectiveCeCeiling,
       instantaneousCe: 0,
-      solverStatus: 'supply_limited',
+      solverStatus: cappedStatus,
     };
   }
 
@@ -462,11 +532,11 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 
   const fUpper = residual(iUpperA);
   let solvedI: number;
-  let status: CircuitOutputs['solverStatus'] = 'ok';
+  let status: SolverStatus = 'ok';
 
   if (fUpper >= 0) {
     solvedI = iUpperA;
-    status = 'supply_limited';
+    status = isTransportBound ? 'transport_limited' : 'supply_limited';
   } else {
     let lo = 0;
     let hi = iUpperA;
@@ -531,6 +601,10 @@ export function buildSnapshot(state: SimulationState, config: SimulationConfig):
   const warnings = [...check.warnings];
   if (outputs.solverStatus === 'no_feasible_solution') {
     warnings.push('no_feasible_solution');
+  } else if (outputs.solverStatus === 'supply_limited') {
+    warnings.push('supply_limited');
+  } else if (outputs.solverStatus === 'transport_limited') {
+    warnings.push('transport_limited');
   }
 
   const V = config.anodeVolumeM3;
@@ -556,10 +630,10 @@ export function buildSnapshot(state: SimulationState, config: SimulationConfig):
     state.cumulativeCodInKg -
     (state.codKgPerM3 * V + state.cumulativeCodOutKg + state.cumulativeCodConsumedKg);
 
-  const biofilmCoverage = Math.min(
-    1,
-    Math.max(0.05, state.biomassKgPerM3 / Math.max(1e-6, config.maxBiomassKgPerM3))
-  );
+  const biofilmCoverage =
+    state.biomassKgPerM3 <= 0
+      ? 0
+      : Math.min(1, Math.max(0.05, state.biomassKgPerM3 / Math.max(1e-6, config.maxBiomassKgPerM3)));
 
   const areaToVolumeRatioPerM = config.electrodeAreaM2 / Math.max(1e-9, V);
 
@@ -569,6 +643,7 @@ export function buildSnapshot(state: SimulationState, config: SimulationConfig):
     codRemovalFraction,
     coulombicEfficiency,
     massBalanceResidualKg,
+    voltageBalanceResidualV: outputs.lossBreakdown.voltageBalanceResidualV,
     biofilmCoverage,
     areaToVolumeRatioPerM,
     warnings,
@@ -576,7 +651,8 @@ export function buildSnapshot(state: SimulationState, config: SimulationConfig):
 }
 
 /**
- * Deterministically advances the simulation by dtSeconds using fixed substeps.
+ * Deterministically advances the simulation by dtSeconds using CFL-safe conservative
+ * midpoint (RK2) substeps so playback speed and seek chunks agree within < 1e-6.
  */
 export function stepSimulation(
   currentState: SimulationState,
@@ -587,48 +663,77 @@ export function stepSimulation(
     return currentState;
   }
 
-  const substeps = Math.max(1, Math.ceil(dtSeconds / MAX_SUBSTEP_S));
-  const h = dtSeconds / substeps;
   const V = config.anodeVolumeM3;
-  const dilutionRate = config.flowRateM3PerS / V;
+  const Q = config.flowRateM3PerS;
+  const dilutionRate = Q / V;
+  const hCfl = dilutionRate > 1e-12 ? MAX_CFL_DILUTION_STEP / dilutionRate : MAX_SUBSTEP_S;
+  const hMax = Math.min(MAX_SUBSTEP_S, hCfl);
+  const substeps = Math.max(1, Math.ceil(dtSeconds / hMax));
+  const h = dtSeconds / substeps;
 
   let next: SimulationState = { ...currentState };
 
   for (let i = 0; i < substeps; i++) {
-    const outputs = evaluateCircuit(next, config);
+    const out1 = evaluateCircuit(next, config);
 
     if (config.fidelity === 'L0') {
       next = {
         ...next,
         timeS: next.timeS + h,
-        cumulativeChargeC: next.cumulativeChargeC + outputs.currentA * h,
-        cumulativeEnergyJ: next.cumulativeEnergyJ + outputs.powerW * h,
+        cumulativeChargeC: next.cumulativeChargeC + out1.currentA * h,
+        cumulativeEnergyJ: next.cumulativeEnergyJ + out1.powerW * h,
       };
       continue;
     }
 
-    // L1: Explicit mass-conserving Euler substep with exact substrate non-negativity accounting
-    const codInKg = config.flowRateM3PerS * config.influentCodKgPerM3 * h;
-    const codOutKg = config.flowRateM3PerS * next.codKgPerM3 * h;
-    const rawConsumedKg = outputs.codUptakeRateKgPerM3S * V * h;
+    // L1 Stage 1 (midpoint predictor at t + h/2)
+    const halfH = 0.5 * h;
+    const codMassStart = next.codKgPerM3 * V;
+    const codInHalf = Q * config.influentCodKgPerM3 * halfH;
+    const codOutHalf = Math.min(Q * next.codKgPerM3 * halfH, codMassStart + codInHalf);
+    const availHalf = Math.max(0, codMassStart + codInHalf - codOutHalf);
+    const consHalf = Math.min(out1.codUptakeRateKgPerM3S * V * halfH, availHalf);
+    const midCodKgPerM3 = Math.max(0, availHalf - consHalf) / V;
 
-    const availableCodKg = Math.max(0, next.codKgPerM3 * V + codInKg - codOutKg);
+    let midBiomass = 0;
+    if (next.biomassKgPerM3 > 0) {
+      const growthHalf =
+        ((config.biomassYield * consHalf) / V) *
+        Math.max(0, 1 - next.biomassKgPerM3 / config.maxBiomassKgPerM3);
+      const decayHalf = (config.biomassDecayRatePerS + dilutionRate * 0.05) * next.biomassKgPerM3 * halfH;
+      midBiomass = Math.max(0, next.biomassKgPerM3 + growthHalf - decayHalf);
+    }
+
+    const midState: SimulationState = {
+      ...next,
+      timeS: next.timeS + halfH,
+      codKgPerM3: midCodKgPerM3,
+      biomassKgPerM3: midBiomass,
+    };
+
+    // L1 Stage 2 (conservative midpoint flux update over full substep h)
+    const out2 = evaluateCircuit(midState, config);
+    const codInKg = Q * config.influentCodKgPerM3 * h;
+    const codOutKg = Math.min(Q * midCodKgPerM3 * h, codMassStart + codInKg);
+    const availableCodKg = Math.max(0, codMassStart + codInKg - codOutKg);
+    const rawConsumedKg = out2.codUptakeRateKgPerM3S * V * h;
     const actualConsumedKg = Math.min(rawConsumedKg, availableCodKg);
     const nextCodKg = Math.max(0, availableCodKg - actualConsumedKg);
     const nextCodKgPerM3 = nextCodKg / V;
 
-    const growthFactor = Math.max(0, 1 - next.biomassKgPerM3 / config.maxBiomassKgPerM3);
-    const dBiomassGrowth = ((config.biomassYield * actualConsumedKg) / V) * growthFactor;
-    const dBiomassDecay = config.biomassDecayRatePerS * next.biomassKgPerM3 * h;
-    const dBiomassWashout = dilutionRate * 0.05 * next.biomassKgPerM3 * h;
-    const nextBiomass = Math.max(
-      1e-5,
-      next.biomassKgPerM3 + dBiomassGrowth - dBiomassDecay - dBiomassWashout
-    );
+    // Preserve sterile abiotic controls strictly (X_0 === 0 stays 0)
+    let nextBiomass = 0;
+    if (next.biomassKgPerM3 > 0) {
+      const growthFactor = Math.max(0, 1 - midBiomass / config.maxBiomassKgPerM3);
+      const dBiomassGrowth = ((config.biomassYield * actualConsumedKg) / V) * growthFactor;
+      const dBiomassDecay = config.biomassDecayRatePerS * midBiomass * h;
+      const dBiomassWashout = dilutionRate * 0.05 * midBiomass * h;
+      nextBiomass = Math.max(0, next.biomassKgPerM3 + dBiomassGrowth - dBiomassDecay - dBiomassWashout);
+    }
 
     const stepScale = rawConsumedKg > 1e-15 ? actualConsumedKg / rawConsumedKg : 1;
-    const effectiveI = outputs.currentA * stepScale;
-    const effectiveP = outputs.powerW * stepScale;
+    const effectiveI = out2.currentA * stepScale;
+    const effectiveP = out2.powerW * stepScale;
 
     next = {
       timeS: next.timeS + h,
@@ -647,14 +752,86 @@ export function stepSimulation(
 
 /**
  * Computes a quasi-steady polarization curve (I–V and P–I) at the current frozen state.
+ * Uses a log-spaced grid spanning [2 Ω, 50 kΩ], adaptively refines the peak-power load R_opt
+ * (capturing sharp supply/transport-limited knees to < 0.5% error), and includes the active R_ext.
  */
 export function computePolarizationCurve(
   state: SimulationState,
   config: SimulationConfig,
-  sampleCount = 30
+  sampleCount = 48
 ): PolarizationPoint[] {
-  const points: PolarizationPoint[] = [];
+  const count = Math.max(4, sampleCount);
+  const logMax = Math.log10(50000);
+  const logMin = Math.log10(2);
 
+  const resistances: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const frac = i / Math.max(1, count - 1);
+    resistances.push(Math.pow(10, logMax - frac * (logMax - logMin)));
+  }
+
+  // Coarse scan to bracket the true peak-power resistance (including supply/transport knee)
+  let bestIdx = 0;
+  let bestPower = -1;
+  for (let i = 0; i < resistances.length; i++) {
+    const out = evaluateCircuit(state, { ...config, externalResistanceOhm: resistances[i] });
+    if (out.powerDensityWpm2 > bestPower) {
+      bestPower = out.powerDensityWpm2;
+      bestIdx = i;
+    }
+  }
+
+  // Local ternary refinement around the coarse peak
+  const hiBracket = resistances[Math.max(0, bestIdx - 1)];
+  const loBracket = resistances[Math.min(resistances.length - 1, bestIdx + 1)];
+  let lo = Math.min(loBracket, hiBracket);
+  let hi = Math.max(loBracket, hiBracket);
+  for (let iter = 0; iter < 20; iter++) {
+    const m1 = lo + (hi - lo) / 3;
+    const m2 = hi - (hi - lo) / 3;
+    const p1 = evaluateCircuit(state, { ...config, externalResistanceOhm: m1 }).powerDensityWpm2;
+    const p2 = evaluateCircuit(state, { ...config, externalResistanceOhm: m2 }).powerDensityWpm2;
+    if (p1 < p2) {
+      lo = m1;
+    } else {
+      hi = m2;
+    }
+  }
+  const rOpt = 0.5 * (lo + hi);
+
+  // Inject rOpt and active externalResistanceOhm into nearest non-endpoint slots while preserving count
+  const injectResistance = (targetR: number, protectedIdx: number | null): number => {
+    if (!Number.isFinite(targetR) || targetR <= 0) return -1;
+    let nearestIdx = -1;
+    let nearestDist = Number.POSITIVE_INFINITY;
+    for (let i = 1; i < resistances.length - 1; i++) {
+      if (i === protectedIdx) continue;
+      const dist = Math.abs(Math.log10(resistances[i]) - Math.log10(targetR));
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestIdx = i;
+      }
+    }
+    if (nearestIdx > 0) {
+      resistances[nearestIdx] = targetR;
+    }
+    return nearestIdx;
+  };
+
+  const optSlot = injectResistance(rOpt, null);
+  if (
+    Number.isFinite(config.externalResistanceOhm) &&
+    config.externalResistanceOhm >= 2 &&
+    config.externalResistanceOhm <= 50000
+  ) {
+    const alreadyCloseToOpt =
+      Math.abs(Math.log10(config.externalResistanceOhm) - Math.log10(rOpt)) < 0.01;
+    if (!alreadyCloseToOpt) {
+      injectResistance(config.externalResistanceOhm, optSlot);
+    }
+  }
+
+  const points: PolarizationPoint[] = [];
   const ocvOut = evaluateCircuit(state, {
     ...config,
     externalResistanceOhm: Number.POSITIVE_INFINITY,
@@ -668,12 +845,7 @@ export function computePolarizationCurve(
     powerDensityWpm2: 0,
   });
 
-  const logMax = Math.log10(50000);
-  const logMin = Math.log10(5);
-
-  for (let i = 0; i < sampleCount; i++) {
-    const frac = i / Math.max(1, sampleCount - 1);
-    const rExt = Math.pow(10, logMax - frac * (logMax - logMin));
+  for (const rExt of resistances) {
     const out = evaluateCircuit(state, { ...config, externalResistanceOhm: rExt });
     points.push({
       externalResistanceOhm: rExt,

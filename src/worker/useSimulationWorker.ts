@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_MFC_CONFIG } from '../data/presets.ts';
 import { computeSensitivityTornado } from '../simulation/analytics.ts';
-import { buildSnapshot, computePolarizationCurve, createInitialState } from '../simulation/engine.ts';
+import {
+  buildSnapshot,
+  computeGeometryVolumeM3,
+  computePolarizationCurve,
+  createInitialState,
+  validateConfig,
+} from '../simulation/engine.ts';
 import type {
   HistoryPoint,
   PolarizationPoint,
@@ -9,7 +15,24 @@ import type {
   SimulationConfig,
   SimulationSnapshot,
 } from '../simulation/types.ts';
-import type { WorkerCommand, WorkerMessage } from './protocol.ts';
+import type {
+  QuickPairComparisonResult,
+  WorkerCommand,
+  WorkerMessage,
+} from './protocol.ts';
+
+function toInitialHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
+  return {
+    timeS: snap.state.timeS,
+    voltageV: snap.outputs.voltageV,
+    currentA: snap.outputs.currentA,
+    powerW: snap.outputs.powerW,
+    powerDensityWpm2: snap.outputs.powerDensityWpm2,
+    codKgPerM3: snap.state.codKgPerM3,
+    biomassKgPerM3: snap.state.biomassKgPerM3,
+    coulombicEfficiency: snap.coulombicEfficiency,
+  };
+}
 
 export interface SimulationController {
   config: SimulationConfig;
@@ -29,17 +52,26 @@ export interface SimulationController {
   updateConfig: (patch: Partial<SimulationConfig>) => void;
   runPolarization: () => void;
   runAnalytics: () => void;
+  runQuickPairCompare: (onResult: (result: QuickPairComparisonResult) => void, days?: number) => void;
 }
 
 export function useSimulationWorker(
   initialConfig: SimulationConfig = DEFAULT_MFC_CONFIG
 ): SimulationController {
   const workerRef = useRef<Worker | null>(null);
+  const nextRequestIdRef = useRef(1);
+  const latestGenerationRef = useRef(0);
+  const quickPairCallbacksRef = useRef<Map<number, (result: QuickPairComparisonResult) => void>>(
+    new Map()
+  );
+
   const [config, setConfig] = useState<SimulationConfig>(initialConfig);
   const [snapshot, setSnapshot] = useState<SimulationSnapshot>(() =>
     buildSnapshot(createInitialState(initialConfig), initialConfig)
   );
-  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [history, setHistory] = useState<HistoryPoint[]>(() => [
+    toInitialHistoryPoint(buildSnapshot(createInitialState(initialConfig), initialConfig)),
+  ]);
   const [polarization, setPolarization] = useState<PolarizationPoint[]>(() =>
     computePolarizationCurve(createInitialState(initialConfig), initialConfig)
   );
@@ -50,8 +82,10 @@ export function useSimulationWorker(
   const [speedMultiplier, setSpeedMultiplier] = useState(3600);
   const [error, setError] = useState<string | null>(null);
 
-  const post = useCallback((command: WorkerCommand) => {
-    workerRef.current?.postMessage(command);
+  const post = useCallback((command: WorkerCommand): number => {
+    const requestId = nextRequestIdRef.current++;
+    workerRef.current?.postMessage({ ...command, requestId });
+    return requestId;
   }, []);
 
   useEffect(() => {
@@ -59,10 +93,14 @@ export function useSimulationWorker(
       type: 'module',
     });
     workerRef.current = worker;
+    latestGenerationRef.current = 0;
+    const callbacksMap = quickPairCallbacksRef.current;
 
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
       const msg = event.data;
       if (msg.type === 'snapshot') {
+        if (msg.generation < latestGenerationRef.current) return;
+        latestGenerationRef.current = msg.generation;
         setSnapshot(msg.snapshot);
         setHistory(msg.history);
         setRunning(msg.running);
@@ -70,10 +108,18 @@ export function useSimulationWorker(
         setConfig(msg.config);
         setError(null);
       } else if (msg.type === 'polarization') {
+        if (msg.generation < latestGenerationRef.current) return;
         setPolarization(msg.points);
       } else if (msg.type === 'analytics') {
+        if (msg.generation < latestGenerationRef.current) return;
         setPolarization(msg.points);
         setSensitivity(msg.sensitivity);
+      } else if (msg.type === 'quickPairResult') {
+        const cb = callbacksMap.get(msg.requestId);
+        if (cb) {
+          callbacksMap.delete(msg.requestId);
+          cb(msg.result);
+        }
       } else if (msg.type === 'error') {
         setError(msg.message);
       }
@@ -83,39 +129,83 @@ export function useSimulationWorker(
       setError(ev.message || 'Simulation worker error');
     };
 
-    worker.postMessage({ type: 'init', config: initialConfig } satisfies WorkerCommand);
+    const initReqId = nextRequestIdRef.current++;
+    worker.postMessage({
+      type: 'init',
+      config: initialConfig,
+      requestId: initReqId,
+    } satisfies WorkerCommand);
 
     return () => {
+      callbacksMap.clear();
       worker.terminate();
       workerRef.current = null;
     };
   }, [initialConfig]);
 
-  const play = useCallback(() => post({ type: 'play' }), [post]);
-  const pause = useCallback(() => post({ type: 'pause' }), [post]);
+  const play = useCallback(() => {
+    post({ type: 'play' });
+  }, [post]);
+  const pause = useCallback(() => {
+    post({ type: 'pause' });
+  }, [post]);
   const reset = useCallback(
     (newConfig?: SimulationConfig) => {
       post({ type: 'reset', config: newConfig });
     },
     [post]
   );
-  const step = useCallback((dtSeconds: number) => post({ type: 'step', dtSeconds }), [post]);
+  const step = useCallback(
+    (dtSeconds: number) => {
+      post({ type: 'step', dtSeconds });
+    },
+    [post]
+  );
   const seekToTime = useCallback(
-    (targetTimeS: number) => post({ type: 'seekToTime', targetTimeS }),
+    (targetTimeS: number) => {
+      post({ type: 'seekToTime', targetTimeS });
+    },
     [post]
   );
   const setSpeed = useCallback(
-    (multiplier: number) => post({ type: 'setSpeed', speedMultiplier: multiplier }),
+    (multiplier: number) => {
+      post({ type: 'setSpeed', speedMultiplier: multiplier });
+    },
     [post]
   );
   const updateConfig = useCallback(
     (patch: Partial<SimulationConfig>) => {
+      setConfig((prev) => {
+        const mergedGeometry = patch.geometry
+          ? { ...prev.geometry, ...patch.geometry }
+          : { ...prev.geometry };
+        const candidate: SimulationConfig = {
+          ...prev,
+          ...patch,
+          geometry: mergedGeometry,
+        };
+        if (patch.geometry && patch.anodeVolumeM3 === undefined) {
+          candidate.anodeVolumeM3 = computeGeometryVolumeM3(mergedGeometry);
+        }
+        return validateConfig(candidate).valid ? candidate : prev;
+      });
       post({ type: 'updateConfig', patch });
     },
     [post]
   );
-  const runPolarization = useCallback(() => post({ type: 'runPolarization' }), [post]);
-  const runAnalytics = useCallback(() => post({ type: 'runAnalytics' }), [post]);
+  const runPolarization = useCallback(() => {
+    post({ type: 'runPolarization' });
+  }, [post]);
+  const runAnalytics = useCallback(() => {
+    post({ type: 'runAnalytics' });
+  }, [post]);
+  const runQuickPairCompare = useCallback(
+    (onResult: (result: QuickPairComparisonResult) => void, days = 5) => {
+      const reqId = post({ type: 'runQuickPairCompare', days });
+      quickPairCallbacksRef.current.set(reqId, onResult);
+    },
+    [post]
+  );
 
   return {
     config,
@@ -135,5 +225,6 @@ export function useSimulationWorker(
     updateConfig,
     runPolarization,
     runAnalytics,
+    runQuickPairCompare,
   };
 }

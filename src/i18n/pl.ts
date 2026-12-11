@@ -65,7 +65,10 @@ export const pl: TranslationDictionary = {
   },
   parameters: {
     externalResistance: 'Rezystancja obciążenia zewnętrznego',
+    openCircuitToggle: 'OCV (∞ Ω)',
+    manualInternalResistance: 'Ręczna rezystancja wewnętrzna (R_int)',
     initialCod: 'Początkowe biodegradowalne ChZT (COD)',
+    currentCod: 'Bieżące ChZT w komorze (S)',
     initialBiomass: 'Początkowa biomasa anodowa',
     reactorVolume: 'Objętość robocza anody',
     electrodeArea: 'Powierzchnia rzutowana elektrody',
@@ -76,7 +79,9 @@ export const pl: TranslationDictionary = {
     flowRate: 'Natężenie przepływu dopływu',
     anodeMaterial: 'Materiał anody (19)',
     cathodeMaterial: 'Katalizator katody (12)',
-    surfaceTreatment: 'Obróbka powierzchni anody (11)',
+    surfaceTreatment: 'Obróbka powierzchni anody (7)',
+    cathodeTreatmentDeferredNote:
+      'Obróbki katody (spoiwa/GDL) będą modelowane osobno na warstwie katodowej (Issue #5).',
     membraneType: 'Separator / membrana',
     microbeSpecies: 'Dominujący elektrogen (16)',
     operationMode: 'Tryb pracy',
@@ -85,6 +90,10 @@ export const pl: TranslationDictionary = {
     chamberWidth: 'Szerokość komory',
     chamberHeight: 'Wysokość komory',
     chamberDepth: 'Głębokość komory',
+    geometryVolumeNote:
+      'Określa objętość roboczą (retencja ChZT w czasie i geometria 3D). W L1 przy stałym obciążeniu wynik zamrożony zmienia się tylko przy limicie podaży elektronów; zmiana dla t > 0 resetuje t = 0 dla zachowania bilansu masy ChZT.',
+    l0ControlsDisabledNote:
+      'L0 to liniowy benchmark E_oc / R_int: parametry biologiczne, materiałowe, przewodność i objętość komory są nieaktywne.',
     deriveResistance: 'Wyznaczaj opór omowy z geometrii i materiałów',
     snapMedian: 'Mediana',
     corpusRangePrefix: 'Korpus p10–p90',
@@ -181,11 +190,18 @@ export const pl: TranslationDictionary = {
       cathodeAct: 'Akt. katody',
       ohmic: 'Omowe',
       concentration: 'Dyfuzja',
+      unclosedSurplus: 'Nadwyżka (limit)',
       electrolyteR: 'Elektrolit',
       membraneR: 'Membrana',
       electrodesR: 'Elektrody',
       contactsR: 'Styki',
+      statusSupplyLimited: 'Prąd ograniczony podażą elektronów z biologii (widoczna niedomknięta nadwyżka napięcia).',
+      statusTransportLimited: 'Prąd ograniczony limitem transportu masy (widoczna niedomknięta nadwyżka napięcia).',
+      statusOpenCircuit: 'Obwód otwarty (I = 0 A; brak strat polaryzacji).',
+      statusNoFeasible: 'Brak dopuszczalnego punktu pracy w obwodzie zamkniętym.',
     },
+    codBalanceResidual: 'Reszta bilansu ChZT',
+    voltageBalanceResidual: 'Reszta bilansu napięcia',
     runs: {
       saveCurrent: 'Zapisz bieżący przebieg',
       quickPairCompare: 'Porównaj Katodę Powietrzną vs H-Cell',
@@ -207,6 +223,14 @@ export const pl: TranslationDictionary = {
     illustrativeOnly:
       'Poglądowa symulacja zredukowana L1 — otwarte katalogi dają kontekst literaturowy, nie skalibrowaną prognozę dla realnych ścieków.',
     outOfRange: 'Parametr poza udokumentowanym zakresem wybranego mikroorganizmu lub modelu.',
+    temperatureOutOfRange: 'Temperatura pracy wykracza poza udokumentowany zakres wzrostu wybranego mikroorganizmu.',
+    phOutOfRange: 'Odczyn pH anolitu wykracza poza udokumentowany zakres tolerancji wybranego mikroorganizmu.',
+    tightSpacingOxygenCrossover:
+      'Mały rozstaw elektrod (< 1 cm) zwiększa przenikanie tlenu i obniża wydajność kulombowską w bezmembranowym MFC.',
+    supplyLimited:
+      'Prąd roboczy jest ograniczony biologiczną podażą elektronów (pobór ChZT / biomasa); bilans napięcia wykazuje nadwyżkę.',
+    transportLimited:
+      'Prąd roboczy jest ograniczony gęstością prądu granicznego transportu masy; bilans napięcia wykazuje nadwyżkę.',
     noFeasibleSolution: 'Solwer nieliniowy nie znalazł dopuszczalnego punktu pracy.',
     webglFallbackActive: 'WebGL2 jest niedostępny — przełączono na schemat 2D.',
     invalidManifest: 'Zaimportowany manifest JSON nie przeszedł walidacji parametrów.',

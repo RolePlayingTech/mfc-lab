@@ -113,7 +113,9 @@ export function ExplorePanel({ sim, t, locale, selectedPart }: ExplorePanelProps
           <div className="slider-header">
             <span>{t.parameters.externalResistance}</span>
             <strong>
-              {Math.round(config.externalResistanceOhm)} {t.units.ohms}
+              {Number.isFinite(config.externalResistanceOhm)
+                ? `${Math.round(config.externalResistanceOhm)} ${t.units.ohms}`
+                : t.parameters.openCircuitToggle}
             </strong>
           </div>
           <input

@@ -65,7 +65,10 @@ export const en: TranslationDictionary = {
   },
   parameters: {
     externalResistance: 'External load resistance',
+    openCircuitToggle: 'OCV (∞ Ω)',
+    manualInternalResistance: 'Manual internal resistance (R_int)',
     initialCod: 'Initial biodegradable COD',
+    currentCod: 'Current bulk COD (S)',
     initialBiomass: 'Initial anodic biomass',
     reactorVolume: 'Anode working volume',
     electrodeArea: 'Projected electrode area',
@@ -76,7 +79,9 @@ export const en: TranslationDictionary = {
     flowRate: 'Feed flow rate',
     anodeMaterial: 'Anode material (19)',
     cathodeMaterial: 'Cathode catalyst (12)',
-    surfaceTreatment: 'Anode surface treatment (11)',
+    surfaceTreatment: 'Anode surface treatment (7)',
+    cathodeTreatmentDeferredNote:
+      'Cathode binder/GDL treatments are modeled separately on the cathode layer (Issue #5).',
     membraneType: 'Separator / membrane',
     microbeSpecies: 'Dominant electrogen (16)',
     operationMode: 'Operation mode',
@@ -85,6 +90,10 @@ export const en: TranslationDictionary = {
     chamberWidth: 'Chamber width',
     chamberHeight: 'Chamber height',
     chamberDepth: 'Chamber depth',
+    geometryVolumeNote:
+      'Sets bulk chamber volume (dynamic COD retention & 3D framing). Frozen fixed-load L1 output changes only if supply-limited; editing at t > 0 resets t = 0 to preserve COD mass conservation.',
+    l0ControlsDisabledNote:
+      'L0 is a linear E_oc / R_int benchmark: biological, material, conductivity, and chamber-volume controls are inactive.',
     deriveResistance: 'Derive ohmic R from geometry & materials',
     snapMedian: 'Median',
     corpusRangePrefix: 'Corpus p10–p90',
@@ -181,11 +190,18 @@ export const en: TranslationDictionary = {
       cathodeAct: 'Cathode act.',
       ohmic: 'Ohmic',
       concentration: 'Mass transp.',
+      unclosedSurplus: 'Unclosed surplus',
       electrolyteR: 'Electrolyte',
       membraneR: 'Membrane',
       electrodesR: 'Electrodes',
       contactsR: 'Contacts',
+      statusSupplyLimited: 'Current capped by biological electron supply (unclosed voltage surplus shown).',
+      statusTransportLimited: 'Current capped by mass-transport limit (unclosed voltage surplus shown).',
+      statusOpenCircuit: 'Open circuit (I = 0 A; zero polarization losses).',
+      statusNoFeasible: 'No feasible closed-circuit operating point.',
     },
+    codBalanceResidual: 'COD Balance Residual',
+    voltageBalanceResidual: 'Voltage Balance Residual',
     runs: {
       saveCurrent: 'Save current run',
       quickPairCompare: 'Compare Air-Cathode vs H-Cell',
@@ -207,6 +223,14 @@ export const en: TranslationDictionary = {
     illustrativeOnly:
       'Illustrative reduced-order L1 simulation — literature catalogs provide context, not calibrated predictions for real wastewater.',
     outOfRange: 'Input outside documented organism/model envelope.',
+    temperatureOutOfRange: 'Operating temperature is outside the selected organism’s documented growth window.',
+    phOutOfRange: 'Anolyte pH is outside the selected organism’s documented tolerance window.',
+    tightSpacingOxygenCrossover:
+      'Tight electrode spacing (< 1 cm) increases oxygen crossover and lowers Coulombic efficiency in membraneless air-cathode cells.',
+    supplyLimited:
+      'Operating current is capped by biological electron supply (COD uptake / biomass); voltage balance carries an unclosed surplus.',
+    transportLimited:
+      'Operating current is capped by the mass-transport limiting current density; voltage balance carries an unclosed surplus.',
     noFeasibleSolution: 'Nonlinear circuit solver found no feasible operating current.',
     webglFallbackActive: 'WebGL2 unavailable — switched to accessible 2D schematic.',
     invalidManifest: 'Imported manifest JSON failed configuration validation.',

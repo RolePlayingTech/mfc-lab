@@ -1,4 +1,8 @@
-import { DEFAULT_MFC_CONFIG } from '../data/presets.ts';
+import {
+  AIR_CATHODE_MFC_PRESET,
+  DEFAULT_MFC_CONFIG,
+  DUAL_CHAMBER_HCELL_PRESET,
+} from '../data/presets.ts';
 import { computeSensitivityTornado } from '../simulation/analytics.ts';
 import {
   buildSnapshot,
@@ -18,6 +22,7 @@ import type { WorkerCommand, WorkerMessage } from './protocol.ts';
 
 const MAX_HISTORY_POINTS = 360;
 const TICK_INTERVAL_MS = 100; // 10 Hz snapshot updates to UI (no per-frame React churn)
+const PLAY_ANALYTICS_INTERVAL_MS = 500; // Throttled live analytics refresh during playback
 
 let config: SimulationConfig = { ...DEFAULT_MFC_CONFIG, geometry: { ...DEFAULT_MFC_CONFIG.geometry } };
 let state: SimulationState = createInitialState(config);
@@ -25,6 +30,8 @@ let history: HistoryPoint[] = [];
 let running = false;
 let speedMultiplier = 3600; // 1 simulated hour per real second by default
 let timerId: ReturnType<typeof setInterval> | null = null;
+let generation = 0;
+let lastAnalyticsEmitMs = 0;
 
 function toHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
   return {
@@ -52,8 +59,7 @@ function appendHistory(snap: SimulationSnapshot): void {
   }
 }
 
-function emitSnapshot(): void {
-  const snapshot = buildSnapshot(state, config);
+function emitSnapshot(snapshot: SimulationSnapshot, requestId: number): void {
   const message: WorkerMessage = {
     type: 'snapshot',
     snapshot,
@@ -61,14 +67,24 @@ function emitSnapshot(): void {
     running,
     speedMultiplier,
     config: { ...config, geometry: { ...config.geometry } },
+    generation,
+    requestId,
   };
   self.postMessage(message);
 }
 
-function emitAnalytics(): void {
+function emitAnalytics(requestId: number): void {
   const points = computePolarizationCurve(state, config);
   const sensitivity = computeSensitivityTornado(state, config);
-  const msg: WorkerMessage = { type: 'analytics', points, sensitivity };
+  lastAnalyticsEmitMs = Date.now();
+  const msg: WorkerMessage = {
+    type: 'analytics',
+    points,
+    sensitivity,
+    generation,
+    requestId,
+    stateTimeS: state.timeS,
+  };
   self.postMessage(msg);
 }
 
@@ -87,12 +103,17 @@ function startLoop(): void {
     state = stepSimulation(state, config, dtSimulated);
     const snap = buildSnapshot(state, config);
     appendHistory(snap);
-    emitSnapshot();
+    generation += 1;
+    emitSnapshot(snap, 0);
+    if (Date.now() - lastAnalyticsEmitMs >= PLAY_ANALYTICS_INTERVAL_MS) {
+      emitAnalytics(0);
+    }
   }, TICK_INTERVAL_MS);
 }
 
 self.onmessage = (event: MessageEvent<WorkerCommand>) => {
   const cmd = event.data;
+  const reqId = cmd.requestId ?? 0;
   try {
     switch (cmd.type) {
       case 'init': {
@@ -102,20 +123,24 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         state = createInitialState(config);
         const snap = buildSnapshot(state, config);
         history = [toHistoryPoint(snap)];
-        emitSnapshot();
-        emitAnalytics();
+        generation += 1;
+        emitSnapshot(snap, reqId);
+        emitAnalytics(reqId);
         break;
       }
       case 'play': {
         running = true;
+        generation += 1;
         startLoop();
-        emitSnapshot();
+        emitSnapshot(buildSnapshot(state, config), reqId);
         break;
       }
       case 'pause': {
         running = false;
         stopLoop();
-        emitSnapshot();
+        generation += 1;
+        emitSnapshot(buildSnapshot(state, config), reqId);
+        emitAnalytics(reqId);
         break;
       }
       case 'reset': {
@@ -127,16 +152,18 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         state = createInitialState(config);
         const snap = buildSnapshot(state, config);
         history = [toHistoryPoint(snap)];
-        emitSnapshot();
-        emitAnalytics();
+        generation += 1;
+        emitSnapshot(snap, reqId);
+        emitAnalytics(reqId);
         break;
       }
       case 'step': {
         state = stepSimulation(state, config, cmd.dtSeconds);
         const snap = buildSnapshot(state, config);
         appendHistory(snap);
-        emitSnapshot();
-        emitAnalytics();
+        generation += 1;
+        emitSnapshot(snap, reqId);
+        emitAnalytics(reqId);
         break;
       }
       case 'seekToTime': {
@@ -144,24 +171,28 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         running = false;
         const target = Math.max(0, Math.min(365 * 86400, cmd.targetTimeS));
         state = createInitialState(config);
-        history = [toHistoryPoint(buildSnapshot(state, config))];
+        let snap = buildSnapshot(state, config);
+        history = [toHistoryPoint(snap)];
         if (target > 0) {
           const sampleSteps = 48;
           const dtChunk = target / sampleSteps;
           for (let i = 0; i < sampleSteps; i++) {
             state = stepSimulation(state, config, dtChunk);
-            appendHistory(buildSnapshot(state, config));
+            snap = buildSnapshot(state, config);
+            appendHistory(snap);
           }
         }
-        emitSnapshot();
-        emitAnalytics();
+        generation += 1;
+        emitSnapshot(snap, reqId);
+        emitAnalytics(reqId);
         break;
       }
       case 'setSpeed': {
         if (Number.isFinite(cmd.speedMultiplier) && cmd.speedMultiplier > 0) {
           speedMultiplier = cmd.speedMultiplier;
         }
-        emitSnapshot();
+        generation += 1;
+        emitSnapshot(buildSnapshot(state, config), reqId);
         break;
       }
       case 'updateConfig': {
@@ -181,23 +212,77 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           const errMsg: WorkerMessage = {
             type: 'error',
             message: check.errors.join('; '),
+            requestId: reqId,
           };
           self.postMessage(errMsg);
           return;
         }
+
+        // D1 conservation guard: changing reactor working volume or initial COD mass mid-run
+        // alters the control volume S0*V; reset cleanly so COD mass conservation is never broken.
+        const volumeChanged = Math.abs(candidate.anodeVolumeM3 - config.anodeVolumeM3) > 1e-12;
+        const initialCodChanged =
+          Math.abs(candidate.initialCodKgPerM3 - config.initialCodKgPerM3) > 1e-12;
+
         config = candidate;
-        emitSnapshot();
-        emitAnalytics();
+        let snap: SimulationSnapshot;
+        if ((volumeChanged || initialCodChanged) && state.timeS > 0) {
+          stopLoop();
+          running = false;
+          state = createInitialState(config);
+          snap = buildSnapshot(state, config);
+          history = [toHistoryPoint(snap)];
+        } else {
+          snap = buildSnapshot(state, config);
+        }
+        generation += 1;
+        emitSnapshot(snap, reqId);
+        emitAnalytics(reqId);
         break;
       }
       case 'runPolarization': {
         const points = computePolarizationCurve(state, config);
-        const msg: WorkerMessage = { type: 'polarization', points };
+        const msg: WorkerMessage = {
+          type: 'polarization',
+          points,
+          generation,
+          requestId: reqId,
+          stateTimeS: state.timeS,
+        };
         self.postMessage(msg);
         break;
       }
       case 'runAnalytics': {
-        emitAnalytics();
+        emitAnalytics(reqId);
+        break;
+      }
+      case 'runQuickPairCompare': {
+        const days = Math.max(0, Math.min(365, cmd.days ?? 5));
+        const hcellConfig: SimulationConfig = {
+          ...DUAL_CHAMBER_HCELL_PRESET,
+          geometry: { ...DUAL_CHAMBER_HCELL_PRESET.geometry },
+        };
+        const airConfig: SimulationConfig = {
+          ...AIR_CATHODE_MFC_PRESET,
+          geometry: { ...AIR_CATHODE_MFC_PRESET.geometry },
+        };
+        const hcellState = stepSimulation(createInitialState(hcellConfig), hcellConfig, days * 86400);
+        const airState = stepSimulation(createInitialState(airConfig), airConfig, days * 86400);
+
+        const msg: WorkerMessage = {
+          type: 'quickPairResult',
+          result: {
+            days,
+            hcellConfig,
+            hcellSnapshot: buildSnapshot(hcellState, hcellConfig),
+            hcellPolarization: computePolarizationCurve(hcellState, hcellConfig),
+            airConfig,
+            airSnapshot: buildSnapshot(airState, airConfig),
+            airPolarization: computePolarizationCurve(airState, airConfig),
+          },
+          requestId: reqId,
+        };
+        self.postMessage(msg);
         break;
       }
     }
@@ -205,6 +290,7 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
     const msg: WorkerMessage = {
       type: 'error',
       message: err instanceof Error ? err.message : String(err),
+      requestId: reqId,
     };
     self.postMessage(msg);
   }

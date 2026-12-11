@@ -122,6 +122,13 @@ export interface LossBreakdown {
   voltageBalanceResidualV: number;
 }
 
+export type SolverStatus =
+  | 'ok'
+  | 'open_circuit'
+  | 'supply_limited'
+  | 'transport_limited'
+  | 'no_feasible_solution';
+
 export interface CircuitOutputs {
   voltageV: number;
   currentA: number;
@@ -142,7 +149,7 @@ export interface CircuitOutputs {
   effectiveCeCeiling: number;
   /** Instantaneous faradaic recovery I / (4F/0.032 * r_COD * V) [0..1] */
   instantaneousCe: number;
-  solverStatus: 'ok' | 'open_circuit' | 'supply_limited' | 'no_feasible_solution';
+  solverStatus: SolverStatus;
 }
 
 export interface SimulationSnapshot {
@@ -154,6 +161,8 @@ export interface SimulationSnapshot {
   coulombicEfficiency: number;
   /** Mass balance residual [kg O2-eq]: (S0*V + COD_in) - (S*V + COD_out + COD_consumed) */
   massBalanceResidualKg: number;
+  /** Voltage balance residual [V]: E_rev - (V_term + all losses), non-zero when constrained/capped */
+  voltageBalanceResidualV: number;
   /** Normalized biofilm thickness proxy [0..1] for deterministic visual mapping */
   biofilmCoverage: number;
   /** Area-to-volume ratio A/V [m²/m³] */
@@ -189,7 +198,7 @@ export interface SensitivityBar {
     | 'electrodeSpacingM'
     | 'electrodeAreaM2'
     | 'electrolyteConductivitySPerM'
-    | 'initialCodKgPerM3';
+    | 'currentCodKgPerM3';
   lowLabel: string;
   highLabel: string;
   baselinePowerDensityMWpm2: number;
@@ -201,7 +210,13 @@ export interface SensitivityBar {
 }
 
 export interface PhysicsCheckItem {
-  id: 'power_identity' | 'ce_bound' | 'voltage_ceiling' | 'mass_conservation' | 'organism_window';
+  id:
+    | 'power_identity'
+    | 'ce_bound'
+    | 'voltage_ceiling'
+    | 'voltage_balance'
+    | 'mass_conservation'
+    | 'organism_window';
   passed: boolean;
   detail: string;
 }

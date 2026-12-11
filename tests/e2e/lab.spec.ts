@@ -72,8 +72,53 @@ test.describe('MFC Lab v0.2 Studio E2E & Visual Verification', () => {
     const stlPath = await stlDownload.path();
     expect(stlPath && fs.statSync(stlPath).size).toBeGreaterThan(1000);
 
-    // Test cathode catalyst sensitivity directly in UI
+    // Verify anode surface treatment dropdown excludes cathode-only treatments (D2)
+    const treatmentOptions = await page.locator('select').nth(1).locator('option').allTextContents();
+    expect(treatmentOptions.length).toBe(7);
+    expect(treatmentOptions.join(' ')).not.toContain('Gas-diffusion layer');
+    expect(treatmentOptions.join(' ')).not.toContain('waterproofing');
+
+    // Test OCV (∞ Ω) toggle sets current/power to 0 and restores loaded operation cleanly (D8)
     const initialPowerText = await page.locator('.prediction-card').nth(2).locator('.prediction-value').innerText();
+    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await expect(page.locator('.prediction-card').nth(1).locator('.prediction-value')).toContainText('0.00 A/m²');
+    await expect(page.locator('.prediction-card').nth(2).locator('.prediction-value')).toContainText('0.0 mW/m²');
+    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await expect(page.locator('.prediction-card').nth(2).locator('.prediction-value')).toHaveText(initialPowerText);
+
+    // Test manual R_int slider appears when Derive Ohmic R is unchecked and updates outputs (D8)
+    const deriveCheckbox = page.locator('.checkbox-row input[type="checkbox"]');
+    await deriveCheckbox.uncheck();
+    const manualRSlider = page.getByTestId('manual-r-int-slider');
+    await expect(manualRSlider).toBeVisible();
+    const derivedPowerText = await page.locator('.prediction-card').nth(2).locator('.prediction-value').innerText();
+    await manualRSlider.fill('250');
+    await page.waitForTimeout(200);
+    const manualHighRPowerText = await page.locator('.prediction-card').nth(2).locator('.prediction-value').innerText();
+    expect(manualHighRPowerText).not.toEqual(derivedPowerText);
+    await deriveCheckbox.check();
+    await expect(manualRSlider).toBeHidden();
+
+    // Test L0 disables L1-only controls and hides organism window check (D8)
+    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await expect(page.locator('select').nth(0)).toBeDisabled();
+    await expect(page.locator('select').nth(2)).toBeDisabled();
+    await expect(page.getByTestId('manual-r-int-slider')).toBeVisible();
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.locator('.checks-list li.check-pass')).toHaveCount(5);
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await expect(page.locator('select').nth(2)).toBeEnabled();
+
+    // Test specific warning banners for out-of-range thermophile + supply-limited status (D3/D8)
+    await page.locator('select').nth(3).selectOption('geoglobus_ahangari');
+    await expect(page.locator('[data-warning-code="temperature_out_of_organism_range"]')).toBeVisible();
+    await expect(page.locator('[data-warning-code="supply_limited"]')).toBeVisible();
+    await page.locator('select').nth(3).selectOption('geobacter_sulfurreducens_pca');
+    await expect(page.locator('[data-warning-code="temperature_out_of_organism_range"]')).toBeHidden();
+
+    // Test cathode catalyst sensitivity directly in UI
+    const beforeCatPowerText = await page.locator('.prediction-card').nth(2).locator('.prediction-value').innerText();
     await page.locator('select').nth(2).selectOption('plain-carbon');
     await page.waitForTimeout(250);
     const plainCarbonPowerText = await page
@@ -81,7 +126,7 @@ test.describe('MFC Lab v0.2 Studio E2E & Visual Verification', () => {
       .nth(2)
       .locator('.prediction-value')
       .innerText();
-    expect(plainCarbonPowerText).not.toEqual(initialPowerText);
+    expect(plainCarbonPowerText).not.toEqual(beforeCatPowerText);
 
     // Switch to Dual-Chamber H-Cell + Cutaway view
     await page.getByRole('button', { name: 'Dual-Chamber H-Cell' }).click();
@@ -109,12 +154,24 @@ test.describe('MFC Lab v0.2 Studio E2E & Visual Verification', () => {
     await expect(page.locator('.timeline-clock')).toContainText('10d');
     await page.waitForTimeout(300);
 
-    // Open Analyze tab: verify Loss Breakdown, Polarization, Sensitivity Tornado, and Physics Checks
+    // Open Analyze tab: verify Loss Breakdown, Polarization, Sensitivity Tornado (no -0), and 6/6 Physics Checks
     await page.getByRole('tab', { name: 'Analyze' }).click();
     await expect(page.locator('.stacked-bar')).toBeVisible();
     await expect(page.locator('.tornado-row')).toHaveCount(7);
-    await expect(page.locator('.checks-list li.check-pass')).toHaveCount(5);
+    const tornadoTexts = await page.locator('.tornado-nums').allTextContents();
+    for (const txt of tornadoTexts) {
+      expect(txt).not.toMatch(/(?:^|\s)-0(?:\s|\/|$)/);
+    }
+    await expect(page.locator('.checks-list li.check-pass')).toHaveCount(6);
     await maybeShot(page, '04-analyze-losses-tornado.png');
+
+    // Verify D1: changing chamber width at t = 10d resets t = 0 and keeps COD mass balance closed (6/6 checks)
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    const widthSlider = page.locator('.geo-triplet input[type="range"]').first();
+    await widthSlider.fill('11');
+    await expect(page.locator('.timeline-clock')).toContainText('0d');
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.locator('.checks-list li.check-pass')).toHaveCount(6);
 
     // Verify JSON manifest export
     const [jsonDownload] = await Promise.all([
@@ -123,14 +180,26 @@ test.describe('MFC Lab v0.2 Studio E2E & Visual Verification', () => {
     ]);
     expect(jsonDownload.suggestedFilename()).toContain('-manifest.json');
 
-    // Open Runs & Compare A/B via quick Air-Cathode vs H-Cell comparison
+    // Open Runs & Compare A/B via off-thread worker Quick A/B comparison & verify distinct Run A vs Run B peaks
     await page.getByRole('button', { name: 'A/B', exact: true }).click();
     await expect(page.locator('.compare-table')).toBeVisible();
     await expect(page.locator('.compare-table tbody tr')).toHaveCount(5);
+    const compareLegend = await page.locator('.card-accent .chart-legend').innerText();
+    expect(compareLegend).toContain('P (Run A)');
+    expect(compareLegend).toContain('Run B');
+    const peakMatches = [...compareLegend.matchAll(/(\d+)\s*mW\/m²/g)].map((m) => Number(m[1]));
+    expect(peakMatches.length).toBe(2);
+    expect(peakMatches[1]).toBeGreaterThan(peakMatches[0]);
     await maybeShot(page, '05-compare-ab.png');
 
-    // Switch to Polish + Explore mode
+    // Switch to Polish + verify localized specific warning banner in PL, then Explore mode
     await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await page.getByRole('tab', { name: 'Parametry' }).click();
+    await page.locator('select').nth(4).selectOption('geoglobus_ahangari');
+    await expect(page.locator('[data-warning-code="temperature_out_of_organism_range"]')).toContainText(
+      'Temperatura pracy wykracza'
+    );
+    await page.locator('select').nth(4).selectOption('mixed-wastewater-consortium');
     await page.getByRole('button', { name: 'Edukacja' }).click();
     await expect(page.getByText('Jak ze ścieków powstaje prąd elektryczny')).toBeVisible();
 

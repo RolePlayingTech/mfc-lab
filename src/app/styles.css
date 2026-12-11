@@ -571,6 +571,39 @@ button:hover {
   font-size: 0.71rem;
 }
 
+.inline-info {
+  margin-top: 7px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 0.71rem;
+  line-height: 1.38;
+}
+
+.control-disabled {
+  opacity: 0.56;
+}
+
+.control-disabled input,
+.control-disabled select,
+.control-disabled button {
+  cursor: not-allowed;
+}
+
+.header-right-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ocv-toggle.active {
+  background: var(--accent-strong);
+  color: #ffffff;
+  font-weight: 600;
+}
+
 .geo-triplet {
   display: grid;
   grid-template-columns: 1fr;

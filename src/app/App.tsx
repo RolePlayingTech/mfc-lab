@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AIR_CATHODE_MFC_PRESET,
   DEFAULT_MFC_CONFIG,
-  DUAL_CHAMBER_HCELL_PRESET,
   getPresetForTopology,
   TIMELINE_PHASES,
 } from '../data/presets.ts';
@@ -11,7 +9,7 @@ import { LivePredictionBar } from '../features/lab/LivePredictionBar.tsx';
 import { ViewportLegend } from '../features/lab/ViewportLegend.tsx';
 import { ResearchPanel, type ResearchTabId } from '../features/research/ResearchPanel.tsx';
 import { detectInitialLocale, getDictionary } from '../i18n/index.ts';
-import type { AppMode, Locale } from '../i18n/types.ts';
+import type { AppMode, Locale, TranslationDictionary } from '../i18n/types.ts';
 import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
 import { StudioScene } from '../scene/StudioScene.tsx';
 import type {
@@ -21,14 +19,27 @@ import type {
   SceneVisualMode,
   StudioTheme,
 } from '../scene/types.ts';
-import {
-  buildSnapshot,
-  computePolarizationCurve,
-  createInitialState,
-  stepSimulation,
-} from '../simulation/engine.ts';
 import type { ReactorTopology, SavedRun } from '../simulation/types.ts';
 import { useSimulationWorker } from '../worker/useSimulationWorker.ts';
+
+function formatWarningMessage(code: string, t: TranslationDictionary): string {
+  switch (code) {
+    case 'temperature_out_of_organism_range':
+      return t.warnings.temperatureOutOfRange;
+    case 'ph_out_of_organism_range':
+      return t.warnings.phOutOfRange;
+    case 'tight_spacing_oxygen_crossover':
+      return t.warnings.tightSpacingOxygenCrossover;
+    case 'supply_limited':
+      return t.warnings.supplyLimited;
+    case 'transport_limited':
+      return t.warnings.transportLimited;
+    case 'no_feasible_solution':
+      return t.warnings.noFeasibleSolution;
+    default:
+      return t.warnings.outOfRange;
+  }
+}
 
 const RUNS_STORAGE_KEY = 'mfc-lab-saved-runs-v2';
 
@@ -108,36 +119,33 @@ export function App() {
   };
 
   const handleQuickPairCompare = () => {
-    // Deterministically simulate 5 days of both flagship reactors for apples-to-apples comparison
-    const airState = stepSimulation(createInitialState(AIR_CATHODE_MFC_PRESET), AIR_CATHODE_MFC_PRESET, 5 * 86400);
-    const hcellState = stepSimulation(
-      createInitialState(DUAL_CHAMBER_HCELL_PRESET),
-      DUAL_CHAMBER_HCELL_PRESET,
-      5 * 86400
-    );
+    // Deterministically simulate 5 days of both flagship reactors inside the Web Worker
+    sim.runQuickPairCompare((res) => {
+      const now = Date.now();
+      const createdAt = new Date().toISOString();
+      const runA: SavedRun = {
+        id: `pair-hcell-${now}`,
+        name: `${t.topologies['dual-chamber-hcell'].shortName} (d${res.days})`,
+        createdAt,
+        config: res.hcellConfig,
+        snapshot: res.hcellSnapshot,
+        polarization: res.hcellPolarization,
+      };
+      const runB: SavedRun = {
+        id: `pair-air-${now + 1}`,
+        name: `${t.topologies['air-cathode-mfc'].shortName} (d${res.days})`,
+        createdAt,
+        config: res.airConfig,
+        snapshot: res.airSnapshot,
+        polarization: res.airPolarization,
+      };
 
-    const runA: SavedRun = {
-      id: `pair-hcell-${Date.now()}`,
-      name: `${t.topologies['dual-chamber-hcell'].shortName} (d5)`,
-      createdAt: new Date().toISOString(),
-      config: { ...DUAL_CHAMBER_HCELL_PRESET, geometry: { ...DUAL_CHAMBER_HCELL_PRESET.geometry } },
-      snapshot: buildSnapshot(hcellState, DUAL_CHAMBER_HCELL_PRESET),
-      polarization: computePolarizationCurve(hcellState, DUAL_CHAMBER_HCELL_PRESET),
-    };
-    const runB: SavedRun = {
-      id: `pair-air-${Date.now() + 1}`,
-      name: `${t.topologies['air-cathode-mfc'].shortName} (d5)`,
-      createdAt: new Date().toISOString(),
-      config: { ...AIR_CATHODE_MFC_PRESET, geometry: { ...AIR_CATHODE_MFC_PRESET.geometry } },
-      snapshot: buildSnapshot(airState, AIR_CATHODE_MFC_PRESET),
-      polarization: computePolarizationCurve(airState, AIR_CATHODE_MFC_PRESET),
-    };
-
-    setRuns((prev) => [runB, runA, ...prev].slice(0, 20));
-    setSlotAId(runA.id);
-    setSlotBId(runB.id);
-    setMode('research');
-    setResearchTab('runs');
+      setRuns((prev) => [runB, runA, ...prev].slice(0, 20));
+      setSlotAId(runA.id);
+      setSlotBId(runB.id);
+      setMode('research');
+      setResearchTab('runs');
+    }, 5);
   };
 
   const handleLoadRun = (run: SavedRun) => {
@@ -349,7 +357,13 @@ export function App() {
 
           {sim.error && <div className="banner-error">{sim.error}</div>}
           {sim.snapshot.warnings.length > 0 && (
-            <div className="banner-warning">{t.warnings.outOfRange}</div>
+            <div className="banner-warning" role="status">
+              {sim.snapshot.warnings.map((code) => (
+                <div key={code} data-warning-code={code}>
+                  {formatWarningMessage(code, t)}
+                </div>
+              ))}
+            </div>
           )}
 
           {/* Live Prediction KPI Strip with real MESS-Parameters p10-p90 overlays */}

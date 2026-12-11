@@ -25,7 +25,7 @@ export function Reactor2DFallback({
   const currentMa = (snapshot.outputs.currentA * 1000).toFixed(2);
   const powerDensityMw = (snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1);
   const codMgL = (snapshot.state.codKgPerM3 * 1000).toFixed(0);
-  const biofilmWidth = 10 + snapshot.biofilmCoverage * 24;
+  const biofilmWidth = snapshot.biofilmCoverage <= 0 ? 0 : 10 + snapshot.biofilmCoverage * 24;
 
   const strokePrimary = isLight ? '#334155' : '#64748b';
   const textPrimary = isLight ? '#0f172a' : '#e2e8f0';

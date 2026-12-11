@@ -87,11 +87,17 @@ export function computeSensitivityTornado(
       }),
     },
     {
-      parameterId: 'initialCodKgPerM3',
+      parameterId: 'currentCodKgPerM3',
       lowLabel: '-35%',
       highLabel: '+35%',
-      lowPower: evalPowerMW({}, { codKgPerM3: Math.max(0.01, state.codKgPerM3 * 0.65) }),
-      highPower: evalPowerMW({}, { codKgPerM3: Math.max(0.05, state.codKgPerM3 * 1.35) }),
+      lowPower:
+        state.codKgPerM3 > 1e-6
+          ? evalPowerMW({}, { codKgPerM3: state.codKgPerM3 * 0.65 })
+          : baseMW,
+      highPower:
+        state.codKgPerM3 > 1e-6
+          ? evalPowerMW({}, { codKgPerM3: state.codKgPerM3 * 1.35 })
+          : baseMW,
     },
   ];
 
@@ -127,15 +133,11 @@ export function runPhysicsSanityChecks(
 ): PhysicsCheckItem[] {
   const { outputs } = snapshot;
   const pError = Math.abs(outputs.powerW - outputs.voltageV * outputs.currentA);
-  const microbe = getMicrobe(config.microbeId);
-  const tempC = config.temperatureK - 273.15;
-  const organismOk =
-    tempC >= microbe.tempMinC &&
-    tempC <= microbe.tempMaxC &&
-    config.ph >= microbe.phMin &&
-    config.ph <= microbe.phMax;
+  const vResidual = outputs.lossBreakdown.voltageBalanceResidualV;
+  const isClosedBranch = outputs.solverStatus === 'ok' || outputs.solverStatus === 'open_circuit';
+  const voltageBalanceOk = isClosedBranch && Math.abs(vResidual) <= 1e-5;
 
-  return [
+  const checks: PhysicsCheckItem[] = [
     {
       id: 'power_identity',
       passed: pError <= 1e-12,
@@ -152,16 +154,36 @@ export function runPhysicsSanityChecks(
       detail: `${(outputs.voltageV * 1000).toFixed(1)} mV ≤ ${(outputs.reversibleVoltageV * 1000).toFixed(1)} mV`,
     },
     {
+      id: 'voltage_balance',
+      passed: voltageBalanceOk,
+      detail: isClosedBranch
+        ? `|ΔV| = ${(Math.abs(vResidual) * 1000).toFixed(2)} mV`
+        : `ΔV = ${(vResidual * 1000).toFixed(1)} mV (${outputs.solverStatus})`,
+    },
+    {
       id: 'mass_conservation',
       passed: Math.abs(snapshot.massBalanceResidualKg) <= 1e-9,
       detail: `|ΔCOD| = ${Math.abs(snapshot.massBalanceResidualKg).toExponential(1)} kg`,
     },
-    {
+  ];
+
+  // L0 is an electrical equivalent-circuit benchmark independent of microbiology
+  if (config.fidelity === 'L1') {
+    const microbe = getMicrobe(config.microbeId);
+    const tempC = config.temperatureK - 273.15;
+    const organismOk =
+      tempC >= microbe.tempMinC &&
+      tempC <= microbe.tempMaxC &&
+      config.ph >= microbe.phMin &&
+      config.ph <= microbe.phMax;
+    checks.push({
       id: 'organism_window',
       passed: organismOk,
       detail: `${microbe.scientificName}: ${microbe.tempMinC}–${microbe.tempMaxC} °C, pH ${microbe.phMin}–${microbe.phMax}`,
-    },
-  ];
+    });
+  }
+
+  return checks;
 }
 
 export interface RunComparisonSummary {

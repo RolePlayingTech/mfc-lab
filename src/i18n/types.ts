@@ -67,7 +67,10 @@ export interface TranslationDictionary {
   };
   parameters: {
     externalResistance: string;
+    openCircuitToggle: string;
+    manualInternalResistance: string;
     initialCod: string;
+    currentCod: string;
     initialBiomass: string;
     reactorVolume: string;
     electrodeArea: string;
@@ -79,6 +82,7 @@ export interface TranslationDictionary {
     anodeMaterial: string;
     cathodeMaterial: string;
     surfaceTreatment: string;
+    cathodeTreatmentDeferredNote: string;
     membraneType: string;
     microbeSpecies: string;
     operationMode: string;
@@ -87,6 +91,8 @@ export interface TranslationDictionary {
     chamberWidth: string;
     chamberHeight: string;
     chamberDepth: string;
+    geometryVolumeNote: string;
+    l0ControlsDisabledNote: string;
     deriveResistance: string;
     snapMedian: string;
     corpusRangePrefix: string;
@@ -183,11 +189,18 @@ export interface TranslationDictionary {
       cathodeAct: string;
       ohmic: string;
       concentration: string;
+      unclosedSurplus: string;
       electrolyteR: string;
       membraneR: string;
       electrodesR: string;
       contactsR: string;
+      statusSupplyLimited: string;
+      statusTransportLimited: string;
+      statusOpenCircuit: string;
+      statusNoFeasible: string;
     };
+    codBalanceResidual: string;
+    voltageBalanceResidual: string;
     runs: {
       saveCurrent: string;
       quickPairCompare: string;
@@ -207,6 +220,11 @@ export interface TranslationDictionary {
   warnings: {
     illustrativeOnly: string;
     outOfRange: string;
+    temperatureOutOfRange: string;
+    phOutOfRange: string;
+    tightSpacingOxygenCrossover: string;
+    supplyLimited: string;
+    transportLimited: string;
     noFeasibleSolution: string;
     webglFallbackActive: string;
     invalidManifest: string;

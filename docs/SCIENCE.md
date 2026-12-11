@@ -1,6 +1,9 @@
 # Scientific model: progressive fidelity and validation
 Status: proposed equations and test plan, not calibrated or approved. See RESEARCH.md for references. The first release is an educational simulator, not an engineering design tool or a measured digital twin.
 
+## Issue #1 baseline sensitivity and solver audit
+A reproducible quantitative audit of the current L0/L1 engine, control causality, limiting regimes (Air-Cathode and Dual-Chamber H-Cell), unused catalog fields, and balance/numerical consistency is documented in [docs/audits/ISSUE_1_SENSITIVITY_AND_SOLVER_AUDIT.md](audits/ISSUE_1_SENSITIVITY_AND_SOLVER_AUDIT.md). Use that audit before modifying kinetic coefficients or adding controls; it separates genuine electrical bottlenecks from missing L1 mechanisms and scoped correctness fixes.
+
 ## Biological model: inoculum, pure cultures and mixed consortia
 The biological-model requirements are specified in [MICROBIOLOGY_MODEL.md](MICROBIOLOGY_MODEL.md), with a Polish version in [docs/pl/MODEL_BIOLOGICZNY.md](pl/MODEL_BIOLOGICZNY.md). The current L1 microorganism catalogue uses illustrative uptake and coulombic-efficiency multipliers plus simplified temperature/pH response factors; it does not yet resolve organism-specific EET kinetics, biofilm structure or community interactions. L0 remains independent of microorganism selection. Do not present current catalogue comparisons as calibrated strain rankings. Future work must distinguish pure cultures from mixed consortia, substrate conversion from electron recovery, and anode biology from cathode ORR; use catalogue-first parameter profiles with explicit provenance and advanced experiment-local overrides.
 

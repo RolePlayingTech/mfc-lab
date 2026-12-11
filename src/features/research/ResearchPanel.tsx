@@ -2,13 +2,13 @@ import { useRef, useState } from 'react';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
   ANODE_MATERIALS,
+  ANODE_SURFACE_TREATMENTS,
   CATHODE_MATERIALS,
   getAnodeMaterial,
   getCathodeMaterial,
   getMembraneMaterial,
   getSurfaceTreatment,
   MEMBRANE_MATERIALS,
-  SURFACE_TREATMENTS,
 } from '../../data/catalogs/materials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
@@ -74,6 +74,16 @@ export function ResearchPanel({
   const { config, snapshot, history, polarization, sensitivity } = sim;
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastFiniteResistanceRef = useRef<number>(
+    Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 150
+  );
+
+  if (Number.isFinite(config.externalResistanceOhm)) {
+    lastFiniteResistanceRef.current = config.externalResistanceOhm;
+  }
+
+  const isL0 = config.fidelity === 'L0';
+  const isOpenCircuit = !Number.isFinite(config.externalResistanceOhm);
 
   const tempC = UnitConversions.kelvinToCelsius(config.temperatureK);
   const codMgL = UnitConversions.kgPerM3ToMgPerL(config.initialCodKgPerM3);
@@ -90,6 +100,14 @@ export function ResearchPanel({
 
   const handleFidelityChange = (fidelity: ModelFidelity) => {
     sim.reset({ ...config, fidelity });
+  };
+
+  const handleToggleOcv = () => {
+    if (isOpenCircuit) {
+      sim.updateConfig({ externalResistanceOhm: lastFiniteResistanceRef.current });
+    } else {
+      sim.updateConfig({ externalResistanceOhm: Number.POSITIVE_INFINITY });
+    }
   };
 
   const handleExportJson = () => {
@@ -189,9 +207,12 @@ export function ResearchPanel({
               </button>
             </div>
 
-            <div className="segmented full-width" style={{ marginTop: 8 }}>
+            {isL0 && <div className="inline-info">{t.parameters.l0ControlsDisabledNote}</div>}
+
+            <div className={`segmented full-width ${isL0 ? 'control-disabled' : ''}`} style={{ marginTop: 8 }}>
               <button
                 type="button"
+                disabled={isL0}
                 className={config.flowRateM3PerS === 0 ? 'active' : ''}
                 onClick={() => sim.updateConfig({ flowRateM3PerS: 0 })}
               >
@@ -199,28 +220,41 @@ export function ResearchPanel({
               </button>
               <button
                 type="button"
+                disabled={isL0}
                 className={config.flowRateM3PerS > 0 ? 'active' : ''}
-                onClick={() => sim.updateConfig({ flowRateM3PerS: 1.5e-8 })}
+                onClick={() => sim.updateConfig({ flowRateM3PerS: config.anodeVolumeM3 / (16 * 3600) })}
               >
                 {t.parameters.continuousMode}
               </button>
             </div>
 
-            <label className="slider-field">
+            <div className="slider-field">
               <div className="slider-header">
                 <span>{t.parameters.externalResistance}</span>
-                <strong>
-                  {Number.isFinite(config.externalResistanceOhm)
-                    ? `${Math.round(config.externalResistanceOhm)} ${t.units.ohms}`
-                    : 'OCV (∞)'}
-                </strong>
+                <div className="header-right-inline">
+                  <strong>
+                    {isOpenCircuit
+                      ? t.parameters.openCircuitToggle
+                      : `${Math.round(config.externalResistanceOhm)} ${t.units.ohms}`}
+                  </strong>
+                  <button
+                    type="button"
+                    className={`btn-snap ocv-toggle ${isOpenCircuit ? 'active' : ''}`}
+                    aria-pressed={isOpenCircuit}
+                    onClick={handleToggleOcv}
+                  >
+                    {t.parameters.openCircuitToggle}
+                  </button>
+                </div>
               </div>
               <input
                 type="range"
+                aria-label={t.parameters.externalResistance}
                 min={10}
                 max={3000}
                 step={10}
-                value={Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 3000}
+                disabled={isOpenCircuit}
+                value={isOpenCircuit ? lastFiniteResistanceRef.current : config.externalResistanceOhm}
                 onChange={(e) => sim.updateConfig({ externalResistanceOhm: Number(e.target.value) })}
               />
               <CorpusRangeHint
@@ -230,9 +264,29 @@ export function ResearchPanel({
                   sim.updateConfig({ externalResistanceOhm: CORPUS_RANGES.externalResistanceOhm.p50 })
                 }
               />
-            </label>
+            </div>
 
-            <label className="slider-field">
+            {isL0 && (
+              <label className="slider-field">
+                <div className="slider-header">
+                  <span>{t.parameters.manualInternalResistance}</span>
+                  <strong>
+                    {Math.round(config.internalResistanceOhm)} {t.units.ohms}
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  data-testid="manual-r-int-slider"
+                  min={5}
+                  max={500}
+                  step={5}
+                  value={config.internalResistanceOhm}
+                  onChange={(e) => sim.updateConfig({ internalResistanceOhm: Number(e.target.value) })}
+                />
+              </label>
+            )}
+
+            <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
                 <span>{t.parameters.temperature}</span>
                 <strong>
@@ -244,6 +298,7 @@ export function ResearchPanel({
                 min={10}
                 max={45}
                 step={0.5}
+                disabled={isL0}
                 value={tempC}
                 onChange={(e) =>
                   sim.updateConfig({
@@ -254,6 +309,7 @@ export function ResearchPanel({
               <CorpusRangeHint
                 range={CORPUS_RANGES.temperatureC}
                 snapLabel={t.parameters.snapMedian}
+                disabled={isL0}
                 onSnapMedian={() =>
                   sim.updateConfig({
                     temperatureK: UnitConversions.celsiusToKelvin(CORPUS_RANGES.temperatureC.p50),
@@ -262,7 +318,7 @@ export function ResearchPanel({
               />
             </label>
 
-            <label className="slider-field">
+            <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
                 <span>{t.parameters.ph}</span>
                 <strong>{config.ph.toFixed(1)}</strong>
@@ -272,17 +328,19 @@ export function ResearchPanel({
                 min={4.5}
                 max={9.5}
                 step={0.1}
+                disabled={isL0}
                 value={config.ph}
                 onChange={(e) => sim.updateConfig({ ph: Number(e.target.value) })}
               />
               <CorpusRangeHint
                 range={CORPUS_RANGES.ph}
                 snapLabel={t.parameters.snapMedian}
+                disabled={isL0}
                 onSnapMedian={() => sim.updateConfig({ ph: CORPUS_RANGES.ph.p50 })}
               />
             </label>
 
-            <label className="slider-field">
+            <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
                 <span>{t.parameters.initialCod}</span>
                 <strong>
@@ -294,6 +352,7 @@ export function ResearchPanel({
                 min={100}
                 max={4000}
                 step={50}
+                disabled={isL0}
                 value={codMgL}
                 onChange={(e) =>
                   sim.reset({
@@ -306,6 +365,7 @@ export function ResearchPanel({
               <CorpusRangeHint
                 range={CORPUS_RANGES.codMgL}
                 snapLabel={t.parameters.snapMedian}
+                disabled={isL0}
                 onSnapMedian={() =>
                   sim.reset({
                     ...config,
@@ -316,7 +376,9 @@ export function ResearchPanel({
               />
             </label>
 
-            <label className="slider-field">
+            <label
+              className={`slider-field ${isL0 || !config.deriveInternalResistance ? 'control-disabled' : ''}`}
+            >
               <div className="slider-header">
                 <span>{t.parameters.electrolyteConductivity}</span>
                 <strong>
@@ -328,6 +390,7 @@ export function ResearchPanel({
                 min={0.15}
                 max={2.5}
                 step={0.05}
+                disabled={isL0 || !config.deriveInternalResistance}
                 value={config.electrolyteConductivitySPerM}
                 onChange={(e) =>
                   sim.updateConfig({ electrolyteConductivitySPerM: Number(e.target.value) })
@@ -337,12 +400,13 @@ export function ResearchPanel({
           </section>
 
           {/* Materials catalog (Messai-io/MESS-Materials CC BY 4.0) */}
-          <section className="card">
+          <section className={`card ${isL0 ? 'control-disabled' : ''}`}>
             <h3>{t.research.sections.materials}</h3>
 
             <label className="select-field">
               <span>{t.parameters.anodeMaterial}</span>
               <select
+                disabled={isL0}
                 value={config.anodeMaterialId}
                 onChange={(e) => sim.updateConfig({ anodeMaterialId: e.target.value })}
               >
@@ -355,28 +419,34 @@ export function ResearchPanel({
               <small className="catalog-note">
                 {anodeMat.notes} — <em>{anodeMat.reference}</em>
               </small>
+              {anodeMat.warnings.length > 0 && (
+                <div className="inline-warn">{anodeMat.warnings[0]}</div>
+              )}
             </label>
 
             <label className="select-field">
               <span>{t.parameters.surfaceTreatment}</span>
               <select
+                disabled={isL0}
                 value={config.surfaceTreatmentId}
                 onChange={(e) => sim.updateConfig({ surfaceTreatmentId: e.target.value })}
               >
-                {SURFACE_TREATMENTS.map((tr) => (
+                {ANODE_SURFACE_TREATMENTS.map((tr) => (
                   <option key={tr.id} value={tr.id}>
                     {tr.name}
                   </option>
                 ))}
               </select>
               <small className="catalog-note">
-                {treatment.effect} (area ×{treatment.surfaceAreaFactor}, bio ×{treatment.biocompatFactor})
+                {treatment.effect} (area ×{treatment.surfaceAreaFactor}, bio ×{treatment.biocompatFactor}).{' '}
+                {t.parameters.cathodeTreatmentDeferredNote}
               </small>
             </label>
 
             <label className="select-field">
               <span>{t.parameters.cathodeMaterial}</span>
               <select
+                disabled={isL0}
                 value={config.cathodeMaterialId}
                 onChange={(e) => sim.updateConfig({ cathodeMaterialId: e.target.value })}
               >
@@ -398,6 +468,7 @@ export function ResearchPanel({
               <label className="select-field">
                 <span>{t.parameters.membraneType}</span>
                 <select
+                  disabled={isL0}
                   value={config.membraneMaterialId}
                   onChange={(e) => sim.updateConfig({ membraneMaterialId: e.target.value })}
                 >
@@ -416,11 +487,12 @@ export function ResearchPanel({
           </section>
 
           {/* Biology catalog (Messai-io/MESS-Microbes MIT) */}
-          <section className="card">
+          <section className={`card ${isL0 ? 'control-disabled' : ''}`}>
             <h3>{t.research.sections.biology}</h3>
             <label className="select-field">
               <span>{t.parameters.microbeSpecies}</span>
               <select
+                disabled={isL0}
                 value={config.microbeId}
                 onChange={(e) => sim.updateConfig({ microbeId: e.target.value })}
               >
@@ -447,7 +519,7 @@ export function ResearchPanel({
               </span>
             </div>
 
-            <label className="slider-field">
+            <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
                 <span>{t.parameters.electrodeSpacing}</span>
                 <strong>
@@ -459,12 +531,14 @@ export function ResearchPanel({
                 min={0.8}
                 max={10.0}
                 step={0.2}
+                disabled={isL0}
                 value={spacingCm}
                 onChange={(e) => sim.updateConfig({ electrodeSpacingM: Number(e.target.value) / 100 })}
               />
               <CorpusRangeHint
                 range={CORPUS_RANGES.electrodeSpacingCm}
                 snapLabel={t.parameters.snapMedian}
+                disabled={isL0}
                 onSnapMedian={() =>
                   sim.updateConfig({ electrodeSpacingM: CORPUS_RANGES.electrodeSpacingCm.p50 / 100 })
                 }
@@ -495,7 +569,7 @@ export function ResearchPanel({
               />
             </label>
 
-            <div className="geo-triplet">
+            <div className={`geo-triplet ${isL0 ? 'control-disabled' : ''}`}>
               <label className="slider-field">
                 <div className="slider-header">
                   <span>{t.parameters.chamberWidth}</span>
@@ -506,6 +580,7 @@ export function ResearchPanel({
                   min={4}
                   max={14}
                   step={0.5}
+                  disabled={isL0}
                   value={config.geometry.widthM * 100}
                   onChange={(e) =>
                     sim.updateConfig({
@@ -525,6 +600,7 @@ export function ResearchPanel({
                   min={4}
                   max={14}
                   step={0.5}
+                  disabled={isL0}
                   value={config.geometry.heightM * 100}
                   onChange={(e) =>
                     sim.updateConfig({
@@ -544,6 +620,7 @@ export function ResearchPanel({
                   min={4}
                   max={14}
                   step={0.5}
+                  disabled={isL0}
                   value={config.geometry.depthM * 100}
                   onChange={(e) =>
                     sim.updateConfig({
@@ -553,10 +630,12 @@ export function ResearchPanel({
                 />
               </label>
             </div>
+            <small className="catalog-note">{t.parameters.geometryVolumeNote}</small>
 
-            <label className="checkbox-row">
+            <label className={`checkbox-row ${isL0 ? 'control-disabled' : ''}`}>
               <input
                 type="checkbox"
+                disabled={isL0}
                 checked={config.deriveInternalResistance}
                 onChange={(e) => sim.updateConfig({ deriveInternalResistance: e.target.checked })}
               />
@@ -564,6 +643,26 @@ export function ResearchPanel({
                 {t.parameters.deriveResistance} ({snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} Ω)
               </span>
             </label>
+
+            {!isL0 && !config.deriveInternalResistance && (
+              <label className="slider-field">
+                <div className="slider-header">
+                  <span>{t.parameters.manualInternalResistance}</span>
+                  <strong>
+                    {Math.round(config.internalResistanceOhm)} {t.units.ohms}
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  data-testid="manual-r-int-slider"
+                  min={5}
+                  max={500}
+                  step={5}
+                  value={config.internalResistanceOhm}
+                  onChange={(e) => sim.updateConfig({ internalResistanceOhm: Number(e.target.value) })}
+                />
+              </label>
+            )}
           </section>
         </>
       )}
@@ -575,6 +674,7 @@ export function ResearchPanel({
             <LossBreakdownChart
               lossBreakdown={snapshot.outputs.lossBreakdown}
               ohmicBreakdown={snapshot.outputs.ohmicBreakdown}
+              solverStatus={snapshot.outputs.solverStatus}
               t={t}
             />
           </section>
@@ -644,8 +744,12 @@ export function ResearchPanel({
                 </strong>
               </div>
               <div>
-                <span>COD Balance Residual</span>
+                <span>{t.research.codBalanceResidual}</span>
                 <strong>{snapshot.massBalanceResidualKg.toExponential(2)} kg</strong>
+              </div>
+              <div>
+                <span>{t.research.voltageBalanceResidual}</span>
+                <strong>{(snapshot.voltageBalanceResidualV * 1000).toFixed(2)} mV</strong>
               </div>
             </div>
           </section>

@@ -307,6 +307,10 @@ export const MICROBE_CATALOG: readonly MicrobeEntry[] = [
 ],
 ] as const;
 
+export function hasMicrobe(id: string): boolean {
+  return MICROBE_CATALOG.some((m) => m.id === id);
+}
+
 export function getMicrobe(id: string): MicrobeEntry {
   return MICROBE_CATALOG.find((m) => m.id === id) ?? MICROBE_CATALOG[0];
 }

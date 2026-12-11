@@ -833,6 +833,34 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialEntry[] = [
   },
 ] as const;
 
+/**
+ * Anode-compatible surface treatments (excludes cathode-only binder/GDL/waterproofing entries,
+ * which remain in SURFACE_TREATMENTS for future cathode-layer modeling in Issue #5).
+ */
+export const ANODE_SURFACE_TREATMENTS: readonly SurfaceTreatmentEntry[] = SURFACE_TREATMENTS.filter(
+  (t) => t.scope !== 'cathode'
+);
+
+export function hasAnodeMaterial(id: string): boolean {
+  return ANODE_MATERIALS.some((m) => m.id === id);
+}
+
+export function hasCathodeMaterial(id: string): boolean {
+  return CATHODE_MATERIALS.some((m) => m.id === id);
+}
+
+export function hasSurfaceTreatment(id: string): boolean {
+  return SURFACE_TREATMENTS.some((t) => t.id === id);
+}
+
+export function isAnodeSurfaceTreatment(id: string): boolean {
+  return ANODE_SURFACE_TREATMENTS.some((t) => t.id === id);
+}
+
+export function hasMembraneMaterial(id: string): boolean {
+  return MEMBRANE_MATERIALS.some((m) => m.id === id);
+}
+
 export function getAnodeMaterial(id: string): ElectrodeMaterialEntry {
   return ANODE_MATERIALS.find((m) => m.id === id) ?? ANODE_MATERIALS[0];
 }

@@ -6,6 +6,7 @@ import type {
   LossBreakdown,
   PolarizationPoint,
   SensitivityBar,
+  SolverStatus,
 } from '../../simulation/types.ts';
 
 interface TimeSeriesChartProps {
@@ -103,6 +104,13 @@ export function PolarizationChart({
   const maxV = Math.max(100, ...allPts.map((p) => p.voltageV * 1000));
   const maxPD = Math.max(1, ...allPts.map((p) => p.powerDensityWpm2 * 1000));
 
+  const mainMaxV = Math.max(0, ...points.map((p) => p.voltageV * 1000));
+  const mainMaxPD = Math.max(0, ...points.map((p) => p.powerDensityWpm2 * 1000));
+  const cmpMaxPD =
+    comparePoints && comparePoints.length > 0
+      ? Math.max(0, ...comparePoints.map((p) => p.powerDensityWpm2 * 1000))
+      : null;
+
   const toX = (j: number) => pad + (j / maxJ) * (width - pad * 2);
   const toYV = (vMv: number) => height - pad - (vMv / maxV) * (height - pad * 2);
   const toYP = (pMwM2: number) => height - pad - (pMwM2 / maxPD) * (height - pad * 2);
@@ -123,14 +131,14 @@ export function PolarizationChart({
     <div className="chart-box">
       <div className="chart-legend">
         <span className="legend-item">
-          <i className="dot dot-emerald" /> {voltageLabel} ({maxV.toFixed(0)} mV)
+          <i className="dot dot-emerald" /> {voltageLabel} ({mainMaxV.toFixed(0)} mV)
         </span>
         <span className="legend-item">
-          <i className="dot dot-teal" /> {powerLabel} ({maxPD.toFixed(0)} mW/m²)
+          <i className="dot dot-teal" /> {powerLabel} ({mainMaxPD.toFixed(0)} mW/m²)
         </span>
-        {cmp && compareLabel && (
+        {cmp && compareLabel && cmpMaxPD !== null && (
           <span className="legend-item">
-            <i className="dot dot-violet" /> {compareLabel} (dashed)
+            <i className="dot dot-violet" /> {compareLabel} ({cmpMaxPD.toFixed(0)} mW/m², dashed)
           </span>
         )}
       </div>
@@ -156,15 +164,18 @@ export function PolarizationChart({
 interface LossBreakdownChartProps {
   lossBreakdown: LossBreakdown;
   ohmicBreakdown: DerivedOhmicBreakdown;
+  solverStatus?: SolverStatus;
   t: TranslationDictionary;
 }
 
 export function LossBreakdownChart({
   lossBreakdown,
   ohmicBreakdown,
+  solverStatus = 'ok',
   t,
 }: LossBreakdownChartProps) {
   const total = Math.max(1e-6, lossBreakdown.reversibleVoltageV);
+  const hasVisibleResidual = Math.abs(lossBreakdown.voltageBalanceResidualV) > 1e-4;
   const segments = [
     {
       key: 'terminal',
@@ -196,7 +207,28 @@ export function LossBreakdownChart({
       valueV: lossBreakdown.concentrationLossV,
       color: '#8b5cf6',
     },
+    ...(hasVisibleResidual
+      ? [
+          {
+            key: 'residual',
+            label: t.research.lossLabels.unclosedSurplus,
+            valueV: Math.max(0, lossBreakdown.voltageBalanceResidualV),
+            color: '#64748b',
+          },
+        ]
+      : []),
   ];
+
+  const statusNote =
+    solverStatus === 'supply_limited'
+      ? t.research.lossLabels.statusSupplyLimited
+      : solverStatus === 'transport_limited'
+        ? t.research.lossLabels.statusTransportLimited
+        : solverStatus === 'open_circuit'
+          ? t.research.lossLabels.statusOpenCircuit
+          : solverStatus === 'no_feasible_solution'
+            ? t.research.lossLabels.statusNoFeasible
+            : null;
 
   return (
     <div className="loss-breakdown">
@@ -208,6 +240,8 @@ export function LossBreakdownChart({
           R<sub>ohmic</sub> = {ohmicBreakdown.totalOhmicOhm.toFixed(1)} Ω
         </span>
       </div>
+
+      {statusNote && <div className="inline-warn">{statusNote}</div>}
 
       <div className="stacked-bar" role="img" aria-label={t.research.lossBreakdown}>
         {segments.map((seg) => {
@@ -259,6 +293,11 @@ interface SensitivityTornadoChartProps {
   t: TranslationDictionary;
 }
 
+function formatTornadoInteger(val: number): string {
+  const rounded = Math.round(val);
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
 export function SensitivityTornadoChart({ bars, t }: SensitivityTornadoChartProps) {
   const labelMap: Record<SensitivityBar['parameterId'], string> = {
     externalResistanceOhm: t.parameters.externalResistance,
@@ -267,7 +306,7 @@ export function SensitivityTornadoChart({ bars, t }: SensitivityTornadoChartProp
     electrodeSpacingM: t.parameters.electrodeSpacing,
     electrodeAreaM2: t.parameters.electrodeArea,
     electrolyteConductivitySPerM: t.parameters.electrolyteConductivity,
-    initialCodKgPerM3: t.parameters.initialCod,
+    currentCodKgPerM3: t.parameters.currentCod,
   };
 
   const maxAbs = Math.max(
@@ -288,7 +327,7 @@ export function SensitivityTornadoChart({ bars, t }: SensitivityTornadoChartProp
             <div className="tornado-label-row">
               <span>{labelMap[bar.parameterId]}</span>
               <span className="tornado-nums">
-                {negVal.toFixed(0)} / +{posVal.toFixed(0)} mW/m²
+                {formatTornadoInteger(negVal)} / +{formatTornadoInteger(posVal)} mW/m²
               </span>
             </div>
             <div className="tornado-track">
@@ -314,16 +353,22 @@ interface CorpusRangeHintProps {
   range: CorpusRange;
   onSnapMedian: () => void;
   snapLabel: string;
+  disabled?: boolean;
 }
 
-export function CorpusRangeHint({ range, onSnapMedian, snapLabel }: CorpusRangeHintProps) {
+export function CorpusRangeHint({
+  range,
+  onSnapMedian,
+  snapLabel,
+  disabled = false,
+}: CorpusRangeHintProps) {
   return (
     <div className="corpus-hint-row">
       <span className="corpus-hint-text">
         p10–p90: {range.p10}–{range.p90} {range.unit} (med {range.p50}
         {range.n > 0 ? `, n=${range.n}` : ''})
       </span>
-      <button type="button" className="btn-snap" onClick={onSnapMedian}>
+      <button type="button" className="btn-snap" onClick={onSnapMedian} disabled={disabled}>
         {snapLabel}
       </button>
     </div>
