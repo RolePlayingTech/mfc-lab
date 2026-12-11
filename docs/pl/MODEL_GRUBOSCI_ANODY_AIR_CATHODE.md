@@ -85,6 +85,103 @@ Obecny test pokazujący różnicę między Pt/C i plain carbon potwierdza jedyni
 - Porównanie różnych grubości musi utrzymywać stałą odległość między aktywnymi powierzchniami albo jawnie aktualizować ją zgodnie z geometrią.
 - Bilans tlenu musi rozdzielać zużycie ORR od crossoveru i nie może podwójnie obniżać CE za ten sam strumień tlenu.
 
+### 2.2. Zasada konfiguracji katody: wybór materiału najpierw, ręczne parametry tylko w Research Mode
+
+**Decyzja projektowa:** domyślnie użytkownik wybiera materiał i konstrukcję katody, a silnik pobiera przypisane im właściwości z katalogu. Nie powinien ręcznie ustawiać parametrów kinetyki ORR, żeby wykonać zwykły eksperyment. Parametry modelowe pozostają dostępne do nadpisania w osobnym trybie badawczym.
+
+#### A. Co wybiera użytkownik w Standard Experiment
+
+1. **Katalizator / receptura warstwy katalitycznej** — np. Pt/C, MnO₂, Fe–N–C, węgiel aktywny lub plain carbon. Pozycja katalogowa musi opisywać konkretną formulację, a nie tylko ogólną nazwę chemiczną.
+2. **Loading katalizatora** [mg/cm²] — ilość katalizatora naniesiona na geometryczną powierzchnię katody. To powinien być jawny parametr eksperymentu, ponieważ ta sama chemia przy innym loadingu może mieć inną dostępną powierzchnię i wydajność.
+3. **GDL / warstwa dyfuzyjna** — wybór materiału lub gotowej konfiguracji GDL z katalogu. Jeżeli użytkownik przygotowuje własną elektrodę, może zmienić jej grubość, porowatość lub stopień zwilżenia, o ile dane i model na to pozwalają.
+4. **Geometria katody** — rzutowana powierzchnia, liczba stron aktywnych i sposób kontaktu z kolektorem.
+5. **Warunki po stronie powietrza** — co najmniej temperatura, ciśnienie parcjalne tlenu i wilgotność, jeżeli są obsługiwane przez dany poziom modelu.
+
+W typowym eksperymencie użytkownik **nie ustawia** bezpośrednio ORR exchange current density, współczynników transferu ładunku, efektywnej dyfuzji tlenu ani ECSA. Są to właściwości wynikające z wybranej formulacji, jej loadingu, architektury warstw i warunków pracy — albo dane nieznane, które trzeba jawnie oznaczyć.
+
+#### B. Co ma pochodzić z katalogu materiałów
+
+Karta konkretnej formulacji katalitycznej powinna zawierać, w miarę dostępności:
+
+- skład, nośnik i metodę przygotowania / identyfikator formulacji;
+- zakres loadingu, dla którego istnieją dane;
+- zmierzoną aktywność ORR i warunki pomiaru (elektrolit, pH, temperatura, potencjał, metoda i normalizacja);
+- parametry kinetyczne potrzebne solverowi, np. i0 lub parametry krzywej kinetycznej, współczynniki transferu i liczbę elektronów, jeśli mechanizm jest uzasadniony;
+- ECSA albo metodę jej pomiaru; nie wyprowadzać ECSA automatycznie z BET;
+- przewodność / opór warstwy i opór kontaktu, jeżeli zmierzono;
+- źródło, niepewność, zakres ważności i status danych.
+
+**Ważne:** nazwa „Pt/C” sama w sobie nie określa jednej wartości i0, ECSA ani krzywej ORR. Różne rozmiary cząstek, nośniki, spoiwa, dyspersja, loading i przygotowanie elektrody mogą dawać różne wyniki. Katalog musi więc rozróżniać konkretną formulację i warunki pomiaru. Jeśli wiarygodnych danych brakuje, pokazać „brak danych” lub wyraźnie oznaczoną wartość ilustracyjną — nigdy pozornie dokładny parametr.
+
+#### C. Jak silnik ma obliczać ORR
+
+ORR **nie jest suwakiem określającym wydajność**. Jest reakcją obliczaną przez silnik z modelu kinetycznego i transportowego. W uproszczeniu:
+
+1. wybór formulacji dostarcza bazowych danych kinetycznych;
+2. loading i dostępność powierzchni wyznaczają ilość katalizatora oraz dostępną aktywną powierzchnię, jeżeli istnieją dane do takiego przeliczenia;
+3. warunki pracy i lokalne stężenie tlenu określają ograniczenia transportowe;
+4. lokalny potencjał / nadpotencjał, temperatura i kinetyka wyznaczają lokalną szybkość ORR;
+5. solver łączy charakterystykę katody z anodą, oporami i obciążeniem zewnętrznym, wyznaczając wspólny punkt pracy.
+
+Nie należy zakładać prostego, liniowego przeliczenia loading → ECSA → i0, jeżeli nie ma danych potwierdzających wykorzystanie katalizatora. Jeżeli model używa takiej korelacji, musi być jawnie udokumentowana i skalibrowana. W przeciwnym razie użyć zmierzonych parametrów całej warstwy katalitycznej.
+
+#### D. Co wybiera użytkownik dla GDL i całej konstrukcji
+
+Katalizator i GDL to osobne elementy. Wybór Pt/C nie powinien automatycznie definiować GDL. Katalog GDL / komponentu powinien opisywać:
+
+- materiał i strukturę (np. carbon cloth, carbon paper, carbon felt, warstwa z PTFE);
+- grubość i stan kompresji;
+- porowatość, krętość i — jeśli znane — efektywną dyfuzję tlenu;
+- hydrofobowość / zawartość PTFE i zależność zwilżania od warunków;
+- przewodność oraz opór kontaktu;
+- dane o nasyceniu wodą lub zalewaniu, jeżeli są dostępne.
+
+Docelowo użytkownik może wybrać gotowy **Cathode Assembly Preset** (katalizator + loading + warstwa katalityczna + GDL/MPL + kolektor), a następnie zmienić wybrane komponenty. Każdy preset musi pokazywać, które właściwości są zmierzone, literaturowe, oszacowane lub ilustracyjne.
+
+#### E. Research Mode — jawne nadpisywanie parametrów
+
+Zaawansowany użytkownik może włączyć ręczne nadpisanie wybranych parametrów, np.:
+
+- ORR exchange current density lub bezpośrednio zmierzonej krzywej ORR;
+- współczynników transferu i parametrów modelu kinetycznego;
+- ECSA / wykorzystania katalizatora;
+- efektywnej dyfuzji tlenu i parametrów transportu w GDL;
+- przewodności i oporu kontaktu;
+- parametrów zwilżania / nasycenia wodą.
+
+Każde nadpisanie musi:
+- zachować wartość katalogową jako punkt odniesienia;
+- pokazywać nową wartość, jednostkę, zakres i źródło;
+- być oznaczone jako user override / custom;
+- wskazywać, czy jest zmierzone, zaczerpnięte z literatury, dopasowane czy hipotetyczne;
+- przechodzić walidację jednostek i zakresów;
+- być zapisane w manifeście eksperymentu, aby wynik dało się odtworzyć.
+
+Nadpisanie nie może po cichu zmieniać globalnego rekordu materiału w katalogu — dotyczy tylko danego eksperymentu.
+
+#### F. Proponowany podział modelu danych
+
+Nazwy robocze, do dopasowania do istniejących typów projektu:
+
+- CathodeCatalystMaterial — tożsamość formulacji i jej bazowe dane ORR;
+- CathodeCatalystLayerConfig — loading, spoiwo, grubość i dostępność katalizatora;
+- GasDiffusionLayerMaterial — właściwości materiału GDL;
+- CathodeAssemblyPreset — połączenie warstwy katalitycznej, GDL/MPL i kolektora;
+- ParameterProvenance — jednostka, źródło, metoda pomiaru, niepewność, zakres i status;
+- ExperimentParameterOverride — lokalne nadpisanie wartości tylko dla jednego eksperymentu.
+
+To propozycja kontraktu domenowego, nie stwierdzenie, że te typy już istnieją w kodzie.
+
+#### G. Kryteria akceptacji
+
+- Wybór katalizatora zmienia wynik przez dane przypisane do jego konkretnej formulacji, a nie przez arbitralną premię za nazwę materiału.
+- Zmiana loadingu wpływa na obliczenia tylko przez udokumentowany model dostępnej ilości / powierzchni katalizatora lub zmierzoną charakterystykę warstwy.
+- Zmiana GDL wpływa na transport tlenu i zalewanie, a nie na wewnętrzną kinetykę katalizatora.
+- Zmiana temperatury wpływa na kinetykę i transport zgodnie z przyjętymi zależnościami, nie przez jeden uniwersalny mnożnik.
+- ORR jest wynikiem obliczeń i może być pokazana na wykresie polaryzacyjnym; nie jest zwykłym suwakiem.
+- Research Mode umożliwia kontrolowane nadpisania z pełnym śladem pochodzenia danych.
+- Brak danych jest widoczny i nie jest zastępowany nieoznaczoną wartością domyślną.
+
 ## 3. Rozdzielenie pojęć i jednostek
 
 | Wielkość | Symbol | Jednostka SI | Znaczenie |
