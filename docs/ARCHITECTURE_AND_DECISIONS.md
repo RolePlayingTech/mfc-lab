@@ -1,5 +1,11 @@
 # Architecture, MESS-Simulations Audit & Dual-Mode Decisions
 
+## Production architecture direction (2026-12-11, provisional)
+Retain Vite + React + TypeScript as the default production frontend, with Three.js/R3F WebGL2 and an accessible 2D fallback, and a portable headless Float64 simulation core behind a typed Web Worker protocol. Vite is a build tool, not a graphics or numerical runtime. Prefer static HTTPS deployment of the production dist artifact, not vite preview. Keep the current single package until a demonstrated need for multiple independently consumed packages. Public educational/SEO pages may be pre-rendered separately; add routing, authentication, persistence or a server-side compute service only when product needs justify them. Do not couple the solver to framework or graphics APIs.
+
+[Issue #15](https://github.com/RolePlayingTech/mfc-lab/issues/15) requires a targeted architecture and dependency-lifecycle review, production hosting smoke tests, representative solver/renderer benchmarks and a short evidence-backed ADR before broad architectural expansion. Evaluate supported stable upgrades from the current Vite 5 / React 18 / R3F 8 baseline; do not adopt experimental versions or rewrite without measured benefit. WebGPU, Rust/C++ WASM and vtk.js remain optional candidates subject to numerical correctness, compatibility, profiling and regression tests. No production deployment or paid infrastructure is authorized by this decision alone. See AGENTS.md for mandatory gates.
+
+
 > **Polish version:** [`docs/pl/ARCHITEKTURA_I_DECYZJE.md`](./pl/ARCHITEKTURA_I_DECYZJE.md)  
 > **Date:** `2026-12-10` | **Status:** Baseline decision note for v0.1
 
