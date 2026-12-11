@@ -79,7 +79,7 @@ export function Reactor2DFallback({
         <text x="330" y="47" textAnchor="middle" fill={textPrimary} fontSize="13" fontWeight="700">
           {voltageMv} {t.units.millivolts} · {currentMa} {t.units.milliamperes}
         </text>
-        <text x="330" y="65" textAnchor="middle" fill="#0284c7" fontSize="12" fontWeight="600">
+        <text x="330" y="65" textAnchor="middle" fill="var(--chart-sky)" fontSize="12" fontWeight="600">
           {powerDensityMw} {t.units.milliwattsPerM2} · e⁻ →
         </text>
 
@@ -150,17 +150,17 @@ export function Reactor2DFallback({
               strokeWidth="1.5"
               {...interactiveProps('airCathodeWindow')}
             />
-            <text x="540" y="196" textAnchor="middle" fill="#0284c7" fontSize="13.5" fontWeight="700">
+            <text x="540" y="196" textAnchor="middle" fill="var(--chart-sky)" fontSize="13.5" fontWeight="700">
               {t.viewport2d.ambientOxygen}
             </text>
             <text x="540" y="216" textAnchor="middle" fill={textMuted} fontSize="12">
               {t.viewport2d.gdlPtfe}
             </text>
-            <text x="330" y="210" textAnchor="middle" fill="#dc2626" fontSize="13" fontWeight="600">
+            <text x="330" y="210" textAnchor="middle" fill="var(--chart-red)" fontSize="13" fontWeight="600">
               {t.viewport2d.cationsFlow}
             </text>
             <text x="295" y="328" textAnchor="middle" fill={textPrimary} fontSize="13">
-              {t.reactorParts.anodeChamber} ({codMgL} {t.units.mgPerL} COD ·{' '}
+              {t.reactorParts.anodeChamber} ({codMgL} {t.units.mgPerL} {t.units.codShort} ·{' '}
               {(config.electrodeSpacingM * 100).toFixed(1)} {t.units.centimeters})
             </text>
           </>
@@ -241,7 +241,7 @@ export function Reactor2DFallback({
               strokeWidth="2"
               {...interactiveProps('cathodeElectrode')}
             />
-            <text x="330" y="210" textAnchor="middle" fill="#dc2626" fontSize="13" fontWeight="700">
+            <text x="330" y="210" textAnchor="middle" fill="var(--chart-red)" fontSize="13" fontWeight="700">
               {t.viewport2d.protonsFlow}
             </text>
             <text x="200" y="328" textAnchor="middle" fill={textPrimary} fontSize="13">

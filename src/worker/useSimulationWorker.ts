@@ -156,12 +156,12 @@ export function useSimulationWorker(
         latestRefGenRef.current = msg.reference.generation;
         setReference(msg.reference);
         setLiveConfigState(msg.reference.config);
-        setError(null);
+        if (msg.requestId > 0) setError(null);
       } else if (msg.type === 'experimentSnapshot') {
         if (msg.experiment.generation < latestExpGenRef.current) return;
         latestExpGenRef.current = msg.experiment.generation;
         setExperiment(msg.experiment);
-        setError(null);
+        if (msg.requestId > 0) setError(null);
       } else if (msg.type === 'quickPairResult') {
         const cb = callbacksMap.get(msg.requestId);
         if (cb) {

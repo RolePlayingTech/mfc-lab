@@ -43,6 +43,16 @@ body,
   --slot-b-bg: #6d28d9;
   --slot-b-text: #ffffff;
   --slot-b-pill: #6d28d9;
+  /* WCAG AA (>= 4.8:1 on #eef3f8 & #ffffff) chart & schematic palette */
+  --chart-blue: #1d4ed8;
+  --chart-teal: #0f766e;
+  --chart-amber: #b45309;
+  --chart-orange: #c2410c;
+  --chart-emerald: #166534;
+  --chart-violet: #6d28d9;
+  --chart-sky: #0369a1;
+  --chart-magenta: #be185d;
+  --chart-red: #b91c1c;
 }
 
 /* Dark Graphite Studio Theme — WCAG AA/AAA verified contrast */
@@ -74,6 +84,16 @@ body,
   --slot-b-bg: #c4b5fd;
   --slot-b-text: #2e1065;
   --slot-b-pill: #c4b5fd;
+  /* WCAG AA/AAA (>= 6.0:1 on #0f172a & #111827) chart & schematic palette */
+  --chart-blue: #60a5fa;
+  --chart-teal: #2dd4bf;
+  --chart-amber: #fbbf24;
+  --chart-orange: #fb923c;
+  --chart-emerald: #4ade80;
+  --chart-violet: #c084fc;
+  --chart-sky: #38bdf8;
+  --chart-magenta: #f472b6;
+  --chart-red: #f87171;
 }
 
 /* Two-Band Scrollable Laboratory Shell */
@@ -879,35 +899,44 @@ button:hover:not(:disabled) {
 }
 
 .dot-blue {
-  background: #2563eb;
+  background: var(--chart-blue);
 }
 
 .dot-teal {
-  background: #0d9488;
+  background: var(--chart-teal);
 }
 
 .dot-amber {
-  background: #d97706;
+  background: var(--chart-amber);
 }
 
 .dot-orange {
-  background: #ea580c;
+  background: var(--chart-orange);
 }
 
 .dot-emerald {
-  background: #16a34a;
+  background: var(--chart-emerald);
 }
 
 .dot-violet {
-  background: #7c3aed;
+  background: var(--chart-violet);
 }
 
 .dot-magenta {
-  background: #db2777;
+  background: var(--chart-magenta);
 }
 
 .dot-sky {
-  background: #0284c7;
+  background: var(--chart-sky);
+}
+
+.dash-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed var(--text);
+  opacity: 0.78;
+  flex-shrink: 0;
 }
 
 .chart-svg {

@@ -214,6 +214,8 @@ export const en: TranslationDictionary = {
       keepFrozen: 'Keep frozen config',
       frozenDismissedPill: 'Using frozen experiment config (live lab modified)',
       reopenDrift: 'Review changes',
+      boolOn: 'ON',
+      boolOff: 'OFF',
     },
     controls: {
       run: 'Run',
@@ -397,5 +399,6 @@ export const en: TranslationDictionary = {
     milliliters: 'mL',
     siemensPerM: 'S/m',
     perMeter: 'm²/m³',
+    codShort: 'COD',
   },
 };

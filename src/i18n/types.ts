@@ -208,6 +208,8 @@ export interface TranslationDictionary {
       keepFrozen: string;
       frozenDismissedPill: string;
       reopenDrift: string;
+      boolOn: string;
+      boolOff: string;
     };
     controls: {
       run: string;
@@ -386,5 +388,6 @@ export interface TranslationDictionary {
     milliliters: string;
     siemensPerM: string;
     perMeter: string;
+    codShort: string;
   };
 }

@@ -214,6 +214,8 @@ export const pl: TranslationDictionary = {
       keepFrozen: 'Zachowaj zamrożoną konfigurację',
       frozenDismissedPill: 'Aktywna zamrożona konfiguracja (laboratorium zmienione)',
       reopenDrift: 'Pokaż różnice',
+      boolOn: 'WŁ.',
+      boolOff: 'WYŁ.',
     },
     controls: {
       run: 'Uruchom',
@@ -397,5 +399,6 @@ export const pl: TranslationDictionary = {
     milliliters: 'mL',
     siemensPerM: 'S/m',
     perMeter: 'm²/m³',
+    codShort: 'ChZT',
   },
 };

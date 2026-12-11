@@ -199,4 +199,53 @@ describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', 
     expect(clamped!.runState).toBe('completed');
     expect(clamped!.running).toBe(false);
   });
+
+  it('keeps retained intervention events and active config strictly consistent across seek tolerance boundaries and t=0', () => {
+    // Log intervention slightly past 5d within the 1e-6 tolerance window
+    dispatch({ type: 'expSeek', targetTimeS: 5 * 86400 + 5e-7, requestId: 21 });
+    dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 500 }, requestId: 22 });
+    dispatch({ type: 'expApplyIntervention', requestId: 23 });
+
+    // Seek to exact 5 * 86400 -> event is retained AND MUST be applied to experiment.config
+    posted.length = 0;
+    dispatch({ type: 'expSeek', targetTimeS: 5 * 86400, requestId: 24 });
+    const atBoundary = lastByType('experimentSnapshot')?.experiment;
+    expect(atBoundary).toBeDefined();
+    expect(atBoundary!.events.length).toBe(1);
+    expect(atBoundary!.config.externalResistanceOhm).toBe(500);
+  });
+
+  it('never silently overwrites a kept frozen experiment config at t=0 after Reset or inoculum switch', () => {
+    // Run to Day 5 at 150 Ω, then diverge Band 1 liveConfig to 500 Ω
+    dispatch({ type: 'expSeek', targetTimeS: 5 * 86400, requestId: 25 });
+    dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 500 }, requestId: 26 });
+
+    // Reset keeping frozen config (syncFromLive: false) -> timeS = 0, experimentConfig stays 150 Ω
+    posted.length = 0;
+    dispatch({ type: 'expReset', syncFromLive: false, requestId: 27 });
+    const afterReset = lastByType('experimentSnapshot')?.experiment;
+    expect(afterReset!.snapshot.state.timeS).toBe(0);
+    expect(afterReset!.config.externalResistanceOhm).toBe(150);
+
+    // Subsequent unrelated Band 1 edit (pH 7.4) must NOT silently overwrite the kept frozen 150 Ω experiment
+    posted.length = 0;
+    dispatch({ type: 'updateLiveConfig', patch: { ph: 7.4 }, requestId: 28 });
+    expect(lastByType('referenceResult')?.reference.config.ph).toBeCloseTo(7.4, 8);
+    expect(lastByType('experimentSnapshot')).toBeUndefined();
+
+    // Inoculum switch at t=0 also keeps the diverged frozen 150 Ω config until explicit restart from live
+    posted.length = 0;
+    dispatch({ type: 'expSetInitialCondition', initialCondition: 'mature', requestId: 29 });
+    const afterInoc = lastByType('experimentSnapshot')?.experiment;
+    expect(afterInoc!.initialCondition).toBe('mature');
+    expect(afterInoc!.config.externalResistanceOhm).toBe(150);
+    expect(afterInoc!.config.ph).toBeCloseTo(AIR_CATHODE_MFC_PRESET.ph, 8);
+
+    // Explicit syncFromLive restart brings liveConfig (500 Ω, pH 7.4) into experiment cleanly
+    posted.length = 0;
+    dispatch({ type: 'expReset', syncFromLive: true, requestId: 30 });
+    const afterSync = lastByType('experimentSnapshot')?.experiment;
+    expect(afterSync!.config.externalResistanceOhm).toBe(500);
+    expect(afterSync!.config.ph).toBeCloseTo(7.4, 8);
+  });
 });

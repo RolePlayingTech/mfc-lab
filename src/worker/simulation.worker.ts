@@ -224,10 +224,11 @@ function seekExperimentDeterministic(targetTimeS: number): SimulationSnapshot {
   experimentRunning = false;
   const maxT = maxExperimentTimeS();
   const target = Math.max(0, Math.min(maxT, targetTimeS));
+  const TIME_EPS = 1e-6;
 
-  // Replay deterministically from t = 0 using frozen experimentInitialConfig + events <= target
+  // Replay deterministically from t = 0 using frozen experimentInitialConfig + events <= target + TIME_EPS
   const activeEvents = experimentEvents
-    .filter((ev) => ev.timeS <= target + 1e-6)
+    .filter((ev) => ev.timeS <= target + TIME_EPS)
     .sort((a, b) => a.timeS - b.timeS);
   experimentEvents = activeEvents;
 
@@ -236,7 +237,14 @@ function seekExperimentDeterministic(targetTimeS: number): SimulationSnapshot {
   let snap = buildSnapshot(st, activeCfg, 'experiment');
   experimentHistory = [snapshotToHistoryPoint(snap)];
 
-  if (target > 0) {
+  if (target <= TIME_EPS) {
+    // Apply any t = 0 interventions consistently even when seeking to 0
+    for (const ev of activeEvents) {
+      activeCfg = applyEventChanges(activeCfg, ev);
+      snap = buildSnapshot(st, activeCfg, 'experiment');
+      appendExperimentHistory(snap);
+    }
+  } else {
     // 4 samples/day (min 48, max 180) so trailing 24h stabilization window always has dense points
     const totalSamples = Math.max(48, Math.min(180, Math.round((target / 86400) * 4)));
     const baseStep = target / totalSamples;
@@ -246,12 +254,10 @@ function seekExperimentDeterministic(targetTimeS: number): SimulationSnapshot {
       breakpoints.push({ timeS: Math.min(target, i * baseStep) });
     }
     for (const ev of activeEvents) {
-      if (ev.timeS >= 0 && ev.timeS <= target) {
-        breakpoints.push({ timeS: ev.timeS, event: ev });
-      }
+      breakpoints.push({ timeS: Math.max(0, Math.min(target, ev.timeS)), event: ev });
     }
     breakpoints.sort((a, b) => {
-      if (Math.abs(a.timeS - b.timeS) > 1e-6) return a.timeS - b.timeS;
+      if (Math.abs(a.timeS - b.timeS) > TIME_EPS) return a.timeS - b.timeS;
       // Non-event sample before event so pre-intervention value is captured cleanly
       return (a.event ? 1 : 0) - (b.event ? 1 : 0);
     });
@@ -310,7 +316,12 @@ function startLoop(): void {
 }
 
 function isExperimentIdleAtZero(): boolean {
-  return experimentState.timeS === 0 && !experimentRunning && experimentEvents.length === 0;
+  return (
+    experimentState.timeS === 0 &&
+    !experimentRunning &&
+    experimentEvents.length === 0 &&
+    !diffExperimentConfig(liveConfig, experimentConfig).hasDiff
+  );
 }
 
 self.onmessage = (event: MessageEvent<WorkerCommand>) => {
@@ -369,13 +380,14 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           return;
         }
 
+        const shouldAutoSync = isExperimentIdleAtZero();
         liveConfig = candidate;
         referenceGeneration += 1;
         emitReference(reqId);
 
-        // Auto-sync experiment ONLY while idle at t = 0 with no logged interventions;
-        // once started, NEVER silently overwrite experimentConfig or wipe past history!
-        if (isExperimentIdleAtZero()) {
+        // Auto-sync experiment ONLY while idle at t = 0 AND previously synced with liveConfig;
+        // once active or intentionally kept frozen, NEVER silently overwrite experimentConfig!
+        if (shouldAutoSync) {
           const expSnap = resetExperimentDomain(liveConfig);
           experimentGeneration += 1;
           emitExperiment(expSnap, reqId);
@@ -391,11 +403,12 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           return;
         }
 
+        const shouldAutoSync = isExperimentIdleAtZero();
         liveConfig = candidate;
         referenceGeneration += 1;
         emitReference(reqId);
 
-        if (isExperimentIdleAtZero()) {
+        if (shouldAutoSync) {
           const expSnap = resetExperimentDomain(liveConfig);
           experimentGeneration += 1;
           emitExperiment(expSnap, reqId);

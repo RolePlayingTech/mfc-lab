@@ -281,14 +281,22 @@ async function main() {
 
     const html = await htmlRes.text();
 
-    // 2. Discover all referenced assets in index.html
+    // 2. Discover all referenced assets in index.html & enforce ADR-0001 lazy 3D split
     const refs = new Set();
     for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
       refs.add(m[1]);
     }
     assert.ok(refs.size >= 3, `Expected JS, CSS, and favicon references in index.html, found ${refs.size}`);
+    for (const forbiddenLazy of ['vendor-three', 'vendor-r3f', 'StudioScene', 'STLExporter', 'OBJExporter']) {
+      assert.equal(
+        html.includes(forbiddenLazy),
+        false,
+        `index.html must not eagerly preload lazy 3D/exporter chunk "${forbiddenLazy}"`
+      );
+    }
 
     const checkedAssets = [];
+    const checkedAssetPaths = new Set();
     const discoveredWorkers = new Set();
     let entryJsUrl = null;
 
@@ -308,6 +316,7 @@ async function main() {
         for (const wm of text.matchAll(/simulation\.worker-[A-Za-z0-9_-]+\.js/g)) {
           discoveredWorkers.add(wm[0]);
         }
+        checkedAssetPaths.add(path.basename(ref));
         checkedAssets.push({ ref, status: res.status, bytes: Buffer.byteLength(text, 'utf8'), ctype });
       } else if (ref.endsWith('.css')) {
         assert.equal(ctype, 'text/css; charset=utf-8', `Wrong CSS MIME for ${ref}: ${ctype}`);
@@ -332,7 +341,35 @@ async function main() {
       assert.match(wRes.headers.get('cache-control') ?? '', /immutable/);
       const wText = await wRes.text();
       assertCleanBundleText(workerFile, wText);
+      checkedAssetPaths.add(workerFile);
       checkedAssets.push({ ref: `assets/${workerFile}`, status: wRes.status, bytes: Buffer.byteLength(wText, 'utf8'), ctype: wRes.headers.get('content-type') });
+    }
+
+    // 3b. Scan ALL remaining lazy JS chunks in dist/assets/*.js (StudioScene, vendor-r3f, vendor-three, exporters)
+    const assetsDir = path.join(distDir, 'assets');
+    const diskJsFiles = fs.existsSync(assetsDir)
+      ? fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js')).sort()
+      : [];
+    assert.ok(diskJsFiles.length >= 6, `Expected lazy 3D/exporter JS chunks in dist/assets/, found ${diskJsFiles.length}`);
+    for (const jsFile of diskJsFiles) {
+      if (checkedAssetPaths.has(jsFile)) continue;
+      const jsUrl = new URL(`assets/${jsFile}`, baseUrl).href;
+      const res = await fetch(jsUrl);
+      assert.equal(res.status, 200, `Lazy chunk ${jsFile} returned HTTP ${res.status}`);
+      assert.equal(res.headers.get('content-type'), 'text/javascript; charset=utf-8');
+      assert.match(res.headers.get('cache-control') ?? '', /immutable/);
+      const text = await res.text();
+      assertCleanBundleText(jsFile, text);
+      const lazyMapRes = await fetch(`${jsUrl}.map`);
+      assert.equal(lazyMapRes.status, 404, `Expected 404 for lazy source map ${jsFile}.map, got ${lazyMapRes.status}`);
+      checkedAssetPaths.add(jsFile);
+      checkedAssets.push({
+        ref: `assets/${jsFile}`,
+        lazy: true,
+        status: res.status,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        ctype: res.headers.get('content-type'),
+      });
     }
 
     // 4. Verify source maps & _headers are NOT publicly served (404) and path traversal is rejected

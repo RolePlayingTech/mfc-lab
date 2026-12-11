@@ -69,6 +69,10 @@ export function PolarizationChart({
 
   const mainMaxV = Math.max(0, ...points.map((p) => p.voltageV * 1000));
   const mainMaxPD = Math.max(0, ...points.map((p) => p.powerDensityWpm2 * 1000));
+  const cmpMaxV =
+    comparePoints && comparePoints.length > 0
+      ? Math.max(0, ...comparePoints.map((p) => p.voltageV * 1000))
+      : null;
   const cmpMaxPD =
     comparePoints && comparePoints.length > 0
       ? Math.max(0, ...comparePoints.map((p) => p.powerDensityWpm2 * 1000))
@@ -106,11 +110,17 @@ export function PolarizationChart({
           <i className="dot dot-teal" /> {powerLabel} ({mainMaxPD.toFixed(0)}{' '}
           {t.units.milliwattsPerM2})
         </span>
-        {cmp && compareLabel && cmpMaxPD !== null && (
-          <span className="legend-item">
-            <i className="dot dot-magenta" /> {compareLabel} ({cmpMaxPD.toFixed(0)}{' '}
-            {t.units.milliwattsPerM2}, {t.research.chartDashedTag})
-          </span>
+        {cmp && compareLabel && cmpMaxV !== null && cmpMaxPD !== null && (
+          <>
+            <span className="legend-item">
+              <i className="dot dot-violet" /> V ({compareLabel}) ({cmpMaxV.toFixed(0)} {t.units.millivolts},{' '}
+              {t.research.chartDashedTag})
+            </span>
+            <span className="legend-item">
+              <i className="dot dot-magenta" /> P ({compareLabel}) ({cmpMaxPD.toFixed(0)}{' '}
+              {t.units.milliwattsPerM2}, {t.research.chartDashedTag})
+            </span>
+          </>
         )}
         {operatingPoint && (
           <span className="legend-item">
@@ -160,10 +170,10 @@ export function PolarizationChart({
         />
 
         {/* Left Y ticks (Voltage mV) */}
-        <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fill="#2563eb" fontSize="9">
+        <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fill="var(--chart-blue)" fontSize="9.5" fontWeight="600">
           {maxV.toFixed(0)}
         </text>
-        <text x={padLeft - 4} y={padTop + plotH * 0.5 + 3} textAnchor="end" fill="#2563eb" fontSize="9">
+        <text x={padLeft - 4} y={padTop + plotH * 0.5 + 3} textAnchor="end" fill="var(--chart-blue)" fontSize="9.5">
           {(maxV * 0.5).toFixed(0)}
         </text>
         <text x={padLeft - 4} y={padTop + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="9">
@@ -171,15 +181,15 @@ export function PolarizationChart({
         </text>
 
         {/* Right Y ticks (Power density mW/m²) */}
-        <text x={width - padRight + 4} y={padTop + 4} textAnchor="start" fill="#0d9488" fontSize="9">
+        <text x={width - padRight + 4} y={padTop + 4} textAnchor="start" fill="var(--chart-teal)" fontSize="9.5" fontWeight="600">
           {maxPD.toFixed(0)}
         </text>
         <text
           x={width - padRight + 4}
           y={padTop + plotH * 0.5 + 3}
           textAnchor="start"
-          fill="#0d9488"
-          fontSize="9"
+          fill="var(--chart-teal)"
+          fontSize="9.5"
         >
           {(maxPD * 0.5).toFixed(0)}
         </text>
@@ -194,12 +204,12 @@ export function PolarizationChart({
         </text>
 
         {/* Curves */}
-        <path d={main.vPath} fill="none" stroke="#2563eb" strokeWidth="2.1" />
-        <path d={main.pPath} fill="none" stroke="#0d9488" strokeWidth="2.3" />
+        <path d={main.vPath} fill="none" stroke="var(--chart-blue)" strokeWidth="2.1" />
+        <path d={main.pPath} fill="none" stroke="var(--chart-teal)" strokeWidth="2.3" />
         {cmp && (
           <>
-            <path d={cmp.vPath} fill="none" stroke="#9333ea" strokeWidth="1.7" strokeDasharray="4 3" />
-            <path d={cmp.pPath} fill="none" stroke="#db2777" strokeWidth="2.1" strokeDasharray="4 3" />
+            <path d={cmp.vPath} fill="none" stroke="var(--chart-violet)" strokeWidth="1.7" strokeDasharray="4 3" />
+            <path d={cmp.pPath} fill="none" stroke="var(--chart-magenta)" strokeWidth="2.1" strokeDasharray="4 3" />
           </>
         )}
 
@@ -211,7 +221,7 @@ export function PolarizationChart({
               y1={padTop}
               x2={toX(operatingPoint.currentDensityApm2)}
               y2={padTop + plotH}
-              stroke="#d97706"
+              stroke="var(--chart-amber)"
               strokeWidth="1"
               strokeDasharray="2 2"
               strokeOpacity="0.7"
@@ -220,7 +230,7 @@ export function PolarizationChart({
               cx={toX(operatingPoint.currentDensityApm2)}
               cy={toYV(operatingPoint.voltageV * 1000)}
               r="3.5"
-              fill="#2563eb"
+              fill="var(--chart-blue)"
               stroke="var(--surface)"
               strokeWidth="1.5"
             />
@@ -228,7 +238,7 @@ export function PolarizationChart({
               cx={toX(operatingPoint.currentDensityApm2)}
               cy={toYP(operatingPoint.powerDensityWpm2 * 1000)}
               r="3.8"
-              fill="#d97706"
+              fill="var(--chart-amber)"
               stroke="var(--surface)"
               strokeWidth="1.5"
             />

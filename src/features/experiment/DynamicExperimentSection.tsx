@@ -92,7 +92,7 @@ function formatDiffValue(
   val: string | number | boolean,
   t: TranslationDictionary
 ): string {
-  if (typeof val === 'boolean') return val ? 'ON' : 'OFF';
+  if (typeof val === 'boolean') return val ? t.experiment.drift.boolOn : t.experiment.drift.boolOff;
   if (typeof val === 'string') return val;
   switch (key) {
     case 'externalResistanceOhm':
@@ -166,6 +166,7 @@ export function DynamicExperimentSection({
   const remHours = (elapsedS % 86400) / 3600;
   const progressPct = Math.min(100, (elapsedDays / durationDays) * 100);
   const isExperimentActive = elapsedS > 0 || running || events.length > 0;
+  const isConfigFrozen = isExperimentActive || configDiff.hasDiff;
 
   // Deterministic drift signature so "Keep frozen config" dismisses only the acknowledged diff
   const driftSignature = useMemo(() => {
@@ -173,10 +174,9 @@ export function DynamicExperimentSection({
     return configDiff.fields.map((f) => `${f.key}:${String(f.currentValue)}`).join('|');
   }, [configDiff]);
 
-  const showDriftBanner =
-    isExperimentActive && configDiff.hasDiff && dismissedDriftSig !== driftSignature;
-  const showDismissedDriftPill =
-    isExperimentActive && configDiff.hasDiff && dismissedDriftSig === driftSignature;
+  const showDriftBanner = configDiff.hasDiff && dismissedDriftSig !== driftSignature;
+  const showDismissedDriftPill = configDiff.hasDiff && dismissedDriftSig === driftSignature;
+  const canApplyInterventionNow = isExperimentActive && configDiff.canApplyAsIntervention;
 
   const anodeName = getAnodeMaterial(expCfg.anodeMaterialId).name;
   const cathodeName = getCathodeMaterial(expCfg.cathodeMaterialId).name;
@@ -332,8 +332,11 @@ export function DynamicExperimentSection({
         </div>
 
         <div className="exp-snapshot-summary">
-          <span className={`pill ${isExperimentActive ? 'pill-frozen' : 'pill-synced'}`}>
-            {isExperimentActive ? t.experiment.frozenBadge : t.experiment.syncedBadge}
+          <span
+            className={`pill ${isConfigFrozen ? 'pill-frozen' : 'pill-synced'}`}
+            data-testid="exp-sync-badge"
+          >
+            {isConfigFrozen ? t.experiment.frozenBadge : t.experiment.syncedBadge}
           </span>
           <span className="exp-snapshot-text">
             {t.topologies[expCfg.topology].shortName} · {expCfg.fidelity} · {anodeName} / {cathodeName} ·{' '}
@@ -353,7 +356,7 @@ export function DynamicExperimentSection({
           <div className="drift-banner-body">
             <strong>{t.experiment.drift.title}</strong>
             <p>
-              {configDiff.canApplyAsIntervention
+              {canApplyInterventionNow
                 ? t.experiment.drift.operatingHint
                 : t.experiment.drift.structuralHint}
             </p>
@@ -366,7 +369,7 @@ export function DynamicExperimentSection({
             </ul>
           </div>
           <div className="drift-banner-actions">
-            {configDiff.canApplyAsIntervention && (
+            {canApplyInterventionNow && (
               <button
                 type="button"
                 className="btn-primary"
@@ -382,7 +385,7 @@ export function DynamicExperimentSection({
             )}
             <button
               type="button"
-              className={!configDiff.canApplyAsIntervention ? 'btn-primary' : ''}
+              className={!canApplyInterventionNow ? 'btn-primary' : ''}
               data-testid="drift-restart-live"
               onClick={() => {
                 setDismissedDriftSig(null);

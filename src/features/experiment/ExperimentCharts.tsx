@@ -11,10 +11,10 @@ interface ChartProps {
 }
 
 const WIDTH = 420;
-const HEIGHT = 192;
+const HEIGHT = 196;
 const PAD_L = 44;
 const PAD_R = 44;
-const PAD_T = 18;
+const PAD_T = 20;
 const PAD_B = 26;
 const PLOT_W = WIDTH - PAD_L - PAD_R;
 const PLOT_H = HEIGHT - PAD_T - PAD_B;
@@ -65,12 +65,12 @@ function EventMarkers({
               y1={PAD_T}
               x2={x}
               y2={PAD_T + PLOT_H}
-              stroke="#b45309"
+              stroke="var(--chart-amber)"
               strokeWidth="1.3"
               strokeDasharray="3 3"
             />
-            <rect x={x - 10} y={2} width="20" height="13" rx="3" fill="#b45309" />
-            <text x={x} y={11.5} textAnchor="middle" fill="#ffffff" fontSize="8.5" fontWeight="700">
+            <rect x={x - 10} y={3} width="20" height="13" rx="3" fill="#92400e" />
+            <text x={x} y={12.5} textAnchor="middle" fill="#ffffff" fontSize="8.5" fontWeight="700">
               {prefix}
               {idx + 1}
             </text>
@@ -141,7 +141,7 @@ function GridAndAxes({
       />
 
       {/* Left Y ticks */}
-      <text x={PAD_L - 5} y={PAD_T + 4} textAnchor="end" fill={leftColor} fontSize="9">
+      <text x={PAD_L - 5} y={PAD_T + 4} textAnchor="end" fill={leftColor} fontSize="9.5" fontWeight="600">
         {leftTop}
       </text>
       <text
@@ -149,7 +149,7 @@ function GridAndAxes({
         y={PAD_T + PLOT_H * 0.5 + 3}
         textAnchor="end"
         fill={leftColor}
-        fontSize="9"
+        fontSize="9.5"
       >
         {leftMid}
       </text>
@@ -158,7 +158,7 @@ function GridAndAxes({
       </text>
 
       {/* Right Y ticks */}
-      <text x={WIDTH - PAD_R + 5} y={PAD_T + 4} textAnchor="start" fill={rightColor} fontSize="9">
+      <text x={WIDTH - PAD_R + 5} y={PAD_T + 4} textAnchor="start" fill={rightColor} fontSize="9.5" fontWeight="600">
         {rightTop}
       </text>
       <text
@@ -166,7 +166,7 @@ function GridAndAxes({
         y={PAD_T + PLOT_H * 0.5 + 3}
         textAnchor="start"
         fill={rightColor}
-        fontSize="9"
+        fontSize="9.5"
       >
         {rightMid}
       </text>
@@ -242,7 +242,8 @@ export function ElectricalTrajectoryChart({
           <i className="dot dot-blue" /> V: {(latest.voltageV * 1000).toFixed(0)} {t.units.millivolts}
         </span>
         <span className="legend-item">
-          <i className="dot dot-amber" /> j: {latest.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+          <i className="dot dot-amber" /> j: {latest.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2} (0–
+          {maxJ.toFixed(2)})
         </span>
         <span className="legend-item">
           <i className="dot dot-teal" /> P: {(latest.powerDensityWpm2 * 1000).toFixed(1)}{' '}
@@ -250,7 +251,7 @@ export function ElectricalTrajectoryChart({
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
           <span className="legend-item">
-            <i className="dot dot-magenta" /> {compareName} ({t.experiment.charts.overlayDashedSuffix})
+            <i className="dash-swatch" /> {compareName} ({t.experiment.charts.overlayDashedSuffix})
           </span>
         )}
       </div>
@@ -266,31 +267,52 @@ export function ElectricalTrajectoryChart({
           leftTop={maxV.toFixed(0)}
           leftMid={(maxV * 0.5).toFixed(0)}
           leftUnit={t.units.millivolts}
-          leftColor="#2563eb"
+          leftColor="var(--chart-blue)"
           rightTop={maxP.toFixed(0)}
           rightMid={(maxP * 0.5).toFixed(0)}
           rightUnit={t.units.milliwattsPerM2}
-          rightColor="#0d9488"
+          rightColor="var(--chart-teal)"
           dayUnit={t.experiment.controls.dayShort}
         />
 
+        {/* Explicit j scale annotation so normalized current-density trace is directly readable */}
+        <text
+          x={WIDTH - PAD_R - 4}
+          y={13}
+          textAnchor="end"
+          fill="var(--chart-amber)"
+          fontSize="8.8"
+          fontWeight="600"
+        >
+          j: 0–{maxJ.toFixed(2)} {t.units.amperesPerM2}
+        </text>
+
+        {/* Saved trajectory overlay: same semantic series colors, dashed */}
         {compareHistory && compareHistory.length > 1 && (
           <>
             <path
+              d={buildPath(compareHistory, toX, (p) => toYJ(p.currentDensityApm2))}
+              fill="none"
+              stroke="var(--chart-amber)"
+              strokeWidth="1.5"
+              strokeDasharray="5 3"
+              strokeOpacity="0.62"
+            />
+            <path
               d={buildPath(compareHistory, toX, (p) => toYV(p.voltageV * 1000))}
               fill="none"
-              stroke="#9333ea"
-              strokeWidth="1.5"
-              strokeDasharray="4 3"
-              strokeOpacity="0.8"
+              stroke="var(--chart-blue)"
+              strokeWidth="1.6"
+              strokeDasharray="5 3"
+              strokeOpacity="0.65"
             />
             <path
               d={buildPath(compareHistory, toX, (p) => toYP(p.powerDensityWpm2 * 1000))}
               fill="none"
-              stroke="#db2777"
+              stroke="var(--chart-teal)"
               strokeWidth="1.8"
-              strokeDasharray="4 3"
-              strokeOpacity="0.85"
+              strokeDasharray="5 3"
+              strokeOpacity="0.68"
             />
           </>
         )}
@@ -298,19 +320,19 @@ export function ElectricalTrajectoryChart({
         <path
           d={buildPath(history, toX, (p) => toYJ(p.currentDensityApm2))}
           fill="none"
-          stroke="#d97706"
+          stroke="var(--chart-amber)"
           strokeWidth="1.7"
         />
         <path
           d={buildPath(history, toX, (p) => toYV(p.voltageV * 1000))}
           fill="none"
-          stroke="#2563eb"
+          stroke="var(--chart-blue)"
           strokeWidth="2.1"
         />
         <path
           d={buildPath(history, toX, (p) => toYP(p.powerDensityWpm2 * 1000))}
           fill="none"
-          stroke="#0d9488"
+          stroke="var(--chart-teal)"
           strokeWidth="2.3"
         />
 
@@ -357,7 +379,8 @@ export function SubstrateBiologyTrajectoryChart({
       <h4>{t.experiment.charts.substrateBiologyTitle}</h4>
       <div className="chart-legend">
         <span className="legend-item">
-          <i className="dot dot-orange" /> COD: {(latest.codKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL}
+          <i className="dot dot-orange" /> {t.units.codShort}: {(latest.codKgPerM3 * 1000).toFixed(0)}{' '}
+          {t.units.mgPerL}
         </span>
         <span className="legend-item">
           <i className="dot dot-emerald" /> X: {(latest.biomassKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL} (
@@ -365,7 +388,7 @@ export function SubstrateBiologyTrajectoryChart({
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
           <span className="legend-item">
-            <i className="dot dot-magenta" /> {compareName} ({t.experiment.charts.overlayDashedSuffix})
+            <i className="dash-swatch" /> {compareName} ({t.experiment.charts.overlayDashedSuffix})
           </span>
         )}
       </div>
@@ -381,31 +404,32 @@ export function SubstrateBiologyTrajectoryChart({
           leftTop={maxCod.toFixed(0)}
           leftMid={(maxCod * 0.5).toFixed(0)}
           leftUnit={t.units.mgPerL}
-          leftColor="#ea580c"
+          leftColor="var(--chart-orange)"
           rightTop="100"
           rightMid="50"
           rightUnit="%"
-          rightColor="#16a34a"
+          rightColor="var(--chart-emerald)"
           dayUnit={t.experiment.controls.dayShort}
         />
 
+        {/* Saved trajectory overlay: same semantic series colors, dashed */}
         {compareHistory && compareHistory.length > 1 && (
           <>
             <path
               d={buildPath(compareHistory, toX, (p) => toYCod(p.codKgPerM3 * 1000))}
               fill="none"
-              stroke="#db2777"
-              strokeWidth="1.6"
-              strokeDasharray="4 3"
-              strokeOpacity="0.8"
+              stroke="var(--chart-orange)"
+              strokeWidth="1.7"
+              strokeDasharray="5 3"
+              strokeOpacity="0.65"
             />
             <path
               d={buildPath(compareHistory, toX, (p) => toYBio(p.biofilmCoverage * 100))}
               fill="none"
-              stroke="#9333ea"
-              strokeWidth="1.7"
-              strokeDasharray="4 3"
-              strokeOpacity="0.8"
+              stroke="var(--chart-emerald)"
+              strokeWidth="1.8"
+              strokeDasharray="5 3"
+              strokeOpacity="0.65"
             />
           </>
         )}
@@ -413,13 +437,13 @@ export function SubstrateBiologyTrajectoryChart({
         <path
           d={buildPath(history, toX, (p) => toYCod(p.codKgPerM3 * 1000))}
           fill="none"
-          stroke="#ea580c"
+          stroke="var(--chart-orange)"
           strokeWidth="2.2"
         />
         <path
           d={buildPath(history, toX, (p) => toYBio(p.biofilmCoverage * 100))}
           fill="none"
-          stroke="#16a34a"
+          stroke="var(--chart-emerald)"
           strokeWidth="2.2"
         />
 
@@ -476,7 +500,7 @@ export function EfficiencyEnergyTrajectoryChart({
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
           <span className="legend-item">
-            <i className="dot dot-magenta" /> {compareName} ({t.experiment.charts.overlayDashedSuffix})
+            <i className="dash-swatch" /> {compareName} ({t.experiment.charts.overlayDashedSuffix})
           </span>
         )}
       </div>
@@ -492,31 +516,32 @@ export function EfficiencyEnergyTrajectoryChart({
           leftTop="100"
           leftMid="50"
           leftUnit="%"
-          leftColor="#7c3aed"
+          leftColor="var(--chart-violet)"
           rightTop={maxEnergyMwh >= 10 ? maxEnergyMwh.toFixed(0) : maxEnergyMwh.toFixed(1)}
           rightMid={maxEnergyMwh >= 10 ? (maxEnergyMwh * 0.5).toFixed(0) : (maxEnergyMwh * 0.5).toFixed(1)}
           rightUnit={t.units.milliwattHours}
-          rightColor="#0284c7"
+          rightColor="var(--chart-sky)"
           dayUnit={t.experiment.controls.dayShort}
         />
 
+        {/* Saved trajectory overlay: same semantic series colors, dashed */}
         {compareHistory && compareHistory.length > 1 && (
           <>
             <path
               d={buildPath(compareHistory, toX, (p) => toYCe(p.coulombicEfficiency * 100))}
               fill="none"
-              stroke="#9333ea"
-              strokeWidth="1.6"
-              strokeDasharray="4 3"
-              strokeOpacity="0.8"
+              stroke="var(--chart-violet)"
+              strokeWidth="1.7"
+              strokeDasharray="5 3"
+              strokeOpacity="0.65"
             />
             <path
               d={buildPath(compareHistory, toX, (p) => toYE(toMwh(p.cumulativeEnergyJ)))}
               fill="none"
-              stroke="#db2777"
+              stroke="var(--chart-sky)"
               strokeWidth="1.8"
-              strokeDasharray="4 3"
-              strokeOpacity="0.85"
+              strokeDasharray="5 3"
+              strokeOpacity="0.68"
             />
           </>
         )}
@@ -524,13 +549,13 @@ export function EfficiencyEnergyTrajectoryChart({
         <path
           d={buildPath(history, toX, (p) => toYCe(p.coulombicEfficiency * 100))}
           fill="none"
-          stroke="#7c3aed"
+          stroke="var(--chart-violet)"
           strokeWidth="2.1"
         />
         <path
           d={buildPath(history, toX, (p) => toYE(toMwh(p.cumulativeEnergyJ)))}
           fill="none"
-          stroke="#0284c7"
+          stroke="var(--chart-sky)"
           strokeWidth="2.3"
         />
 
