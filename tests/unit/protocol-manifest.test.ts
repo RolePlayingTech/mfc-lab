@@ -1,0 +1,513 @@
+import { describe, expect, it, vi } from 'vitest';
+import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import {
+  buildSnapshot,
+  cloneConfig,
+  createExperimentInitialState,
+  snapshotToHistoryPoint,
+} from '../../src/simulation/engine.ts';
+import {
+  buildProtocolManifest,
+  PROTOCOL_MANIFEST_SCHEMA_VERSION,
+  type ProtocolIntervention,
+  replayProtocolDeterministic,
+  stepSimulationWithInterventions,
+  validateAndMigrateProtocolManifest,
+} from '../../src/simulation/protocolManifest.ts';
+import {
+  parseImportedManifestConfig,
+  serializeSimulationJson,
+} from '../../src/simulation/serialization.ts';
+import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
+
+describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary Invariance & ARCH-02/ARCH-04', () => {
+  it('round-trips v0.8.0 ExperimentProtocolManifest including Infinity OCV in initialConfig and interventions', () => {
+    const initialCfg = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    initialCfg.externalResistanceOhm = 180;
+    initialCfg.seed = 99;
+    const initState = createExperimentInitialState(initialCfg, 'fresh');
+
+    const interventions: ProtocolIntervention[] = [
+      {
+        id: 'evt-1',
+        timeS: 3 * 86400,
+        label: 'Open-circuit diagnostics check',
+        changes: [
+          {
+            key: 'externalResistanceOhm',
+            category: 'operating',
+            previousValue: 180,
+            currentValue: Number.POSITIVE_INFINITY,
+          },
+        ],
+      },
+      {
+        id: 'evt-2',
+        timeS: 5 * 86400,
+        label: 'Reconnect at 420 Ω & raise T',
+        changes: [
+          {
+            key: 'externalResistanceOhm',
+            category: 'operating',
+            previousValue: Number.POSITIVE_INFINITY,
+            currentValue: 420,
+          },
+          {
+            key: 'temperatureK',
+            category: 'operating',
+            previousValue: initialCfg.temperatureK,
+            currentValue: 305.15,
+          },
+        ],
+      },
+    ];
+
+    const replayed = replayProtocolDeterministic({
+      initialConfig: initialCfg,
+      initialCondition: 'fresh',
+      initialState: initState,
+      interventions,
+      targetTimeS: 7 * 86400,
+      maxTimeS: 14 * 86400,
+    });
+
+    const manifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: initialCfg,
+      finalConfig: replayed.activeConfig,
+      initialCondition: 'fresh',
+      initialState: initState,
+      durationDays: 14,
+      interventions,
+      latestSnapshot: replayed.snapshot,
+      history: replayed.history,
+    });
+
+    expect(manifest.schemaVersion).toBe(PROTOCOL_MANIFEST_SCHEMA_VERSION);
+    expect(manifest.units).toBe('SI_canonical');
+    expect(manifest.seed).toBe(99);
+    expect(manifest.initialConfig.externalResistanceOhm).toBe(180);
+    expect(manifest.finalConfig.externalResistanceOhm).toBe(420);
+    expect(manifest.finalConfig.temperatureK).toBe(305.15);
+
+    const raw = serializeSimulationJson(manifest, 2);
+    expect(raw).toContain('"currentValue": "Infinity"');
+
+    const validated = validateAndMigrateProtocolManifest(raw, DUAL_CHAMBER_HCELL_PRESET);
+    expect(validated.ok).toBe(true);
+    expect(validated.migratedFrom).toBeNull();
+    expect(validated.errors).toEqual([]);
+    expect(validated.manifest!.schemaVersion).toBe('0.8.0');
+    expect(validated.manifest!.initialConfig.externalResistanceOhm).toBe(180);
+    expect(validated.manifest!.interventions[0].changes[0].currentValue).toBe(
+      Number.POSITIVE_INFINITY
+    );
+    expect(validated.manifest!.interventions[1].changes[0].previousValue).toBe(
+      Number.POSITIVE_INFINITY
+    );
+    expect(validated.manifest!.initialState.codKgPerM3).toBeCloseTo(initState.codKgPerM3, 12);
+
+    // Also accepted seamlessly by Band 1 parseImportedManifestConfig (reads initialConfig!)
+    const band1Import = parseImportedManifestConfig(raw, DUAL_CHAMBER_HCELL_PRESET);
+    expect(band1Import.ok).toBe(true);
+    expect(band1Import.config!.externalResistanceOhm).toBe(180);
+  });
+
+  it('migrates legacy v0.2.0 through v0.7.0 manifests cleanly to v0.8.0 and reconstructs initialConfig', () => {
+    for (const legacyVer of ['0.2.0', '0.3.0', '0.4.0', '0.5.0', '0.6.0', '0.7.0'] as const) {
+      const legacyPayload = serializeSimulationJson({
+        schemaVersion: legacyVer,
+        kind: 'experiment',
+        initialCondition: 'partial',
+        durationDays: 30,
+        config: {
+          schemaVersion: legacyVer,
+          topology: 'air-cathode-mfc',
+          externalResistanceOhm: 450,
+          ...(legacyVer === '0.2.0' || legacyVer === '0.3.0'
+            ? { electrodeAreaM2: 0.0028 }
+            : { anodeAreaM2: 0.0028, cathodeAreaM2: 0.0028 }),
+        },
+        events: [
+          {
+            id: 'legacy-evt-1',
+            timeS: 4 * 86400,
+            changes: [
+              {
+                key: 'externalResistanceOhm',
+                category: 'operating',
+                previousValue: 150,
+                currentValue: 450,
+              },
+            ],
+          },
+        ],
+      });
+
+      const migrated = validateAndMigrateProtocolManifest(legacyPayload, AIR_CATHODE_MFC_PRESET);
+      expect(migrated.ok, `v${legacyVer} failed: ${migrated.errors.join('; ')}`).toBe(true);
+      expect(migrated.migratedFrom).toBe(legacyVer);
+      expect(migrated.manifest!.schemaVersion).toBe('0.8.0');
+      expect(migrated.manifest!.initialCondition).toBe('partial');
+      expect(migrated.manifest!.initialConfig.anodeAreaM2).toBeCloseTo(0.0028, 12);
+      // Pre-intervention initialConfig reconstructed from earliest intervention previousValue
+      expect(migrated.manifest!.initialConfig.externalResistanceOhm).toBe(150);
+      expect(migrated.manifest!.finalConfig.externalResistanceOhm).toBe(450);
+    }
+  });
+
+  it('strictly rejects malformed JSON, negative/unsorted/out-of-duration/structural interventions, and corrupted states', () => {
+    const baseInit = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const baseState = createExperimentInitialState(baseInit, 'fresh');
+    const baseSnap = buildSnapshot(baseState, baseInit, 'experiment');
+
+    const wrap = (overrides: Record<string, unknown>) =>
+      serializeSimulationJson({
+        schemaVersion: '0.8.0',
+        modelVersion: 'mfc-lab-model-0.8.0',
+        solverVersion: 'rk4-l1-fvm40-l2-v0.8.0',
+        catalogSchemaVersion: '1.0.0',
+        units: 'SI_canonical',
+        seed: 42,
+        kind: 'experiment_protocol',
+        exportedAt: new Date().toISOString(),
+        initialConfig: baseInit,
+        initialCondition: 'fresh',
+        initialState: baseState,
+        durationDays: 14,
+        interventions: [],
+        finalConfig: baseInit,
+        latestSnapshot: baseSnap,
+        history: [snapshotToHistoryPoint(baseSnap)],
+        ...overrides,
+      });
+
+    // 1. Malformed JSON
+    expect(validateAndMigrateProtocolManifest('{ broken', baseInit).ok).toBe(false);
+
+    // 2. Negative intervention timestamp
+    const negRes = validateAndMigrateProtocolManifest(
+      wrap({
+        interventions: [
+          {
+            id: 'e1',
+            timeS: -100,
+            changes: [{ key: 'externalResistanceOhm', category: 'operating', previousValue: 150, currentValue: 300 }],
+          },
+        ],
+      }),
+      baseInit
+    );
+    expect(negRes.ok).toBe(false);
+    expect(negRes.errors.join(' ')).toContain('negative');
+
+    // 3. Structural mid-run intervention rejected
+    const structRes = validateAndMigrateProtocolManifest(
+      wrap({
+        interventions: [
+          {
+            id: 'e1',
+            timeS: 86400,
+            changes: [
+              {
+                key: 'anodeMaterialId',
+                category: 'structural',
+                previousValue: 'carbon-cloth',
+                currentValue: 'graphite-brush',
+              },
+            ],
+          },
+        ],
+      }),
+      baseInit
+    );
+    expect(structRes.ok).toBe(false);
+    expect(structRes.errors.join(' ')).toContain('structural');
+
+    // 4. Unsorted interventions rejected
+    const unsortedRes = validateAndMigrateProtocolManifest(
+      wrap({
+        interventions: [
+          {
+            id: 'e1',
+            timeS: 5 * 86400,
+            changes: [{ key: 'ph', category: 'operating', previousValue: 7.0, currentValue: 6.5 }],
+          },
+          {
+            id: 'e2',
+            timeS: 2 * 86400,
+            changes: [{ key: 'ph', category: 'operating', previousValue: 6.5, currentValue: 7.2 }],
+          },
+        ],
+      }),
+      baseInit
+    );
+    expect(unsortedRes.ok).toBe(false);
+    expect(unsortedRes.errors.join(' ')).toContain('monotonically');
+
+    // 5. Intervention past protocol duration rejected
+    const pastEndRes = validateAndMigrateProtocolManifest(
+      wrap({
+        interventions: [
+          {
+            id: 'e1',
+            timeS: 20 * 86400, // > 14 days
+            changes: [{ key: 'ph', category: 'operating', previousValue: 7.0, currentValue: 6.8 }],
+          },
+        ],
+      }),
+      baseInit
+    );
+    expect(pastEndRes.ok).toBe(false);
+    expect(pastEndRes.errors.join(' ')).toContain('exceeds protocol duration');
+
+    // 6. Negative initialState COD rejected
+    const badStateRes = validateAndMigrateProtocolManifest(
+      wrap({
+        initialState: { ...baseState, codKgPerM3: -0.5 },
+      }),
+      baseInit
+    );
+    expect(badStateRes.ok).toBe(false);
+    expect(badStateRes.errors.join(' ')).toContain('codKgPerM3');
+  });
+
+  it('maintains < 1e-5 playback speed invariance (1x..43200x) and exact seek agreement across intervention boundaries', () => {
+    const initCfg = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    initCfg.externalResistanceOhm = 150;
+    const initState = createExperimentInitialState(initCfg, 'fresh');
+
+    const interventions: ProtocolIntervention[] = [
+      {
+        id: 'evt-r',
+        timeS: 3 * 86400 + 1234, // non-aligned event boundary to stress-test exact splitting!
+        changes: [
+          {
+            key: 'externalResistanceOhm',
+            category: 'operating',
+            previousValue: 150,
+            currentValue: 620,
+          },
+        ],
+      },
+      {
+        id: 'evt-ph',
+        timeS: 6 * 86400 + 5678,
+        changes: [
+          {
+            key: 'ph',
+            category: 'operating',
+            previousValue: 7.0,
+            currentValue: 6.4,
+          },
+        ],
+      },
+    ];
+
+    const targetT = 10 * 86400;
+
+    // Reference: deterministic seek replay
+    const seekResult = replayProtocolDeterministic({
+      initialConfig: initCfg,
+      initialCondition: 'fresh',
+      initialState: initState,
+      interventions,
+      targetTimeS: targetT,
+      maxTimeS: 30 * 86400,
+    });
+
+    // Simulate at multiple playback speeds: 1h/s (360s/tick), 6h/s (2160s/tick), 30d/60s (4320s/tick), and single giant chunk
+    const tickSizesS = [360, 2160, 4320, targetT];
+    for (const dtTick of tickSizesS) {
+      let st = { ...initState };
+      let activeCfg = cloneConfig(initCfg);
+      while (st.timeS < targetT - 1e-9) {
+        const step = Math.min(dtTick, targetT - st.timeS);
+        const res = stepSimulationWithInterventions({
+          state: st,
+          initialConfig: initCfg,
+          interventions,
+          dtSeconds: step,
+          maxTimeS: targetT,
+        });
+        st = res.state;
+        activeCfg = res.activeConfig;
+      }
+      const snap = buildSnapshot(st, activeCfg, 'experiment');
+
+      expect(activeCfg.externalResistanceOhm).toBe(620);
+      expect(activeCfg.ph).toBeCloseTo(6.4, 12);
+      expect(Math.abs(snap.massBalanceResidualKg)).toBeLessThan(1e-12);
+
+      const relErr = (a: number, b: number) =>
+        Math.abs(a - b) / Math.max(1e-12, Math.abs(b));
+
+      expect(relErr(snap.outputs.voltageV, seekResult.snapshot.outputs.voltageV)).toBeLessThan(1e-5);
+      expect(relErr(snap.outputs.powerW, seekResult.snapshot.outputs.powerW)).toBeLessThan(1e-5);
+      expect(relErr(snap.state.codKgPerM3, seekResult.state.codKgPerM3)).toBeLessThan(1e-5);
+      expect(
+        relErr(
+          snap.state.attachedActiveBiofilmKgPerM2,
+          seekResult.state.attachedActiveBiofilmKgPerM2
+        )
+      ).toBeLessThan(1e-5);
+      expect(relErr(snap.state.cumulativeEnergyJ, seekResult.state.cumulativeEnergyJ)).toBeLessThan(
+        1e-5
+      );
+    }
+  });
+
+  it('preserves future scheduled interventions on backward seek (ARCH-04), distinguishes Replay vs Reset, loads protocol manifests without mutating Band 1, and uses self-scheduling setTimeout (ARCH-02)', async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const posted: WorkerMessage[] = [];
+      const mockSelf: {
+        onmessage: ((ev: MessageEvent<WorkerCommand>) => void) | null;
+        postMessage: (msg: WorkerMessage) => void;
+      } = {
+        onmessage: null,
+        postMessage: (msg) => posted.push(msg),
+      };
+      vi.stubGlobal('self', mockSelf);
+      await import('../../src/worker/simulation.worker.ts');
+
+      const dispatch = (cmd: WorkerCommand) => {
+        mockSelf.onmessage?.({ data: cmd } as MessageEvent<WorkerCommand>);
+      };
+      const lastExp = () => {
+        for (let i = posted.length - 1; i >= 0; i--) {
+          const m = posted[i];
+          if (m.type === 'experimentSnapshot') return m.experiment;
+        }
+        return undefined;
+      };
+      const lastRef = () => {
+        for (let i = posted.length - 1; i >= 0; i--) {
+          const m = posted[i];
+          if (m.type === 'referenceResult') return m.reference;
+        }
+        return undefined;
+      };
+
+      dispatch({
+        type: 'init',
+        config: AIR_CATHODE_MFC_PRESET,
+        initialCondition: 'fresh',
+        durationDays: 30,
+        requestId: 1,
+      });
+
+      // 1. Seek to Day 5 and record an operating intervention (150 Ω -> 520 Ω)
+      dispatch({ type: 'expSeek', targetTimeS: 5 * 86400, requestId: 2 });
+      dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 520 }, requestId: 3 });
+      dispatch({ type: 'expApplyIntervention', label: 'Load step at Day 5', requestId: 4 });
+      const atDay5 = lastExp()!;
+      expect(atDay5.events.length).toBe(1);
+      expect(atDay5.appliedEventCount).toBe(1);
+      expect(atDay5.config.externalResistanceOhm).toBe(520);
+      expect(atDay5.initialConfig.externalResistanceOhm).toBe(150);
+
+      // 2. ARCH-04: Seek backward to Day 2 -> Day 5 event MUST stay preserved (immutable schedule!),
+      //    while active config reverts to initial 150 Ω and appliedEventCount === 0!
+      dispatch({ type: 'expSeek', targetTimeS: 2 * 86400, requestId: 5 });
+      const atDay2 = lastExp()!;
+      expect(atDay2.events.length).toBe(1);
+      expect(atDay2.appliedEventCount).toBe(0);
+      expect(atDay2.config.externalResistanceOhm).toBe(150);
+
+      // 3. Step forward 5 days (Day 2 -> Day 7) -> Day 5 event MUST re-trigger automatically at exact Day 5!
+      dispatch({ type: 'expStep', dtSeconds: 5 * 86400, requestId: 6 });
+      const atDay7Stepped = lastExp()!;
+      expect(atDay7Stepped.config.externalResistanceOhm).toBe(520);
+      expect(atDay7Stepped.appliedEventCount).toBe(1);
+
+      // Compare stepped Day 7 vs direct expSeek(7d)
+      dispatch({ type: 'expSeek', targetTimeS: 7 * 86400, requestId: 7 });
+      const atDay7Seek = lastExp()!;
+      expect(
+        Math.abs(atDay7Stepped.snapshot.outputs.voltageV - atDay7Seek.snapshot.outputs.voltageV)
+      ).toBeLessThan(1e-5);
+
+      // 4. expReplayProtocol restarts at t=0 keeping initialConfig & scheduled Day 5 intervention intact
+      dispatch({ type: 'expReplayProtocol', autoPlay: false, requestId: 8 });
+      const replayed0 = lastExp()!;
+      expect(replayed0.snapshot.state.timeS).toBe(0);
+      expect(replayed0.config.externalResistanceOhm).toBe(150);
+      expect(replayed0.events.length).toBe(1);
+      expect(replayed0.appliedEventCount).toBe(0);
+
+      // 5. ARCH-02: Verify self-scheduling setTimeout loop advances & stops cleanly on pause
+      dispatch({ type: 'expPlay', requestId: 9 });
+      expect(lastExp()!.running).toBe(true);
+      vi.advanceTimersByTime(350); // 3 ticks
+      expect(lastExp()!.snapshot.state.timeS).toBeGreaterThan(0);
+      dispatch({ type: 'expPause', requestId: 10 });
+      const pausedT = lastExp()!.snapshot.state.timeS;
+      vi.advanceTimersByTime(500);
+      expect(lastExp()!.snapshot.state.timeS).toBe(pausedT);
+
+      // 6. expReset({ syncFromLive: false }) clears interventions while keeping frozen initialConfig (150 Ω)
+      dispatch({ type: 'expReset', syncFromLive: false, requestId: 11 });
+      const resetSame = lastExp()!;
+      expect(resetSame.snapshot.state.timeS).toBe(0);
+      expect(resetSame.config.externalResistanceOhm).toBe(150);
+      expect(resetSame.events.length).toBe(0);
+
+      // 7. expLoadProtocolManifest loads a H-Cell protocol into Band 2 WITHOUT mutating Band 1 liveConfig!
+      const hcellProtoCfg = cloneConfig(DUAL_CHAMBER_HCELL_PRESET);
+      hcellProtoCfg.externalResistanceOhm = 310;
+      const hcellInitState = createExperimentInitialState(hcellProtoCfg, 'mature');
+      const hcellSnap = buildSnapshot(hcellInitState, hcellProtoCfg, 'experiment');
+      const hcellManifest = buildProtocolManifest({
+        kind: 'experiment_protocol',
+        initialConfig: hcellProtoCfg,
+        finalConfig: hcellProtoCfg,
+        initialCondition: 'mature',
+        initialState: hcellInitState,
+        durationDays: 14,
+        interventions: [
+          {
+            id: 'h-evt-1',
+            timeS: 4 * 86400,
+            changes: [
+              {
+                key: 'externalResistanceOhm',
+                category: 'operating',
+                previousValue: 310,
+                currentValue: 800,
+              },
+            ],
+          },
+        ],
+        latestSnapshot: hcellSnap,
+        history: [snapshotToHistoryPoint(hcellSnap)],
+      });
+
+      posted.length = 0;
+      dispatch({
+        type: 'expLoadProtocolManifest',
+        manifest: hcellManifest,
+        replayToEnd: false,
+        autoPlay: false,
+        requestId: 12,
+      });
+      // Band 1 must NOT be emitted or mutated!
+      expect(lastRef()).toBeUndefined();
+      const loadedExp = lastExp()!;
+      expect(loadedExp.config.topology).toBe('dual-chamber-hcell');
+      expect(loadedExp.config.externalResistanceOhm).toBe(310);
+      expect(loadedExp.initialCondition).toBe('mature');
+      expect(loadedExp.durationDays).toBe(14);
+      expect(loadedExp.events.length).toBe(1);
+
+      // Confirm Band 1 liveConfig is still Air-Cathode MFC at 520 Ω
+      dispatch({ type: 'refreshReferenceAnalytics', requestId: 13 });
+      const liveRef = lastRef()!;
+      expect(liveRef.config.topology).toBe('air-cathode-mfc');
+      expect(liveRef.config.externalResistanceOhm).toBe(520);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

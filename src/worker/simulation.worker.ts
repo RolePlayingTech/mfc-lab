@@ -4,8 +4,6 @@ import {
   DUAL_CHAMBER_HCELL_PRESET,
   getPresetForTopology,
 } from '../data/presets.ts';
-import { runBoundedCalibration } from '../simulation/calibration.ts';
-import { migrateSimulationConfig } from '../simulation/serialization.ts';
 import {
   analyzePolarizationCurve,
   classifyDominantLoss,
@@ -17,6 +15,7 @@ import {
   extractOperatingPatch,
   runPhysicsSanityChecks,
 } from '../simulation/analytics.ts';
+import { runBoundedCalibration } from '../simulation/calibration.ts';
 import {
   buildSnapshot,
   cloneConfig,
@@ -29,9 +28,19 @@ import {
   stepSimulation,
   validateConfig,
 } from '../simulation/engine.ts';
+import {
+  boundProtocolHistory,
+  cloneInterventions,
+  cloneSimulationState,
+  EVENT_TIME_EPS_S,
+  type ProtocolIntervention,
+  replayProtocolDeterministic,
+  stepSimulationWithInterventions,
+  validateProtocolInterventions,
+} from '../simulation/protocolManifest.ts';
+import { migrateSimulationConfig } from '../simulation/serialization.ts';
 import type {
   ExperimentDurationDays,
-  ExperimentEvent,
   ExperimentRunState,
   HistoryPoint,
   InoculumConditionId,
@@ -47,7 +56,7 @@ import type {
 } from './protocol.ts';
 
 const MAX_HISTORY_POINTS = 480;
-const TICK_INTERVAL_MS = 100; // 10 Hz snapshot updates to UI (no per-frame React churn)
+const TICK_INTERVAL_MS = 100; // 10 Hz snapshot updates to UI (self-scheduled setTimeout -> zero tick stacking!)
 const VALID_INOCULUM: ReadonlySet<string> = new Set(['fresh', 'partial', 'mature']);
 const VALID_DURATIONS: ReadonlySet<number> = new Set([7, 14, 30, 60]);
 
@@ -60,52 +69,68 @@ let experimentInitialConfig: SimulationConfig = cloneConfig(DEFAULT_MFC_CONFIG);
 let experimentConfig: SimulationConfig = cloneConfig(DEFAULT_MFC_CONFIG);
 let experimentInitialCondition: InoculumConditionId = 'fresh';
 let experimentDurationDays: ExperimentDurationDays = 30;
-let experimentState: SimulationState = createExperimentInitialState(
+let experimentInitialState: SimulationState = createExperimentInitialState(
   experimentConfig,
   experimentInitialCondition
 );
+let experimentState: SimulationState = cloneSimulationState(experimentInitialState);
 let experimentHistory: HistoryPoint[] = [
   snapshotToHistoryPoint(buildSnapshot(experimentState, experimentConfig, 'experiment')),
 ];
-let experimentEvents: ExperimentEvent[] = [];
+/**
+ * Complete protocol intervention schedule (immutable during backward seek; fixes ARCH-04).
+ * Truncated ONLY on explicit reset or when a NEW intervention is recorded before future events.
+ */
+let experimentEvents: ProtocolIntervention[] = [];
 let experimentRunning = false;
 let experimentSpeedMultiplier = 43200; // 30d/60s default for responsive day-scale evolution
 let experimentGeneration = 0;
 let eventCounter = 1;
-let timerId: ReturnType<typeof setInterval> | null = null;
+let timerId: ReturnType<typeof setTimeout> | null = null;
 let activeCalibrationRequestId = 0;
 
 function maxExperimentTimeS(): number {
   return experimentDurationDays * 86400;
 }
 
+function getAppliedEventCount(): number {
+  const t = experimentState.timeS;
+  let count = 0;
+  for (const ev of experimentEvents) {
+    if (ev.timeS <= t + EVENT_TIME_EPS_S) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function getRunState(): ExperimentRunState {
   if (experimentRunning) return 'running';
-  if (experimentState.timeS >= maxExperimentTimeS() - 1e-6) return 'completed';
-  if (experimentState.timeS > 0 || experimentEvents.length > 0) return 'paused';
+  if (experimentState.timeS >= maxExperimentTimeS() - EVENT_TIME_EPS_S) return 'completed';
+  if (experimentState.timeS > 0 || getAppliedEventCount() > 0) return 'paused';
   return 'ready';
 }
 
-function lastInterventionTimeS(): number {
-  return experimentEvents.length > 0
-    ? experimentEvents[experimentEvents.length - 1].timeS
-    : 0;
+function lastAppliedInterventionTimeS(): number {
+  const t = experimentState.timeS;
+  let latest = 0;
+  for (const ev of experimentEvents) {
+    if (ev.timeS <= t + EVENT_TIME_EPS_S && ev.timeS > latest) {
+      latest = ev.timeS;
+    }
+  }
+  return latest;
 }
 
 function appendExperimentHistory(snap: SimulationSnapshot): void {
   const pt = snapshotToHistoryPoint(snap);
   experimentHistory.push(pt);
   if (experimentHistory.length > MAX_HISTORY_POINTS) {
-    const protectedTimes = new Set(experimentEvents.map((e) => Math.round(e.timeS)));
-    const decimated: HistoryPoint[] = [experimentHistory[0]];
-    for (let i = 1; i < experimentHistory.length - 1; i++) {
-      const h = experimentHistory[i];
-      if (i % 2 === 1 || protectedTimes.has(Math.round(h.timeS))) {
-        decimated.push(h);
-      }
-    }
-    decimated.push(experimentHistory[experimentHistory.length - 1]);
-    experimentHistory = decimated;
+    experimentHistory = boundProtocolHistory(
+      experimentHistory,
+      experimentEvents,
+      MAX_HISTORY_POINTS
+    );
   }
 }
 
@@ -146,17 +171,19 @@ function buildExperimentPayload(snapshot: SimulationSnapshot): ExperimentDomainS
     experimentHistory,
     experimentConfig,
     undefined,
-    lastInterventionTimeS()
+    lastAppliedInterventionTimeS()
   );
   const sanityChecks = runPhysicsSanityChecks(snapshot, experimentConfig);
   return {
     config: cloneConfig(experimentConfig),
     initialConfig: cloneConfig(experimentInitialConfig),
     initialCondition: experimentInitialCondition,
+    initialState: cloneSimulationState(experimentInitialState),
     durationDays: experimentDurationDays,
     snapshot,
     history: [...experimentHistory],
-    events: [...experimentEvents],
+    events: cloneInterventions(experimentEvents),
+    appliedEventCount: getAppliedEventCount(),
     stabilization,
     sanityChecks,
     runState: getRunState(),
@@ -186,9 +213,27 @@ function emitError(message: string, requestId: number): void {
 
 function stopLoop(): void {
   if (timerId !== null) {
-    clearInterval(timerId);
+    clearTimeout(timerId);
     timerId = null;
   }
+}
+
+/**
+ * Self-scheduling tick loop (ARCH-02 fix): next tick is scheduled strictly AFTER
+ * the current step completes so slow L2 ticks NEVER stack or starve incoming commands.
+ */
+function scheduleNextTick(): void {
+  stopLoop();
+  if (!experimentRunning) return;
+  timerId = setTimeout(() => {
+    timerId = null;
+    if (!experimentRunning) return;
+    const dtSimulated = (TICK_INTERVAL_MS / 1000) * experimentSpeedMultiplier;
+    advanceExperimentBy(dtSimulated, 0);
+    if (experimentRunning) {
+      scheduleNextTick();
+    }
+  }, TICK_INTERVAL_MS);
 }
 
 function resetExperimentDomain(sourceConfig: SimulationConfig): SimulationSnapshot {
@@ -196,110 +241,42 @@ function resetExperimentDomain(sourceConfig: SimulationConfig): SimulationSnapsh
   experimentRunning = false;
   experimentInitialConfig = cloneConfig(sourceConfig);
   experimentConfig = cloneConfig(sourceConfig);
-  experimentState = createExperimentInitialState(experimentConfig, experimentInitialCondition);
+  experimentInitialState = createExperimentInitialState(
+    experimentInitialConfig,
+    experimentInitialCondition
+  );
+  experimentState = cloneSimulationState(experimentInitialState);
   experimentEvents = [];
   const snap = buildSnapshot(experimentState, experimentConfig, 'experiment');
   experimentHistory = [snapshotToHistoryPoint(snap)];
   return snap;
 }
 
-function applyEventChanges(cfg: SimulationConfig, ev: ExperimentEvent): SimulationConfig {
-  const next = cloneConfig(cfg);
-  for (const ch of ev.changes) {
-    if (ch.category !== 'operating') continue;
-    switch (ch.key) {
-      case 'externalResistanceOhm':
-        next.externalResistanceOhm = Number(ch.currentValue);
-        break;
-      case 'temperatureK':
-        next.temperatureK = Number(ch.currentValue);
-        break;
-      case 'ph':
-        next.ph = Number(ch.currentValue);
-        break;
-      case 'catholytePh':
-        next.catholytePh = Number(ch.currentValue);
-        break;
-      case 'flowRateM3PerS':
-        next.flowRateM3PerS = Number(ch.currentValue);
-        break;
-      case 'influentCodKgPerM3':
-        next.influentCodKgPerM3 = Number(ch.currentValue);
-        break;
-      case 'airSideRelativeHumidity':
-        next.airSideRelativeHumidity = Number(ch.currentValue);
-        break;
-      case 'airSideOxygenMoleFraction':
-        next.airSideOxygenMoleFraction = Number(ch.currentValue);
-        break;
-      default:
-        break;
-    }
-  }
-  return next;
-}
-
+/**
+ * Deterministically replays from t = 0 to targetTimeS using frozen experimentInitialConfig,
+ * experimentInitialState, and immutable experimentEvents (NEVER deleting future scheduled events).
+ */
 function seekExperimentDeterministic(targetTimeS: number): SimulationSnapshot {
   stopLoop();
   experimentRunning = false;
   const maxT = maxExperimentTimeS();
-  const target = Math.max(0, Math.min(maxT, targetTimeS));
-  const TIME_EPS = 1e-6;
+  const replayed = replayProtocolDeterministic({
+    initialConfig: experimentInitialConfig,
+    initialCondition: experimentInitialCondition,
+    initialState: experimentInitialState,
+    interventions: experimentEvents,
+    targetTimeS,
+    maxTimeS: maxT,
+  });
 
-  // Replay deterministically from t = 0 using frozen experimentInitialConfig + events <= target + TIME_EPS
-  const activeEvents = experimentEvents
-    .filter((ev) => ev.timeS <= target + TIME_EPS)
-    .sort((a, b) => a.timeS - b.timeS);
-  experimentEvents = activeEvents;
-
-  let activeCfg = cloneConfig(experimentInitialConfig);
-  let st = createExperimentInitialState(activeCfg, experimentInitialCondition);
-  let snap = buildSnapshot(st, activeCfg, 'experiment');
-  experimentHistory = [snapshotToHistoryPoint(snap)];
-
-  if (target <= TIME_EPS) {
-    // Apply any t = 0 interventions consistently even when seeking to 0
-    for (const ev of activeEvents) {
-      activeCfg = applyEventChanges(activeCfg, ev);
-      snap = buildSnapshot(st, activeCfg, 'experiment');
-      appendExperimentHistory(snap);
-    }
-  } else {
-    // 4 samples/day (min 48, max 180) so trailing 24h stabilization window always has dense points
-    const totalSamples = Math.max(48, Math.min(180, Math.round((target / 86400) * 4)));
-    const baseStep = target / totalSamples;
-
-    const breakpoints: Array<{ timeS: number; event?: ExperimentEvent }> = [];
-    for (let i = 1; i <= totalSamples; i++) {
-      breakpoints.push({ timeS: Math.min(target, i * baseStep) });
-    }
-    for (const ev of activeEvents) {
-      breakpoints.push({ timeS: Math.max(0, Math.min(target, ev.timeS)), event: ev });
-    }
-    breakpoints.sort((a, b) => {
-      if (Math.abs(a.timeS - b.timeS) > TIME_EPS) return a.timeS - b.timeS;
-      // Non-event sample before event so pre-intervention value is captured cleanly
-      return (a.event ? 1 : 0) - (b.event ? 1 : 0);
-    });
-
-    for (const bp of breakpoints) {
-      const dt = bp.timeS - st.timeS;
-      if (dt > 1e-9) {
-        st = stepSimulation(st, activeCfg, dt);
-        snap = buildSnapshot(st, activeCfg, 'experiment');
-        appendExperimentHistory(snap);
-      }
-      if (bp.event) {
-        activeCfg = applyEventChanges(activeCfg, bp.event);
-        snap = buildSnapshot(st, activeCfg, 'experiment');
-        appendExperimentHistory(snap);
-      }
-    }
-  }
-
-  experimentConfig = activeCfg;
-  experimentState = st;
-  return snap;
+  experimentConfig = replayed.activeConfig;
+  experimentState = replayed.state;
+  experimentHistory = boundProtocolHistory(
+    replayed.history,
+    experimentEvents,
+    MAX_HISTORY_POINTS
+  );
+  return replayed.snapshot;
 }
 
 function advanceExperimentBy(dtSeconds: number, requestId: number): void {
@@ -314,25 +291,37 @@ function advanceExperimentBy(dtSeconds: number, requestId: number): void {
   }
 
   const dt = Math.min(dtSeconds, remaining);
-  experimentState = stepSimulation(experimentState, experimentConfig, dt);
-  if (experimentState.timeS >= maxT - 1e-6) {
+  const stepped = stepSimulationWithInterventions({
+    state: experimentState,
+    initialConfig: experimentInitialConfig,
+    interventions: experimentEvents,
+    dtSeconds: dt,
+    maxTimeS: maxT,
+    onEventBoundary: (preSnap, postSnap) => {
+      appendExperimentHistory(preSnap);
+      appendExperimentHistory(postSnap);
+    },
+  });
+
+  experimentState = stepped.state;
+  experimentConfig = stepped.activeConfig;
+
+  if (experimentState.timeS >= maxT - EVENT_TIME_EPS_S) {
     experimentState = { ...experimentState, timeS: maxT };
     experimentRunning = false;
     stopLoop();
   }
   const snap = buildSnapshot(experimentState, experimentConfig, 'experiment');
-  appendExperimentHistory(snap);
+  const lastPt = experimentHistory[experimentHistory.length - 1];
+  if (
+    !lastPt ||
+    Math.abs(lastPt.timeS - snap.state.timeS) > 1e-6 ||
+    Math.abs(lastPt.voltageV - snap.outputs.voltageV) > 1e-9
+  ) {
+    appendExperimentHistory(snap);
+  }
   experimentGeneration += 1;
   emitExperiment(snap, requestId);
-}
-
-function startLoop(): void {
-  stopLoop();
-  timerId = setInterval(() => {
-    if (!experimentRunning) return;
-    const dtSimulated = (TICK_INTERVAL_MS / 1000) * experimentSpeedMultiplier;
-    advanceExperimentBy(dtSimulated, 0);
-  }, TICK_INTERVAL_MS);
 }
 
 function isExperimentIdleAtZero(): boolean {
@@ -346,12 +335,14 @@ function isExperimentIdleAtZero(): boolean {
 
 function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
   const cloned = cloneConfig(config);
+  const ver = cloned.schemaVersion as string | undefined;
   if (
-    cloned.schemaVersion === '0.2.0' ||
-    cloned.schemaVersion === '0.3.0' ||
-    cloned.schemaVersion === '0.4.0' ||
-    cloned.schemaVersion === '0.5.0' ||
-    cloned.schemaVersion === '0.6.0'
+    ver === '0.2.0' ||
+    ver === '0.3.0' ||
+    ver === '0.4.0' ||
+    ver === '0.5.0' ||
+    ver === '0.6.0' ||
+    ver === '0.8.0'
   ) {
     const fallback = getPresetForTopology(
       cloned.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc'
@@ -408,7 +399,6 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           ...cmd.patch,
           geometry: mergedGeometry,
         };
-        // Backward-compatible legacy shared-area patch support
         if (cmd.patch.electrodeAreaM2 !== undefined) {
           if (cmd.patch.anodeAreaM2 === undefined) {
             candidate.anodeAreaM2 = cmd.patch.electrodeAreaM2;
@@ -432,8 +422,6 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         referenceGeneration += 1;
         emitReference(reqId);
 
-        // Auto-sync experiment ONLY while idle at t = 0 AND previously synced with liveConfig;
-        // once active or intentionally kept frozen, NEVER silently overwrite experimentConfig!
         if (shouldAutoSync) {
           const expSnap = resetExperimentDomain(liveConfig);
           experimentGeneration += 1;
@@ -470,13 +458,13 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'expPlay': {
-        if (experimentState.timeS >= maxExperimentTimeS() - 1e-6) {
-          // Restart cleanly from t = 0 under the frozen experimentInitialConfig if already completed
-          resetExperimentDomain(experimentInitialConfig);
+        if (experimentState.timeS >= maxExperimentTimeS() - EVENT_TIME_EPS_S) {
+          // Replay protocol cleanly from t = 0 keeping frozen initialConfig & scheduled interventions
+          seekExperimentDeterministic(0);
         }
         experimentRunning = true;
         experimentGeneration += 1;
-        startLoop();
+        scheduleNextTick();
         emitExperiment(buildSnapshot(experimentState, experimentConfig, 'experiment'), reqId);
         break;
       }
@@ -544,7 +532,7 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         if (experimentState.timeS > maxT) {
           snap = seekExperimentDeterministic(maxT);
         } else {
-          if (experimentState.timeS >= maxT - 1e-6) {
+          if (experimentState.timeS >= maxT - EVENT_TIME_EPS_S) {
             experimentRunning = false;
             stopLoop();
           }
@@ -573,7 +561,71 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         const snap = resetExperimentDomain(sourceCfg);
         if (cmd.autoPlay) {
           experimentRunning = true;
-          startLoop();
+          scheduleNextTick();
+        }
+        experimentGeneration += 1;
+        emitExperiment(snap, reqId);
+        break;
+      }
+
+      case 'expReplayProtocol': {
+        // Restarts strictly at t = 0 keeping frozen initialConfig, initialState & ALL scheduled interventions intact
+        const snap = seekExperimentDeterministic(0);
+        if (cmd.autoPlay) {
+          experimentRunning = true;
+          scheduleNextTick();
+        }
+        experimentGeneration += 1;
+        emitExperiment(snap, reqId);
+        break;
+      }
+
+      case 'expLoadProtocolManifest': {
+        const m = cmd.manifest;
+        if (!m || typeof m !== 'object') {
+          emitError('expLoadProtocolManifest requires a valid ExperimentProtocolManifest', reqId);
+          return;
+        }
+        const initCfg = normalizeIncomingConfig(m.initialConfig);
+        const cfgCheck = validateConfig(initCfg);
+        if (!cfgCheck.valid) {
+          emitError(`Invalid protocol initialConfig: ${cfgCheck.errors.join('; ')}`, reqId);
+          return;
+        }
+        if (!VALID_INOCULUM.has(m.initialCondition)) {
+          emitError(`Invalid protocol initialCondition: ${String(m.initialCondition)}`, reqId);
+          return;
+        }
+        if (!VALID_DURATIONS.has(m.durationDays)) {
+          emitError(`Invalid protocol durationDays: ${String(m.durationDays)}`, reqId);
+          return;
+        }
+        const ivCheck = validateProtocolInterventions(
+          m.interventions ?? [],
+          m.durationDays,
+          initCfg
+        );
+        if (!ivCheck.valid) {
+          emitError(`Invalid protocol interventions: ${ivCheck.errors.join('; ')}`, reqId);
+          return;
+        }
+
+        // Load strictly into Domain B without mutating Band 1 liveConfig!
+        stopLoop();
+        experimentRunning = false;
+        experimentInitialConfig = cloneConfig(initCfg);
+        experimentInitialCondition = m.initialCondition;
+        experimentDurationDays = m.durationDays;
+        experimentInitialState = m.initialState
+          ? { ...cloneSimulationState(m.initialState), timeS: 0 }
+          : createExperimentInitialState(experimentInitialConfig, experimentInitialCondition);
+        experimentEvents = cloneInterventions(ivCheck.interventions);
+
+        const targetT = cmd.replayToEnd ? maxExperimentTimeS() : 0;
+        const snap = seekExperimentDeterministic(targetT);
+        if (cmd.autoPlay && !cmd.replayToEnd) {
+          experimentRunning = true;
+          scheduleNextTick();
         }
         experimentGeneration += 1;
         emitExperiment(snap, reqId);
@@ -605,13 +657,18 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           return;
         }
 
-        const loggedEvent: ExperimentEvent = {
+        const loggedEvent: ProtocolIntervention = {
           id: `evt-${eventCounter++}`,
           timeS: experimentState.timeS,
+          ...(cmd.label ? { label: cmd.label } : {}),
           changes: diff.fields,
         };
         experimentConfig = candidate;
-        experimentEvents = [...experimentEvents, loggedEvent];
+        // Branch cleanly ONLY if user records a NEW intervention earlier than previously scheduled future events
+        const priorEvents = experimentEvents.filter(
+          (ev) => ev.timeS <= experimentState.timeS + EVENT_TIME_EPS_S
+        );
+        experimentEvents = [...priorEvents, loggedEvent];
 
         // Preserve all past history intact; append post-intervention reading at current t
         const snap = buildSnapshot(experimentState, experimentConfig, 'experiment');

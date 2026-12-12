@@ -1,0 +1,85 @@
+import type { Locale } from '../../i18n/types.ts';
+
+export interface ProtocolI18nDictionary {
+  readonly replayProtocol: string;
+  readonly replayProtocolTitle: string;
+  readonly resetSameSettings: string;
+  readonly resetSameSettingsTitle: string;
+  readonly exportProtocolV08: string;
+  readonly importProtocol: string;
+  readonly scheduledBadge: string;
+  readonly appliedBadge: string;
+  readonly futureScheduledHint: string;
+  readonly importSummaryTitle: string;
+  readonly importMigratedFrom: string;
+  readonly importInitialCondition: string;
+  readonly importDuration: string;
+  readonly importInterventions: string;
+  readonly importSeed: string;
+  readonly importFidelity: string;
+  readonly loadBand2Replay: string;
+  readonly applyInitialToLive: string;
+  readonly dismissImport: string;
+  readonly importInvalidTitle: string;
+  readonly loadedBand2Notice: string;
+  readonly appliedLiveNotice: string;
+}
+
+export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
+  en: {
+    replayProtocol: 'Replay Protocol',
+    replayProtocolTitle:
+      'Restart from t = 0 keeping frozen initial settings and all scheduled operating interventions intact',
+    resetSameSettings: 'Reset (Same Settings)',
+    resetSameSettingsTitle:
+      'Clear logged interventions and restart fresh from t = 0 with the frozen initial settings',
+    exportProtocolV08: 'Protocol JSON (v0.8)',
+    importProtocol: 'Import Protocol',
+    scheduledBadge: 'Scheduled',
+    appliedBadge: 'Applied',
+    futureScheduledHint:
+      'Future scheduled interventions remain intact when scrubbing backward and re-trigger at exact event timestamps.',
+    importSummaryTitle: 'Validated Protocol Manifest Ready',
+    importMigratedFrom: 'Migrated from schema',
+    importInitialCondition: 'Inoculum',
+    importDuration: 'Duration',
+    importInterventions: 'Interventions',
+    importSeed: 'Seed',
+    importFidelity: 'Fidelity',
+    loadBand2Replay: 'Load as Band 2 Protocol Replay',
+    applyInitialToLive: 'Apply Initial Settings to Live Lab',
+    dismissImport: 'Cancel',
+    importInvalidTitle: 'Protocol manifest validation failed',
+    loadedBand2Notice:
+      'Protocol loaded into Band 2 at t = 0 (Band 1 Live Lab settings left untouched).',
+    appliedLiveNotice: 'Initial protocol settings applied to Band 1 Live Lab.',
+  },
+  pl: {
+    replayProtocol: 'Odtwórz protokół',
+    replayProtocolTitle:
+      'Uruchom ponownie od t = 0 zachowując zamrożone ustawienia początkowe i wszystkie zaplanowane interwencje',
+    resetSameSettings: 'Reset (te same ustawienia)',
+    resetSameSettingsTitle:
+      'Wyczyść zapisane interwencje i rozpocznij od t = 0 z tymi samymi ustawieniami początkowymi',
+    exportProtocolV08: 'Protokół JSON (v0.8)',
+    importProtocol: 'Importuj protokół',
+    scheduledBadge: 'Zaplanowana',
+    appliedBadge: 'Zastosowana',
+    futureScheduledHint:
+      'Przyszłe interwencje pozostają zachowane podczas cofania suwaka i uruchamiają się ponownie w dokładnym czasie zdarzenia.',
+    importSummaryTitle: 'Zwalidowany manifest protokołu gotowy',
+    importMigratedFrom: 'Zmigrowano ze schematu',
+    importInitialCondition: 'Inokulum',
+    importDuration: 'Czas trwania',
+    importInterventions: 'Interwencje',
+    importSeed: 'Ziarno',
+    importFidelity: 'Wierność',
+    loadBand2Replay: 'Załaduj do Pasma 2 jako odtwarzanie protokołu',
+    applyInitialToLive: 'Zastosuj ustawienia początkowe w Live Lab',
+    dismissImport: 'Anuluj',
+    importInvalidTitle: 'Błąd walidacji manifestu protokołu',
+    loadedBand2Notice:
+      'Protokół załadowany do Pasma 2 w t = 0 (ustawienia Live Lab w Paśmie 1 bez zmian).',
+    appliedLiveNotice: 'Początkowe ustawienia protokołu zastosowane w Paśmie 1 (Live Lab).',
+  },
+};

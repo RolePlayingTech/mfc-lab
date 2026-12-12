@@ -89,7 +89,8 @@ export function migrateSimulationConfig(
     incomingCfg.schemaVersion === '0.4.0' ||
     incomingCfg.schemaVersion === '0.5.0' ||
     incomingCfg.schemaVersion === '0.6.0' ||
-    incomingCfg.schemaVersion === '0.7.0'
+    incomingCfg.schemaVersion === '0.7.0' ||
+    (incomingCfg.schemaVersion as string | undefined) === '0.8.0'
       ? CURRENT_SCHEMA_VERSION
       : fallbackConfig.schemaVersion;
 
@@ -265,13 +266,14 @@ export function parseImportedManifestConfig(
       schemaVersion?: unknown;
       catalogSchemaVersion?: unknown;
       config?: Partial<SimulationConfig>;
+      initialConfig?: Partial<SimulationConfig>;
       parameterOverrides?: unknown;
     }>(rawJson);
 
     if (!parsed || typeof parsed !== 'object') {
       return { ok: false, errors: ['manifest root must be a JSON object'] };
     }
-    const incomingCfg = parsed.config;
+    const incomingCfg = parsed.initialConfig ?? parsed.config;
     if (!incomingCfg || typeof incomingCfg !== 'object') {
       return { ok: false, errors: ['manifest missing config object'] };
     }

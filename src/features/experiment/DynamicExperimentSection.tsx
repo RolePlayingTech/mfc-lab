@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CATALOG_SCHEMA_VERSION,
   getAnodeMaterial,
@@ -10,9 +10,15 @@ import {
   getExperimentMilestoneDays,
   INOCULUM_CONDITIONS,
 } from '../../data/presets.ts';
-import type { TranslationDictionary } from '../../i18n/types.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import { buildManifestCatalogProvenance } from '../../simulation/engine.ts';
+import {
+  buildProtocolManifest,
+  EVENT_TIME_EPS_S,
+  type ExperimentProtocolManifest,
+  validateAndMigrateProtocolManifest,
+} from '../../simulation/protocolManifest.ts';
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
 import type { ConfigDiffField, ExperimentManifest, SavedRun } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
@@ -21,10 +27,14 @@ import {
   ElectricalTrajectoryChart,
   SubstrateBiologyTrajectoryChart,
 } from './ExperimentCharts.tsx';
+import { PROTOCOL_I18N } from './protocolI18n.ts';
+import '../research/sweeps.css';
 
 interface DynamicExperimentSectionProps {
   sim: SimulationController;
   t: TranslationDictionary;
+  /** Optional explicit locale (auto-derived from dictionary if omitted so App.tsx stays backward-compatible) */
+  locale?: Locale;
   sceneSource: 'reference' | 'experiment';
   onSceneSourceChange: (source: 'reference' | 'experiment') => void;
   savedRuns: SavedRun[];
@@ -208,14 +218,21 @@ function formatDiffItem(field: ConfigDiffField, t: TranslationDictionary): strin
 export function DynamicExperimentSection({
   sim,
   t,
+  locale,
   sceneSource,
   onSceneSourceChange,
   savedRuns,
   onSaveExperimentTrajectory,
 }: DynamicExperimentSectionProps) {
+  const effectiveLocale: Locale =
+    locale ?? (t.experiment.daysUnit.toLowerCase() === 'days' ? 'en' : 'pl');
+  const pt = PROTOCOL_I18N[effectiveLocale];
+
   const { experiment, configDiff } = sim;
   const {
     config: expCfg,
+    initialConfig: expInitCfg,
+    initialState: expInitState,
     snapshot: expSnap,
     history,
     events,
@@ -230,6 +247,14 @@ export function DynamicExperimentSection({
 
   const [compareRunId, setCompareRunId] = useState<string>('');
   const [dismissedDriftSig, setDismissedDriftSig] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    manifest: ExperimentProtocolManifest;
+    migratedFrom: string | null;
+    migrationNotes: readonly string[];
+  } | null>(null);
+  const [protocolImportErrors, setProtocolImportErrors] = useState<readonly string[]>([]);
+  const [protocolStatusNotice, setProtocolStatusNotice] = useState<string | null>(null);
+  const protocolFileRef = useRef<HTMLInputElement>(null);
 
   const trajectoryRuns = useMemo(
     () => savedRuns.filter((r) => Array.isArray(r.history) && r.history.length >= 2),
@@ -283,12 +308,13 @@ export function DynamicExperimentSection({
   };
 
   const handleExportJson = () => {
-    const manifest: ExperimentManifest = {
+    const manifest: ExperimentManifest & { initialConfig: typeof expInitCfg } = {
       schemaVersion: expCfg.schemaVersion,
       catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
       kind: 'experiment',
       config: expCfg,
+      initialConfig: expInitCfg,
       catalogProvenance: buildManifestCatalogProvenance(expCfg),
       ...(expCfg.researchOverrides && expCfg.researchOverrides.length > 0
         ? { parameterOverrides: expCfg.researchOverrides }
@@ -306,6 +332,44 @@ export function DynamicExperimentSection({
       serializeSimulationJson(manifest, 2),
       'application/json'
     );
+  };
+
+  const handleExportProtocolV08 = () => {
+    const protocolManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: expInitCfg,
+      finalConfig: expCfg,
+      initialCondition,
+      initialState: expInitState,
+      durationDays,
+      interventions: events,
+      latestSnapshot: expSnap,
+      stabilization,
+      history,
+    });
+    downloadBlob(
+      `mfc-lab-${expInitCfg.topology}-protocol-v0.8.json`,
+      serializeSimulationJson(protocolManifest, 2),
+      'application/json'
+    );
+  };
+
+  const handleImportProtocolFile = async (file: File | undefined) => {
+    if (!file) return;
+    setProtocolImportErrors([]);
+    setProtocolStatusNotice(null);
+    setPendingImport(null);
+    const raw = await file.text();
+    const res = validateAndMigrateProtocolManifest(raw, sim.liveConfig);
+    if (!res.ok || !res.manifest) {
+      setProtocolImportErrors(res.errors.length > 0 ? res.errors : ['Invalid protocol manifest']);
+      return;
+    }
+    setPendingImport({
+      manifest: res.manifest,
+      migratedFrom: res.migratedFrom,
+      migrationNotes: res.migrationNotes,
+    });
   };
 
   const stabilizationDetailText = (() => {
@@ -361,8 +425,114 @@ export function DynamicExperimentSection({
           <button type="button" onClick={handleExportJson}>
             {t.experiment.exportJson}
           </button>
+          <button
+            type="button"
+            onClick={handleExportProtocolV08}
+            data-testid="exp-export-protocol-v08"
+          >
+            {pt.exportProtocolV08}
+          </button>
+          <button
+            type="button"
+            onClick={() => protocolFileRef.current?.click()}
+            data-testid="exp-import-protocol"
+          >
+            {pt.importProtocol}
+          </button>
+          <input
+            ref={protocolFileRef}
+            type="file"
+            accept="application/json"
+            style={{ display: 'none' }}
+            data-testid="exp-import-protocol-input"
+            onChange={(e) => {
+              void handleImportProtocolFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
         </div>
       </div>
+
+      {/* Validated Protocol Import Summary & Explicit Load Choice */}
+      {pendingImport && (
+        <div className="protocol-import-card" role="region" data-testid="protocol-import-summary">
+          <strong>{pt.importSummaryTitle}</strong>
+          <div className="protocol-import-meta">
+            <span>
+              v{pendingImport.manifest.schemaVersion}
+              {pendingImport.migratedFrom
+                ? ` (${pt.importMigratedFrom} v${pendingImport.migratedFrom})`
+                : ''}
+            </span>
+            <span>
+              {pt.importFidelity}: <strong>{pendingImport.manifest.initialConfig.fidelity}</strong>
+            </span>
+            <span>
+              {pt.importInitialCondition}:{' '}
+              <strong>{t.experiment.inoculum[pendingImport.manifest.initialCondition]}</strong>
+            </span>
+            <span>
+              {pt.importDuration}: <strong>{pendingImport.manifest.durationDays} {t.experiment.daysUnit}</strong>
+            </span>
+            <span>
+              {pt.importInterventions}: <strong>{pendingImport.manifest.interventions.length}</strong>
+            </span>
+            <span>
+              {pt.importSeed}: <strong>{pendingImport.manifest.seed}</strong>
+            </span>
+          </div>
+          {pendingImport.migrationNotes.length > 0 && (
+            <div className="muted" style={{ fontSize: '0.73rem' }}>
+              {pendingImport.migrationNotes.join(' ')}
+            </div>
+          )}
+          <div className="protocol-import-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              data-testid="protocol-import-load-band2"
+              onClick={() => {
+                setDismissedDriftSig(null);
+                sim.expLoadProtocolManifest(pendingImport.manifest, { autoPlay: false });
+                setPendingImport(null);
+                setProtocolStatusNotice(pt.loadedBand2Notice);
+              }}
+            >
+              {pt.loadBand2Replay}
+            </button>
+            <button
+              type="button"
+              data-testid="protocol-import-apply-live"
+              onClick={() => {
+                sim.setLiveConfig(pendingImport.manifest.initialConfig);
+                setPendingImport(null);
+                setProtocolStatusNotice(pt.appliedLiveNotice);
+              }}
+            >
+              {pt.applyInitialToLive}
+            </button>
+            <button
+              type="button"
+              className="btn-small"
+              onClick={() => setPendingImport(null)}
+            >
+              {pt.dismissImport}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {protocolImportErrors.length > 0 && (
+        <div className="banner-error" role="alert" data-testid="protocol-import-error" style={{ marginTop: 8 }}>
+          <strong>{pt.importInvalidTitle}:</strong> {protocolImportErrors.join('; ')}
+        </div>
+      )}
+
+      {protocolStatusNotice && (
+        <div className="inline-info" role="status" data-testid="protocol-import-notice" style={{ marginTop: 8 }}>
+          {protocolStatusNotice}
+        </div>
+      )}
 
       {/* L1/L2 Startup Limitations Disclosure */}
       {expCfg.fidelity !== 'L0' && (
@@ -519,13 +689,26 @@ export function DynamicExperimentSection({
             </button>
             <button
               type="button"
+              title={pt.replayProtocolTitle}
+              disabled={events.length === 0 && elapsedS === 0}
+              onClick={() => {
+                setDismissedDriftSig(null);
+                sim.expReplayProtocol({ autoPlay: true });
+              }}
+              data-testid="exp-replay-protocol"
+            >
+              ↺ {pt.replayProtocol}
+            </button>
+            <button
+              type="button"
+              title={pt.resetSameSettingsTitle}
               onClick={() => {
                 setDismissedDriftSig(null);
                 sim.expReset({ syncFromLive: false });
               }}
               data-testid="exp-reset"
             >
-              {t.experiment.controls.reset}
+              {pt.resetSameSettings}
             </button>
           </div>
 
@@ -826,19 +1009,37 @@ export function DynamicExperimentSection({
           {events.length === 0 ? (
             <p className="muted">{t.experiment.events.empty}</p>
           ) : (
-            <ul className="events-log-list" data-testid="exp-events-list">
-              {events.map((ev, idx) => (
-                <li key={ev.id} className="event-log-item">
-                  <span className="event-badge">
-                    {t.experiment.charts.eventMarkerPrefix}
-                    {idx + 1} · {t.experiment.events.appliedAtDay} {(ev.timeS / 86400).toFixed(1)}
-                  </span>
-                  <span className="event-detail">
-                    {ev.changes.map((c) => formatDiffItem(c, t)).join(' · ')}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className="events-log-list" data-testid="exp-events-list">
+                {events.map((ev, idx) => {
+                  const isApplied = ev.timeS <= elapsedS + EVENT_TIME_EPS_S;
+                  return (
+                    <li key={ev.id} className="event-log-item" data-event-applied={isApplied ? 'true' : 'false'}>
+                      <span className="event-badge">
+                        {t.experiment.charts.eventMarkerPrefix}
+                        {idx + 1} · {t.experiment.events.appliedAtDay} {(ev.timeS / 86400).toFixed(1)}
+                        <span
+                          className={`protocol-event-status ${
+                            isApplied ? 'protocol-event-applied' : 'protocol-event-scheduled'
+                          }`}
+                        >
+                          {isApplied ? pt.appliedBadge : pt.scheduledBadge}
+                        </span>
+                      </span>
+                      <span className="event-detail">
+                        {ev.label ? `${ev.label}: ` : ''}
+                        {ev.changes.map((c) => formatDiffItem(c, t)).join(' · ')}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+              {events.some((ev) => ev.timeS > elapsedS + EVENT_TIME_EPS_S) && (
+                <p className="catalog-note" style={{ marginTop: 6, marginBottom: 0 }}>
+                  {pt.futureScheduledHint}
+                </p>
+              )}
+            </>
           )}
         </div>
 

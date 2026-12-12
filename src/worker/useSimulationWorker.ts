@@ -29,6 +29,7 @@ import type {
   ObservationDataset,
   SplitStrategy,
 } from '../simulation/experimentalData.ts';
+import type { ExperimentProtocolManifest } from '../simulation/protocolManifest.ts';
 import type {
   ConfigDiffResult,
   ExperimentDurationDays,
@@ -93,10 +94,12 @@ function createInitialExperimentDomain(
     config: cfg,
     initialConfig: cloneConfig(cfg),
     initialCondition,
+    initialState: { ...st },
     durationDays,
     snapshot,
     history,
     events: [],
+    appliedEventCount: 0,
     stabilization: evaluateStabilization(history, cfg),
     sanityChecks: runPhysicsSanityChecks(snapshot, cfg),
     runState: 'ready',
@@ -137,7 +140,12 @@ export interface SimulationController {
     speedMultiplier?: number;
     autoPlay?: boolean;
   }) => void;
-  expApplyIntervention: () => void;
+  expReplayProtocol: (options?: { autoPlay?: boolean }) => void;
+  expLoadProtocolManifest: (
+    manifest: ExperimentProtocolManifest,
+    options?: { replayToEnd?: boolean; autoPlay?: boolean }
+  ) => void;
+  expApplyIntervention: (label?: string) => void;
 
   // Worker utilities
   runQuickPairCompare: (
@@ -399,9 +407,34 @@ export function useSimulationWorker(
     [post]
   );
 
-  const expApplyIntervention = useCallback(() => {
-    post({ type: 'expApplyIntervention' });
-  }, [post]);
+  const expReplayProtocol = useCallback(
+    (options?: { autoPlay?: boolean }) => {
+      post({ type: 'expReplayProtocol', autoPlay: options?.autoPlay });
+    },
+    [post]
+  );
+
+  const expLoadProtocolManifest = useCallback(
+    (
+      manifest: ExperimentProtocolManifest,
+      options?: { replayToEnd?: boolean; autoPlay?: boolean }
+    ) => {
+      post({
+        type: 'expLoadProtocolManifest',
+        manifest,
+        replayToEnd: options?.replayToEnd,
+        autoPlay: options?.autoPlay,
+      });
+    },
+    [post]
+  );
+
+  const expApplyIntervention = useCallback(
+    (label?: string) => {
+      post({ type: 'expApplyIntervention', ...(label ? { label } : {}) });
+    },
+    [post]
+  );
 
   const runQuickPairCompare = useCallback(
     (
@@ -500,6 +533,8 @@ export function useSimulationWorker(
       expSetInitialCondition,
       expSetDuration,
       expReset,
+      expReplayProtocol,
+      expLoadProtocolManifest,
       expApplyIntervention,
       runQuickPairCompare,
       runMatchedMaterialCompare,
@@ -523,6 +558,8 @@ export function useSimulationWorker(
       expSetInitialCondition,
       expSetDuration,
       expReset,
+      expReplayProtocol,
+      expLoadProtocolManifest,
       expApplyIntervention,
       runQuickPairCompare,
       runMatchedMaterialCompare,

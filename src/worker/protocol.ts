@@ -8,9 +8,12 @@ import type {
   SplitStrategy,
 } from '../simulation/experimentalData.ts';
 import type {
+  ExperimentProtocolManifest,
+  ProtocolIntervention,
+} from '../simulation/protocolManifest.ts';
+import type {
   DominantLossSummary,
   ExperimentDurationDays,
-  ExperimentEvent,
   ExperimentRunState,
   HistoryPoint,
   InoculumConditionId,
@@ -23,6 +26,7 @@ import type {
   SensitivityBar,
   SimulationConfig,
   SimulationSnapshot,
+  SimulationState,
   StabilizationAssessment,
 } from '../simulation/types.ts';
 
@@ -53,10 +57,15 @@ export interface ExperimentDomainState {
   config: SimulationConfig;
   initialConfig: SimulationConfig;
   initialCondition: InoculumConditionId;
+  /** Exact t = 0 simulation state for reproducible v0.8 protocol export & replay */
+  initialState?: SimulationState;
   durationDays: ExperimentDurationDays;
   snapshot: SimulationSnapshot;
   history: HistoryPoint[];
-  events: ExperimentEvent[];
+  /** Complete immutable intervention schedule (future scheduled events preserved across backward seek) */
+  events: ProtocolIntervention[];
+  /** Number of interventions in `events` already applied at current snapshot.state.timeS */
+  appliedEventCount?: number;
   stabilization: StabilizationAssessment;
   sanityChecks: PhysicsCheckItem[];
   runState: ExperimentRunState;
@@ -131,7 +140,20 @@ export type WorkerCommand =
       requestId?: number;
     }
   | {
+      type: 'expReplayProtocol';
+      autoPlay?: boolean;
+      requestId?: number;
+    }
+  | {
+      type: 'expLoadProtocolManifest';
+      manifest: ExperimentProtocolManifest;
+      replayToEnd?: boolean;
+      autoPlay?: boolean;
+      requestId?: number;
+    }
+  | {
       type: 'expApplyIntervention';
+      label?: string;
       requestId?: number;
     }
   | {
