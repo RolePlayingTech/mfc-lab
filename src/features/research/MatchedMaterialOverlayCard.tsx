@@ -61,6 +61,7 @@ export function MatchedMaterialOverlayCard({
   const regimes = t.research.diagnostics.regimes;
   const isL0 = config.fidelity === 'L0';
   const materials = axis === 'anode' ? ANODE_MATERIALS : CATHODE_MATERIALS;
+  const materialLabels = axis === 'anode' ? t.research.materialLabels.anodes : t.research.materialLabels.cathodes;
 
   return (
     <section
@@ -113,7 +114,7 @@ export function MatchedMaterialOverlayCard({
             >
               {materials.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.name}
+                  {materialLabels[m.id]?.name ?? m.name}
                 </option>
               ))}
             </select>
@@ -132,7 +133,7 @@ export function MatchedMaterialOverlayCard({
                 <span className="pill pill-a">
                   {mc.activeBaselineTag}:{' '}
                   {formatOverlayBadgeName(
-                    result.sideA.materialName,
+                    materialLabels[result.sideA.materialId]?.name ?? result.sideA.materialName,
                     result.kind,
                     result.sideA.catalystLoadingMgPerCm2,
                     t.units.mgPerCm2,
@@ -142,7 +143,7 @@ export function MatchedMaterialOverlayCard({
                 <span className="pill pill-b">
                   {mc.overlayTag}:{' '}
                   {formatOverlayBadgeName(
-                    result.sideB.materialName,
+                    materialLabels[result.sideB.materialId]?.name ?? result.sideB.materialName,
                     result.kind,
                     result.sideB.catalystLoadingMgPerCm2,
                     t.units.mgPerCm2,
