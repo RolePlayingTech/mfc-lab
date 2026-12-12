@@ -8,6 +8,7 @@ import { ResearchPanel, type ResearchTabId } from '../features/research/Research
 import { detectInitialLocale, getDictionary } from '../i18n/index.ts';
 import type { AppMode, Locale, TranslationDictionary } from '../i18n/types.ts';
 import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
+import { WebGLErrorBoundary } from '../scene/WebGLErrorBoundary.tsx';
 import type {
   CameraPreset,
   ReactorPartId,
@@ -48,7 +49,11 @@ const RUNS_STORAGE_KEY = 'mfc-lab-saved-runs-v3';
 function isWebGLAvailable(): boolean {
   try {
     const canvas = document.createElement('canvas');
-    return !!(window.WebGL2RenderingContext && canvas.getContext('webgl2'));
+    if (!window.WebGL2RenderingContext) return false;
+    const ctx = canvas.getContext('webgl2');
+    if (!ctx) return false;
+    ctx.getExtension('WEBGL_lose_context')?.loseContext();
+    return true;
   } catch {
     return false;
   }
@@ -76,7 +81,8 @@ export function App() {
   const [visualMode, setVisualMode] = useState<SceneVisualMode>('flow');
   const [sceneSource, setSceneSource] = useState<'reference' | 'experiment'>('reference');
   const [selectedPart, setSelectedPart] = useState<ReactorPartId | null>(null);
-  const [use2D, setUse2D] = useState<boolean>(() => !isWebGLAvailable());
+  const [webglSupported, setWebglSupported] = useState<boolean>(() => isWebGLAvailable());
+  const [use2D, setUse2D] = useState<boolean>(() => !webglSupported);
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
 
   const [runs, setRuns] = useState<SavedRun[]>(() => loadStoredRuns());
@@ -313,11 +319,22 @@ export function App() {
 
           <button
             type="button"
-            className="btn-ghost"
+            className={use2D && !webglSupported ? 'btn-ghost control-disabled' : 'btn-ghost'}
+            disabled={use2D && !webglSupported}
+            aria-disabled={use2D && !webglSupported ? true : undefined}
             aria-pressed={use2D}
             aria-label={use2D ? t.app.switchTo3D : t.app.switchTo2D}
-            title={use2D ? t.app.switchTo3D : t.app.switchTo2D}
-            onClick={() => setUse2D((prev) => !prev)}
+            title={
+              use2D && !webglSupported
+                ? t.warnings.webglFallbackActive
+                : use2D
+                  ? t.app.switchTo3D
+                  : t.app.switchTo2D
+            }
+            onClick={() => {
+              if (use2D && !webglSupported) return;
+              setUse2D((prev) => !prev);
+            }}
           >
             {use2D ? '3D' : '2D'}
           </button>
@@ -454,7 +471,22 @@ export function App() {
                 t={t}
               />
             ) : (
-              <>
+              <WebGLErrorBoundary
+                fallback={
+                  <Reactor2DFallback
+                    config={sceneConfig}
+                    snapshot={sceneSnapshot}
+                    studioTheme={studioTheme}
+                    selectedPart={selectedPart}
+                    onSelectPart={setSelectedPart}
+                    t={t}
+                  />
+                }
+                onError={() => {
+                  setWebglSupported(false);
+                  setUse2D(true);
+                }}
+              >
                 <Suspense
                   fallback={
                     <div className="scene-loading-fallback" role="status">
@@ -480,13 +512,18 @@ export function App() {
                   onSelectPart={setSelectedPart}
                   t={t}
                 />
-              </>
+              </WebGLErrorBoundary>
             )}
           </div>
 
           {sim.error && (
             <div className="banner-error" role="alert">
               {sim.error}
+            </div>
+          )}
+          {!webglSupported && (
+            <div className="banner-warning" role="status" data-warning-code="webgl_fallback_active">
+              {t.warnings.webglFallbackActive}
             </div>
           )}
           {refSnap.warnings.length > 0 && (

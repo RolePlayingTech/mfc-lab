@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  memo,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -159,6 +160,79 @@ function CameraRig({
 
 const INITIAL_CAMERA_POS: [number, number, number] = [3.15, 2.35, 4.65];
 
+/**
+ * Memoized offline procedural HDRI softbox environment for realistic acrylic & stainless-steel
+ * speculars. Accepts only primitive `theme` so 10 Hz Band 2 playback snapshot updates never
+ * recreate <Lightformer> children or trigger redundant 6-face cubemap + PMREM re-bakes.
+ */
+const StudioEnvironment = memo(function StudioEnvironment({
+  theme,
+}: {
+  theme: StudioTheme;
+}) {
+  return (
+    <Environment resolution={128} frames={1}>
+      <Lightformer
+        name={`softbox_key_${theme}`}
+        form="rect"
+        intensity={2.2}
+        position={[0, 6, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        scale={[10, 6, 1]}
+        color="#ffffff"
+      />
+      <Lightformer
+        form="rect"
+        intensity={1.4}
+        position={[-6, 2, 4]}
+        rotation={[0, Math.PI / 3, 0]}
+        scale={[6, 4, 1]}
+        color="#e0f2fe"
+      />
+      <Lightformer
+        form="rect"
+        intensity={1.1}
+        position={[6, 3, -3]}
+        rotation={[0, -Math.PI / 3, 0]}
+        scale={[6, 4, 1]}
+        color="#f8fafc"
+      />
+    </Environment>
+  );
+});
+
+/**
+ * Memoized single-frame contact shadows (`frames={1}`) that re-bake strictly on static
+ * structural/layout changes (topology, camera preset, visual mode, electrode/chamber
+ * dimensions, or studio theme) — never on per-tick simulation snapshots.
+ *
+ * Re-rendered in place (instead of remounting via React `key`) so @react-three/drei's
+ * internal WebGLRenderTargets are reused with zero GPU texture/FBO leaks while its local
+ * frame counter resets cleanly to bake one fresh shadow map after each layout change.
+ */
+const StudioContactShadows = memo(function StudioContactShadows({
+  floorY,
+  isLight,
+  layoutKey,
+}: {
+  floorY: number;
+  isLight: boolean;
+  layoutKey: string;
+}) {
+  const position = useMemo<[number, number, number]>(() => [0, floorY + 0.004, 0.2], [floorY]);
+  return (
+    <ContactShadows
+      name={`contact_shadows_${layoutKey}`}
+      frames={1}
+      position={position}
+      opacity={isLight ? 0.34 : 0.48}
+      scale={11}
+      blur={2.1}
+      far={4.5}
+    />
+  );
+});
+
 export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(function StudioScene(
   {
     config,
@@ -210,6 +284,20 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     [config, cameraPreset]
   );
 
+  const shadowLayoutKey = [
+    config.topology,
+    cameraPreset,
+    visualMode,
+    config.anodeMaterialId,
+    config.geometry.shape,
+    config.geometry.widthM,
+    config.geometry.heightM,
+    config.geometry.depthM,
+    config.electrodeAreaM2,
+    config.electrodeSpacingM,
+    studioTheme,
+  ].join('|');
+
   return (
     <Canvas
       shadows
@@ -236,12 +324,8 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
       />
       <directionalLight position={[-4.5, 4, -4]} intensity={isLight ? 0.55 : 0.45} color="#bfdbfe" />
 
-      {/* Offline procedural HDRI softbox environment for realistic acrylic & stainless steel speculars */}
-      <Environment resolution={128} frames={1}>
-        <Lightformer form="rect" intensity={2.2} position={[0, 6, 0]} rotation={[Math.PI / 2, 0, 0]} scale={[10, 6, 1]} color="#ffffff" />
-        <Lightformer form="rect" intensity={1.4} position={[-6, 2, 4]} rotation={[0, Math.PI / 3, 0]} scale={[6, 4, 1]} color="#e0f2fe" />
-        <Lightformer form="rect" intensity={1.1} position={[6, 3, -3]} rotation={[0, -Math.PI / 3, 0]} scale={[6, 4, 1]} color="#f8fafc" />
-      </Environment>
+      {/* Offline procedural HDRI softbox environment (memoized on theme to avoid playback PMREM re-bakes) */}
+      <StudioEnvironment theme={studioTheme} />
 
       {/* Exportable Parametric Reactor Hardware Group */}
       <group ref={exportGroupRef}>
@@ -279,12 +363,10 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         fadeDistance={16}
         fadeStrength={1.2}
       />
-      <ContactShadows
-        position={[0, floorY + 0.004, 0.2]}
-        opacity={isLight ? 0.34 : 0.48}
-        scale={11}
-        blur={2.1}
-        far={4.5}
+      <StudioContactShadows
+        floorY={floorY}
+        isLight={isLight}
+        layoutKey={shadowLayoutKey}
       />
 
       <CameraRig

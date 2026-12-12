@@ -156,18 +156,19 @@ All 7 Playwright visual checkpoints were captured from `7b04ad8` (`MFC_SCREENSHO
 
 The following concrete findings were identified during baseline profiling, stress testing, and screenshot inspection (logged here for follow-up slices without modifying `src/` during Issue #13):
 
-1. **[Perf — High Impact] `ContactShadows` runs every frame (`frames={Infinity}` default) (`src/scene/StudioScene.tsx:282`):**
-   - **Evidence:** `137` of `207` draw calls/frame (`66%`) on Air-Cathode (`131` of `197` on H-Cell) are offscreen shadow/FBO passes because both `<directionalLight castShadow>` and `<ContactShadows>` re-render every animation frame.
-   - **Action:** Set `frames={1}` on `<ContactShadows>` (re-baking via a `key` only when topology/geometry/cameraPreset changes) to cut offscreen draw calls by ~`70` draws/frame and reduce SwiftShader / low-tier mobile GPU load substantially.
-2. **[Perf — Medium Impact] `<Environment frames={1}>` re-bakes cubemap on 10 Hz playback ticks (`src/scene/StudioScene.tsx:240`):**
-   - **Evidence:** During Band 2 live playback, draw calls jump by `+19` (Hardware `p95: 207 → 226`) to `+43` offscreen draws/frame (SwiftShader `p50: 207 → 250`, frame time `150.0 → 166.7 / 183.4 ms`) because inline `<Lightformer>` children trigger `<Environment>` re-renders when `StudioScene` receives new snapshots.
-   - **Action:** Extract `<StudioLightingAndEnvironment />` wrapped in `React.memo` keyed strictly on `studioTheme`.
-3. **[Resilience — Medium] Unprotected Manual `3D` Button & Probe Context Cleanup in No-WebGL Mode (`src/app/App.tsx:48-55, 314-323, 465`):**
-   - **Evidence:** Automatic initial No-WebGL fallback to 2D SVG works with zero errors and zero 3D chunk fetches, but the header `3D` button remains enabled when `!isWebGLAvailable()` and `<LazyStudioScene>` lacks a React ErrorBoundary (manual click on `3D` in a WebGL-less browser would throw). Additionally, `isWebGLAvailable()` creates a probe `webgl2` context without calling `gl.getExtension('WEBGL_lose_context')?.loseContext()`.
-   - **Action:** Disable the `3D` toggle with explanatory tooltip when WebGL2 is unavailable, wrap `<LazyStudioScene>` in a fallback ErrorBoundary reverting cleanly to 2D with `t.warnings.webglFallbackActive`, and explicitly release the probe context.
-4. **[Test Harness — Medium] `playwright.config.ts` Port `4173` Reuse & Parallel SwiftShader Contention:**
-   - **Evidence:** `reuseExistingServer: true` on hardcoded port `4173` silently reuses unrelated `vite preview` servers across concurrent worktrees. Running 2+ SwiftShader WebGL2 workers simultaneously doubled frame times (`150 → 283 ms`), slowed 30d seeks up to `9×` (`499 → 4,448 ms`), and triggered ~`23 s` Chromium SwiftShader GPU-process stalls across back-to-back 3D contexts.
-   - **Action:** Pin `workers: 1` for SwiftShader E2E runs (or isolate 3D specs) and disable cross-process `reuseExistingServer` or use an env-configurable port.
+1. **[Perf — High Impact — RESOLVED] `ContactShadows` ran every frame (`frames={Infinity}` default) (`src/scene/StudioScene.tsx`):**
+   - **Before (`a4f816b`):** `137` of `207` draw calls/frame (`66%`) on Air-Cathode (`131` of `197` on H-Cell) were offscreen shadow/FBO passes because both `<directionalLight castShadow>` and `<ContactShadows>` re-rendered every animation frame (`243,838` / `223,790` triangles/frame).
+   - **Fix Implemented:** Extracted `React.memo`'d `StudioContactShadows` using `<ContactShadows frames={1}>` keyed strictly on static structural/layout properties (`topology`, `cameraPreset`, `visualMode`, `anodeMaterialId`, `geometry.{shape,widthM,heightM,depthM}`, `electrodeAreaM2`, `electrodeSpacingM`, `studioTheme`) — never on per-tick simulation snapshots. Re-renders in place (without unmounting via React `key`) so `@react-three/drei`'s internal `WebGLRenderTarget`s are reused with zero GPU texture/FBO leaks while baking one fresh contact shadow after each layout change.
+   - **Measured Result:** Total draw calls dropped **`-50.7%`** on Air-Cathode (`207 → 102`) and **`-50.8%`** on H-Cell (`197 → 97`); offscreen draws dropped **`-76.6%`** (`137 → 32`) / **`-76.3%`** (`131 → 31`); triangles/frame dropped **`-50.0%`** (`243,838 → 121,916` / `223,790 → 111,892`) with `0` WebGL resource leaks.
+2. **[Perf — Medium Impact — RESOLVED] `<Environment frames={1}>` re-baked cubemap on 10 Hz playback ticks (`src/scene/StudioScene.tsx`):**
+   - **Before (`a4f816b`):** During Band 2 live playback, draw calls jumped by `+19` (Hardware `p95: 207 → 226` / `197 → 216`) to `+43` offscreen draws/frame (SwiftShader `p50: 207 → 250` / `197 → 240`, frame time `166.7 / 183.3–183.4 ms`) because inline `<Lightformer>` children triggered `<Environment>` re-renders when `StudioScene` received new snapshots.
+   - **Fix Implemented:** Extracted `React.memo`'d `StudioEnvironment` accepting only the primitive `theme` prop with stable static `<Lightformer>` children.
+   - **Measured Result:** Playback draw calls are now strictly flat across all 45 sampled frames (**`min = p50 = p95 = max = 102`** on Air-Cathode and **`97`** on H-Cell — **`0`** PMREM/cubemap re-bakes during playback; **`-82.2%`** offscreen playback draws on SwiftShader).
+3. **[Resilience — Medium — RESOLVED] Unprotected Manual `3D` Button & Probe Context Cleanup in No-WebGL Mode (`src/app/App.tsx`, `src/scene/WebGLErrorBoundary.tsx`):**
+   - **Before (`a4f816b`):** Automatic initial No-WebGL fallback to 2D SVG worked, but the header `3D` button remained enabled when `!isWebGLAvailable()`, `<LazyStudioScene>` lacked an ErrorBoundary, and `isWebGLAvailable()` did not release its temporary probe context.
+   - **Fix Implemented:** `isWebGLAvailable()` now explicitly calls `ctx.getExtension('WEBGL_lose_context')?.loseContext()`; the header `3D` toggle is disabled (`disabled`, `aria-disabled="true"`, localized `t.warnings.webglFallbackActive` tooltip and status banner) when WebGL2 is unavailable; `<LazyStudioScene>` is wrapped in `WebGLErrorBoundary` (`src/scene/WebGLErrorBoundary.tsx`) recovering cleanly to `<Reactor2DFallback>` on runtime context failures. Covered by 2 Playwright regressions in `tests/e2e/quality-regression.spec.ts`.
+4. **[Test Harness — Medium — PARTIALLY RESOLVED] `playwright.config.ts` Port `4173` Reuse & Parallel SwiftShader Contention:**
+   - **Fix Implemented:** `playwright.config.ts` now supports `PLAYWRIGHT_PORT` (defaulting to `4173`) and sets `reuseExistingServer: !process.env.CI && !process.env.PLAYWRIGHT_PORT`, preventing cross-worktree preview server collisions. (Note: SwiftShader single-worker pinning remains optional via `--workers=1` when diagnosing contention.)
 5. **[Visual / UX — Minor Polish]:**
    - `RunsCompareTab` narrow `Δ (B − A)` column wraps `%)` onto a second line (`+606.1 (+129` / `%)`) — add `white-space: nowrap` around percentage badges.
    - Polish `viewport-toolbar` wraps onto 2 rows at `1440px` due to longer labels (legible, slightly reduces above-the-fold KPI clearance).
@@ -181,3 +182,36 @@ The following concrete findings were identified during baseline profiling, stres
 - **Cross-browser verification:** Firefox and Safari/WebKit have **not** been executed locally because their Playwright browser binaries (and macOS/iOS Safari) are not installed on this Windows host. Install with `npx playwright install firefox webkit` (and run Safari on macOS/iOS) before claiming cross-browser compatibility.
 - **Physical mobile & discrete GPU verification:** Mobile responsiveness (`390×844`) is verified in headless Chromium emulation only; real Android/iOS GPU frame pacing (`p95 ≤ 40 ms` @ 30 fps) and discrete GPU profiling remain future gates.
 - **Scientific model scope:** This baseline verifies code quality, solver conservation residuals, UI/worker invariants, and rendering/memory performance for the existing **illustrative L0/L1 model**; it does **not** constitute experimental calibration or validation (tracked in Issues #8 and #9).
+
+---
+
+## 9. 3D Rendering Optimization & No-WebGL Hardening — BEFORE (`a4f816b`) vs AFTER
+
+Measured back-to-back in the same worktree on the same host (AMD Ryzen 5 7640HS, Windows 11 Pro, Node `v22.14.0`, Chromium `160.0.8195.19`) via `npm run perf:baseline` before and after optimizing `StudioScene.tsx` (`StudioContactShadows` `frames={1}` + `StudioEnvironment` `React.memo`), hardening `App.tsx` + `WebGLErrorBoundary.tsx`, and adding `PLAYWRIGHT_PORT` support in `playwright.config.ts`.
+
+### 9.1 Frame-Time, Draw-Call & Triangle Comparison (Hardware GPU vs Software SwiftShader)
+
+| Scenario (Canvas On-Screen) | Profile | Frame Time `p50 / p95` (BEFORE → AFTER) | Draws / Frame `p50 / p95 / max` (BEFORE → AFTER) | Main / Offscreen / Instanced `p50` (BEFORE → AFTER) | Triangles / Frame `p50` (BEFORE → AFTER) | Delta Summary |
+|---|---|---:|---:|---:|---:|---|
+| **Air-Cathode Idle** | Hardware (Radeon 760M D3D11) | `16.7 / 16.8` → **`16.7 / 16.7 ms`** | `207 / 207 / 207` → **`102 / 102 / 102`** | `70 / 137 / 14` → **`70 / 32 / 7`** | `243,838` → **`121,916`** | **`-50.7%` draws, `-76.6%` offscreen, `-50.0%` tris** |
+| **Air-Cathode Orbit** | Hardware (Radeon 760M D3D11) | `16.7 / 16.7` → **`16.7 / 16.7 ms`** | `207 / 207 / 207` → **`102 / 102 / 102`** | `70 / 137 / 14` → **`70 / 32 / 7`** | `243,838` → **`121,916`** | **`-50.7%` draws, 60 FPS locked** |
+| **Air-Cathode Playback** (`10 Hz`) | Hardware (Radeon 760M D3D11) | `16.7 / 16.7` → **`16.7 / 16.7 ms`** | `207 / 226 / 226` → **`102 / 102 / 102`** | `70 / 137 / 14` → **`70 / 32 / 7`** | `243,838` → **`121,916`** | **`-54.9%` peak draws, `0` PMREM re-bakes** |
+| **H-Cell Idle** | Hardware (Radeon 760M D3D11) | `16.7 / 16.7` → **`16.7 / 16.8 ms`** | `197 / 197 / 197` → **`97 / 97 / 97`** | `66 / 131 / 12` → **`66 / 31 / 6`** | `223,790` → **`111,892`** | **`-50.8%` draws, `-76.3%` offscreen, `-50.0%` tris** |
+| **H-Cell Playback** (`10 Hz`) | Hardware (Radeon 760M D3D11) | `16.7 / 16.7` → **`16.7 / 16.7 ms`** | `197 / 216 / 216` → **`97 / 97 / 97`** | `66 / 131 / 12` → **`66 / 31 / 6`** | `223,790` → **`111,892`** | **`-55.1%` peak draws, `0` PMREM re-bakes** |
+| **Air-Cathode Idle** | Software (SwiftShader Vulkan) | `150.0 / 150.0` → **`116.6 / 116.7 ms`** | `207 / 207 / 207` → **`102 / 102 / 102`** | `70 / 137 / 14` → **`70 / 32 / 7`** | `243,838` → **`121,916`** | **`-22.3%` p50 frame time (`6.7 → 8.6 fps`)** |
+| **Air-Cathode Orbit** | Software (SwiftShader Vulkan) | `149.9 / 150.1` → **`100.1 / 116.7 ms`** | `207 / 207 / 207` → **`102 / 102 / 102`** | `70 / 137 / 14` → **`70 / 32 / 7`** | `243,838` → **`121,916`** | **`-33.2%` p50 frame time (`6.7 → 10.0 fps`)** |
+| **Air-Cathode Playback** (`10 Hz`) | Software (SwiftShader Vulkan) | `166.7 / 183.3` → **`116.7 / 133.4 ms`** | `250 / 250 / 250` → **`102 / 102 / 102`** | `70 / 180 / 14` → **`70 / 32 / 7`** | `244,114` → **`121,916`** | **`-59.2%` draws, `-82.2%` offscreen, `-30.0%` p50 FT** |
+| **H-Cell Idle** | Software (SwiftShader Vulkan) | `150.0 / 283.4` → **`116.7 / 133.4 ms`** | `197 / 197 / 197` → **`97 / 97 / 97`** | `66 / 131 / 12` → **`66 / 31 / 6`** | `223,790` → **`111,892`** | **`-22.2%` p50 / `-52.9%` p95 frame time** |
+| **H-Cell Playback** (`10 Hz`) | Software (SwiftShader Vulkan) | `166.7 / 183.4` → **`133.3 / 133.4 ms`** | `240 / 240 / 240` → **`97 / 97 / 97`** | `66 / 174 / 12` → **`66 / 31 / 6`** | `224,066` → **`111,892`** | **`-59.6%` draws, `-82.2%` offscreen, `-27.3%` p95 FT** |
+
+### 9.2 Memory, WebGL2 Disposal (5× Switch + Reset Cycles), Bundle & Visual Parity
+
+| Metric | BEFORE (`a4f816b`) | AFTER (Optimized) | Gate / Status |
+|---|---:|---:|---|
+| Hardware 5× Post-Warmup `JSHeapUsed` / `DOM` / `Listeners` Δ | `+0.414 MB` / `0` / `0` | **`+0.417 MB` / `0` / `0`** | **PASS** (`≤ 15 MB` / `≤ 50` / `≤ 80`) |
+| Hardware 5× WebGL2 `buffers` / `textures` / `programs` / `VAOs` / `FBOs` Δ | `0 / 0 / 0 / 0 / 0` | **`0 / 0 / 0 / -3 / 0`** | **PASS** (`0` leaks; `liveVaos` flat at `183` across cycles 1–5) |
+| SwiftShader 5× Post-Warmup `JSHeapUsed` / `DOM` / `Listeners` Δ | `+0.316 MB` / `-40` / `-2` | **`+0.150 MB` / `0` / `0`** | **PASS** |
+| SwiftShader 5× WebGL2 `buffers` / `textures` / `programs` / `VAOs` / `FBOs` Δ | `0 / 0 / 0 / 0 / 0` | **`0 / 0 / 0 / -3 / 0`** | **PASS** (`0` leaks) |
+| Bundle Gzip: 2D Initial / 3D Initial / All Runtime | `146.15` / `398.85` / `400.49 kB` | **`146.41` / `399.28` / `400.92 kB`** | **PASS** (`+0.43 kB` gzip; `12.5×` under `5,000 kB` budget) |
+| Visual Parity (`Air-Cathode Light` & `H-Cell Dark Exploded` screenshots) | Baseline reference | **Identical contact shadows & PBR softbox reflections** | **PASS** (verified pixel-by-pixel; contact shadow re-bakes cleanly on H-Cell Exploded switch) |
+| Console / Page / CSP Errors | `0 / 0 / 0` | **`0 / 0 / 0`** | **PASS** |

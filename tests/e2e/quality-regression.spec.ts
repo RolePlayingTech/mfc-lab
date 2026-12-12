@@ -69,10 +69,25 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
 
-    // Toggle button reflects active 2D fallback state
+    // Toggle button reflects active 2D fallback state and is disabled with accessible tooltip
     const toggle3D = page.getByRole('button', { name: 'Switch to 3D reactor view' });
     await expect(toggle3D).toBeVisible();
     await expect(toggle3D).toHaveAttribute('aria-pressed', 'true');
+    await expect(toggle3D).toBeDisabled();
+    await expect(toggle3D).toHaveAttribute('aria-disabled', 'true');
+    await expect(toggle3D).toHaveAttribute(
+      'title',
+      'WebGL2 unavailable — switched to accessible 2D schematic.'
+    );
+    await expect(page.locator('[data-warning-code="webgl_fallback_active"]')).toContainText(
+      'WebGL2 unavailable'
+    );
+
+    // Forced click on the disabled 3D button must NOT trigger 3D chunk loads, mount a canvas, or throw
+    await toggle3D.click({ force: true });
+    await page.waitForTimeout(200);
+    await expect(page.locator('.fallback-2d-svg')).toBeVisible();
+    await expect(page.locator('canvas')).toHaveCount(0);
 
     // ADR-0001 lazy split guard: 2D-only clients must NOT download lazy 3D vendor/scene chunks
     const eager3DRequests = requestedUrls.filter((u) =>
@@ -111,6 +126,79 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await expect(page.locator('.fallback-2d-svg [aria-label*="membrane"]')).toBeVisible();
 
     expect(errors, `No-WebGL fallback emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('releases WebGL2 probe context and recovers cleanly via WebGLErrorBoundary on runtime context failure', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    // Allow the initial App probe context to succeed (tracking WEBGL_lose_context cleanup),
+    // then fail subsequent WebGL context creation inside Three.js so WebGLErrorBoundary must catch it.
+    await page.addInitScript(() => {
+      let webglCalls = 0;
+      (window as unknown as { __probeContextLost?: boolean }).__probeContextLost = false;
+      const originalGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (
+        this: HTMLCanvasElement,
+        contextId: string,
+        options?: unknown
+      ): RenderingContext | null {
+        if (
+          contextId === 'webgl2' ||
+          contextId === 'webgl' ||
+          contextId === 'experimental-webgl'
+        ) {
+          webglCalls += 1;
+          if (webglCalls === 1) {
+            return {
+              getExtension: (name: string) =>
+                name === 'WEBGL_lose_context'
+                  ? {
+                      loseContext: () => {
+                        (window as unknown as { __probeContextLost?: boolean }).__probeContextLost =
+                          true;
+                      },
+                    }
+                  : null,
+            } as unknown as RenderingContext;
+          }
+          return null;
+        }
+        return originalGetContext.call(
+          this,
+          contextId as '2d',
+          options as CanvasRenderingContext2DSettings | undefined
+        );
+      } as typeof HTMLCanvasElement.prototype.getContext;
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('header.top-bar', { timeout: 25_000 });
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+
+    // Probe context must have been explicitly released via WEBGL_lose_context
+    const probeLost = await page.evaluate(
+      () => (window as unknown as { __probeContextLost?: boolean }).__probeContextLost
+    );
+    expect(probeLost).toBe(true);
+
+    // WebGLErrorBoundary catches the Three.js context failure and falls back to 2D SVG cleanly
+    await expect(page.locator('.fallback-2d-svg')).toBeVisible({ timeout: 15_000 });
+    const toggle3D = page.getByRole('button', { name: 'Switch to 3D reactor view' });
+    await expect(toggle3D).toBeDisabled();
+    await expect(toggle3D).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('[data-warning-code="webgl_fallback_active"]')).toBeVisible();
+
+    // Lab controls remain fully interactive after fallback recovery
+    const refPowerLocator = page.locator('[data-metric-id="powerDensity"] .prediction-value');
+    const beforePower = (await refPowerLocator.innerText()).trim();
+    await page.getByTestId('r-ext-slider').fill('500');
+    await expect(refPowerLocator).not.toHaveText(beforePower);
+    expect(pageErrors, `Uncaught pageerrors during WebGLErrorBoundary recovery: ${pageErrors.join(' | ')}`).toEqual([]);
   });
 
   test('rejects malformed and invalid-schema manifests safely and round-trips OCV (∞ Ω) manifest export/import', async ({
