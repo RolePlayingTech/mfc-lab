@@ -25,12 +25,18 @@ import {
 } from '../../data/catalogs/provenance.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
-import { Kinetics, UnitConversions } from '../../simulation/constants.ts';
+import {
+  Kinetics,
+  PHYSICAL_CONSTANTS,
+  sheToAgAgClV,
+  UnitConversions,
+} from '../../simulation/constants.ts';
 import {
   buildManifestCatalogProvenance,
   CATHODE_RESEARCH_OVERRIDE_SPECS,
   type CathodeResearchOverridePath,
   computeCathodeO2Transport,
+  computeEffectiveElectrolyteConductivitySPerM,
   resolveCanonicalOverridePath,
   resolveElectrodeAreas,
   resolveResearchOverrides,
@@ -259,6 +265,7 @@ export function ResearchPanel({
 
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [refScale, setRefScale] = useState<'SHE' | 'AgAgCl'>('SHE');
   const [lastFiniteResistanceOhm, setLastFiniteResistanceOhm] = useState<number>(() =>
     Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 150
   );
@@ -266,6 +273,24 @@ export function ResearchPanel({
   const isL0 = config.fidelity === 'L0';
   const isOpenCircuit = !Number.isFinite(config.externalResistanceOhm);
   const isContinuous = config.flowRateM3PerS > 1e-15;
+  const isHCell = config.topology === 'dual-chamber-hcell';
+  const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
+  const nernstSlopeMvPerPh =
+    ((Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) /
+      PHYSICAL_CONSTANTS.FARADAY) *
+    1000;
+  const hcellDeltaPh = isHCell ? config.catholytePh - config.ph : 0;
+  const hcellNernstShiftMv = -nernstSlopeMvPerPh * hcellDeltaPh;
+
+  const formatHalfCellPotential = (eSheV: number): string => {
+    const val = refScale === 'SHE' ? eSheV : sheToAgAgClV(eSheV, config.temperatureK);
+    const sign = val >= 0 ? '+' : '−';
+    const unitLabel =
+      refScale === 'SHE'
+        ? t.research.electrochemistryLedger.scaleShe
+        : t.research.electrochemistryLedger.scaleAgAgCl;
+    return `${sign}${Math.abs(val).toFixed(3)} ${t.units.volts} ${unitLabel}`;
+  };
 
   const tempC = UnitConversions.kelvinToCelsius(config.temperatureK);
   const roundedKelvin = Math.round(config.temperatureK * 10) / 10;
@@ -627,11 +652,13 @@ export function ResearchPanel({
 
             <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
-                <span>{t.parameters.ph}</span>
+                <span>{isHCell ? t.parameters.ph : t.parameters.bulkPh}</span>
                 <strong>{config.ph.toFixed(1)}</strong>
               </div>
               <input
                 type="range"
+                aria-label={isHCell ? t.parameters.ph : t.parameters.bulkPh}
+                data-testid="anolyte-ph-slider"
                 min={4.5}
                 max={9.5}
                 step={0.1}
@@ -645,7 +672,62 @@ export function ResearchPanel({
                 disabled={isL0}
                 onSnapMedian={() => sim.updateLiveConfig({ ph: CORPUS_RANGES.ph.p50 })}
               />
+              {!isHCell && !isL0 && (
+                <small className="catalog-note" data-testid="single-chamber-ph-note">
+                  {t.parameters.singleChamberPhNote} (f<sub>bio</sub>=
+                  {(snapshot.biologicalPhActivityFactor * 100).toFixed(0)}%)
+                </small>
+              )}
             </label>
+
+            {isHCell && (
+              <div
+                className={`slider-field compact-subcontrol ${isL0 ? 'control-disabled' : ''}`}
+                data-testid="catholyte-ph-control"
+              >
+                <div className="slider-header">
+                  <span>{t.parameters.catholytePh}</span>
+                  <div className="header-right-inline">
+                    <strong>{config.catholytePh.toFixed(1)}</strong>
+                    <button
+                      type="button"
+                      className="btn-snap"
+                      data-testid="match-ph-btn"
+                      disabled={isL0}
+                      onClick={() => sim.updateLiveConfig({ catholytePh: config.ph })}
+                    >
+                      {t.parameters.matchAnolytePh}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  aria-label={t.parameters.catholytePh}
+                  data-testid="catholyte-ph-slider"
+                  min={2.0}
+                  max={12.0}
+                  step={0.1}
+                  disabled={isL0}
+                  value={config.catholytePh}
+                  onChange={(e) => sim.updateLiveConfig({ catholytePh: Number(e.target.value) })}
+                />
+                <div className="ph-gradient-row" data-testid="hcell-ph-gradient-readout">
+                  <span className="corpus-hint-text">
+                    {t.parameters.hcellPhGradientPrefix} (pH<sub>c</sub> − pH<sub>a</sub>):{' '}
+                    <strong>
+                      {hcellDeltaPh >= 0 ? `+${hcellDeltaPh.toFixed(1)}` : hcellDeltaPh.toFixed(1)}
+                    </strong>
+                  </span>
+                  <span className="prov-chip">
+                    ΔE<sub>emf</sub>{' '}
+                    {hcellNernstShiftMv >= 0
+                      ? `+${hcellNernstShiftMv.toFixed(1)}`
+                      : hcellNernstShiftMv.toFixed(1)}{' '}
+                    {t.units.millivolts}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
@@ -708,7 +790,7 @@ export function ResearchPanel({
               </label>
             )}
 
-            <label
+            <div
               className={`slider-field ${isL0 || !config.deriveInternalResistance ? 'control-disabled' : ''}`}
             >
               <div className="slider-header">
@@ -719,6 +801,8 @@ export function ResearchPanel({
               </div>
               <input
                 type="range"
+                aria-label={t.parameters.electrolyteConductivity}
+                data-testid="conductivity-slider"
                 min={0.15}
                 max={2.5}
                 step={0.05}
@@ -728,7 +812,64 @@ export function ResearchPanel({
                   sim.updateLiveConfig({ electrolyteConductivitySPerM: Number(e.target.value) })
                 }
               />
-            </label>
+              <div className="compact-subcontrol">
+                <div
+                  className="segmented full-width compact-toggle"
+                  role="group"
+                  aria-label={t.parameters.conductivityBasisLabel}
+                  data-testid="conductivity-basis-toggle"
+                >
+                  <button
+                    type="button"
+                    disabled={isL0 || !config.deriveInternalResistance}
+                    data-basis="reference_25C"
+                    className={config.conductivityBasis === 'reference_25C' ? 'active' : ''}
+                    aria-pressed={config.conductivityBasis === 'reference_25C'}
+                    onClick={() => sim.updateLiveConfig({ conductivityBasis: 'reference_25C' })}
+                  >
+                    {t.parameters.conductivityBasisRef25}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isL0 || !config.deriveInternalResistance}
+                    data-basis="measured_at_operating_T"
+                    className={
+                      config.conductivityBasis === 'measured_at_operating_T' ? 'active' : ''
+                    }
+                    aria-pressed={config.conductivityBasis === 'measured_at_operating_T'}
+                    onClick={() =>
+                      sim.updateLiveConfig({ conductivityBasis: 'measured_at_operating_T' })
+                    }
+                  >
+                    {t.parameters.conductivityBasisOperatingT}
+                  </button>
+                </div>
+                <div className="ph-gradient-row" data-testid="effective-conductivity-readout">
+                  <span className="corpus-hint-text">
+                    {t.parameters.effectiveConductivityLabel}:{' '}
+                    <strong>
+                      {effectiveConductivity.toFixed(3)} {t.units.siemensPerM}
+                    </strong>{' '}
+                    (
+                    {config.conductivityBasis === 'reference_25C'
+                      ? t.parameters.conductivityArrheniusNote
+                      : t.parameters.conductivityDirectNote}
+                    )
+                  </span>
+                  <span
+                    className={`prov-status-badge ${
+                      config.conductivityBasis === 'reference_25C'
+                        ? 'prov-status-literature_range'
+                        : 'prov-status-measured'
+                    }`}
+                  >
+                    {config.conductivityBasis === 'reference_25C'
+                      ? t.research.provenanceInspector.statuses.literature_range
+                      : t.research.provenanceInspector.statuses.measured}
+                  </span>
+                </div>
+              </div>
+            </div>
           </section>
 
           {/* Materials catalog (Messai-io/MESS-Materials CC BY 4.0) */}
@@ -1857,6 +1998,110 @@ export function ResearchPanel({
                 </li>
               ))}
             </ul>
+          </section>
+
+          <section className="card" data-testid="electrochemistry-ph-t-ledger">
+            <div className="row-between">
+              <h3>{t.research.electrochemistryLedger.title}</h3>
+              {!isL0 && (
+                <div
+                  className="segmented compact-ref-toggle"
+                  role="group"
+                  aria-label={t.research.electrochemistryLedger.referenceScaleLabel}
+                  data-testid="reference-electrode-toggle"
+                >
+                  <button
+                    type="button"
+                    className={refScale === 'SHE' ? 'active' : ''}
+                    aria-pressed={refScale === 'SHE'}
+                    onClick={() => setRefScale('SHE')}
+                  >
+                    SHE
+                  </button>
+                  <button
+                    type="button"
+                    className={refScale === 'AgAgCl' ? 'active' : ''}
+                    aria-pressed={refScale === 'AgAgCl'}
+                    onClick={() => setRefScale('AgAgCl')}
+                  >
+                    Ag/AgCl
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {isL0 ? (
+              <p className="catalog-note" style={{ margin: 0 }}>
+                {t.research.electrochemistryLedger.l0InactiveNote}
+              </p>
+            ) : (
+              <>
+                <div className="metrics-table">
+                  <div>
+                    <span>{t.metrics.anodeEqPotential}</span>
+                    <strong data-testid="ledger-e-an-eq">
+                      {formatHalfCellPotential(snapshot.anodeEquilibriumPotentialSheV)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.cathodeEqPotential}</span>
+                    <strong data-testid="ledger-e-cat-eq">
+                      {formatHalfCellPotential(snapshot.cathodeEquilibriumPotentialSheV)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.thermodynamicEmf}</span>
+                    <strong data-testid="ledger-e-emf">
+                      {snapshot.outputs.reversibleVoltageV.toFixed(3)} {t.units.volts}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.anodeOpPotential}</span>
+                    <strong data-testid="ledger-e-an-op">
+                      {formatHalfCellPotential(snapshot.anodeOperatingPotentialSheV)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.cathodeOpPotential}</span>
+                    <strong data-testid="ledger-e-cat-op">
+                      {formatHalfCellPotential(snapshot.cathodeOperatingPotentialSheV)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.referenceElectrodeOffset}</span>
+                    <strong>
+                      +{snapshot.referenceElectrodeAgAgClSheV.toFixed(4)} {t.units.volts}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.effectiveConductivity}</span>
+                    <strong data-testid="ledger-sigma-t">
+                      {snapshot.effectiveElectrolyteConductivitySPerM.toFixed(3)}{' '}
+                      {t.units.siemensPerM}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.bioTempActivity}</span>
+                    <strong data-testid="ledger-fbio-t">
+                      {(snapshot.biologicalTempActivityFactor * 100).toFixed(1)} {t.units.percent}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.bioPhActivity}</span>
+                    <strong data-testid="ledger-fbio-ph">
+                      {(snapshot.biologicalPhActivityFactor * 100).toFixed(1)} {t.units.percent}
+                    </strong>
+                  </div>
+                </div>
+                <div className="electrochem-scope-box" data-testid="electrochemistry-scope-note">
+                  <p>{t.research.electrochemistryLedger.ocvConventionNote}</p>
+                  <p>
+                    <strong>{t.research.electrochemistryLedger.scopeNoteTitle}</strong>{' '}
+                    {t.research.electrochemistryLedger.scopeNoteBody}
+                  </p>
+                </div>
+              </>
+            )}
           </section>
 
           <section className="card" data-testid="cathode-orr-diagnostics">

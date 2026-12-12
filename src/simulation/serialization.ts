@@ -64,10 +64,11 @@ export interface ManifestImportResult {
 }
 
 /**
- * Migrates a partial or legacy v0.2.0 / v0.3.0 SimulationConfig to current schema v0.4.0:
+ * Migrates a partial or legacy v0.2.0 / v0.3.0 / v0.4.0 SimulationConfig to current schema v0.5.0:
  * - Maps legacy shared `electrodeAreaM2` -> independent `anodeAreaM2` and `cathodeAreaM2`
  * - Populates topology-appropriate `gdlId`, `catalystLoadingMgPerCm2`, `airSideRelativeHumidity`,
- *   and `airSideOxygenMoleFraction` without fabricating missing values for monolithic electrodes.
+ *   `airSideOxygenMoleFraction`, `conductivityBasis`, and `catholytePh` without fabricating
+ *   missing values for monolithic electrodes.
  */
 export function migrateSimulationConfig(
   incomingCfg: Partial<SimulationConfig>,
@@ -77,7 +78,8 @@ export function migrateSimulationConfig(
   const migratedSchema =
     incomingCfg.schemaVersion === '0.2.0' ||
     incomingCfg.schemaVersion === '0.3.0' ||
-    incomingCfg.schemaVersion === '0.4.0'
+    incomingCfg.schemaVersion === '0.4.0' ||
+    incomingCfg.schemaVersion === '0.5.0'
       ? CURRENT_SCHEMA_VERSION
       : fallbackConfig.schemaVersion;
 
@@ -120,6 +122,16 @@ export function migrateSimulationConfig(
         ? incomingOverrides
         : undefined;
 
+  const resolvedPh = incomingCfg.ph ?? fallbackConfig.ph;
+  const catholytePh =
+    incomingCfg.catholytePh !== undefined
+      ? incomingCfg.catholytePh
+      : resolvedPh;
+  const conductivityBasis =
+    incomingCfg.conductivityBasis !== undefined
+      ? incomingCfg.conductivityBasis
+      : 'reference_25C';
+
   // Strip deprecated `electrodeAreaM2` after clean migration into independent anode/cathode areas
   const restIncoming = { ...incomingCfg };
   delete restIncoming.electrodeAreaM2;
@@ -132,6 +144,9 @@ export function migrateSimulationConfig(
     cathodeAreaM2,
     gdlId: hasGdl(gdlId) ? gdlId : gdlId,
     catalystLoadingMgPerCm2,
+    conductivityBasis,
+    ph: resolvedPh,
+    catholytePh,
     airSideRelativeHumidity:
       incomingCfg.airSideRelativeHumidity ?? fallbackConfig.airSideRelativeHumidity,
     airSideOxygenMoleFraction:

@@ -43,6 +43,8 @@ function formatWarningMessage(code: string, t: TranslationDictionary): string {
       return t.warnings.transportLimited;
     case 'no_feasible_solution':
       return t.warnings.noFeasibleSolution;
+    case 'substrate_depleted_nernst_floor':
+      return t.warnings.substrateDepletedNernstFloor;
     default:
       return t.warnings.outOfRange;
   }

@@ -22,7 +22,13 @@ import {
   type ManifestCatalogProvenance,
   validateExperimentParameterOverride,
 } from '../data/catalogs/provenance.ts';
-import { GasLiquidTransport, Kinetics, PHYSICAL_CONSTANTS } from './constants.ts';
+import {
+  agAgClPotentialVsSheV,
+  GasLiquidTransport,
+  Kinetics,
+  PHYSICAL_CONSTANTS,
+  sheToAgAgClV,
+} from './constants.ts';
 import type {
   ChamberGeometry,
   CircuitOutputs,
@@ -43,6 +49,138 @@ const MAX_CFL_DILUTION_STEP = 0.25; // Ensures Q/V * h <= 0.25 (zero washout ove
 const TRANSPORT_PLATEAU_FRACTION = 0.999; // 99.9% of j_lim,O2 marks the O2 mass-transport ceiling
 const BULK_O2_DISPERSION_M2_PER_S = 3.0e-7; // Reduced-order L1 bulk electrolyte O2 dispersion (mild natural convection)
 const FALLBACK_ROLLED_GDL_KO2_M_PER_S = 1.8e-5; // Illustrative fallback when GDL measured k_O2 is unknown
+
+// Exact precomputed ln(Q_ref) so acetate/bicarbonate half-cell reproduces Logan et al. (2006)
+// E_an,eq = -0.296 V vs SHE identically at 25 °C (298.15 K), pH 7.0, S = 1.0 kg COD/m³ (1 g/L).
+const NERNST_SLOPE_25C_V_PER_PH =
+  (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
+  PHYSICAL_CONSTANTS.FARADAY;
+const ACETATE_LN_Q_REF =
+  (PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V -
+    1.125 * NERNST_SLOPE_25C_V_PER_PH * 7.0 -
+    PHYSICAL_CONSTANTS.E_ANODE_ACETATE_REF_SHE_25C_V) /
+  ((PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
+    (8 * PHYSICAL_CONSTANTS.FARADAY));
+
+export interface HalfCellThermodynamics {
+  readonly anodeEquilibriumPotentialSheV: number;
+  readonly cathodeEquilibriumPotentialSheV: number;
+  readonly anodeEquilibriumPotentialAgAgClV: number;
+  readonly cathodeEquilibriumPotentialAgAgClV: number;
+  readonly referenceElectrodeAgAgClSheV: number;
+  readonly thermodynamicEmfV: number;
+  readonly effectiveAnolytePh: number;
+  readonly effectiveCatholytePh: number;
+  readonly nernstSlopeVPerPh: number;
+  readonly substrateDepletedFloorActive: boolean;
+}
+
+/**
+ * Resolves effective imposed anolyte and catholyte pH according to reactor topology:
+ * - Single-chamber Air-Cathode shares one bulk electrolyte: pH_a = pH_c = config.ph.
+ * - Dual-chamber H-Cell permits independent imposed catholyte pH_c = config.catholytePh.
+ */
+export function resolveEffectiveChamberPh(config: SimulationConfig): {
+  readonly anolytePh: number;
+  readonly catholytePh: number;
+} {
+  const anolytePh = config.ph;
+  const catholytePh =
+    config.topology === 'dual-chamber-hcell' && Number.isFinite(config.catholytePh)
+      ? config.catholytePh
+      : anolytePh;
+  return { anolytePh, catholytePh };
+}
+
+/**
+ * Computes effective operating electrolyte ionic conductivity σ(T) [S/m]:
+ * - 'reference_25C': Arrhenius/Walden scaling with E_a,σ = 15,000 J/mol (+2.03%/K at 25 °C).
+ * - 'measured_at_operating_T' (or L0): uses input conductivity directly with zero double-scaling.
+ */
+export function computeEffectiveElectrolyteConductivitySPerM(config: SimulationConfig): number {
+  const base = Math.max(0.05, config.electrolyteConductivitySPerM);
+  const basis = config.conductivityBasis ?? 'reference_25C';
+  if (config.fidelity === 'L0' || basis === 'measured_at_operating_T') {
+    return base;
+  }
+  return (
+    base *
+    Kinetics.arrheniusFactor(
+      config.temperatureK,
+      PHYSICAL_CONSTANTS.EA_CONDUCTIVITY_J_PER_MOL,
+      PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+    )
+  );
+}
+
+/**
+ * Computes explicit half-cell Nernst equilibrium potentials vs SHE and sat. KCl Ag/AgCl:
+ * - Anode (acetate/bicarbonate reference convention per Logan et al. 2006, NIST ΔS°):
+ *     2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O, E_an,eq(25 °C, pH 7, 1 g/L) = -0.296 V vs SHE
+ * - Cathode (4e- ORR, humid-air pO2, pH_c):
+ *     O2 + 4 H+ + 4 e- <-> 2 H2O, E_cat,eq(25 °C, pH 7, air) ≈ +0.805 V vs SHE
+ * - Unclamped smooth substrate activity ln(max(S, 1e-6) / S_ref) with S_ref = 1.0 kg/m³.
+ */
+export function computeHalfCellThermodynamics(params: {
+  temperatureK: number;
+  anolytePh: number;
+  catholytePh: number;
+  codKgPerM3: number;
+  pO2Pa: number;
+}): HalfCellThermodynamics {
+  const { temperatureK, anolytePh, catholytePh, codKgPerM3, pO2Pa } = params;
+  const nernstSlopeVPerPh =
+    (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) / PHYSICAL_CONSTANTS.FARADAY;
+  const dT = temperatureK - PHYSICAL_CONSTANTS.STANDARD_TEMP_K;
+
+  // Cathode 4e- ORR vs SHE
+  const e0Cat = PHYSICAL_CONSTANTS.E0_ORR_SHE_25C_V + PHYSICAL_CONSTANTS.D_E0_ORR_DT_V_PER_K * dT;
+  const pO2Atm = Math.max(1e-6, pO2Pa / PHYSICAL_CONSTANTS.STANDARD_ATM_PA);
+  const cathodeEquilibriumPotentialSheV =
+    e0Cat +
+    ((PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) /
+      (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY)) *
+      Math.log(pO2Atm) -
+    nernstSlopeVPerPh * catholytePh;
+
+  // Anode acetate/bicarbonate reference vs SHE (unclamped smooth substrate Nernst activity)
+  const e0An =
+    PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V + PHYSICAL_CONSTANTS.D_E0_ACETATE_DT_V_PER_K * dT;
+  const substrateDepletedFloorActive = codKgPerM3 <= 1e-9;
+  const sEff = Math.max(PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_FLOOR_KG_PER_M3, codKgPerM3);
+  const anodeEquilibriumPotentialSheV =
+    e0An -
+    1.125 * nernstSlopeVPerPh * anolytePh -
+    ((PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) / (8 * PHYSICAL_CONSTANTS.FARADAY)) *
+      (ACETATE_LN_Q_REF + Math.log(sEff / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3));
+
+  const referenceElectrodeAgAgClSheV = agAgClPotentialVsSheV(temperatureK);
+  const anodeEquilibriumPotentialAgAgClV = sheToAgAgClV(
+    anodeEquilibriumPotentialSheV,
+    temperatureK
+  );
+  const cathodeEquilibriumPotentialAgAgClV = sheToAgAgClV(
+    cathodeEquilibriumPotentialSheV,
+    temperatureK
+  );
+  const thermodynamicEmfV = Math.max(
+    0,
+    cathodeEquilibriumPotentialSheV - anodeEquilibriumPotentialSheV
+  );
+
+  return {
+    anodeEquilibriumPotentialSheV,
+    cathodeEquilibriumPotentialSheV,
+    anodeEquilibriumPotentialAgAgClV,
+    cathodeEquilibriumPotentialAgAgClV,
+    referenceElectrodeAgAgClSheV,
+    thermodynamicEmfV,
+    effectiveAnolytePh: anolytePh,
+    effectiveCatholytePh: catholytePh,
+    nernstSlopeVPerPh,
+    substrateDepletedFloorActive,
+  };
+}
 
 export type CathodeResearchOverridePath =
   | 'cathode.transferCoefficientAlpha'
@@ -530,16 +668,22 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
   const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
   const cathodeArea = Math.max(1e-6, areas.cathodeAreaM2);
   const effectiveCrossSectionM2 = Math.sqrt(anodeArea * cathodeArea);
-  const conductivity = Math.max(0.05, config.electrolyteConductivitySPerM);
+  const conductivity = computeEffectiveElectrolyteConductivitySPerM(config);
 
   // Dual-chamber H-cell has an electrolyte bridge constriction factor; single-chamber air-cathode has open cross-section.
   const bridgeFactor = config.topology === 'dual-chamber-hcell' ? 2.2 : 1.05;
   const electrolyteOhm =
     (bridgeFactor * config.electrodeSpacingM) / (conductivity * effectiveCrossSectionM2);
 
-  // Membrane/separator ionic resistance scales with min(A_a, A_c) (bridge constriction ~65% in H-cell)
+  // Membrane/separator ionic resistance scales with min(A_a, A_c) and aqueous ion mobility Arrhenius(T)
   const membraneAreaFactor = config.topology === 'dual-chamber-hcell' ? 0.65 : 1.0;
-  const membraneAsr = membrane.areaSpecificResistanceOhmM2.value ?? 0;
+  const membraneAsr25 = membrane.areaSpecificResistanceOhmM2.value ?? 0;
+  const membraneMobilityFactor = Kinetics.arrheniusFactor(
+    config.temperatureK,
+    PHYSICAL_CONSTANTS.EA_MEMBRANE_IONIC_J_PER_MOL,
+    PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+  );
+  const membraneAsr = membraneAsr25 / Math.max(0.1, membraneMobilityFactor);
   const membraneOhm = membraneAsr / (Math.min(anodeArea, cathodeArea) * membraneAreaFactor);
 
   // Electrode substrate + catalyst + GDL projected-area resistance (each normalized to its own projected area)
@@ -581,6 +725,7 @@ const VALID_TOPOLOGIES = new Set<string>(['air-cathode-mfc', 'dual-chamber-hcell
 const VALID_FIDELITIES = new Set<string>(['L0', 'L1']);
 const VALID_PROVENANCES = new Set<string>(['illustrative', 'literature', 'calibrated']);
 const VALID_CHAMBER_SHAPES = new Set<string>(['rectangular', 'cylindrical']);
+const VALID_CONDUCTIVITY_BASES = new Set<string>(['reference_25C', 'measured_at_operating_T']);
 
 /**
  * Validates physical bounds and flags out-of-range conditions.
@@ -619,6 +764,9 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   }
   if (!Number.isFinite(config.electrolyteConductivitySPerM) || config.electrolyteConductivitySPerM <= 0) {
     errors.push('electrolyteConductivitySPerM must be > 0');
+  }
+  if (!VALID_CONDUCTIVITY_BASES.has(String(config.conductivityBasis))) {
+    errors.push(`invalid conductivityBasis: ${String(config.conductivityBasis)}`);
   }
   if (
     config.catalystLoadingMgPerCm2 !== null &&
@@ -708,6 +856,9 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   }
   if (!Number.isFinite(config.ph) || config.ph < 2 || config.ph > 12) {
     errors.push('ph must be within [2, 12]');
+  }
+  if (!Number.isFinite(config.catholytePh) || config.catholytePh < 2 || config.catholytePh > 12) {
+    errors.push('catholytePh must be within [2, 12]');
   }
 
   // Catalog integrity validation (reject unknown IDs or cathode-only treatments on the anode)
@@ -939,6 +1090,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
         aerobicCodSinkKgPerS: 0,
         anaerobicCodAvailableKgPerS: 0,
         reversibleVoltageV: config.openCircuitVoltageV,
+        anodeEquilibriumPotentialSheV: 0,
+        cathodeEquilibriumPotentialSheV: config.openCircuitVoltageV,
+        anodeOperatingPotentialSheV: 0,
+        cathodeOperatingPotentialSheV: config.openCircuitVoltageV,
+        referenceElectrodeAgAgClSheV: PHYSICAL_CONSTANTS.E_AG_AGCL_SAT_25C_V,
+        effectiveElectrolyteConductivitySPerM: 0,
+        biologicalPhActivityFactor: 1,
+        biologicalTempActivityFactor: 1,
         effectiveInternalResistanceOhm: rOhmic,
         ohmicBreakdown,
         lossBreakdown: {
@@ -985,6 +1144,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       aerobicCodSinkKgPerS: 0,
       anaerobicCodAvailableKgPerS: 0,
       reversibleVoltageV: config.openCircuitVoltageV,
+      anodeEquilibriumPotentialSheV: 0,
+      cathodeEquilibriumPotentialSheV: config.openCircuitVoltageV,
+      anodeOperatingPotentialSheV: 0,
+      cathodeOperatingPotentialSheV: config.openCircuitVoltageV,
+      referenceElectrodeAgAgClSheV: PHYSICAL_CONSTANTS.E_AG_AGCL_SAT_25C_V,
+      effectiveElectrolyteConductivitySPerM: 0,
+      biologicalPhActivityFactor: 1,
+      biologicalTempActivityFactor: 1,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
       lossBreakdown: {
@@ -1012,21 +1179,25 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 
   const monod = Kinetics.monod(state.codKgPerM3, config.halfSaturationCodKgPerM3);
 
-  // Organism-informed temperature response: Arrhenius rise up to tempOptC, thermal stress drop above tempMaxC
+  // Organism-informed temperature response: Arrhenius rise up to tempOptC, thermal denaturation above tempOptC
   const tempC = config.temperatureK - 273.15;
   const optTempK = microbe.tempOptC + 273.15;
-  let tempFactor: number;
-  if (tempC <= microbe.tempOptC) {
-    tempFactor = Math.min(1.6, Math.max(0.05, Kinetics.arrheniusFactor(config.temperatureK, 42000, optTempK)));
-  } else {
-    const excessSpan = Math.max(5, microbe.tempMaxC - microbe.tempOptC);
-    const ratio = (tempC - microbe.tempOptC) / excessSpan;
-    tempFactor = Math.max(0.05, Math.exp(-1.6 * ratio * ratio));
-  }
+  const excessSpanC = Math.max(5, microbe.tempMaxC - microbe.tempOptC);
+  const thermalDenaturationFactor =
+    tempC <= microbe.tempOptC
+      ? 1.0
+      : Math.max(1e-3, Math.exp(-1.6 * Math.pow((tempC - microbe.tempOptC) / excessSpanC, 2)));
+  const tempFactor =
+    tempC <= microbe.tempOptC
+      ? Math.min(1.6, Math.max(0.05, Kinetics.arrheniusFactor(config.temperatureK, 42000, optTempK)))
+      : thermalDenaturationFactor;
 
-  // Organism-informed pH Gaussian window
+  // Imposed chamber pH: single-chamber Air-Cathode shares bulk pH; H-Cell separates anolyte & catholyte pH.
+  // Biological pH activity tracks strictly anolyte pH (where the anodic biofilm resides).
+  const { anolytePh, catholytePh } = resolveEffectiveChamberPh(config);
   const phHalfSpan = Math.max(0.6, (microbe.phMax - microbe.phMin) * 0.45);
-  const phFactor = Kinetics.phGaussianFactor(config.ph, microbe.phOpt, phHalfSpan);
+  const phFactor = Kinetics.phGaussianFactor(anolytePh, microbe.phOpt, phHalfSpan);
+  const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
 
   // Surface biocompatibility and biofilm-accessible macro/mesoporous area modestly modulate effective uptake
   // Strictly uses provenanced bioAccessibleAreaFactor — NEVER N₂ BET specificSurfaceArea or cathode catalyst!
@@ -1082,21 +1253,17 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     return { nO2Orr, nO2Cross, codAerobicKgPerS, codAnaerobicKgPerS, iSupplyA, ceCeiling };
   };
 
-  // Reversible cell voltage baseline (Issue #6 will replace this with half-cell SHE/AgCl Nernst)
-  const topologyOcvShift = config.topology === 'air-cathode-mfc' ? 0.03 : 0.0;
-  const substrateActivity = Math.max(
-    1e-6,
-    state.codKgPerM3 / Math.max(1e-6, config.halfSaturationCodKgPerM3)
-  );
-  const eRev = Math.max(
-    0,
-    config.openCircuitVoltageV +
-      topologyOcvShift +
-      ((PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) / (4 * PHYSICAL_CONSTANTS.FARADAY)) *
-        Math.log(Math.min(10, substrateActivity))
-  );
+  // Explicit half-cell Nernst thermodynamics vs SHE & Ag/AgCl (Logan et al. 2006; unclamped COD activity)
+  const halfCell = computeHalfCellThermodynamics({
+    temperatureK: config.temperatureK,
+    anolytePh,
+    catholytePh,
+    codKgPerM3: state.codKgPerM3,
+    pO2Pa: transport.pO2Pa,
+  });
+  const eRev = halfCell.thermodynamicEmfV;
 
-  // Cathode ORR kinetics (n_rds = 1, single α_c slope knob, parallel support + diminishing-utilization catalyst loading)
+  // Cathode ORR kinetics (n_rds = 1, single α_c slope knob, Arrhenius i0_c(T), parallel support + catalyst loading)
   const supportI0Base = bareCarbon.exchangeCurrentDensityApm2.value ?? 2.5e-4;
   const supportAlpha = bareCarbon.transferCoefficientAlpha.value ?? 0.44;
 
@@ -1113,13 +1280,18 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 
   const pO2RefPa = PHYSICAL_CONSTANTS.AMBIENT_O2_MOLE_FRACTION * PHYSICAL_CONSTANTS.STANDARD_ATM_PA;
   const o2KineticFactor = Math.sqrt(Math.max(1e-6, transport.pO2Pa / pO2RefPa));
+  const cathodeArrheniusFactor = Kinetics.arrheniusFactor(
+    config.temperatureK,
+    PHYSICAL_CONSTANTS.EA_ORR_DEFAULT_J_PER_MOL,
+    PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+  );
 
-  const supportI0Eff = Math.max(1e-12, supportI0Base * o2KineticFactor);
+  const supportI0Eff = Math.max(1e-12, supportI0Base * cathodeArrheniusFactor * o2KineticFactor);
   const catI0Base =
     overrides.cathodeExchangeCurrentDensityApm2 ??
     cathode.exchangeCurrentDensityApm2.value ??
     config.exchangeCurrentDensityApm2;
-  const catI0Eff = Math.max(1e-12, catI0Base * o2KineticFactor);
+  const catI0Eff = Math.max(1e-12, catI0Base * cathodeArrheniusFactor * o2KineticFactor);
 
   const catAlphaBase = cathode.transferCoefficientAlpha.value ?? 0.5;
   const catAlphaEff = overrides.cathodeTransferCoefficientAlpha ?? catAlphaBase;
@@ -1161,6 +1333,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
       anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
       reversibleVoltageV: eRev,
+      anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
+      cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
+      anodeOperatingPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
+      cathodeOperatingPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
+      referenceElectrodeAgAgClSheV: halfCell.referenceElectrodeAgAgClSheV,
+      effectiveElectrolyteConductivitySPerM: effectiveConductivity,
+      biologicalPhActivityFactor: phFactor,
+      biologicalTempActivityFactor: tempFactor,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
       lossBreakdown: {
@@ -1178,11 +1358,28 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     };
   }
 
-  // Anode effective exchange current density [A/m²] (strictly provenanced bioAccessibleAreaFactor, NEVER √BET!)
+  // Anode effective exchange current density [A/m²]:
+  // Strictly provenanced bioAccessibleAreaFactor (NEVER √BET) + thermally-bounded Arrhenius activation
+  // capped by enzyme thermal denaturation above organism T_opt.
   const treatmentAreaMultiplier = treatment.accessibleAreaMultiplier.value ?? 1.0;
   const anodeAccessibleFactor = anodeBioAccess * treatmentAreaMultiplier;
   const anodeI0Base = anode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
-  const i0AnodeApm2 = Math.max(1e-6, anodeI0Base * anodeAccessibleFactor * 25);
+  const anodeThermalActivation =
+    tempC <= microbe.tempOptC
+      ? Kinetics.arrheniusFactor(
+          config.temperatureK,
+          PHYSICAL_CONSTANTS.EA_ANODE_EET_J_PER_MOL,
+          PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+        )
+      : Kinetics.arrheniusFactor(
+          optTempK,
+          PHYSICAL_CONSTANTS.EA_ANODE_EET_J_PER_MOL,
+          PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+        ) * thermalDenaturationFactor;
+  const i0AnodeApm2 = Math.max(
+    1e-6,
+    anodeI0Base * anodeAccessibleFactor * 25 * anodeThermalActivation
+  );
 
   // Cathodic O2 transport limiting current [A] scales strictly with cathodeAreaM2 (NEVER anode area or BET!)
   const iTransportMaxA = jLimO2Apm2 * cathodeArea * TRANSPORT_PLATEAU_FRACTION;
@@ -1252,6 +1449,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
       anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
       reversibleVoltageV: eRev,
+      anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
+      cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
+      anodeOperatingPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
+      cathodeOperatingPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
+      referenceElectrodeAgAgClSheV: halfCell.referenceElectrodeAgAgClSheV,
+      effectiveElectrolyteConductivitySPerM: effectiveConductivity,
+      biologicalPhActivityFactor: phFactor,
+      biologicalTempActivityFactor: tempFactor,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
       lossBreakdown: {
@@ -1332,6 +1537,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
       anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
       reversibleVoltageV: eRev,
+      anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
+      cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
+      anodeOperatingPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
+      cathodeOperatingPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
+      referenceElectrodeAgAgClSheV: halfCell.referenceElectrodeAgAgClSheV,
+      effectiveElectrolyteConductivitySPerM: effectiveConductivity,
+      biologicalPhActivityFactor: phFactor,
+      biologicalTempActivityFactor: tempFactor,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
       lossBreakdown: {
@@ -1431,6 +1644,10 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 
   const jAnode = solvedI / anodeArea;
   const jCathode = solvedI / cathodeArea;
+  // Operating half-cell potentials vs SHE (eta_conc_a = 0 in L1; cathodic concentration enters cathode only)
+  const anodeOperatingPotentialSheV = halfCell.anodeEquilibriumPotentialSheV + etaAnode;
+  const cathodeOperatingPotentialSheV =
+    halfCell.cathodeEquilibriumPotentialSheV - etaCathode - etaConc;
 
   return {
     voltageV: terminalV,
@@ -1457,6 +1674,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     aerobicCodSinkKgPerS: o2Solved.codAerobicKgPerS,
     anaerobicCodAvailableKgPerS: o2Solved.codAnaerobicKgPerS,
     reversibleVoltageV: eRev,
+    anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
+    cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
+    anodeOperatingPotentialSheV,
+    cathodeOperatingPotentialSheV,
+    referenceElectrodeAgAgClSheV: halfCell.referenceElectrodeAgAgClSheV,
+    effectiveElectrolyteConductivitySPerM: effectiveConductivity,
+    biologicalPhActivityFactor: phFactor,
+    biologicalTempActivityFactor: tempFactor,
     effectiveInternalResistanceOhm: rOhmic,
     ohmicBreakdown,
     lossBreakdown: {
@@ -1491,6 +1716,9 @@ export function buildSnapshot(
     warnings.push('supply_limited');
   } else if (outputs.solverStatus === 'transport_limited') {
     warnings.push('transport_limited');
+  }
+  if (config.fidelity === 'L1' && state.codKgPerM3 <= 1e-9) {
+    warnings.push('substrate_depleted_nernst_floor');
   }
 
   const V = config.anodeVolumeM3;
@@ -1538,6 +1766,14 @@ export function buildSnapshot(
     oxygenOrrFluxMolPerS: outputs.oxygenOrrFluxMolPerS,
     oxygenCrossoverFluxMolPerS: outputs.oxygenCrossoverFluxMolPerS,
     cathodeOverpotentialV: outputs.cathodeOverpotentialV,
+    anodeEquilibriumPotentialSheV: outputs.anodeEquilibriumPotentialSheV,
+    cathodeEquilibriumPotentialSheV: outputs.cathodeEquilibriumPotentialSheV,
+    anodeOperatingPotentialSheV: outputs.anodeOperatingPotentialSheV,
+    cathodeOperatingPotentialSheV: outputs.cathodeOperatingPotentialSheV,
+    referenceElectrodeAgAgClSheV: outputs.referenceElectrodeAgAgClSheV,
+    effectiveElectrolyteConductivitySPerM: outputs.effectiveElectrolyteConductivitySPerM,
+    biologicalPhActivityFactor: outputs.biologicalPhActivityFactor,
+    biologicalTempActivityFactor: outputs.biologicalTempActivityFactor,
     codRemovalFraction,
     coulombicEfficiency,
     massBalanceResidualKg,

@@ -567,7 +567,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
       catalogProvenance?: { gdl?: { id?: string } };
       parameterOverrides?: Array<{ parameterPath?: string; overrideValue?: number }>;
     };
-    expect(v04Manifest.schemaVersion).toBe('0.4.0');
+    expect(v04Manifest.schemaVersion).toBe('0.5.0');
     expect(v04Manifest.catalogProvenance?.gdl?.id).toBe('ptfe-4dl');
     expect(v04Manifest.parameterOverrides?.some((o) => o.parameterPath === 'gdl.waterSaturation')).toBe(true);
 
@@ -598,5 +598,136 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await maybeShot(page, 'issue5-cathode-gdl-pl-dark.png');
 
     expect(errors, `Issue #5 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('verifies Issue #6 conductivityBasis toggle, H-Cell catholytePh split gradient, half-cell SHE/AgAgCl ledger, and EN/PL parity', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      errors.push(err.message);
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('canvas', { timeout: 15_000 });
+    await page.waitForTimeout(900);
+
+    // 1. EN Light on Air-Cathode: single-chamber pH note visible, NO catholytePh slider, conductivityBasis toggle active
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page.getByTestId('single-chamber-ph-note')).toBeVisible();
+    await expect(page.getByTestId('catholyte-ph-slider')).toHaveCount(0);
+
+    // Air-Cathode default T = 28 °C -> reference_25C gives σ(28 °C) ≈ 0.850 S/m vs measured_at_operating_T 0.800 S/m
+    const condReadout = page.getByTestId('effective-conductivity-readout');
+    const condToggle = page.getByTestId('conductivity-basis-toggle');
+    const refPowerVal = page.locator('[data-metric-id="powerDensity"] .prediction-value');
+    const refVoltageVal = page.locator('[data-metric-id="voltage"] .prediction-value');
+
+    await expect(condReadout).toContainText('0.850 S/m');
+    const powerArrheniusText = (await refPowerVal.innerText()).trim();
+    const powerArrhenius = parseFloat(powerArrheniusText);
+
+    await condToggle.locator('button[data-basis="measured_at_operating_T"]').click();
+    await expect(condToggle.locator('button[data-basis="measured_at_operating_T"]')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(condReadout).toContainText('0.800 S/m');
+    await expect(refPowerVal).not.toHaveText(powerArrheniusText);
+    const powerDirect = parseFloat(await refPowerVal.innerText());
+    expect(powerArrhenius).toBeGreaterThan(powerDirect);
+
+    // Restore reference_25C
+    await condToggle.locator('button[data-basis="reference_25C"]').click();
+    await expect(condReadout).toContainText('0.850 S/m');
+    await expect(refPowerVal).toHaveText(powerArrheniusText);
+
+    // 2. Switch to Dual-Chamber H-Cell: independent catholytePh slider + transmembrane ΔpH readout
+    const airVoltageText = (await refVoltageVal.innerText()).trim();
+    await page.getByRole('button', { name: 'Dual-Chamber H-Cell' }).click();
+    await expect(page.getByText('Dual-Chamber MFC — H-Cell / PEM')).toBeVisible();
+    await expect(refVoltageVal).not.toHaveText(airVoltageText);
+    const catPhSlider = page.getByTestId('catholyte-ph-slider');
+    const gradReadout = page.getByTestId('hcell-ph-gradient-readout');
+    await expect(catPhSlider).toBeVisible();
+    await expect(page.getByTestId('single-chamber-ph-note')).toHaveCount(0);
+    await expect(gradReadout).toContainText('+0.0');
+
+    const neutralVoltageText = (await refVoltageVal.innerText()).trim();
+    const neutralVoltage = parseFloat(neutralVoltageText);
+
+    // Acidic catholyte (pH_c = 5.5, ΔpH = -1.5) raises E_emf by +88.7 mV and lifts cell voltage
+    await catPhSlider.fill('5.5');
+    await expect(gradReadout).toContainText('-1.5');
+    await expect(gradReadout).toContainText('+88.7 mV');
+    await expect(refVoltageVal).not.toHaveText(neutralVoltageText);
+    const acidicVoltage = parseFloat(await refVoltageVal.innerText());
+    expect(acidicVoltage).toBeGreaterThan(neutralVoltage);
+
+    // Screenshot 1 (EN Light): H-Cell catholytePh + conductivityBasis controls
+    await page.getByTestId('catholyte-ph-control').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue6-hcell-ph-conductivity-en-light.png');
+
+    // 3. Analyze tab: Half-cell Electrochemistry & pH/T Ledger (SHE vs Ag/AgCl toggle + scope disclosure)
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    const ledger = page.getByTestId('electrochemistry-ph-t-ledger');
+    await expect(ledger).toBeVisible();
+    await expect(page.getByTestId('ledger-e-an-eq')).toContainText('−0.296 V vs SHE');
+    await expect(page.getByTestId('ledger-e-cat-eq')).toContainText('+0.893 V vs SHE');
+    await expect(page.getByTestId('ledger-e-emf')).toContainText('1.189 V');
+    await expect(page.getByTestId('ledger-fbio-ph')).toContainText('100.0 %');
+    await expect(page.getByTestId('electrochemistry-scope-note')).toContainText('Imposed bulk pH only');
+
+    // Switch reference scale to Ag/AgCl (sat. KCl) -> E_an,eq ≈ -0.493 V vs Ag/AgCl
+    const refToggle = page.getByTestId('reference-electrode-toggle');
+    await refToggle.getByRole('button', { name: 'Ag/AgCl' }).click();
+    await expect(page.getByTestId('ledger-e-an-eq')).toContainText('−0.493 V vs Ag/AgCl');
+    await expect(page.getByTestId('ledger-e-cat-eq')).toContainText('+0.696 V vs Ag/AgCl');
+
+    // Screenshot 2 (EN Light): Analyze half-cell electrochemistry ledger (Ag/AgCl scale)
+    await ledger.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue6-analyze-halfcell-ledger-en-light.png');
+
+    // Switch back to SHE & verify Match pH_a button + L0 disabling
+    await refToggle.getByRole('button', { name: 'SHE' }).click();
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.getByTestId('match-ph-btn').click();
+    await expect(gradReadout).toContainText('+0.0');
+
+    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await expect(catPhSlider).toBeDisabled();
+    await expect(condToggle.locator('button[data-basis="reference_25C"]')).toBeDisabled();
+    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await expect(catPhSlider).toBeEnabled();
+
+    // 4. PL Dark Graphite verification & screenshots
+    await catPhSlider.fill('8.5');
+    await expect(gradReadout).toContainText('+1.5');
+    await page.getByRole('button', { name: 'Dark Graphite' }).click();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await expect(page.getByTestId('catholyte-ph-control')).toContainText('Odczyn pH katolitu');
+    await expect(condToggle).toContainText('Pomiar w 25 °C');
+
+    await page.getByTestId('catholyte-ph-control').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue6-hcell-ph-conductivity-pl-dark.png');
+
+    await page.getByRole('tab', { name: 'Analiza' }).click();
+    await expect(ledger).toContainText('Bilans półogniw, pH i temperatury');
+    await expect(page.getByTestId('electrochemistry-scope-note')).toContainText(
+      'Wyłącznie zadane pH objętościowe'
+    );
+    await ledger.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue6-analyze-halfcell-ledger-pl-dark.png');
+
+    expect(errors, `Issue #6 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
 });

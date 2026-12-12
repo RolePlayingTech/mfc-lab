@@ -6,9 +6,11 @@ import type {
 
 export type ModelFidelity = 'L0' | 'L1';
 
-export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0';
+export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0' | '0.5.0';
 
-export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.4.0';
+export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.5.0';
+
+export type ConductivityBasis = 'reference_25C' | 'measured_at_operating_T';
 
 export type ProvenanceStatus = 'illustrative' | 'literature' | 'calibrated';
 
@@ -151,6 +153,12 @@ export interface SimulationConfig {
   /** Electrolyte ionic conductivity σ [S/m] (e.g. 0.8 S/m ≈ 8 mS/cm for 50 mM PBS / wastewater) */
   electrolyteConductivitySPerM: number;
   /**
+   * Temperature basis of `electrolyteConductivitySPerM`:
+   * - 'reference_25C' (default): scales σ(T) via Arrhenius/Walden E_a = 15 kJ/mol (~+2.03%/K at 25 °C).
+   * - 'measured_at_operating_T': uses the input σ directly with zero temperature double-scaling.
+   */
+  conductivityBasis: ConductivityBasis;
+  /**
    * When true (default in L1), ohmic resistance is derived physically from spacing,
    * conductivity, electrode area, materials, and membrane. When false, uses explicit internalResistanceOhm.
    */
@@ -158,8 +166,13 @@ export interface SimulationConfig {
 
   /** Operating temperature T [K] (e.g. 298.15 K = 25 °C) */
   temperatureK: number;
-  /** Imposed anolyte pH [-] */
+  /** Imposed anolyte pH (or shared bulk electrolyte pH in single-chamber Air-Cathode) [-] */
   ph: number;
+  /**
+   * Imposed catholyte pH [-] (independent only in Dual-Chamber H-Cell; single-chamber Air-Cathode
+   * enforces shared bulk electrolyte pH_c = pH_a = ph).
+   */
+  catholytePh: number;
   /** Influent volumetric flow rate Q [m³/s] (0 = batch mode) */
   flowRateM3PerS: number;
 
@@ -269,6 +282,22 @@ export interface CircuitOutputs {
   /** Anaerobic COD available after deducting crossover oxygen sink [kg COD/s] */
   anaerobicCodAvailableKgPerS: number;
   reversibleVoltageV: number;
+  /** Anode half-cell Nernst equilibrium potential vs SHE [V vs SHE] (acetate/bicarbonate ref, Logan 2006) */
+  anodeEquilibriumPotentialSheV: number;
+  /** Cathode half-cell Nernst equilibrium potential vs SHE [V vs SHE] (4e- ORR, pO2, pH_c) */
+  cathodeEquilibriumPotentialSheV: number;
+  /** Anode operating potential vs SHE: E_an,eq + eta_act,a + eta_conc,a [V vs SHE] */
+  anodeOperatingPotentialSheV: number;
+  /** Cathode operating potential vs SHE: E_cat,eq - eta_act,c - eta_conc,c [V vs SHE] */
+  cathodeOperatingPotentialSheV: number;
+  /** Saturated KCl Ag/AgCl reference electrode potential vs SHE at operating T [V] */
+  referenceElectrodeAgAgClSheV: number;
+  /** Effective operating electrolyte ionic conductivity σ(T) [S/m] (respects conductivityBasis) */
+  effectiveElectrolyteConductivitySPerM: number;
+  /** Dimensionless biological pH activity factor f_bio(pH_a) in (0, 1] */
+  biologicalPhActivityFactor: number;
+  /** Dimensionless biological temperature activity factor f_bio(T) */
+  biologicalTempActivityFactor: number;
   effectiveInternalResistanceOhm: number;
   ohmicBreakdown: DerivedOhmicBreakdown;
   lossBreakdown: LossBreakdown;
@@ -303,6 +332,22 @@ export interface SimulationSnapshot {
   oxygenCrossoverFluxMolPerS: number;
   /** Total cathodic overpotential (activation + concentration) [V] */
   cathodeOverpotentialV: number;
+  /** Anode half-cell Nernst equilibrium potential vs SHE [V vs SHE] */
+  anodeEquilibriumPotentialSheV: number;
+  /** Cathode half-cell Nernst equilibrium potential vs SHE [V vs SHE] */
+  cathodeEquilibriumPotentialSheV: number;
+  /** Anode operating potential vs SHE: E_an,eq + eta_act,a + eta_conc,a [V vs SHE] */
+  anodeOperatingPotentialSheV: number;
+  /** Cathode operating potential vs SHE: E_cat,eq - eta_act,c - eta_conc,c [V vs SHE] */
+  cathodeOperatingPotentialSheV: number;
+  /** Saturated KCl Ag/AgCl reference electrode potential vs SHE at operating T [V] */
+  referenceElectrodeAgAgClSheV: number;
+  /** Effective operating electrolyte ionic conductivity σ(T) [S/m] */
+  effectiveElectrolyteConductivitySPerM: number;
+  /** Dimensionless biological pH activity factor f_bio(pH_a) in (0, 1] */
+  biologicalPhActivityFactor: number;
+  /** Dimensionless biological temperature activity factor f_bio(T) */
+  biologicalTempActivityFactor: number;
   /** Fraction of initial+influent COD consumed/removed [0..1] */
   codRemovalFraction: number;
   /** Integrated Coulombic efficiency based on charge vs consumed COD [0..1] */

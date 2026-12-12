@@ -55,11 +55,13 @@ export const DUAL_CHAMBER_HCELL_PRESET: SimulationConfig = {
   anodeAreaM2: 0.0025, // 25 cm² projected anode area
   cathodeAreaM2: 0.0025, // 25 cm² projected cathode area
   electrodeSpacingM: 0.04, // 4 cm
-  electrolyteConductivitySPerM: 0.8, // 8 mS/cm (typical 50 mM PBS / municipal wastewater)
+  electrolyteConductivitySPerM: 0.8, // 8 mS/cm (typical 50 mM PBS / municipal wastewater at 25 °C)
+  conductivityBasis: 'reference_25C',
   deriveInternalResistance: true,
 
   temperatureK: 298.15, // 25 °C
   ph: 7.0,
+  catholytePh: 7.0,
   flowRateM3PerS: computeGeometryVolumeM3(HCELL_GEOMETRY) / (16 * 3600), // Continuous flow (HRT = 16 h)
 
   initialCodKgPerM3: 1.0, // 1000 mg/L biodegradable COD

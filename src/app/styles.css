@@ -1037,6 +1037,50 @@ button:hover:not(:disabled) {
   border: 1px solid var(--border);
 }
 
+.segmented.compact-toggle button {
+  padding: 4px 6px;
+  font-size: 0.7rem;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: center;
+}
+
+.segmented.compact-ref-toggle button {
+  padding: 3px 7px;
+  font-size: 0.7rem;
+}
+
+.ph-gradient-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  margin-top: 5px;
+}
+
+.electrochem-scope-box {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 0.69rem;
+  line-height: 1.4;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.electrochem-scope-box p {
+  margin: 0;
+}
+
+.electrochem-scope-box strong {
+  color: var(--text);
+}
+
 .air-boundary-group {
   margin-top: 8px;
   padding: 6px 8px;

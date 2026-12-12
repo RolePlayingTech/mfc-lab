@@ -208,6 +208,9 @@ function applyEventChanges(cfg: SimulationConfig, ev: ExperimentEvent): Simulati
       case 'ph':
         next.ph = Number(ch.currentValue);
         break;
+      case 'catholytePh':
+        next.catholytePh = Number(ch.currentValue);
+        break;
       case 'flowRateM3PerS':
         next.flowRateM3PerS = Number(ch.currentValue);
         break;
@@ -334,7 +337,11 @@ function isExperimentIdleAtZero(): boolean {
 
 function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
   const cloned = cloneConfig(config);
-  if (cloned.schemaVersion === '0.2.0' || cloned.schemaVersion === '0.3.0') {
+  if (
+    cloned.schemaVersion === '0.2.0' ||
+    cloned.schemaVersion === '0.3.0' ||
+    cloned.schemaVersion === '0.4.0'
+  ) {
     const fallback = getPresetForTopology(
       cloned.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc'
     );

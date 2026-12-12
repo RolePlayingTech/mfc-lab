@@ -20,7 +20,96 @@ export const PHYSICAL_CONSTANTS = {
   STANDARD_ATM_PA: 101325,
   /** Standard dry-air O2 mole fraction [-] */
   AMBIENT_O2_MOLE_FRACTION: 0.2095,
+  /**
+   * Aqueous electrolyte ionic conductivity Arrhenius/Walden activation energy [J/mol].
+   * Literature range: 12,000–18,000 J/mol (~+1.6% to +2.4%/K; 15,000 J/mol gives +2.03%/K at 25 °C).
+   */
+  EA_CONDUCTIVITY_J_PER_MOL: 15000,
+  /** Hydrated ion-exchange membrane ionic mobility activation energy [J/mol] (literature range 10–16 kJ/mol). */
+  EA_MEMBRANE_IONIC_J_PER_MOL: 13000,
+  /** Neutral-pH cathode ORR apparent kinetic activation energy [J/mol] (illustrative neutral-pH range 25–45 kJ/mol). */
+  EA_ORR_DEFAULT_J_PER_MOL: 30000,
+  /** Neutral-pH anodic bio-electrocatalysis thermal activation energy [J/mol] (illustrative, bounded above T_opt). */
+  EA_ANODE_EET_J_PER_MOL: 30000,
+  /** Saturated KCl Ag/AgCl reference electrode potential vs SHE at 25 °C [V] (Bard & Faulkner / Logan 2006). */
+  E_AG_AGCL_SAT_25C_V: 0.197,
+  /** Saturated KCl Ag/AgCl reference electrode temperature coefficient dE/dT [V/K] (-0.66 mV/K). */
+  D_E_AG_AGCL_DT_V_PER_K: -6.6e-4,
+  /** Standard 4e- ORR half-cell potential E°(O2/H2O) vs SHE at 298.15 K [V]. */
+  E0_ORR_SHE_25C_V: 1.229,
+  /** Thermodynamic temperature coefficient dE°/dT of 4e- ORR (O2 + 4H+ + 4e- -> 2H2O) vs SHE [V/K] (-0.846 mV/K). */
+  D_E0_ORR_DT_V_PER_K: -8.46e-4,
+  /** Standard acetate/bicarbonate half-cell potential E°(HCO3-/CH3COO-) vs SHE at 298.15 K [V] (Logan et al. 2006). */
+  E0_ACETATE_SHE_25C_V: 0.187,
+  /** Thermodynamic temperature coefficient dE°/dT of 2HCO3- + 9H+ + 8e- -> CH3COO- + 4H2O vs SHE [V/K] (-0.439 mV/K, NIST S°). */
+  D_E0_ACETATE_DT_V_PER_K: -4.39e-4,
+  /** Reference anodic acetate/bicarbonate half-cell equilibrium potential vs SHE at 25 °C, pH 7.0, S_ref = 1.0 kg/m³ [V] (Logan et al. 2006). */
+  E_ANODE_ACETATE_REF_SHE_25C_V: -0.296,
+  /** Reference biodegradable COD concentration S_ref for unclamped acetate-equivalent Nernst activity [kg O2-eq/m³] (= 1.0 g/L). */
+  NERNST_SUBSTRATE_REF_COD_KG_PER_M3: 1.0,
+  /** Numerical positivity floor for substrate concentration inside ln(max(S, S_floor)/S_ref) [kg/m³]. */
+  NERNST_SUBSTRATE_FLOOR_KG_PER_M3: 1e-6,
 } as const;
+
+/**
+ * Explicit provenance descriptors for Issue #6 L1 electrochemistry constants so UI and
+ * documentation never hide illustrative vs literature-range status.
+ */
+export const ELECTROCHEMISTRY_PROVENANCE = {
+  conductivityEa: {
+    valueJPerMol: PHYSICAL_CONSTANTS.EA_CONDUCTIVITY_J_PER_MOL,
+    rangeJPerMol: [12000, 18000] as const,
+    slopeAt25CPctPerK:
+      (PHYSICAL_CONSTANTS.EA_CONDUCTIVITY_J_PER_MOL /
+        (PHYSICAL_CONSTANTS.GAS_CONSTANT *
+          PHYSICAL_CONSTANTS.STANDARD_TEMP_K *
+          PHYSICAL_CONSTANTS.STANDARD_TEMP_K)) *
+      100,
+    status: 'literature_range' as const,
+    source: 'Aqueous PBS / municipal wastewater ionic conductivity temperature coefficient (1.6–2.4 %/K at 25 °C)',
+  },
+  orrEa: {
+    valueJPerMol: PHYSICAL_CONSTANTS.EA_ORR_DEFAULT_J_PER_MOL,
+    rangeJPerMol: [25000, 45000] as const,
+    status: 'illustrative' as const,
+    source: 'Neutral-pH ORR apparent activation energy range (illustrative L1; pending Issue #9 calibration)',
+  },
+  anodeEetEa: {
+    valueJPerMol: PHYSICAL_CONSTANTS.EA_ANODE_EET_J_PER_MOL,
+    rangeJPerMol: [25000, 40000] as const,
+    status: 'illustrative' as const,
+    source: 'Thermally-bounded bio-anode EET Arrhenius activation (denaturation-capped above organism T_opt)',
+  },
+  halfCellNernst: {
+    status: 'literature_range' as const,
+    source: 'Logan et al., ES&T 2006, 40(17):5181-5192; Popat et al., ChemSusChem 2012, 5:1071-1079; NIST standard entropies',
+  },
+} as const;
+
+/**
+ * Saturated KCl Ag/AgCl reference electrode potential vs SHE [V] at temperatureK [K]:
+ *   E_Ag/AgCl(T) = 0.197 - 6.6e-4 * (T - 298.15)
+ */
+export function agAgClPotentialVsSheV(
+  temperatureK: number = PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+): number {
+  return (
+    PHYSICAL_CONSTANTS.E_AG_AGCL_SAT_25C_V +
+    PHYSICAL_CONSTANTS.D_E_AG_AGCL_DT_V_PER_K *
+      (temperatureK - PHYSICAL_CONSTANTS.STANDARD_TEMP_K)
+  );
+}
+
+/**
+ * Converts a half-cell electrode potential vs SHE [V] to saturated KCl Ag/AgCl [V] at temperatureK [K]:
+ *   E_vs_Ag/AgCl = E_vs_SHE - E_Ag/AgCl(T)
+ */
+export function sheToAgAgClV(
+  potentialSheV: number,
+  temperatureK: number = PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+): number {
+  return potentialSheV - agAgClPotentialVsSheV(temperatureK);
+}
 
 export const UnitConversions = {
   celsiusToKelvin: (celsius: number): number => celsius + 273.15,

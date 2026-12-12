@@ -478,7 +478,7 @@ describe('Issue #3 — Manifest catalogSchemaVersion provenance & legacy backwar
     });
     const resV02 = parseImportedManifestConfig(legacyV02, AIR_CATHODE_MFC_PRESET);
     expect(resV02.ok).toBe(true);
-    expect(resV02.config?.schemaVersion).toBe('0.4.0');
+    expect(resV02.config?.schemaVersion).toBe('0.5.0');
     expect(resV02.config?.anodeMaterialId).toBe('carbon-felt');
     expect(resV02.config?.cathodeMaterialId).toBe('mno2');
 

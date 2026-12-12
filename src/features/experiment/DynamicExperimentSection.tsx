@@ -49,6 +49,10 @@ function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
       return t.parameters.temperature;
     case 'ph':
       return t.parameters.ph;
+    case 'catholytePh':
+      return t.parameters.catholytePh;
+    case 'conductivityBasis':
+      return t.parameters.conductivityBasisLabel;
     case 'flowRateM3PerS':
       return t.parameters.operationMode;
     case 'influentCodKgPerM3':
@@ -112,13 +116,21 @@ function formatDiffValue(
   t: TranslationDictionary
 ): string {
   if (typeof val === 'boolean') return val ? t.experiment.drift.boolOn : t.experiment.drift.boolOff;
-  if (typeof val === 'string') return val;
+  if (typeof val === 'string') {
+    if (key === 'conductivityBasis') {
+      return val === 'measured_at_operating_T'
+        ? t.parameters.conductivityBasisOperatingT
+        : t.parameters.conductivityBasisRef25;
+    }
+    return val;
+  }
   switch (key) {
     case 'externalResistanceOhm':
       return Number.isFinite(val) ? `${Math.round(val)} ${t.units.ohms}` : t.parameters.openCircuitToggle;
     case 'temperatureK':
       return `${UnitConversions.kelvinToCelsius(val).toFixed(1)} ${t.units.celsius}`;
     case 'ph':
+    case 'catholytePh':
       return val.toFixed(1);
     case 'flowRateM3PerS':
       return val <= 1e-15 ? t.parameters.batchMode : t.parameters.continuousMode;
@@ -375,8 +387,11 @@ export function DynamicExperimentSection({
               ? `${Math.round(expCfg.externalResistanceOhm)} ${t.units.ohms}`
               : t.parameters.openCircuitToggle}{' '}
             · {expCfg.flowRateM3PerS <= 1e-15 ? t.parameters.batchMode : t.parameters.continuousMode} ·{' '}
-            {expTempC.toFixed(1)} {t.units.celsius} · pH {expCfg.ph.toFixed(1)} · {expCodMgL.toFixed(0)}{' '}
-            {t.units.mgPerL}
+            {expTempC.toFixed(1)} {t.units.celsius} ·{' '}
+            {expCfg.topology === 'dual-chamber-hcell'
+              ? `pH_a ${expCfg.ph.toFixed(1)} / pH_c ${expCfg.catholytePh.toFixed(1)}`
+              : `pH ${expCfg.ph.toFixed(1)}`}{' '}
+            · {expCodMgL.toFixed(0)} {t.units.mgPerL}
           </span>
         </div>
       </div>

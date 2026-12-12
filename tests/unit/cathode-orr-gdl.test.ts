@@ -572,7 +572,7 @@ describe('Issue #5 — Schema v0.4.0 Migration, OCV Infinity, L0 Independence & 
     const raw = serializeSimulationJson(manifest, 2);
     const imported = parseImportedManifestConfig(raw, DUAL_CHAMBER_HCELL_PRESET);
     expect(imported.ok).toBe(true);
-    expect(imported.config?.schemaVersion).toBe('0.4.0');
+    expect(imported.config?.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
     expect(imported.config?.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
     expect(imported.config?.anodeAreaM2).toBeCloseTo(0.004, 12);
     expect(imported.config?.cathodeAreaM2).toBeCloseTo(0.0012, 12);
@@ -774,7 +774,7 @@ describe('Issue #5 — Schema v0.4.0 Migration, OCV Infinity, L0 Independence & 
     });
     const resCleanV03 = parseImportedManifestConfig(cleanV03, activeSessionWithOverrides);
     expect(resCleanV03.ok).toBe(true);
-    expect(resCleanV03.config?.schemaVersion).toBe('0.4.0');
+    expect(resCleanV03.config?.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
     expect(resCleanV03.config?.gdlId).toBe('submerged-aqueous');
     expect(resCleanV03.config?.researchOverrides).toBeUndefined();
     expect(resCleanV03.config?.cathodeAssemblyPresetId).toBeUndefined();
