@@ -230,6 +230,7 @@ export type ValidationIssueCode =
   | 'MISSING_REFERENCE_ELECTRODE_FOR_HALFCELL'
   | 'SWEEP_HYSTERESIS_RISK'
   | 'UNDER_CONSTRAINED_LOAD_RANGE'
+  | 'REPLICATE_COVARIATE_MISMATCH'
   | 'UNIT_AMBIGUOUS'
   | 'POLARITY_FLIPPED';
 
@@ -853,9 +854,12 @@ function sampleMeanAndSd(values: readonly number[]): {
 /**
  * Aggregates accepted canonical SI points sharing identical (conditionId, externalResistanceOhm, timeS)
  * into replicate groups with exact sample mean, sample SD (n-1), min, max, and immutable rowIndices.
+ * Averages numeric operating covariates across replicates and emits a warning when replicates in the
+ * same group carry conflicting covariates (SCI-10).
  */
 export function aggregateReplicates(
-  points: readonly CanonicalObservationPoint[]
+  points: readonly CanonicalObservationPoint[],
+  issuesOut?: ObservationValidationIssue[]
 ): ReplicateGroup[] {
   const buckets = new Map<string, CanonicalObservationPoint[]>();
   const keyOrder: string[] = [];
@@ -870,6 +874,38 @@ export function aggregateReplicates(
       keyOrder.push(key);
     }
   }
+
+  const aggregateCovariate = (
+    list: readonly CanonicalObservationPoint[],
+    groupKey: string,
+    label: string,
+    unit: string,
+    getter: (p: CanonicalObservationPoint) => number | undefined,
+    absTol: number,
+    relTol = 0
+  ): number | undefined => {
+    const vals: number[] = [];
+    for (const p of list) {
+      const v = getter(p);
+      if (v !== undefined && Number.isFinite(v)) vals.push(v);
+    }
+    if (vals.length === 0) return undefined;
+    const stat = sampleMeanAndSd(vals);
+    const spread = stat.max - stat.min;
+    const tol = Math.max(absTol, relTol * Math.abs(stat.mean));
+    const partialMissing = vals.length < list.length;
+    if (issuesOut && (spread > tol || partialMissing)) {
+      issuesOut.push({
+        severity: 'warning',
+        code: 'REPLICATE_COVARIATE_MISMATCH',
+        rowIndex: list[0].rowIndex,
+        message: partialMissing
+          ? `Replicate group "${groupKey}" has partially missing ${label} (${vals.length}/${list.length} rows populated); using mean ${stat.mean.toPrecision(4)} ${unit}.`
+          : `Replicate group "${groupKey}" has conflicting ${label} values (${stat.min.toPrecision(4)}–${stat.max.toPrecision(4)} ${unit}); using mean ${stat.mean.toPrecision(4)} ${unit}.`,
+      });
+    }
+    return stat.mean;
+  };
 
   const groups: ReplicateGroup[] = [];
   for (const key of keyOrder) {
@@ -899,6 +935,33 @@ export function aggregateReplicates(
       : list.every((p) => p.splitRole === 'excluded')
         ? 'excluded'
         : 'calibration';
+
+    const temperatureK = aggregateCovariate(
+      list,
+      key,
+      'temperature',
+      'K',
+      (p) => p.temperatureK,
+      0.5
+    );
+    const ph = aggregateCovariate(list, key, 'pH', 'pH', (p) => p.ph, 0.1);
+    const conductivitySpm = aggregateCovariate(
+      list,
+      key,
+      'conductivity',
+      'S/m',
+      (p) => p.conductivitySpm,
+      1e-4,
+      0.05
+    );
+    const electrodeSpacingM = aggregateCovariate(
+      list,
+      key,
+      'electrode spacing',
+      'm',
+      (p) => p.electrodeSpacingM,
+      1e-4
+    );
 
     groups.push({
       groupKey: key,
@@ -932,10 +995,10 @@ export function aggregateReplicates(
         : {}),
       ...(codStat ? { codMeanKgPm3: codStat.mean, codSdKgPm3: codStat.sd } : {}),
 
-      temperatureK: first.temperatureK,
-      ph: first.ph,
-      conductivitySpm: first.conductivitySpm,
-      electrodeSpacingM: first.electrodeSpacingM,
+      temperatureK,
+      ph,
+      conductivitySpm,
+      electrodeSpacingM,
     });
   }
 
@@ -1777,7 +1840,7 @@ export function parseObservationCsv(
     }
   }
 
-  const rawGroups = aggregateReplicates(canonicalPoints);
+  const rawGroups = aggregateReplicates(canonicalPoints, issues);
   const splitGroups = assignCalibrationValidationSplit(
     rawGroups,
     hasExplicitSplitColumnValues ? 'manual' : defaultSplitStrategy

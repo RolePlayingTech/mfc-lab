@@ -478,10 +478,19 @@ describe('Issue #5 — Zero Double-Counting O2, COD & Charge Conservation', () =
         15
       );
 
-      // Electron closure: CE_inst <= effectiveCeCeiling <= 1 - Y_net <= 1
-      expect(outputs.effectiveCeCeiling).toBeLessThanOrEqual(1 - cfg.biomassYield + 1e-12);
+      // Closed Pathway 1 electron + growth closure (SCI-07):
+      // CE_inst + Y_inst <= 1 strictly (with Y_net = Y_e * growthHeadroom <= biomassYield), and CE_inst <= effectiveCeCeiling <= 1
+      expect(outputs.instantaneousCe + outputs.instantaneousYieldFraction).toBeLessThanOrEqual(
+        1 + 1e-12
+      );
+      expect(outputs.effectiveCeCeiling).toBeLessThanOrEqual(1 + 1e-12);
       expect(outputs.instantaneousCe).toBeLessThanOrEqual(outputs.effectiveCeCeiling + 1e-9);
       expect(outputs.instantaneousCe).toBeLessThanOrEqual(1);
+      // Strict Pathway 1 closure: codFluxFaradaic + codFluxBiofilmGrowth === codFluxElectrogenic
+      expect(outputs.codFluxFaradaicKgPerS + outputs.codFluxBiofilmGrowthKgPerS).toBeCloseTo(
+        outputs.codFluxElectrogenicKgPerS,
+        15
+      );
 
       // Voltage closure in 'ok' regime (< 1e-9 V)
       if (outputs.solverStatus === 'ok') {

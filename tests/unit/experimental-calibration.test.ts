@@ -14,7 +14,12 @@ import {
   runBoundedCalibration,
   studentT95,
 } from '../../src/simulation/calibration.ts';
-import { cloneConfig } from '../../src/simulation/engine.ts';
+import {
+  cloneConfig,
+  createDevelopedReferenceState,
+  evaluateCircuit,
+} from '../../src/simulation/engine.ts';
+import type { SimulationConfig } from '../../src/simulation/types.ts';
 import {
   assignCalibrationValidationSplit,
   convertReferenceToSheV,
@@ -284,7 +289,7 @@ describe('Issue #9: Published Literature Benchmarks Integrity', () => {
     }
 
     const cheng = getPublishedBenchmarkById('cheng2006_ptfe_dl')!;
-    expect(cheng.doi).toBe('10.1016/j.elecom.2005.12.019');
+    expect(cheng.doi).toBe('10.1016/j.elecom.2006.01.010');
     const ahn = getPublishedBenchmarkById('ahn2013_anode_thickness')!;
     expect(ahn.doi).toBe('10.1021/ef3015553');
   });
@@ -545,7 +550,33 @@ describe('Issue #9: Bounded LM Calibration, Student-t 95% CIs, Fisher Identifiab
     expect(collinearProbe.fisherConditionNumber).toBeGreaterThan(1000);
     expect(collinearProbe.verdict).toBe('ill_conditioned_or_non_identifiable');
 
-    // 2. Structural non-identifiability: adding biological q_max on polarization-only data
+    // 2. Structural non-identifiability (SCI-03):
+    // First prove config.maxUptakeRatePerS (q_max) IS genuinely LIVE in supply-limited regimes (L1 & L2):
+    const lowQCfgL1: SimulationConfig = {
+      ...cloneConfig(fixture.baseConfig),
+      externalResistanceOhm: 50,
+      maxUptakeRatePerS: 2.0e-5,
+    };
+    const midQCfgL1: SimulationConfig = { ...cloneConfig(lowQCfgL1), maxUptakeRatePerS: 6.0e-5 };
+    const zeroQCfgL1: SimulationConfig = { ...cloneConfig(lowQCfgL1), maxUptakeRatePerS: 0 };
+    const outLowL1 = evaluateCircuit(createDevelopedReferenceState(lowQCfgL1), lowQCfgL1);
+    const outMidL1 = evaluateCircuit(createDevelopedReferenceState(midQCfgL1), midQCfgL1);
+    const outZeroL1 = evaluateCircuit(createDevelopedReferenceState(zeroQCfgL1), zeroQCfgL1);
+    expect(outZeroL1.currentA).toBe(0);
+    expect(outMidL1.currentA).toBeGreaterThan(outLowL1.currentA * 1.5);
+
+    const lowQCfgL2: SimulationConfig = { ...cloneConfig(lowQCfgL1), fidelity: 'L2', anodeMaterialId: 'carbon-felt' };
+    const midQCfgL2: SimulationConfig = { ...cloneConfig(midQCfgL1), fidelity: 'L2', anodeMaterialId: 'carbon-felt' };
+    const zeroQCfgL2: SimulationConfig = { ...cloneConfig(zeroQCfgL1), fidelity: 'L2', anodeMaterialId: 'carbon-felt' };
+    expect(evaluateCircuit(createDevelopedReferenceState(zeroQCfgL2), zeroQCfgL2).currentA).toBe(0);
+    expect(
+      evaluateCircuit(createDevelopedReferenceState(midQCfgL2), midQCfgL2).currentA
+    ).toBeGreaterThan(
+      evaluateCircuit(createDevelopedReferenceState(lowQCfgL2), lowQCfgL2).currentA * 1.2
+    );
+
+    // Second, prove that on a developed non-supply-limited polarization curve (at real active scale q_max = 3.8e-4),
+    // biological q_max IS genuinely structurally non-identifiable (κ_F = Infinity) — NOT because q_max is dead!
     const bioSingularProbe = evaluateParameterSubsetIdentifiability(
       calGroups,
       ds.metadata,
@@ -589,8 +620,8 @@ describe('Issue #9: Bounded LM Calibration, Student-t 95% CIs, Fisher Identifiab
         },
         {
           symbol: 'q_max_bio',
-          bounds: [1e-6, 1e-4],
-          value: 1.6e-5,
+          bounds: [1.0e-4, 1.0e-3],
+          value: 3.8e-4,
           applyToConfig: (cfg, v) => ({
             ...cloneConfig(cfg),
             maxUptakeRatePerS: v,

@@ -452,7 +452,7 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     ceBonus: 0.65,
     substrateCompatibility: { acetate: 0.1, lactate: 0.4, glucose: 1.0, wastewater: 0.6 },
     substrateNotes: 'fermentative strict anaerobe utilizing glucose/carbohydrates with strong butyrate/H2 fermentation sink',
-    competingNonEetRatePerS: 6.0e-6,
+    competingNonEetRatePerS: 3.5e-5,
     reference:
       'Park HS, et al. (2001). A novel electrochemically active and Fe(III)-reducing bacterium phylogenetically related to Clostridium butyricum isolated from a microbial fuel cell. Anaerobe 7:297-306.',
   }),
@@ -500,7 +500,7 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     ceBonus: 0.78,
     substrateCompatibility: { acetate: 0.15, lactate: 0.65, glucose: 1.0, wastewater: 0.55 },
     substrateNotes: 'fermentative facultative anaerobe utilizing glucose/lactate with competing fermentation',
-    competingNonEetRatePerS: 5.5e-6,
+    competingNonEetRatePerS: 2.0e-5,
     reference:
       'Light SH, et al. (2018). A flavin-based extracellular electron transfer mechanism in diverse Gram-positive bacteria. Nature 562:140-144.',
   }),

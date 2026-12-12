@@ -22,7 +22,12 @@ import {
   hasSurfaceTreatment,
 } from '../data/catalogs/materials.ts';
 import type { ValueProvenanceStatus } from '../data/catalogs/provenance.ts';
-import { GasLiquidTransport, Kinetics, PHYSICAL_CONSTANTS } from './constants.ts';
+import {
+  GasLiquidTransport,
+  getSubstrateThermodynamics,
+  Kinetics,
+  PHYSICAL_CONSTANTS,
+} from './constants.ts';
 import type {
   AnodeActiveFaces,
   AnodeCollectorGeometry,
@@ -43,16 +48,6 @@ const TRANSPORT_PLATEAU_FRACTION = 0.999;
 const COULOMBS_PER_KG_COD =
   (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY) /
   PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
-
-const NERNST_SLOPE_25C_V_PER_PH =
-  (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
-  PHYSICAL_CONSTANTS.FARADAY;
-const ACETATE_LN_Q_REF =
-  (PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V -
-    1.125 * NERNST_SLOPE_25C_V_PER_PH * 7.0 -
-    PHYSICAL_CONSTANTS.E_ANODE_ACETATE_REF_SHE_25C_V) /
-  ((PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
-    (8 * PHYSICAL_CONSTANTS.FARADAY));
 
 const SUBSTRATE_DIFFUSIVITY_25C_M2_PER_S: Readonly<
   Record<SubstrateType, { readonly value: number; readonly status: ValueProvenanceStatus }>
@@ -104,12 +99,36 @@ export interface PorousElectrodeGeometry {
   readonly openPorosity: number;
 }
 
-function getStructureClassPorousDefaults(structureClass: string): {
+function getMaterialPorousDefaults(
+  anodeId: string,
+  structureClass: string,
+  asrOhmM2: number,
+  bioAccessFactor: number
+): {
   porosity: number;
   tortuosity: number;
   volumetricAreaM2PerM3: number;
   effectiveConductivitySPerM: number;
 } {
+  // Material-specific physically ordered illustrative defaults (SCI-02 & SCI-08)
+  if (anodeId === 'stainless-mesh') {
+    return {
+      porosity: 0.75,
+      tortuosity: 1.4,
+      volumetricAreaM2PerM3: 1800,
+      effectiveConductivitySPerM: 2000,
+    };
+  }
+  if (anodeId === 'biochar') {
+    return {
+      porosity: 0.48,
+      tortuosity: 2.6,
+      volumetricAreaM2PerM3: 2400,
+      // Pyrolyzed biomass biochar has lower wet porous conductivity than synthetic carbon felt (6 S/m)
+      effectiveConductivitySPerM: 2.5,
+    };
+  }
+
   switch (structureClass) {
     case 'felt':
       return {
@@ -152,21 +171,23 @@ function getStructureClassPorousDefaults(structureClass: string): {
         porosity: 0.45,
         tortuosity: 2.5,
         volumetricAreaM2PerM3: 3200,
-        effectiveConductivitySPerM: 25,
+        effectiveConductivitySPerM: 12,
       };
-    case 'coated':
+    case 'coated': {
+      const asrScale = 0.00015 / Math.max(2e-5, asrOhmM2);
       return {
         porosity: 0.75,
         tortuosity: 1.8,
-        volumetricAreaM2PerM3: 4800,
-        effectiveConductivitySPerM: 140,
+        volumetricAreaM2PerM3: Math.round(4800 * Math.max(0.6, Math.min(1.5, bioAccessFactor / 2.5))),
+        effectiveConductivitySPerM: Math.min(600, Math.max(40, 140 * asrScale)),
       };
+    }
     case 'planar':
     default:
       return {
-        porosity: 0.05,
+        porosity: 0.0,
         tortuosity: 2.8,
-        volumetricAreaM2PerM3: 400,
+        volumetricAreaM2PerM3: 0,
         effectiveConductivitySPerM: 500,
       };
   }
@@ -184,7 +205,12 @@ export function resolveAnodePorousProperties(
   const anode = hasAnodeMaterial(config.anodeMaterialId)
     ? getAnodeMaterial(config.anodeMaterialId)
     : getAnodeMaterial('carbon-felt');
-  const defaults = getStructureClassPorousDefaults(anode.structureClass);
+  const defaults = getMaterialPorousDefaults(
+    anode.id,
+    anode.structureClass,
+    anode.areaSpecificResistanceOhmM2.value ?? 0.0005,
+    anode.bioAccessibleAreaFactor.value ?? 2.0
+  );
 
   const treatment = hasSurfaceTreatment(config.surfaceTreatmentId)
     ? getSurfaceTreatment(config.surfaceTreatmentId)
@@ -192,6 +218,10 @@ export function resolveAnodePorousProperties(
   const treatmentAreaFactor =
     treatment && treatment.scope !== 'cathode'
       ? Math.max(0.5, Math.min(2.0, treatment.accessibleAreaMultiplier.value ?? 1.0))
+      : 1.0;
+  const treatmentResistanceFactor =
+    treatment && treatment.scope !== 'cathode'
+      ? Math.max(0.25, Math.min(2.5, treatment.resistanceFactor.value ?? 1.0))
       : 1.0;
 
   const catalogPorosity = anode.porosity.value;
@@ -219,11 +249,12 @@ export function resolveAnodePorousProperties(
 
   const catalogSigmaEff = anode.effectivePorousConductivitySPerM.value;
   const baselineEffectiveConductivitySPerM =
-    catalogSigmaEff !== null ? catalogSigmaEff : defaults.effectiveConductivitySPerM;
+    (catalogSigmaEff !== null ? catalogSigmaEff : defaults.effectiveConductivitySPerM) /
+    treatmentResistanceFactor;
   const effectiveConductivityStatus: ValueProvenanceStatus =
     overrides.anodeEffectiveConductivitySPerM !== undefined
       ? 'illustrative'
-      : catalogSigmaEff !== null
+      : catalogSigmaEff !== null && treatmentResistanceFactor === 1
         ? anode.effectivePorousConductivitySPerM.status
         : 'illustrative';
 
@@ -267,7 +298,7 @@ export function resolveAnodePorousProperties(
   return {
     porosity: Math.min(0.99, Math.max(0, porosity)),
     tortuosity: Math.min(10, Math.max(1, tortuosity)),
-    volumetricAreaM2PerM3: Math.max(10, volumetricAreaM2PerM3),
+    volumetricAreaM2PerM3: Math.max(0, volumetricAreaM2PerM3),
     effectiveConductivitySPerM: Math.max(0.05, effectiveConductivitySPerM),
     substrateDiffusivityM2PerS: Math.max(1e-11, substrateDiffusivityM2PerS),
     baselinePorosity,
@@ -312,9 +343,11 @@ export function computePorousElectrodeGeometry(
   );
 
   const gapConvention = config.gapConvention ?? 'hold_surface_gap_constant';
+  const axialChamberLengthM =
+    config.geometry.shape === 'cylindrical' ? config.geometry.heightM : config.geometry.depthM;
   const effectiveSurfaceGapM =
     gapConvention === 'fixed_chamber_depth'
-      ? Math.max(0.003, config.geometry.depthM - anodeThicknessM)
+      ? Math.max(0.003, axialChamberLengthM - anodeThicknessM)
       : Math.max(0.001, config.electrodeSpacingM);
 
   return {
@@ -469,6 +502,7 @@ function solve4x4Block(
 
 export interface L2SolveInput {
   readonly meshNodes?: number;
+  readonly substrateType: SubstrateType;
   readonly anodeThicknessM: number;
   readonly anodeActiveFaces: AnodeActiveFaces;
   readonly anodeCollectorGeometry: AnodeCollectorGeometry;
@@ -486,6 +520,10 @@ export interface L2SolveInput {
   readonly bulkCodKgPerM3: number;
   /** Substrate half-saturation K_S [kg COD/m³] */
   readonly halfSaturationCodKgPerM3: number;
+  /** Live active biofilm maximum specific COD uptake rate q_max [kg COD / (kg bio · s)] */
+  readonly maxUptakeRatePerS: number;
+  /** Attached active electrogenic biofilm loading X_bio,act [kg COD/m² projected anode] */
+  readonly attachedActiveBiofilmKgPerM2: number;
   /** Physical biofilm thickness δ_b [m] (strictly distinct from anodeThicknessM L_a) */
   readonly biofilmThicknessM: number;
   /** Active electrogenic biofilm scale relative to mature reference (0 when abiotic) */
@@ -496,20 +534,28 @@ export interface L2SolveInput {
   readonly substrateCompatibilityFactor: number;
   /** Organism activity multiplier */
   readonly microbeActivity: number;
+  /** Surface biocompatibility/attachment factor combining anode bio-access & surface treatment */
+  readonly surfaceBioFactor: number;
+  /** Treatment-only biocompatibility/attachment factor (1.0 when untreated) */
+  readonly treatmentBioFactor: number;
   /** Biological thermal factor f_bio(T) */
   readonly tempFactor: number;
   /** Biological pH factor f_bio(pH_a) */
   readonly phFactor: number;
   /** Anode material kinetic base i_0 [A/m²] */
   readonly anodeI0Base: number;
+  /** Anode transfer coefficient α_a [-] (n_rds = 1) */
+  readonly anodeAlpha: number;
   /** Anode thermal EET Arrhenius factor */
   readonly anodeThermalActivation: number;
-  /** Anaerobic electrogenic electron fraction f_an,e <= 1 - Y_e */
+  /** Anaerobic electrogenic electron fraction f_an,e = 1 - y_eff within Pathway 1 */
   readonly fAnEet: number;
   /** Aerobic heterotroph fraction from microbe catalog [0..1] */
   readonly aerobicHeterotrophFraction: number;
   /** O2 inhibition half-constant K_I,O2 [mol/m³] */
   readonly kiO2MolPerM3: number;
+  /** True when a membrane/separator isolates the anode chamber (H-Cell or hot-pressed PEM air-cathode) */
+  readonly hasMembraneSeparator: boolean;
   /** True when both suspended and attached biomass are zero */
   readonly isAbiotic: boolean;
   /** Bulk reversible anode half-cell equilibrium potential E_an,eq(S_bulk, T, pH_a) [V vs SHE] */
@@ -570,13 +616,17 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const invDx2 = invDx * invDx;
   const T = input.temperatureK;
   const fThermo = PHYSICAL_CONSTANTS.FARADAY / (PHYSICAL_CONSTANTS.GAS_CONSTANT * T);
-  const rtOver8F = (PHYSICAL_CONSTANTS.GAS_CONSTANT * T) / (8 * PHYSICAL_CONSTANTS.FARADAY);
+  const subThermo = getSubstrateThermodynamics(input.substrateType);
+  const rtOverNF =
+    (PHYSICAL_CONSTANTS.GAS_CONSTANT * T) / (subThermo.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY);
   const nernstSlopeVPerPh =
     (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * T) / PHYSICAL_CONSTANTS.FARADAY;
   const e0AnT =
-    PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V +
-    PHYSICAL_CONSTANTS.D_E0_ACETATE_DT_V_PER_K * (T - PHYSICAL_CONSTANTS.STANDARD_TEMP_K);
-  const eAnEqConst = e0AnT - 1.125 * nernstSlopeVPerPh * input.anolytePh - rtOver8F * ACETATE_LN_Q_REF;
+    subThermo.e0She25CV + subThermo.dE0DtVPerK * (T - PHYSICAL_CONSTANTS.STANDARD_TEMP_K);
+  const eAnEqConst =
+    e0AnT -
+    subThermo.protonsPerElectron * nernstSlopeVPerPh * input.anolytePh -
+    rtOverNF * subThermo.lnQRef;
 
   const anodeArea = Math.max(1e-6, input.anodeAreaM2);
   const cathodeArea = Math.max(1e-6, input.cathodeAreaM2);
@@ -591,20 +641,29 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const jLimO2Apm2 = Math.max(1e-9, input.jLimO2Apm2 * o2TransScale);
   const iTransportMaxA = jLimO2Apm2 * cathodeArea * TRANSPORT_PLATEAU_FRACTION;
 
-  // Biofilm pore blockage: fiber-scale biofilm thickness inside pores (strictly 0 when abiotic)
+  // Mass-conserving biofilm pore blockage (SCI-02d):
+  // Total biofilm volume per projected area is strictly δ_b = (X_act + X_inact) / ρ_bio,
+  // so blocked void fraction inside the porous anode is φ_bio = δ_b / L_a (conserving biofilm mass across all L_a).
   const props = input.porousProps;
-  const fiberBiofilmM = input.isAbiotic ? 0 : Math.min(3.5e-5, input.biofilmThicknessM * 0.36);
-  const rawBlockedVoid = props.volumetricAreaM2PerM3 * fiberBiofilmM;
-  const effectivePorePorosity =
-    props.porosity < 0.05
-      ? Math.max(0.02, props.porosity)
-      : Math.max(0.05, props.porosity - Math.min(0.85 * props.porosity, rawBlockedVoid));
+  const isPlanarImpermeable = props.porosity <= 0.02;
+  const twoFaces = input.anodeActiveFaces === 2;
+  const nFaces = twoFaces ? 2 : 1;
+  const rawBlockedVoid = input.isAbiotic ? 0 : input.biofilmThicknessM / La;
+  const effectivePorePorosity = isPlanarImpermeable
+    ? Math.max(0, props.porosity)
+    : Math.max(0.05, props.porosity - Math.min(0.85 * props.porosity, rawBlockedVoid));
 
-  const epsOverTau = effectivePorePorosity / Math.max(1.0, props.tortuosity);
+  // For impermeable planar slabs (ε ≈ 0), interior pore reaction is strictly 0 while a small
+  // positive regularization keeps the interior dummy S/O2/φ_l blocks non-singular and flat.
+  const epsForTransport = isPlanarImpermeable ? 0.02 : effectivePorePorosity;
+  const epsOverTau = epsForTransport / Math.max(1.0, props.tortuosity);
   const dEffS = Math.max(1e-13, props.substrateDiffusivityM2PerS * epsOverTau * porousTransScale);
   const dO2Liq = GasLiquidTransport.dO2WaterM2PerS(T);
   const dEffO2 = Math.max(1e-13, dO2Liq * epsOverTau * porousTransScale);
   const kappaEff = Math.max(1e-6, input.electrolyteConductivitySPerM * epsOverTau * porousTransScale);
+  const kappaFaceExit = isPlanarImpermeable
+    ? Math.max(1e-6, input.electrolyteConductivitySPerM * porousTransScale)
+    : kappaEff;
 
   // Collector geometry effective solid conductivity & Dirichlet anchor placement
   const edgeFrameFactor = input.anodeCollectorGeometry === 'edge_frame' ? 0.65 : 1.0;
@@ -616,57 +675,149 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const mSpine = Math.max(1, Math.floor(N / 2));
 
   // External boundary-layer mass transfer coefficients at exposed anode face(s)
-  // Exact FVM harmonic series combination of external film resistance (1/km) + half-cell diffusion resistance (dx / (2*D_eff))
+  // For porous electrodes: harmonic series of external film (1/km) + half-cell pore diffusion (dx / (2*D_eff)).
+  // For impermeable planar slabs: external biofilm sits on the outer face (direct aqueous film kmSFilm).
   const blThicknessM = 1.5e-4;
   const kmSFilm = Math.max(1e-8, props.substrateDiffusivityM2PerS / blThicknessM);
   const kmO2FilmBase = Math.max(1e-8, dO2Liq / blThicknessM);
-  const kmS = 1 / (1 / kmSFilm + (0.5 * dx) / dEffS);
+  const kmS = isPlanarImpermeable ? kmSFilm : 1 / (1 / kmSFilm + (0.5 * dx) / dEffS);
 
   const sBulk = Math.max(0, input.bulkCodKgPerM3);
   const ks = Math.max(1e-6, input.halfSaturationCodKgPerM3);
   const kiO2 = Math.max(1e-4, input.kiO2MolPerM3);
   const kO2Aer = 0.006; // mol/m³ aerobic heterotroph O2 half-saturation
 
-  // Biological activity coupling (strictly 0 when abiotic, incompatible substrate, or depleted)
-  const activeBioScale = input.isAbiotic
-    ? 0
-    : Math.max(
-        0,
-        input.activeBiofilmRatio *
-          Math.max(0, input.acclimationFraction) *
-          Math.max(0, input.substrateCompatibilityFactor) *
-          Math.max(0, input.microbeActivity) *
-          Math.max(0, input.tempFactor) *
-          Math.max(0, input.phFactor)
-      );
-
-  const anodeKineticScale = Math.max(0.25, Math.min(3.5, input.anodeI0Base / 0.0008));
-  const i0Local =
-    activeBioScale > 0
-      ? (0.002 * anodeKineticScale * input.anodeThermalActivation * activeBioScale) /
-        Math.max(0.2, anodeActScale)
-      : 0;
-  const jMaxLocal = activeBioScale > 0 ? 0.08 * activeBioScale * supplyScale : 0;
-  const asAct = props.volumetricAreaM2PerM3;
+  // Unified L1↔L2 electroactive surface geometry (SCI-02b):
+  // Include BOTH internal pore surface area (a_s,int * L_a) AND exposed external geometric face(s) (nFaces)
+  // so total accessible dimensionless area ratio A*_tot >= nFaces >= 1.0 (eliminating planar & thin collapse).
+  const asInt = isPlanarImpermeable ? 0 : Math.max(0, props.volumetricAreaM2PerM3);
   const invFAnEet = 1 / Math.max(0.08, input.fAnEet);
+  const alphaA = Math.min(0.95, Math.max(0.05, input.anodeAlpha));
+  const qMax = Math.max(0, input.maxUptakeRatePerS);
 
-  // Outer-pore aerobic O2 scavenging capacity (strictly 0 when abiotic; highest in mixed consortia;
-  // microaerophilic baseline ~0.15 in strict anaerobes per Lin et al. 2004)
+  // Biofilm-conserved biological activity & supply capacity (SCI-02d & SCI-03):
+  // Total uninhibited biological electron supply across the entire anode equals L1's exact
+  // q_max * X_bio,act * A_a * (factors) distributed conservatively over A*_tot.
+  const hasBiologicalCapacity =
+    !input.isAbiotic &&
+    qMax > 0 &&
+    input.attachedActiveBiofilmKgPerM2 > 0 &&
+    input.acclimationFraction > 0 &&
+    input.substrateCompatibilityFactor > 0 &&
+    input.microbeActivity > 0 &&
+    input.tempFactor > 0 &&
+    input.phFactor > 0;
+
+  const jBioMaxProjApm2 = hasBiologicalCapacity
+    ? input.fAnEet *
+      COULOMBS_PER_KG_COD *
+      qMax *
+      input.microbeActivity *
+      Math.max(0.5, input.surfaceBioFactor) *
+      input.substrateCompatibilityFactor *
+      input.acclimationFraction *
+      input.attachedActiveBiofilmKgPerM2 *
+      input.tempFactor *
+      input.phFactor *
+      supplyScale
+    : 0;
+
+  // Mass-conserving substrate-penetration biofilm distribution w(x) [1/m] with exact ∑ w_i·dx === 1 (SCI-02d):
+  // Conserves total biofilm mass (∫ X_vol dx === X_act), total biofilm volume (∫ φ_bio dx === δ_b),
+  // and total biological electron supply (∫ i_{v,max} dx === jBioMaxProjApm2) across ALL L_a without
+  // artificially diluting active front-face biofilm into substrate-depleted back pores!
+  const cellWeight = new Float64Array(N);
+  if (isPlanarImpermeable) {
+    for (let i = 0; i < N; i++) {
+      const isExposed = i === N - 1 || (twoFaces && i === 0);
+      cellWeight[i] = isExposed ? invDx / nFaces : 0;
+    }
+  } else {
+    const sPenScale = Math.max(0.05, sBulk + ks);
+    const rSRefVol = Math.max(
+      1e-7,
+      Math.max(0.5, jBioMaxProjApm2) / (Math.max(0.08, input.fAnEet) * COULOMBS_PER_KG_COD * 0.008)
+    );
+    const lColM = Math.max(4e-4, Math.min(0.02, Math.sqrt((dEffS * sPenScale) / rSRefVol)));
+    let wIntegral = 0;
+    for (let i = 0; i < N; i++) {
+      const xCenter = (i + 0.5) * dx;
+      const dFace = twoFaces ? Math.min(La - xCenter, xCenter) : La - xCenter;
+      const wRaw = Math.exp(-dFace / lColM);
+      cellWeight[i] = wRaw;
+      wIntegral += wRaw * dx;
+    }
+    const invWInt = wIntegral > 1e-30 ? 1 / wIntegral : 1 / La;
+    for (let i = 0; i < N; i++) {
+      cellWeight[i] *= invWInt;
+    }
+  }
+
+  // Unclamped smooth anode exchange current density (SCI-01 & SCI-02a):
+  // Uses the exact same n_rds = 1 asymmetric BV & multi-layer conductive biofilm scaling as L1,
+  // strictly proportional to Math.max(1e-12, input.anodeI0Base) with ZERO hard clamp plateau!
+  const deltaRefM = 6.5e-5; // 65 µm developed reference biofilm thickness
+  const deltaHalfM = 2.0e-5; // 20 µm conductive biofilm depth half-saturation
+  const deltaMonoOnsetM = 1.5e-7; // 150 nm smooth monolayer colonization onset
+  const cBio = PHYSICAL_CONSTANTS.BIOFILM_MULTILAYER_I0_FACTOR;
+  const stackGainMax = (cBio - 1) * ((deltaRefM + deltaHalfM) / deltaRefM);
+
+  const bioKineticFactor = hasBiologicalCapacity
+    ? Math.max(
+        1e-4,
+        Math.min(1.5, Math.max(1e-4, input.activeBiofilmRatio)) *
+          Math.max(0.05, input.acclimationFraction) *
+          Math.max(1e-4, input.substrateCompatibilityFactor) *
+          input.microbeActivity *
+          Math.max(0.5, input.treatmentBioFactor) *
+          input.phFactor
+      )
+    : 0;
+
+  const i0BaseActive = hasBiologicalCapacity
+    ? (Math.max(1e-12, input.anodeI0Base) * input.anodeThermalActivation * bioKineticFactor) /
+      Math.max(0.2, anodeActScale)
+    : 0;
+
+  const i0VolCell = new Float64Array(N);
+  const ivMaxCell = new Float64Array(N);
+  let i0ProjCheck = 0;
+  for (let i = 0; i < N; i++) {
+    const isExposed = i === N - 1 || (twoFaces && i === 0);
+    const asCellI = asInt + (isExposed ? invDx : 0);
+    const wI = cellWeight[i];
+    ivMaxCell[i] = jBioMaxProjApm2 * wI;
+    if (hasBiologicalCapacity && asCellI > 0 && wI > 0 && !input.isAbiotic) {
+      const deltaFiberI = (input.biofilmThicknessM * wI) / asCellI;
+      const stackFactorI = 1 + stackGainMax * (deltaFiberI / (deltaFiberI + deltaHalfM));
+      const surfCovI = deltaFiberI > 0 ? deltaFiberI / (deltaFiberI + deltaMonoOnsetM) : 0;
+      const i0Vol = asCellI * i0BaseActive * stackFactorI * surfCovI;
+      i0VolCell[i] = i0Vol;
+      i0ProjCheck += i0Vol * dx;
+    }
+  }
+
+  // Outer-pore aerobic O2 scavenging capacity (SCI-02e):
+  // Strictly 0 when abiotic OR strict anaerobe (aerobicHeterotrophFraction === 0, matching L1!).
   const aerScavengeFactor = input.isAbiotic
     ? 0
-    : Math.max(0.15, Math.min(1.0, input.aerobicHeterotrophFraction));
+    : Math.max(0, Math.min(1.0, input.aerobicHeterotrophFraction));
   const rO2MaxVol =
-    input.isAbiotic || sBulk <= 1e-12
+    input.isAbiotic || aerScavengeFactor <= 0 || sBulk <= 1e-12
       ? 0
-      : 9.0e-4 *
+      : 2.2e-4 *
         aerScavengeFactor *
         Math.max(0.1, Math.min(1.5, input.activeBiofilmRatio + 0.15)) *
         Math.max(0.05, input.tempFactor) *
         Math.max(0.05, input.phFactor);
 
-  // Coupled cathode-to-anode dissolved O2 face boundary concentration C_O2,face (tracks GDL + gap d_ac)
-  const dGapRefRatio = Math.max(0.15, input.effectiveSurfaceGapM / 0.02);
-  const kBulkO2SinkMPerS = 4.5e-5 * Math.pow(dGapRefRatio, 1.5);
+  // Coupled cathode-to-anode dissolved O2 face boundary concentration C_O2,face (SCI-02c):
+  // Membrane-separated reactors (H-Cell / hot-pressed PEM) use constant bulk anolyte O2 sink
+  // matching L1 (5.0e-4 m/s) so widening H-Cell spacing monotonically increases ohmic loss and lowers power.
+  // Membraneless air-cathodes scale bulk liquid O2 buffer smoothly with gap around d_ref = 4 cm.
+  const kBulkO2SinkMPerS = input.hasMembraneSeparator
+    ? 5.0e-4
+    : 5.0e-4 * Math.min(1.5, Math.max(0.15, input.effectiveSurfaceGapM / 0.04));
   const cO2FaceRatio =
     input.kCrossoverMPerS / Math.max(1e-12, input.kCrossoverMPerS + kBulkO2SinkMPerS);
 
@@ -679,7 +830,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const kmO2Cap =
       cO2Face > 1e-12 ? nO2CrossMax / (cO2Face * anodeArea) : kmO2FilmBase;
     const kmO2Film = Math.min(kmO2FilmBase, Math.max(1e-10, kmO2Cap));
-    const kmO2 = 1 / (1 / kmO2Film + (0.5 * dx) / dEffO2);
+    const kmO2 = isPlanarImpermeable ? kmO2Film : 1 / (1 / kmO2Film + (0.5 * dx) / dEffO2);
     return { cO2Face, kmO2 };
   };
 
@@ -688,18 +839,18 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     input.cathodeEquilibriumPotentialSheV - input.anodeEquilibriumPotentialSheV
   );
   const isOpenCircuit = !Number.isFinite(input.externalResistanceOhm);
-  const hasElectroActivity = activeBioScale > 1e-9 && sBulk > 1e-9 && eRev > 1e-9;
+  const hasElectroActivity =
+    hasBiologicalCapacity && i0ProjCheck > 0 && jBioMaxProjApm2 > 0 && sBulk > 1e-9 && eRev > 1e-9;
 
-  // Uninhibited biological electron supply capacity ceiling across full porous volume (for diagnostics)
-  const iSupplyMaxTheoreticalA =
-    hasElectroActivity
-      ? asAct * jMaxLocal * (sBulk / (ks + sBulk)) * La * anodeArea
-      : 0;
+  // Uninhibited biological electron supply capacity ceiling across full porous + external face area
+  const iSupplyMaxTheoreticalA = hasElectroActivity
+    ? jBioMaxProjApm2 * (sBulk / (ks + sBulk)) * anodeArea
+    : 0;
 
   const invCoulombsPerKg = 1 / COULOMBS_PER_KG_COD;
   const invFAnPerCoulomb = invFAnEet * invCoulombsPerKg;
   const molarMassO2 = PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
-  const sNernstFloor = 1e-5; // 0.01 mg/L physical trace floor for smooth Nernst log
+  const sNernstFloor = PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_FLOOR_KG_PER_M3;
 
   // Zero-GC local volumetric reaction + analytical 4x4 Jacobian evaluator writing directly into `out[base..base+15]`
   // Layout: [0] iv, [1] rCodE, [2] rO2, [3] rCodAer, [4] inhO2,
@@ -707,6 +858,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   //         [9] drO2_dS, [10] drO2_dO2,
   //         [11] div_dS, [12] div_dO2, [13] div_dPhis, [14] div_dPhil
   const writeLocalRates = (
+    cellIndex: number,
     S: number,
     O2: number,
     phis: number,
@@ -715,6 +867,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     out: Float64Array,
     base: number
   ): void => {
+    const isExposedFace = cellIndex === N - 1 || (twoFaces && cellIndex === 0);
     const sPos = S > 0 ? S : 0;
     const oPos = O2 > 0 ? O2 : 0;
     const hasS = sBulk > 1e-12 && sPos > 0;
@@ -726,9 +879,11 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const monodO2 = oPos > 0 ? oPos / ko2PlusO : 0;
     const dMonodO2_dO2 = oPos > 0 ? kO2Aer / (ko2PlusO * ko2PlusO) : 0;
 
-    const rO2 = rO2MaxVol > 0 ? rO2MaxVol * monodS * monodO2 : 0;
-    const drO2_dS = rO2MaxVol > 0 ? rO2MaxVol * dMonodS_dS * monodO2 : 0;
-    const drO2_dO2 = rO2MaxVol > 0 ? rO2MaxVol * monodS * dMonodO2_dO2 : 0;
+    const rO2Active = !isPlanarImpermeable || isExposedFace;
+    const rO2Scale = rO2Active ? (isPlanarImpermeable ? rO2MaxVol * La * invDx : rO2MaxVol) : 0;
+    const rO2 = rO2Scale > 0 ? rO2Scale * monodS * monodO2 : 0;
+    const drO2_dS = rO2Scale > 0 ? rO2Scale * dMonodS_dS * monodO2 : 0;
+    const drO2_dO2 = rO2Scale > 0 ? rO2Scale * monodS * dMonodO2_dO2 : 0;
 
     const rCodAer = molarMassO2 * rO2;
     const drCodAer_dS = molarMassO2 * drO2_dS;
@@ -743,7 +898,10 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     out[base + 9] = drO2_dS;
     out[base + 10] = drO2_dO2;
 
-    if (!allowFaradaic || !hasElectroActivity || !hasS) {
+    const i0Vol = i0VolCell[cellIndex];
+    const ivMax = ivMaxCell[cellIndex];
+
+    if (!allowFaradaic || !hasElectroActivity || !hasS || i0Vol <= 0 || ivMax <= 0) {
       out[base + 0] = 0;
       out[base + 1] = 0;
       out[base + 5] = drCodAer_dS;
@@ -759,15 +917,16 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
 
     const sNernst = sPos > sNernstFloor ? sPos : sNernstFloor;
     const eAnEq =
-      eAnEqConst - rtOver8F * Math.log(sNernst / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3);
-    const dEta_dS = sPos > sNernstFloor ? rtOver8F / sPos : 0;
+      eAnEqConst - rtOverNF * Math.log(sNernst / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3);
+    const dEta_dS = sPos > sNernstFloor ? rtOverNF / sPos : 0;
     const eta = phis - phil - eAnEq;
-    const etaClamped = eta > 25 ? 25 : eta < -25 ? -25 : eta;
-    const arg = 0.5 * fThermo * etaClamped;
-    const rawBv = i0Local * 2 * Math.sinh(arg);
-    const jCap = jMaxLocal * monodS * inhO2;
+    const etaClamped = eta > 2.5 ? 2.5 : eta < -2.5 ? -2.5 : eta;
+    const ePos = Math.exp(alphaA * fThermo * etaClamped);
+    const eNeg = Math.exp(-(1 - alphaA) * fThermo * etaClamped);
+    const rawBv0 = i0Vol * (ePos - eNeg);
+    const jCap0 = ivMax * monodS;
 
-    if (rawBv <= 0 || jCap <= 0) {
+    if (rawBv0 <= 0 || jCap0 <= 0) {
       out[base + 0] = 0;
       out[base + 1] = 0;
       out[base + 5] = drCodAer_dS;
@@ -781,22 +940,22 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       return;
     }
 
-    const dRawBv_dEta = eta > -25 && eta < 25 ? i0Local * fThermo * Math.cosh(arg) : 0;
+    const dRawBv0_dEta =
+      eta > -2.5 && eta < 2.5 ? i0Vol * fThermo * (alphaA * ePos + (1 - alphaA) * eNeg) : 0;
     const dInhO2_dO2 = -kiO2 / (kiPlusO * kiPlusO);
-    const djCap_dS = jMaxLocal * dMonodS_dS * inhO2;
-    const djCap_dO2 = jMaxLocal * monodS * dInhO2_dO2;
+    const djCap0_dS = ivMax * dMonodS_dS;
 
-    const denom = rawBv + jCap;
+    const denom = rawBv0 + jCap0;
     const invDenom2 = 1 / (denom * denom);
-    const jF = (rawBv * jCap) / denom;
-    const djF_dRawBv = jCap * jCap * invDenom2;
-    const djF_djCap = rawBv * rawBv * invDenom2;
+    const iv0 = (rawBv0 * jCap0) / denom;
+    const div0_dRawBv0 = jCap0 * jCap0 * invDenom2;
+    const div0_djCap0 = rawBv0 * rawBv0 * invDenom2;
 
-    const iv = asAct * jF;
-    const div_dPhis = asAct * djF_dRawBv * dRawBv_dEta;
+    const iv = inhO2 * iv0;
+    const div_dPhis = inhO2 * div0_dRawBv0 * dRawBv0_dEta;
     const div_dPhil = -div_dPhis;
-    const div_dS = div_dPhis * dEta_dS + asAct * djF_djCap * djCap_dS;
-    const div_dO2 = asAct * djF_djCap * djCap_dO2;
+    const div_dS = div_dPhis * dEta_dS + inhO2 * div0_djCap0 * djCap0_dS;
+    const div_dO2 = iv0 * dInhO2_dO2;
     const rCodE = invFAnPerCoulomb * iv;
 
     out[base + 0] = iv;
@@ -877,13 +1036,12 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
 
     const uSaved = ws.uSaved;
     const cellRates = ws.cellRates;
-    const twoFaces = input.anodeActiveFaces === 2;
 
     // Dimensionally consistent residual scales so convergence is mesh-size and conductivity invariant
     const scale0 = Math.max(1e-6, dEffS * invDx2 * Math.max(sBulk, 1e-3));
     const scale1 = Math.max(1e-6, dEffO2 * invDx2 * Math.max(cO2Face, 1e-3));
     const scale2 = Math.max(1.0, sigmaEff * invDx2 * 0.05);
-    const scale3 = Math.max(1.0, kappaEff * invDx2 * 0.05);
+    const scale3 = Math.max(1.0, kappaFaceExit * invDx2 * 0.05);
 
     const evalResiduals = () => {
       let maxScaledR = 0;
@@ -894,7 +1052,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
         const O2 = u[idx + 1];
         const ps = u[idx + 2];
         const pl = u[idx + 3];
-        writeLocalRates(S, O2, ps, pl, allowFaradaic, cellRates, rBase);
+        writeLocalRates(i, S, O2, ps, pl, allowFaradaic, cellRates, rBase);
         const iv = cellRates[rBase + 0];
         const rCodE = cellRates[rBase + 1];
         const rO2 = cellRates[rBase + 2];
@@ -941,7 +1099,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
           fS_R = kmS * (sBulk - S);
           fO2_R = kmO2 * (cO2Face - O2);
           fPs_R = 0;
-          fPl_R = kappaEff * (philL - pl) * (2 * invDx);
+          fPl_R = kappaFaceExit * (philL - pl) * (2 * invDx);
         }
 
         const r0 = (fS_R - fS_L) * invDx - (rCodE + rCodAer);
@@ -1036,7 +1194,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
         Bi[10] = -(psLeft + psRight) * invDx;
 
         const plLeft = i > 0 ? kappaEff * invDx : 0;
-        const plRight = i < N - 1 ? kappaEff * invDx : kappaEff * 2 * invDx;
+        const plRight = i < N - 1 ? kappaEff * invDx : kappaFaceExit * 2 * invDx;
         Bi[15] = -(plLeft + plRight) * invDx;
 
         // Exact analytical local 4x4 reaction Jacobian (cached from evalResiduals — zero redundant math or GC!)
@@ -1224,7 +1382,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       ? (sigmaEff * ((0 - u[4 * (mSpine - 1) + 2]) + (0 - u[4 * mSpine + 2])) * (2 * invDx)) *
         anodeArea
       : (sigmaEff * (0 - u[2]) * (2 * invDx)) * anodeArea;
-    const iIonicExit = (kappaEff * (u[4 * (N - 1) + 3] - philL) * (2 * invDx)) * anodeArea;
+    const iIonicExit = (kappaFaceExit * (u[4 * (N - 1) + 3] - philL) * (2 * invDx)) * anodeArea;
 
     const codFluxIn =
       (kmS * (sBulk - u[4 * (N - 1)]) + (twoFaces ? kmS * (sBulk - u[0]) : 0)) * anodeArea;
@@ -1279,7 +1437,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       const psRaw = u[idx + 2];
       const plRaw = u[idx + 3];
       const rBase = 16 * i;
-      writeLocalRates(S, O2, psRaw, plRaw, allowFaradaic, ws.cellRates, rBase);
+      writeLocalRates(i, S, O2, psRaw, plRaw, allowFaradaic, ws.cellRates, rBase);
 
       // Shift potentials so φ_l(L_a) = 0 and φ_s(collector) = E_an,op [V vs SHE]
       const psShe = psRaw + anodeOperatingPotentialSheV;
@@ -1296,7 +1454,8 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       if (psShe > maxPhiS) maxPhiS = psShe;
       if (plRel < minPhiL) minPhiL = plRel;
       if (plRel > maxPhiL) maxPhiL = plRel;
-      if (O2 <= kiO2) anoxicCount += 1;
+      const anoxicThreshold = Math.min(kiO2, 0.015);
+      if (O2 <= anoxicThreshold) anoxicCount += 1;
     }
 
     // Include collector datum φ_s(cc) = E_an,op and interface datum φ_l(La) = 0 in drop spans

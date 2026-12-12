@@ -671,13 +671,21 @@ export const ANODE_MATERIALS: readonly AnodeMaterialRecord[] = [
   makeAnodeRecord({
     id: 'stainless-mesh',
     name: 'Stainless steel mesh',
-    structureClass: 'planar',
+    structureClass: 'cloth',
     rawBetM2PerG: 0.1,
     betStatus: 'illustrative',
     betNote: 'Smooth metallic wires with negligible micropore BET.',
     bioAccessFactor: 1.0,
     bioAccessRange: [0.8, 1.3],
     bioAccessNote: 'Open metallic wire mesh; projected-scale surface without carbon micro-texture.',
+    porosity: {
+      value: 0.75,
+      range: [0.65, 0.85],
+      status: 'literature_range',
+      conditions: 'Woven AISI 304/316 stainless steel wire mesh screen (40–100 mesh)',
+      method: 'Geometric wire-diameter and mesh-aperture open-volume fraction',
+      source: 'Zhang et al., ES&T 2009 / standard woven stainless-steel mesh geometry',
+    },
     bulkConductivity: {
       value: 1.35e6,
       range: [1.3e6, 1.45e6],
@@ -1234,7 +1242,7 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     orrElectronPathway: 4,
     referenceLoadingMgPerCm2: 0.5,
     loadingStatus: 'measured',
-    loadingSource: 'Cheng et al., Electrochem Commun 2006, 8(3):489-492 (10.1016/j.elecom.2005.12.020)',
+    loadingSource: 'Cheng, Liu & Logan, Electrochem Commun 2006, 8(3):489-494 (10.1016/j.elecom.2006.01.010)',
     validLoadingRangeMgPerCm2: [0.1, 2.0],
     utilizationHalfLoadingMgPerCm2: {
       value: 0.15,
@@ -2012,7 +2020,7 @@ export const SURFACE_TREATMENTS: readonly SurfaceTreatmentRecord[] = [
 ] as const;
 
 const CHENG_LOGAN_2006_GDL_SRC =
-  'Cheng, Liu & Logan, Electrochem Commun 2006, 8(3):489-492 (10.1016/j.elecom.2005.12.020)';
+  'Cheng, Liu & Logan, Electrochem Commun 2006, 8(3):489-494 (10.1016/j.elecom.2006.01.010)';
 
 function makePtfeGdl(params: {
   id: string;

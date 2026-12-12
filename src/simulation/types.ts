@@ -240,15 +240,27 @@ export interface SimulationConfig {
   /** Manual ohmic resistance fallback R_int [Ω] (used when fidelity='L0' or deriveInternalResistance=false) */
   internalResistanceOhm: number;
 
-  /** L1 kinetic & electrochemical parameters (illustrative baseline) */
-  maxUptakeRatePerS: number; // q_max [kg COD / (kg biomass · s)]
+  /** L1/L2 biological kinetic parameters (illustrative baseline) */
+  maxUptakeRatePerS: number; // q_max [kg COD / (kg active biofilm · s)] (wired live into L1 & L2)
   halfSaturationCodKgPerM3: number; // K_S [kg COD/m³]
-  biomassYield: number; // Y [kg biomass / kg COD]
+  biomassYield: number; // Y [kg biomass COD / kg substrate COD] within [0, 0.9]
   biomassDecayRatePerS: number; // b_d [1/s]
-  maxBiomassKgPerM3: number; // carrying capacity proxy [kg COD-eq/m³]
-  effectiveCoulombicFraction: number; // CE_eff upper fraction before O2 crossover [-]
-  exchangeCurrentDensityApm2: number; // fallback i_0 [A/m²]
-  limitingCurrentDensityApm2: number; // i_lim [A/m²]
+  maxBiomassKgPerM3: number; // suspended biomass carrying capacity proxy [kg COD-eq/m³]
+  /**
+   * @deprecated Legacy v0.2 lumped CE cap retained for manifest compatibility & L0 display;
+   * L1/L2 enforce closed 3-pathway stoichiometry directly (f_far + f_growth = 1 in Pathway 1).
+   */
+  effectiveCoulombicFraction: number;
+  /**
+   * @deprecated Legacy v0.2 scalar fallback exchange current density [A/m²]; superseded by
+   * catalog material i_0,a / i_0,c and Research Mode overrides in L1/L2.
+   */
+  exchangeCurrentDensityApm2: number;
+  /**
+   * @deprecated Legacy v0.2 scalar limiting current density [A/m²]; superseded by two-film GDL
+   * O₂ transport j_lim,O2 and Research Mode overrides in L1/L2.
+   */
+  limitingCurrentDensityApm2: number;
 }
 
 export interface SimulationState {

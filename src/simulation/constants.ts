@@ -1,3 +1,5 @@
+import type { SubstrateType } from './types.ts';
+
 /**
  * Core physical constants, corrected unit conversions, and electrochemical/biological
  * utility functions adapted and audited from vendor/mess-simulations (MIT, dfe8c86f).
@@ -60,7 +62,155 @@ export const PHYSICAL_CONSTANTS = {
   COMPETING_ANAEROBIC_YIELD: 0.1,
   /** Fraction of decayed active biofilm retained as inactive EPS / inert biofilm layer [-] (illustrative). */
   BIOFILM_INERT_DECAY_FRACTION: 0.35,
+  /**
+   * Default active electrogenic biofilm maximum specific COD uptake rate q_max [kg COD / (kg bio · s)]
+   * (~32.8 d⁻¹; Marcus et al. 2007 Biotechnol Bioeng 98:1171-1182 scale).
+   */
+  DEFAULT_ELECTROGENIC_QMAX_PER_S: 3.8e-4,
+  /**
+   * Mature conductive multi-layer biofilm (65 µm reference, ~40 cell layers) cytochrome site
+   * density scaling relative to bare-electrode catalog i0_a [1] (illustrative; shared identically
+   * by L1 and L2 single-electron RDS n=1 asymmetric Butler-Volmer kinetics).
+   */
+  BIOFILM_MULTILAYER_I0_FACTOR: 18.0,
 } as const;
+
+export interface SubstrateThermodynamicsEntry {
+  readonly id: SubstrateType;
+  readonly reaction: string;
+  /** Standard reduction potential E° vs SHE at 25 °C (pH 0, unit activities) [V vs SHE] */
+  readonly e0She25CV: number;
+  /** Thermodynamic entropy coefficient dE°/dT [V/K] */
+  readonly dE0DtVPerK: number;
+  /** Reference equilibrium potential E°' vs SHE at 25 °C, pH 7.0, 1 g COD/L, ~5 mM HCO3- [V vs SHE] */
+  readonly eRefPh7She25CV: number;
+  /** Stoichiometric electrons transferred per mole substrate oxidized n [mol e-/mol] */
+  readonly electronsPerMol: number;
+  /** Stoichiometric proton-to-electron ratio H+/e- = m/n [-] */
+  readonly protonsPerElectron: number;
+  /** Precomputed ln(Q_ref) anchoring E_an,eq(25 °C, pH 7.0, 1 kg COD/m³) === eRefPh7She25CV */
+  readonly lnQRef: number;
+  readonly status: 'literature_range' | 'illustrative';
+  readonly source: string;
+  readonly note: string;
+}
+
+const NERNST_SLOPE_25C_V_PER_PH =
+  (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
+  PHYSICAL_CONSTANTS.FARADAY;
+
+function makeSubstrateThermo(params: {
+  id: SubstrateType;
+  reaction: string;
+  e0She25CV: number;
+  dE0DtVPerK: number;
+  eRefPh7She25CV: number;
+  electronsPerMol: number;
+  protonsPerElectron: number;
+  status: 'literature_range' | 'illustrative';
+  source: string;
+  note: string;
+}): SubstrateThermodynamicsEntry {
+  const rtOverNF25 =
+    (PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
+    (params.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY);
+  const lnQRef =
+    (params.e0She25CV -
+      params.protonsPerElectron * NERNST_SLOPE_25C_V_PER_PH * 7.0 -
+      params.eRefPh7She25CV) /
+    rtOverNF25;
+  return { ...params, lnQRef };
+}
+
+/**
+ * Single canonical substrate half-cell thermodynamics table consumed by BOTH L1 and L2.
+ * Eliminates duplicate L1/L2 Nernst constants and acetate-only hardcoding (SCI-04).
+ */
+export const SUBSTRATE_THERMODYNAMICS: Readonly<
+  Record<SubstrateType, SubstrateThermodynamicsEntry>
+> = {
+  acetate: makeSubstrateThermo({
+    id: 'acetate',
+    reaction: '2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O',
+    e0She25CV: PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V,
+    dE0DtVPerK: PHYSICAL_CONSTANTS.D_E0_ACETATE_DT_V_PER_K,
+    eRefPh7She25CV: -0.296,
+    electronsPerMol: 8,
+    protonsPerElectron: 9 / 8,
+    status: 'literature_range',
+    source: 'Logan et al., ES&T 2006, 40(17):5181-5192 (10.1021/es0605016); NIST S°',
+    note: 'Complete acetate mineralization benchmark at 25 °C, pH 7.0, 1 g COD/L, 5 mM HCO3-.',
+  }),
+  lactate: makeSubstrateThermo({
+    id: 'lactate',
+    reaction: '3 HCO3- + 14 H+ + 12 e- <-> CH3CHOHCOO- + 6 H2O',
+    e0She25CV: 0.156,
+    dE0DtVPerK: -4.5e-4,
+    eRefPh7She25CV: -0.335,
+    electronsPerMol: 12,
+    protonsPerElectron: 14 / 12,
+    status: 'literature_range',
+    source:
+      'Thauer et al., Bacteriol Rev 1977, 41(1):100-180 (10.1128/br.41.1.100-180.1977); Rittmann & McCarty',
+    note: 'Complete 12 e- lactate mineralization to bicarbonate. Note: anaerobic Shewanella oneidensis typically performs incomplete 4 e- lactate -> acetate oxidation.',
+  }),
+  glucose: makeSubstrateThermo({
+    id: 'glucose',
+    reaction: '6 HCO3- + 30 H+ + 24 e- <-> C6H12O6 + 12 H2O',
+    e0She25CV: 0.105,
+    dE0DtVPerK: -5.4e-4,
+    eRefPh7She25CV: -0.428,
+    electronsPerMol: 24,
+    protonsPerElectron: 30 / 24,
+    status: 'literature_range',
+    source:
+      'Thauer et al., Bacteriol Rev 1977 (10.1128/br.41.1.100-180.1977); Logan et al., ES&T 2006 (10.1021/es0605016)',
+    note: 'Ideal thermodynamic 24 e- complete glucose mineralization. Real fermentative MFC anodes typically realize effective potentials near -0.30 V vs SHE due to upstream fermentation / NADH losses.',
+  }),
+  wastewater: makeSubstrateThermo({
+    id: 'wastewater',
+    reaction: '2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O (acetate-equivalent COD proxy)',
+    e0She25CV: PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V,
+    dE0DtVPerK: PHYSICAL_CONSTANTS.D_E0_ACETATE_DT_V_PER_K,
+    eRefPh7She25CV: -0.296,
+    electronsPerMol: 8,
+    protonsPerElectron: 9 / 8,
+    status: 'illustrative',
+    source: 'Logan et al., ES&T 2006 (acetate-equivalent municipal wastewater COD thermodynamic proxy)',
+    note: 'Explicit illustrative acetate-equivalent thermodynamic proxy for complex mixed-organic municipal wastewater.',
+  }),
+} as const;
+
+export function getSubstrateThermodynamics(
+  substrateType: SubstrateType = 'acetate'
+): SubstrateThermodynamicsEntry {
+  return SUBSTRATE_THERMODYNAMICS[substrateType] ?? SUBSTRATE_THERMODYNAMICS.acetate;
+}
+
+/**
+ * Shared canonical anodic half-cell Nernst equilibrium potential E_an,eq [V vs SHE]
+ * consumed by BOTH L1 (`computeHalfCellThermodynamics`) and L2 (`solveL2PorousAnodeOperatingPoint`).
+ */
+export function anodeEquilibriumPotentialSheV(
+  substrateType: SubstrateType,
+  temperatureK: number,
+  anolytePh: number,
+  codKgPerM3: number
+): number {
+  const th = getSubstrateThermodynamics(substrateType);
+  const dT = temperatureK - PHYSICAL_CONSTANTS.STANDARD_TEMP_K;
+  const nernstSlopeVPerPh =
+    (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) / PHYSICAL_CONSTANTS.FARADAY;
+  const e0An = th.e0She25CV + th.dE0DtVPerK * dT;
+  const sEff = Math.max(PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_FLOOR_KG_PER_M3, codKgPerM3);
+  return (
+    e0An -
+    th.protonsPerElectron * nernstSlopeVPerPh * anolytePh -
+    ((PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) /
+      (th.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY)) *
+      (th.lnQRef + Math.log(sEff / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3))
+  );
+}
 
 /**
  * Explicit provenance descriptors for Issue #6 L1 electrochemistry constants so UI and

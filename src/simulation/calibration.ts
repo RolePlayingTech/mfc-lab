@@ -19,6 +19,7 @@
  */
 
 import type { PublishedLiteratureBenchmark } from '../data/benchmarks/publishedBenchmarks.ts';
+import { createL2Workspace, type L2Workspace } from './l2PorousAnode.ts';
 import {
   getAnodeMaterial,
   getCathodeMaterial,
@@ -36,6 +37,7 @@ import {
   computeCathodeO2Transport,
   computePolarizationCurve,
   createDevelopedReferenceState,
+  DEFAULT_L2_MESH_NODES,
   evaluateCircuit,
   resolveCanonicalOverridePath,
   resolveResearchOverrides,
@@ -575,9 +577,9 @@ export function buildGroupEvaluationConfig(
     cfg.gdlId = getDefaultGdlForTopology(cfg.topology).id;
     cfg.cathodeAssemblyPresetId = null;
   }
-  if (cfg.topology === 'air-cathode-mfc') {
+  if (topologyChanged && cfg.topology === 'air-cathode-mfc') {
     cfg.membraneMaterialId = 'membraneless';
-  } else if (cfg.membraneMaterialId === 'membraneless') {
+  } else if (cfg.topology === 'dual-chamber-hcell' && cfg.membraneMaterialId === 'membraneless') {
     cfg.membraneMaterialId = 'nafion-117';
   }
 
@@ -587,8 +589,10 @@ export function buildGroupEvaluationConfig(
 
   if (group?.electrodeSpacingM !== undefined) {
     cfg.electrodeSpacingM = group.electrodeSpacingM;
+    cfg.gapConvention = 'hold_surface_gap_constant';
   } else if (metadata.electrodeSpacingM !== undefined) {
     cfg.electrodeSpacingM = metadata.electrodeSpacingM;
+    cfg.gapConvention = 'hold_surface_gap_constant';
   }
 
   if (group?.temperatureK !== undefined) {
@@ -607,8 +611,10 @@ export function buildGroupEvaluationConfig(
 
   if (group?.conductivitySpm !== undefined) {
     cfg.electrolyteConductivitySPerM = group.conductivitySpm;
+    cfg.conductivityBasis = 'measured_at_operating_T';
   } else if (metadata.conductivitySpm !== undefined) {
     cfg.electrolyteConductivitySPerM = metadata.conductivitySpm;
+    cfg.conductivityBasis = 'measured_at_operating_T';
   }
 
   if (metadata.initialCodKgPerM3 !== undefined && metadata.initialCodKgPerM3 > 0) {
@@ -627,9 +633,69 @@ interface PrecomputedGroupEval {
   readonly group: ReplicateGroup;
   readonly baseEvalCfg: SimulationConfig;
   readonly refState: SimulationState;
+  readonly l2Workspace?: L2Workspace;
   readonly wV: number;
   readonly wAn: number;
   readonly wCat: number;
+}
+
+/**
+ * Computes statistically consistent inverse-variance WLS weights across replicate groups.
+ * Uses pooled within-dataset replicate variance as the fallback for `n === 1` rows (SCI-06)
+ * so single-replicate points are weighted ~1/3× of n=3 groups instead of ~1/200,000×!
+ */
+function computeGroupWlsWeights(
+  groups: readonly ReplicateGroup[]
+): Array<{ readonly wV: number; readonly wAn: number; readonly wCat: number }> {
+  const DEFAULT_SIGMA_V = 0.005; // 5 mV fallback when no replicate SD exists
+  const FLOOR_VAR = 4e-6; // (2 mV)^2 instrument precision floor
+
+  let ssV = 0;
+  let dofV = 0;
+  let ssAn = 0;
+  let dofAn = 0;
+  let ssCat = 0;
+  let dofCat = 0;
+
+  for (const g of groups) {
+    if (g.n >= 2) {
+      const df = g.n - 1;
+      if (Number.isFinite(g.voltageSdV)) {
+        ssV += df * g.voltageSdV * g.voltageSdV;
+        dofV += df;
+      }
+      if (g.anodePotentialSdSheV !== undefined && Number.isFinite(g.anodePotentialSdSheV)) {
+        ssAn += df * g.anodePotentialSdSheV * g.anodePotentialSdSheV;
+        dofAn += df;
+      }
+      if (g.cathodePotentialSdSheV !== undefined && Number.isFinite(g.cathodePotentialSdSheV)) {
+        ssCat += df * g.cathodePotentialSdSheV * g.cathodePotentialSdSheV;
+        dofCat += df;
+      }
+    }
+  }
+
+  const pooledVarV = dofV > 0 ? ssV / dofV : DEFAULT_SIGMA_V * DEFAULT_SIGMA_V;
+  const pooledVarAn = dofAn > 0 ? ssAn / dofAn : pooledVarV;
+  const pooledVarCat = dofCat > 0 ? ssCat / dofCat : pooledVarV;
+
+  return groups.map((g) => {
+    const varV = g.n >= 2 ? (g.voltageSdV * g.voltageSdV) / g.n : pooledVarV;
+    const varAn =
+      g.n >= 2 && g.anodePotentialSdSheV !== undefined
+        ? (g.anodePotentialSdSheV * g.anodePotentialSdSheV) / g.n
+        : pooledVarAn;
+    const varCat =
+      g.n >= 2 && g.cathodePotentialSdSheV !== undefined
+        ? (g.cathodePotentialSdSheV * g.cathodePotentialSdSheV) / g.n
+        : pooledVarCat;
+
+    return {
+      wV: 1 / (varV + FLOOR_VAR),
+      wAn: 1 / (varAn + FLOOR_VAR),
+      wCat: 1 / (varCat + FLOOR_VAR),
+    };
+  });
 }
 
 function precomputeGroupEvals(
@@ -637,18 +703,21 @@ function precomputeGroupEvals(
   metadata: ObservationMetadata,
   baseConfig: SimulationConfig
 ): PrecomputedGroupEval[] {
-  return groups.map((g) => {
+  const weights = computeGroupWlsWeights(groups);
+  const isL2 = baseConfig.fidelity === 'L2';
+  return groups.map((g, idx) => {
     const baseEvalCfg = buildGroupEvaluationConfig(baseConfig, metadata, g);
     const refState = createDevelopedReferenceState(baseEvalCfg);
-    const seV = g.n >= 2 ? g.voltageSdV / Math.sqrt(g.n) : 0;
-    const wV = g.n >= 2 ? 1 / (seV * seV + 4e-6) : 1;
-    const seAn =
-      g.n >= 2 && g.anodePotentialSdSheV ? g.anodePotentialSdSheV / Math.sqrt(g.n) : 0;
-    const seCat =
-      g.n >= 2 && g.cathodePotentialSdSheV ? g.cathodePotentialSdSheV / Math.sqrt(g.n) : 0;
-    const wAn = g.n >= 2 ? 1 / (seAn * seAn + 4e-6) : 1;
-    const wCat = g.n >= 2 ? 1 / (seCat * seCat + 4e-6) : 1;
-    return { group: g, baseEvalCfg, refState, wV, wAn, wCat };
+    const { wV, wAn, wCat } = weights[idx];
+    return {
+      group: g,
+      baseEvalCfg,
+      refState,
+      ...(isL2 ? { l2Workspace: createL2Workspace(DEFAULT_L2_MESH_NODES) } : {}),
+      wV,
+      wAn,
+      wCat,
+    };
   });
 }
 
@@ -873,7 +942,7 @@ function detectHighCurrentKnee(
   const evalCfg = buildGroupEvaluationConfig(baseConfig, metadata, finite[0]);
   const jLimBase = computeCathodeO2Transport(evalCfg).jLimO2Apm2;
   const maxCatJ = Math.max(...finite.map((g) => g.currentMeanA / metadata.cathodeAreaM2));
-  if (maxCatJ >= 0.45 * jLimBase) return true;
+  if (maxCatJ >= 0.42 * jLimBase) return true;
 
   // Also detect steep downward concentration bend even if true j_lim < catalog j_lim
   const midLo = finite[Math.floor(finite.length * 0.25)];
@@ -882,11 +951,26 @@ function detectHighCurrentKnee(
   const endHi = finite[finite.length - 1];
   const dJMid = (midHi.currentMeanA - midLo.currentMeanA) / metadata.cathodeAreaM2;
   const dJEnd = (endHi.currentMeanA - endLo.currentMeanA) / metadata.cathodeAreaM2;
-  if (dJMid > 0.1 && dJEnd > 0.02) {
+  const dVEnd = endLo.voltageMeanV - endHi.voltageMeanV;
+  // Near-vertical transport saturation wall (voltage drops sharply with nearly zero current gain)
+  if (dVEnd >= 0.025 && dJEnd <= 0.08 && maxCatJ >= 0.2 * jLimBase) {
+    return true;
+  }
+  if (dJMid > 0.1) {
     const slopeMid = (midLo.voltageMeanV - midHi.voltageMeanV) / dJMid;
-    const slopeEnd = (endLo.voltageMeanV - endHi.voltageMeanV) / dJEnd;
-    if (slopeMid > 1e-4 && slopeEnd / slopeMid >= 1.35) {
-      return true;
+    if (slopeMid > 1e-4) {
+      if (dJEnd > 1e-4) {
+        const slopeEnd = dVEnd / dJEnd;
+        if (slopeEnd / slopeMid >= 1.35) return true;
+      }
+      if (finite.length >= 5) {
+        const tailLo = finite[finite.length - 3];
+        const dJTail = (endHi.currentMeanA - tailLo.currentMeanA) / metadata.cathodeAreaM2;
+        if (dJTail > 1e-4) {
+          const slopeTail = (tailLo.voltageMeanV - endHi.voltageMeanV) / dJTail;
+          if (slopeTail / slopeMid >= 1.35) return true;
+        }
+      }
     }
   }
   return false;
@@ -946,6 +1030,8 @@ export function evaluateParameterSubsetIdentifiability(
   const theta = probes.map((p) => p.value);
   const bounds = probes.map((p) => p.bounds);
 
+  const groupWeights = computeGroupWlsWeights(calGroups);
+
   const evalResidualVector = (th: readonly number[]): { residuals: number[]; weights: number[] } => {
     let cfg = cloneConfig(baseConfig);
     for (let k = 0; k < m; k++) {
@@ -953,24 +1039,21 @@ export function evaluateParameterSubsetIdentifiability(
     }
     const residuals: number[] = [];
     const weights: number[] = [];
-    for (const g of calGroups) {
+    for (let gi = 0; gi < calGroups.length; gi++) {
+      const g = calGroups[gi];
+      const gw = groupWeights[gi];
       const out = predictGroupOutput(cfg, metadata, g);
-      const seV = g.n >= 2 ? g.voltageSdV / Math.sqrt(g.n) : 0;
-      const wV = g.n >= 2 ? 1 / (seV * seV + 4e-6) : 1;
       residuals.push(out.voltageV - g.voltageMeanV);
-      weights.push(wV);
+      weights.push(gw.wV);
       if (
         includeHalfCellResiduals &&
         g.anodePotentialMeanSheV !== undefined &&
         g.cathodePotentialMeanSheV !== undefined
       ) {
-        const seAn = g.n >= 2 && g.anodePotentialSdSheV ? g.anodePotentialSdSheV / Math.sqrt(g.n) : 0;
-        const seCat =
-          g.n >= 2 && g.cathodePotentialSdSheV ? g.cathodePotentialSdSheV / Math.sqrt(g.n) : 0;
         residuals.push(out.anodeOperatingPotentialSheV - g.anodePotentialMeanSheV);
-        weights.push(g.n >= 2 ? 1 / (seAn * seAn + 4e-6) : 1);
+        weights.push(gw.wAn);
         residuals.push(out.cathodeOperatingPotentialSheV - g.cathodePotentialMeanSheV);
-        weights.push(g.n >= 2 ? 1 / (seCat * seCat + 4e-6) : 1);
+        weights.push(gw.wCat);
       }
     }
     return { residuals, weights };
@@ -1334,10 +1417,15 @@ export function runBoundedCalibration(
     for (let i = 0; i < precomputedCal.length; i++) {
       const pre = precomputedCal[i];
       const g = pre.group;
-      const out = evaluateCircuit(pre.refState, {
-        ...pre.baseEvalCfg,
-        researchOverrides: mergedOverrides,
-      });
+      const out = evaluateCircuit(
+        pre.refState,
+        {
+          ...pre.baseEvalCfg,
+          researchOverrides: mergedOverrides,
+        },
+        undefined,
+        pre.l2Workspace ? { l2Workspace: pre.l2Workspace } : undefined
+      );
       const rv = out.voltageV - g.voltageMeanV;
       r.push(rv);
       w.push(pre.wV);
@@ -1358,10 +1446,11 @@ export function runBoundedCalibration(
     return { r, w, sse };
   };
 
-  // For L2 1D porous-anode FVM, warm-start from a fast L1 pre-fit (~25 ms) so L2 LM converges
-  // in ~3-6 iterations (< 3 s) without freezing the worker, while still running a 2nd start to check multimodality.
+  // For L2 1D porous-anode FVM, warm-start cathode/contact parameters from a fast L1 pre-fit (~25 ms)
+  // while ALWAYS starting `log10_anode_i0` from the L2 catalog baseline (SCI-01: never transfer L1 anode
+  // kinetics into L2 porous anode!), plus a 2nd perturbed start to verify multimodality.
   const isL2 = baseConfig.fidelity === 'L2';
-  const effectiveMaxIter = isL2 ? Math.min(maxIterations, 18) : maxIterations;
+  const effectiveMaxIter = isL2 ? Math.min(maxIterations, 20) : maxIterations;
   const startFracsA = [0.28, 0.22, 0.25, 0.3];
   const startFracsB = [0.72, 0.55, 0.68, 0.72];
   let startPoints: number[][];
@@ -1370,29 +1459,31 @@ export function runBoundedCalibration(
       dataset,
       { ...cloneConfig(baseConfig), fidelity: 'L1' },
       {
-        tier,
+        tier: 'tier_1a_whole_cell',
         splitStrategy,
         autoDropJLimO2,
         maxIterations: 35,
         shouldAbort,
       }
     );
-    const l1Theta =
-      l1WarmReport.ok && l1WarmReport.fittedParameters.length === paramDefs.length
-        ? clampTheta(
-            paramDefs.map(
-              (def, idx) =>
-                l1WarmReport.fittedParameters.find((fp) => fp.id === def.id)?.fittedValue ??
-                initBaselineTheta[idx]
-            )
-          )
-        : clampTheta(initBaselineTheta);
+    const l2InitTheta = clampTheta(
+      paramDefs.map((def, idx) => {
+        if (def.id === 'log10_anode_i0') {
+          return initBaselineTheta[idx];
+        }
+        return (
+          (l1WarmReport.ok
+            ? l1WarmReport.fittedParameters.find((fp) => fp.id === def.id)?.fittedValue
+            : undefined) ?? initBaselineTheta[idx]
+        );
+      })
+    );
     startPoints = [
-      l1Theta,
+      l2InitTheta,
       clampTheta(
-        l1Theta.map((v, k) => {
+        l2InitTheta.map((v, k) => {
           const span = bounds[k][1] - bounds[k][0];
-          return v + (k % 2 === 0 ? 0.12 : -0.12) * span;
+          return v + (k % 2 === 0 ? 0.06 : -0.06) * span;
         })
       ),
     ];
@@ -1485,7 +1576,8 @@ export function runBoundedCalibration(
       }
 
       let acceptedStep = false;
-      for (let dampTry = 0; dampTry < 8; dampTry++) {
+      const maxDampTries = isL2 ? 5 : 8;
+      for (let dampTry = 0; dampTry < maxDampTries; dampTry++) {
         const damped = JtWJ.map((row, a) =>
           row.map((v, b) => (a === b ? v + lambda * Math.max(1e-6, v) : v))
         );
@@ -1495,12 +1587,12 @@ export function runBoundedCalibration(
           continue;
         }
         const cand = clampTheta(theta.map((v, k) => v + step[k]));
+        const maxScaledStep = Math.max(
+          ...cand.map((v, k) => Math.abs(v - theta[k]) / Math.max(1e-9, bounds[k][1] - bounds[k][0]))
+        );
         const candEval = evalCalResiduals(cand);
         if (candEval.sse < cur.sse) {
           const relDrop = (cur.sse - candEval.sse) / Math.max(1e-15, cur.sse);
-          const maxScaledStep = Math.max(
-            ...cand.map((v, k) => Math.abs(v - theta[k]) / Math.max(1e-9, bounds[k][1] - bounds[k][0]))
-          );
           theta = cand;
           cur = candEval;
           lambda = Math.max(1e-7, lambda * 0.3);
@@ -1508,6 +1600,14 @@ export function runBoundedCalibration(
           if (relDrop < (isL2 ? 1e-7 : 1e-10) || maxScaledStep < (isL2 ? 1e-4 : 1e-6)) {
             converged = true;
           }
+          break;
+        }
+        if (
+          maxScaledStep < (isL2 ? 1e-5 : 1e-7) &&
+          candEval.sse <= cur.sse * (1 + 1e-12)
+        ) {
+          acceptedStep = true;
+          converged = true;
           break;
         }
         lambda = Math.min(1e7, lambda * 5);
@@ -1524,8 +1624,8 @@ export function runBoundedCalibration(
         });
       }
 
+      // A stalled LM step at lambda_max is NOT converged (SCI-06)
       if (converged || (!acceptedStep && lambda >= 1e7)) {
-        if (!acceptedStep) converged = true;
         break;
       }
     }
