@@ -1136,4 +1136,180 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     expect(errors, `Issue #4 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
+
+  test('verifies Issue #9 Validate tab: published DOI benchmarks, CSV import & malformed rejection, off-thread Tier 1A calibration, Fisher κ_F, held-out scorecard, overlay/residuals, L0 guard & EN/PL parity', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      errors.push(err.message);
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('canvas', { timeout: 15_000 });
+    await page.waitForTimeout(800);
+
+    // 1. Switch to EN Light and open Validate tab
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await page.getByRole('tab', { name: 'Validate' }).click();
+    await expect(page.getByTestId('validation-calibration-tab')).toBeVisible();
+    await expect(page.getByTestId('local-privacy-badge')).toContainText('Local browser only');
+
+    // 2. Load Built-in Published Literature Benchmark (Cheng & Logan 2006)
+    const benchSelect = page.getByTestId('benchmark-select');
+    await benchSelect.selectOption('cheng2006_ptfe_dl');
+    const pubTable = page.getByTestId('published-benchmark-table');
+    await expect(pubTable).toBeVisible();
+    await expect(pubTable).toContainText('10.1016/j.elecom.2005.12.019');
+    await expect(page.getByTestId('dataset-provenance-strip')).toContainText(
+      'Published Literature Table (DOI)'
+    );
+    await expect(pubTable.locator('tbody tr')).toHaveCount(5);
+
+    // 3. Reject malformed CSV safely (negative resistance & >25% P != V*I mismatch)
+    const csvInput = page.getByTestId('experimental-csv-input');
+    const badCsv = [
+      'R_ext_ohm,V_mV,I_mA,P_mW_m2',
+      '-50,500,5.0,1000',
+      '100,500,5.0,5000', // P = V*I/A = 1000 mW/m², 5000 is 400% error!
+    ].join('\n');
+    await csvInput.setInputFiles({
+      name: 'corrupt-lab.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(badCsv, 'utf8'),
+    });
+    await expect(page.getByTestId('csv-validation-audit')).toHaveAttribute('data-accepted', 'false');
+    await expect(page.getByTestId('csv-accepted-badge')).toContainText('Rejected');
+    await expect(page.getByTestId('csv-issues-list')).toContainText('NEGATIVE_RESISTANCE_OR_TIME');
+    await expect(page.getByTestId('csv-issues-list')).toContainText('POWER_VI_MISMATCH');
+    await expect(page.getByTestId('run-calibration-btn')).toBeDisabled();
+
+    // 4. Import valid custom local CSV (with OCV, replicates & consistent P = V*I)
+    const goodCsv = [
+      'condition,replicate,R_ext_ohm,V_mV,I_mA,P_mW_m2',
+      'bench_A,R1,OCV,780,0,0',
+      'bench_A,R1,1000,660,0.66,174.24',
+      'bench_A,R2,1000,666,0.666,177.42',
+      'bench_A,R1,300,540,1.80,388.80',
+      'bench_A,R2,300,546,1.82,397.49',
+      'bench_A,R1,120,420,3.50,588.00',
+      'bench_A,R1,50,280,5.60,627.20',
+      'bench_A,R1,20,140,7.00,392.00',
+    ].join('\n');
+    await csvInput.setInputFiles({
+      name: 'local-bench-pol.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(goodCsv, 'utf8'),
+    });
+    await expect(page.getByTestId('csv-validation-audit')).toHaveAttribute('data-accepted', 'true');
+    await expect(page.getByTestId('dataset-provenance-strip')).toContainText(
+      'User Local CSV (Private)'
+    );
+    await expect(page.getByTestId('measured-vs-predicted-chart')).toBeVisible();
+    await expect(page.getByTestId('calibration-residual-chart')).toBeVisible();
+
+    // 5. Load Segregated Synthetic Verification Fixture (Tier 1A multi-condition) & Run Worker Calibration!
+    await benchSelect.selectOption('synthetic_tier1a_multicond');
+    await expect(page.getByTestId('dataset-provenance-strip')).toContainText(
+      'Synthetic Verification (Not Lab Data)'
+    );
+    await expect(page.getByTestId('locked-biology-notice')).toContainText(
+      'cannot identify 30-day biological'
+    );
+    await expect(page.getByTestId('run-calibration-btn')).toBeEnabled();
+    await page.getByTestId('run-calibration-btn').click();
+
+    const calReport = page.getByTestId('calibration-report');
+    await expect(calReport).toBeVisible({ timeout: 20_000 });
+    const fisherBadge = page.getByTestId('fisher-cond-badge');
+    await expect(fisherBadge).toHaveAttribute('data-verdict', 'well_conditioned');
+    await expect(fisherBadge).toContainText('Well-conditioned');
+
+    const scorecard = page.getByTestId('calibration-scorecard');
+    await expect(scorecard).toBeVisible();
+    const calRmseText = await page.getByTestId('cal-rmse-mv').innerText();
+    const valRmseText = await page.getByTestId('val-rmse-mv').innerText();
+    expect(parseFloat(calRmseText)).toBeLessThan(6.0);
+    expect(parseFloat(valRmseText)).toBeLessThan(7.0);
+
+    // Apply calibrated overrides to session -> Band 1 Live Reference updates immediately -> Export JSON -> Revert
+    const refPowerBefore = (
+      await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
+    ).trim();
+    await page.getByTestId('apply-calibrated-overrides-btn').click();
+    await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).not.toHaveText(
+      refPowerBefore,
+      { timeout: 10_000 }
+    );
+
+    // Capture EN Light screenshots of Overlay + Residuals AND Calibration Report + Fisher κ_F + Scorecard!
+    await page.getByTestId('measured-vs-predicted-chart').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue9-validate-charts-en-light.png');
+
+    await calReport.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue9-validate-scorecard-en-light.png');
+
+    // Export Calibration Report JSON (verifies Infinity preservation & rawRows omitted by default)
+    const [calDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-calibration-report-btn').click(),
+    ]);
+    const calPath = await calDownload.path();
+    expect(calPath).toBeTruthy();
+    const calJson = fs.readFileSync(calPath!, 'utf8');
+    expect(calJson).toContain('"manifestType": "mfc-lab-calibration-report"');
+    expect(calJson).toContain('"rExtMaxOhm": "Infinity"');
+    expect(calJson).not.toContain('"rawRows"');
+
+    // Revert session overrides cleanly
+    await page.getByTestId('revert-calibrated-overrides-btn').click();
+    await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).toHaveText(
+      refPowerBefore,
+      { timeout: 10_000 }
+    );
+
+    // 6. Switch to PL Dark Graphite -> verify complete Polish localization & visual contrast
+    await page.getByRole('button', { name: 'Dark Graphite' }).click();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await expect(page.getByTestId('local-privacy-badge')).toContainText('Wyłącznie lokalnie');
+    await expect(page.getByTestId('fisher-cond-badge')).toContainText('Dobrze uwarunkowane');
+    await expect(page.getByTestId('locked-biology-notice')).toContainText('30-dniowej kinetyki');
+
+    await page.getByTestId('measured-vs-predicted-chart').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue9-validate-charts-pl-dark.png');
+
+    await calReport.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue9-validate-scorecard-pl-dark.png');
+
+    // 7. Verify L0 disables calibration honestly
+    await page.getByRole('tab', { name: 'Parametry' }).click();
+    await page.locator('button[data-fidelity="L0"]').click();
+    await page.getByRole('tab', { name: 'Walidacja' }).click();
+    await expect(page.getByTestId('calibration-l0-guard')).toBeVisible();
+    await expect(page.getByTestId('run-calibration-btn')).toBeDisabled();
+
+    // Restore L1
+    await page.getByRole('tab', { name: 'Parametry' }).click();
+    await page.locator('button[data-fidelity="L1"]').click();
+
+    // Mobile 390x844 horizontal overflow check on Validate tab
+    await page.getByRole('tab', { name: 'Walidacja' }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(250);
+    const hasHorizOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+    );
+    expect(hasHorizOverflow).toBe(false);
+
+    expect(errors, `Issue #9 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
 });

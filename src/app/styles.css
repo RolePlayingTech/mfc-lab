@@ -677,8 +677,8 @@ button:hover:not(:disabled) {
 
 .workbench-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
   background: var(--surface-elevated);
   padding: 4px;
   border-radius: 8px;
@@ -690,7 +690,11 @@ button:hover:not(:disabled) {
   background: transparent;
   color: var(--muted);
   font-weight: 500;
-  padding: 6px 8px;
+  padding: 6px 4px;
+  font-size: 0.74rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .workbench-tabs button.active {
@@ -2801,9 +2805,259 @@ button:hover:not(:disabled) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .workbench-tabs button {
+    font-size: 0.68rem;
+    padding: 5px 2px;
+  }
+
   .fallback-2d-container {
     padding: 8px;
   }
+}
+
+/* Issue #9 — Experimental Data Import, Calibration & Validation Workbench */
+[data-testid='validation-calibration-tab'],
+[data-testid='validation-calibration-tab'] .card,
+[data-testid='validation-calibration-tab'] .select-field,
+[data-testid='validation-calibration-tab'] select,
+[data-testid='validation-calibration-tab'] .provenance-drawer {
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-testid='validation-calibration-tab'] .row-between {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prov-local-pill {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent);
+  font-weight: 600;
+  white-space: normal;
+  line-height: 1.25;
+  max-width: 100%;
+}
+
+.prov-status-rejected {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border-color: rgba(185, 28, 28, 0.35);
+}
+
+.theme-dark .prov-status-rejected {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.val-source-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.val-cal-options .segmented button {
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.val-provenance-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+}
+
+.val-dataset-title {
+  font-size: 0.72rem;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.val-kpi-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.val-kpi-mini {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.val-kpi-mini span {
+  color: var(--muted);
+}
+
+.val-issues-list {
+  list-style: none;
+  margin: 8px 0 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.71rem;
+  line-height: 1.35;
+}
+
+.val-issue-err {
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.val-issue-warn {
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.val-mapper-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.val-mapper-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.val-mapper-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.val-num-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.71rem;
+  color: var(--muted);
+}
+
+.val-num-field input {
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.marker-swatch-circle {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--chart-blue);
+  border: 1px solid var(--surface);
+}
+
+.marker-swatch-square {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  background: var(--surface);
+  border: 1.8px solid var(--chart-amber);
+}
+
+.val-locked-bio-box {
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+  font-size: 0.72rem;
+  line-height: 1.38;
+  margin-bottom: 8px;
+}
+
+.val-locked-bio-box p {
+  margin: 3px 0 0 0;
+}
+
+.val-cal-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.val-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.val-report-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.val-fisher-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.val-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.val-bound-chip {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.val-domain-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.71rem;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.val-apply-export-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 /* Reduced Motion Accessibility */

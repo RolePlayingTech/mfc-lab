@@ -4,6 +4,7 @@ import {
   DUAL_CHAMBER_HCELL_PRESET,
   getPresetForTopology,
 } from '../data/presets.ts';
+import { runBoundedCalibration } from '../simulation/calibration.ts';
 import { migrateSimulationConfig } from '../simulation/serialization.ts';
 import {
   analyzePolarizationCurve,
@@ -72,6 +73,7 @@ let experimentSpeedMultiplier = 43200; // 30d/60s default for responsive day-sca
 let experimentGeneration = 0;
 let eventCounter = 1;
 let timerId: ReturnType<typeof setInterval> | null = null;
+let activeCalibrationRequestId = 0;
 
 function maxExperimentTimeS(): number {
   return experimentDurationDays * 86400;
@@ -671,6 +673,45 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           requestId: reqId,
         };
         self.postMessage(msg);
+        break;
+      }
+
+      case 'cancelExperimentalCalibration': {
+        if (
+          cmd.targetRequestId === undefined ||
+          cmd.targetRequestId === activeCalibrationRequestId
+        ) {
+          activeCalibrationRequestId = 0;
+        }
+        break;
+      }
+
+      case 'runExperimentalCalibration': {
+        activeCalibrationRequestId = reqId;
+        const report = runBoundedCalibration(cmd.dataset, liveConfig, {
+          tier: cmd.tier,
+          splitStrategy: cmd.splitStrategy,
+          autoDropJLimO2: cmd.autoDropJLimO2,
+          shouldAbort: () => activeCalibrationRequestId !== reqId,
+          onProgress: (progress) => {
+            if (activeCalibrationRequestId !== reqId) return;
+            const progMsg: WorkerMessage = {
+              type: 'calibrationProgress',
+              progress,
+              requestId: reqId,
+            };
+            self.postMessage(progMsg);
+          },
+        });
+        if (activeCalibrationRequestId === reqId) {
+          activeCalibrationRequestId = 0;
+          const msg: WorkerMessage = {
+            type: 'calibrationResult',
+            report,
+            requestId: reqId,
+          };
+          self.postMessage(msg);
+        }
         break;
       }
     }

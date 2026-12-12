@@ -24,6 +24,8 @@ const INFINITY_ALLOWED_KEYS = new Set<string>([
   'electronSupplyBoundA',
   'previousValue',
   'currentValue',
+  'rExtMaxOhm',
+  'fisherConditionNumber',
 ]);
 
 /**

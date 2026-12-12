@@ -74,8 +74,13 @@ import {
   SensitivityTornadoChart,
 } from './MiniCharts.tsx';
 import { RunsCompareTab } from './RunsCompareTab.tsx';
+import {
+  INITIAL_VALIDATION_SESSION_STATE,
+  ValidationCalibrationTab,
+  type ValidationSessionState,
+} from './ValidationCalibrationTab.tsx';
 
-export type ResearchTabId = 'parameters' | 'analyze' | 'runs';
+export type ResearchTabId = 'parameters' | 'analyze' | 'validate' | 'runs';
 
 interface ResearchPanelProps {
   sim: SimulationController;
@@ -285,6 +290,9 @@ export function ResearchPanel({
   } = reference;
 
   const [importError, setImportError] = useState<string | null>(null);
+  const [validationSession, setValidationSession] = useState<ValidationSessionState>(
+    INITIAL_VALIDATION_SESSION_STATE
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [refScale, setRefScale] = useState<'SHE' | 'AgAgCl'>('SHE');
   const [compareAxis, setCompareAxis] = useState<MatchedOverlayAxis>('none');
@@ -558,7 +566,7 @@ export function ResearchPanel({
     <div className="panel-stack">
       {/* Workbench sub-tabs */}
       <div className="workbench-tabs" role="tablist">
-        {(['parameters', 'analyze', 'runs'] as const).map((tab) => (
+        {(['parameters', 'analyze', 'validate', 'runs'] as const).map((tab) => (
           <button
             key={tab}
             type="button"
@@ -2940,6 +2948,16 @@ export function ResearchPanel({
             )}
           </section>
         </>
+      )}
+
+      {activeTab === 'validate' && (
+        <ValidationCalibrationTab
+          sim={sim}
+          t={t}
+          locale={locale}
+          session={validationSession}
+          onSessionChange={setValidationSession}
+        />
       )}
 
       {activeTab === 'runs' && (

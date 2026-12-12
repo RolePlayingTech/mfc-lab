@@ -231,6 +231,8 @@ export type CathodeResearchOverridePath =
   | 'gdl.thicknessM'
   | 'gdl.tortuosity'
   | 'cathode.exchangeCurrentDensityApm2'
+  | 'cathode.limitingCurrentDensityApm2'
+  | 'anode.exchangeCurrentDensityApm2'
   | 'anode.porosity'
   | 'anode.tortuosity'
   | 'anode.volumetricAreaM2PerM3'
@@ -291,6 +293,18 @@ export const CATHODE_RESEARCH_OVERRIDE_SPECS: Readonly<
     unit: 'A/m²',
     validRange: [1e-6, 1.0],
   },
+  'cathode.limitingCurrentDensityApm2': {
+    canonicalPath: 'cathode.limitingCurrentDensityApm2',
+    aliases: ['cathodeLimitingCurrentDensityApm2', 'jLimO2Apm2'],
+    unit: 'A/m²',
+    validRange: [0.1, 50.0],
+  },
+  'anode.exchangeCurrentDensityApm2': {
+    canonicalPath: 'anode.exchangeCurrentDensityApm2',
+    aliases: ['anodeExchangeCurrentDensityApm2'],
+    unit: 'A/m²',
+    validRange: [1e-6, 10.0],
+  },
   'anode.porosity': {
     canonicalPath: 'anode.porosity',
     aliases: ['anodePorosity'],
@@ -345,6 +359,8 @@ export interface ResolvedResearchOverrides {
   readonly gdlThicknessM?: number;
   readonly gdlTortuosity?: number;
   readonly cathodeExchangeCurrentDensityApm2?: number;
+  readonly cathodeLimitingCurrentDensityApm2?: number;
+  readonly anodeExchangeCurrentDensityApm2?: number;
   readonly anodePorosity?: number;
   readonly anodeTortuosity?: number;
   readonly anodeVolumetricAreaM2PerM3?: number;
@@ -364,6 +380,8 @@ export function resolveResearchOverrides(
     gdlThicknessM?: number;
     gdlTortuosity?: number;
     cathodeExchangeCurrentDensityApm2?: number;
+    cathodeLimitingCurrentDensityApm2?: number;
+    anodeExchangeCurrentDensityApm2?: number;
     anodePorosity?: number;
     anodeTortuosity?: number;
     anodeVolumetricAreaM2PerM3?: number;
@@ -395,6 +413,12 @@ export function resolveResearchOverrides(
         break;
       case 'cathode.exchangeCurrentDensityApm2':
         resolved.cathodeExchangeCurrentDensityApm2 = ov.overrideValue;
+        break;
+      case 'cathode.limitingCurrentDensityApm2':
+        resolved.cathodeLimitingCurrentDensityApm2 = ov.overrideValue;
+        break;
+      case 'anode.exchangeCurrentDensityApm2':
+        resolved.anodeExchangeCurrentDensityApm2 = ov.overrideValue;
         break;
       case 'anode.porosity':
         resolved.anodePorosity = ov.overrideValue;
@@ -482,12 +506,21 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
 
   if (config.topology === 'dual-chamber-hcell' || gdl.architecture === 'submerged-aqueous') {
     const deltaBlM = Math.max(1e-6, gdl.catalystLiquidFilmM.value ?? 6.0e-5);
-    const kOrrMPerS = dO2WaterM2PerS / deltaBlM;
-    const jLimO2Apm2 =
+    const derivedKOrrMPerS = dO2WaterM2PerS / deltaBlM;
+    const derivedJLimO2Apm2 =
       PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 *
       PHYSICAL_CONSTANTS.FARADAY *
-      kOrrMPerS *
+      derivedKOrrMPerS *
       cSatLiqMolPerM3;
+    const jLimO2Apm2 = overrides.cathodeLimitingCurrentDensityApm2 ?? derivedJLimO2Apm2;
+    const kOrrMPerS =
+      overrides.cathodeLimitingCurrentDensityApm2 !== undefined
+        ? jLimO2Apm2 /
+          Math.max(
+            1e-12,
+            PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY * cSatLiqMolPerM3
+          )
+        : derivedKOrrMPerS;
 
     const membrane = getMembraneMaterial(config.membraneMaterialId);
     const kCrossRaw =
@@ -541,12 +574,21 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
   const floodedIntrusionM = 0.35 * sW * sW * thicknessM;
   const rLiqFilmSPerM = deltaClM / dEffLiqCl + floodedIntrusionM / dEffLiqFloodedGdl;
 
-  const kOrrMPerS = 1 / (rGasLiqEqSPerM + rLiqFilmSPerM);
-  const jLimO2Apm2 =
+  const derivedKOrrMPerS = 1 / (rGasLiqEqSPerM + rLiqFilmSPerM);
+  const derivedJLimO2Apm2 =
     PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 *
     PHYSICAL_CONSTANTS.FARADAY *
-    kOrrMPerS *
+    derivedKOrrMPerS *
     cSatLiqMolPerM3;
+  const jLimO2Apm2 = overrides.cathodeLimitingCurrentDensityApm2 ?? derivedJLimO2Apm2;
+  const kOrrMPerS =
+    overrides.cathodeLimitingCurrentDensityApm2 !== undefined
+      ? jLimO2Apm2 /
+        Math.max(
+          1e-12,
+          PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY * cSatLiqMolPerM3
+        )
+      : derivedKOrrMPerS;
 
   // Parasitic O2 crossover into anode chamber (series: GDL k_O2 + bulk electrolyte spacing dispersion)
   const kGdlMeasured = gdl.measuredOxygenTransferCoeffMPerS.value ?? FALLBACK_ROLLED_GDL_KO2_M_PER_S;
@@ -1516,7 +1558,10 @@ function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Conte
 
   const treatmentAreaMultiplier = treatment.accessibleAreaMultiplier.value ?? 1.0;
   const anodeAccessibleFactor = anodeBioAccess * treatmentAreaMultiplier;
-  const anodeI0Base = anode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
+  const anodeI0Base =
+    overrides.anodeExchangeCurrentDensityApm2 ??
+    anode.exchangeCurrentDensityApm2.value ??
+    config.exchangeCurrentDensityApm2;
   const anodeThermalActivation =
     tempC <= microbe.tempOptC
       ? Kinetics.arrheniusFactor(

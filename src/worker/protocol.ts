@@ -1,4 +1,13 @@
 import type {
+  CalibrationProgress,
+  CalibrationReport,
+  CalibrationTier,
+} from '../simulation/calibration.ts';
+import type {
+  ObservationDataset,
+  SplitStrategy,
+} from '../simulation/experimentalData.ts';
+import type {
   DominantLossSummary,
   ExperimentDurationDays,
   ExperimentEvent,
@@ -137,6 +146,19 @@ export type WorkerCommand =
       compareMaterialId: string;
       baseMaterialId?: string;
       requestId?: number;
+    }
+  | {
+      type: 'runExperimentalCalibration';
+      dataset: ObservationDataset;
+      tier: CalibrationTier;
+      splitStrategy: SplitStrategy;
+      autoDropJLimO2?: boolean;
+      requestId?: number;
+    }
+  | {
+      type: 'cancelExperimentalCalibration';
+      targetRequestId?: number;
+      requestId?: number;
     };
 
 export type WorkerMessage =
@@ -158,6 +180,16 @@ export type WorkerMessage =
   | {
       type: 'matchedMaterialCompareResult';
       result: MatchedMaterialCompareResult;
+      requestId: number;
+    }
+  | {
+      type: 'calibrationProgress';
+      progress: CalibrationProgress;
+      requestId: number;
+    }
+  | {
+      type: 'calibrationResult';
+      report: CalibrationReport;
       requestId: number;
     }
   | {

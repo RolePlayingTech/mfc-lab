@@ -21,6 +21,15 @@ import {
   validateConfig,
 } from '../simulation/engine.ts';
 import type {
+  CalibrationProgress,
+  CalibrationReport,
+  CalibrationTier,
+} from '../simulation/calibration.ts';
+import type {
+  ObservationDataset,
+  SplitStrategy,
+} from '../simulation/experimentalData.ts';
+import type {
   ConfigDiffResult,
   ExperimentDurationDays,
   InoculumConditionId,
@@ -144,6 +153,18 @@ export interface SimulationController {
     onResult: (result: MatchedMaterialCompareResult) => void,
     onError?: (message: string) => void
   ) => number;
+  runExperimentalCalibration: (
+    options: {
+      dataset: ObservationDataset;
+      tier: CalibrationTier;
+      splitStrategy: SplitStrategy;
+      autoDropJLimO2?: boolean;
+    },
+    onResult: (report: CalibrationReport) => void,
+    onError?: (message: string) => void,
+    onProgress?: (progress: CalibrationProgress) => void
+  ) => number;
+  cancelExperimentalCalibration: (targetRequestId?: number) => void;
 }
 
 export function useSimulationWorker(
@@ -162,6 +183,16 @@ export function useSimulationWorker(
       {
         onResult: (result: MatchedMaterialCompareResult) => void;
         onError?: (message: string) => void;
+      }
+    >
+  >(new Map());
+  const calibrationCallbacksRef = useRef<
+    Map<
+      number,
+      {
+        onResult: (report: CalibrationReport) => void;
+        onError?: (message: string) => void;
+        onProgress?: (progress: CalibrationProgress) => void;
       }
     >
   >(new Map());
@@ -192,6 +223,7 @@ export function useSimulationWorker(
     latestExpGenRef.current = 0;
     const callbacksMap = quickPairCallbacksRef.current;
     const matchedCallbacksMap = matchedCompareCallbacksRef.current;
+    const calCallbacksMap = calibrationCallbacksRef.current;
 
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
       const msg = event.data;
@@ -218,12 +250,26 @@ export function useSimulationWorker(
           matchedCallbacksMap.delete(msg.requestId);
           entry.onResult(msg.result);
         }
+      } else if (msg.type === 'calibrationProgress') {
+        const calEntry = calCallbacksMap.get(msg.requestId);
+        calEntry?.onProgress?.(msg.progress);
+      } else if (msg.type === 'calibrationResult') {
+        const calEntry = calCallbacksMap.get(msg.requestId);
+        if (calEntry) {
+          calCallbacksMap.delete(msg.requestId);
+          calEntry.onResult(msg.report);
+        }
       } else if (msg.type === 'error') {
         callbacksMap.delete(msg.requestId);
         const matchedEntry = matchedCallbacksMap.get(msg.requestId);
         if (matchedEntry) {
           matchedCallbacksMap.delete(msg.requestId);
           matchedEntry.onError?.(msg.message);
+        }
+        const calEntry = calCallbacksMap.get(msg.requestId);
+        if (calEntry) {
+          calCallbacksMap.delete(msg.requestId);
+          calEntry.onError?.(msg.message);
         }
         setError(msg.message);
       }
@@ -246,6 +292,7 @@ export function useSimulationWorker(
     return () => {
       callbacksMap.clear();
       matchedCallbacksMap.clear();
+      calCallbacksMap.clear();
       worker.terminate();
       workerRef.current = null;
     };
@@ -393,6 +440,43 @@ export function useSimulationWorker(
     [post]
   );
 
+  const runExperimentalCalibration = useCallback(
+    (
+      options: {
+        dataset: ObservationDataset;
+        tier: CalibrationTier;
+        splitStrategy: SplitStrategy;
+        autoDropJLimO2?: boolean;
+      },
+      onResult: (report: CalibrationReport) => void,
+      onError?: (message: string) => void,
+      onProgress?: (progress: CalibrationProgress) => void
+    ): number => {
+      const reqId = post({
+        type: 'runExperimentalCalibration',
+        dataset: options.dataset,
+        tier: options.tier,
+        splitStrategy: options.splitStrategy,
+        autoDropJLimO2: options.autoDropJLimO2,
+      });
+      calibrationCallbacksRef.current.set(reqId, { onResult, onError, onProgress });
+      return reqId;
+    },
+    [post]
+  );
+
+  const cancelExperimentalCalibration = useCallback(
+    (targetRequestId?: number) => {
+      if (targetRequestId !== undefined) {
+        calibrationCallbacksRef.current.delete(targetRequestId);
+      } else {
+        calibrationCallbacksRef.current.clear();
+      }
+      post({ type: 'cancelExperimentalCalibration', targetRequestId });
+    },
+    [post]
+  );
+
   const configDiff = useMemo(
     () => diffExperimentConfig(liveConfig, experiment.config),
     [liveConfig, experiment.config]
@@ -419,6 +503,8 @@ export function useSimulationWorker(
       expApplyIntervention,
       runQuickPairCompare,
       runMatchedMaterialCompare,
+      runExperimentalCalibration,
+      cancelExperimentalCalibration,
     }),
     [
       liveConfig,
@@ -440,6 +526,8 @@ export function useSimulationWorker(
       expApplyIntervention,
       runQuickPairCompare,
       runMatchedMaterialCompare,
+      runExperimentalCalibration,
+      cancelExperimentalCalibration,
     ]
   );
 }
