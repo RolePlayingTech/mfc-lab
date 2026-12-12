@@ -2230,18 +2230,24 @@ export function ResearchPanel({
             </div>
 
             <details
-              className={`override-drawer ${isL0 ? 'control-disabled' : ''}`}
+              className={`provenance-drawer overrides-drawer ${isL0 ? 'control-disabled' : ''}`}
               data-testid="anode-overrides-drawer"
             >
-              <summary className="override-summary">
-                <span>{t.parameters.anodePorousOverrides}</span>
-                <span className={anodeOverrideCount > 0 ? 'prov-chip prov-chip-warn' : 'prov-chip'}>
-                  {anodeOverrideCount > 0
-                    ? `${anodeOverrideCount} ${t.parameters.overridesActiveBadge}`
-                    : t.parameters.overridesNoneBadge}
+              <summary className="provenance-summary">
+                <span className="provenance-summary-title">
+                  {t.parameters.anodePorousOverrides}
+                </span>
+                <span className="provenance-summary-badges">
+                  <span
+                    className={`prov-chip ${anodeOverrideCount > 0 ? 'prov-chip-override-active' : ''}`}
+                  >
+                    {anodeOverrideCount > 0
+                      ? `${anodeOverrideCount} ${t.parameters.overridesActiveBadge}`
+                      : t.parameters.overridesNoneBadge}
+                  </span>
                 </span>
               </summary>
-              <div className="override-body">
+              <div className="provenance-body">
                 <p className="catalog-note" style={{ marginTop: 0 }}>
                   {t.parameters.overridesDisclaimer}
                 </p>
@@ -2256,6 +2262,7 @@ export function ResearchPanel({
                         <button
                           type="button"
                           className="btn-snap"
+                          disabled={isL0}
                           onClick={() => handleResetOverride('anode.porosity')}
                         >
                           {t.parameters.overridesResetOne}
@@ -2286,6 +2293,7 @@ export function ResearchPanel({
                         <button
                           type="button"
                           className="btn-snap"
+                          disabled={isL0}
                           onClick={() => handleResetOverride('anode.tortuosity')}
                         >
                           {t.parameters.overridesResetOne}
@@ -2318,6 +2326,7 @@ export function ResearchPanel({
                         <button
                           type="button"
                           className="btn-snap"
+                          disabled={isL0}
                           onClick={() => handleResetOverride('anode.volumetricAreaM2PerM3')}
                         >
                           {t.parameters.overridesResetOne}
@@ -2352,6 +2361,7 @@ export function ResearchPanel({
                         <button
                           type="button"
                           className="btn-snap"
+                          disabled={isL0}
                           onClick={() => handleResetOverride('anode.effectiveConductivitySPerM')}
                         >
                           {t.parameters.overridesResetOne}
@@ -2386,6 +2396,7 @@ export function ResearchPanel({
                         <button
                           type="button"
                           className="btn-snap"
+                          disabled={isL0}
                           onClick={() => handleResetOverride('anode.substrateDiffusivityM2PerS')}
                         >
                           {t.parameters.overridesResetOne}

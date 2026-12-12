@@ -389,4 +389,61 @@ describe('Issue #4 Stage 4B — L2 1D porous anode FVM convergence, balances & 5
     expect(hcellOut.l2Profile!.chargeBalanceResidualA).toBeLessThan(1e-8);
     expect(Math.abs(hcellOut.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-9);
   });
+
+  it('enforces exact KCL (∫ j_F dx · A_a === currentA), convergence & positive surplus on cathode transport-limited L2 cells and never leaks L2 fidelity into legacy manifests', () => {
+    const integrateProfileCurrentA = (out: ReturnType<typeof evaluateCircuit>, areaM2: number) => {
+      const p = out.l2Profile!;
+      const dx = p.anodeThicknessM / p.meshNodes;
+      return p.localFaradaicCurrentDensityApm3.reduce((sum, iv) => sum + iv * dx * areaM2, 0);
+    };
+
+    // Repro A: Flooded GDL (s_w = 0.85) across R_ext = 5, 50, 150 Ohm
+    for (const rExt of [5, 50, 150]) {
+      const floodedCfg = makeL2FeltConfig({
+        anodeThicknessM: 0.008,
+        externalResistanceOhm: rExt,
+        researchOverrides: [makeAnodeOverride('gdl.waterSaturation', 0.85, '1')],
+      });
+      const out = evaluateCircuit(createDevelopedReferenceState(floodedCfg), floodedCfg);
+      expect(out.solverStatus).toBe('transport_limited');
+      expect(out.l2Profile?.converged).toBe(true);
+      expect(out.l2Profile!.chargeBalanceResidualA).toBeLessThan(1e-8);
+      expect(out.lossBreakdown.voltageBalanceResidualV).toBeGreaterThan(0);
+      const profI = integrateProfileCurrentA(out, floodedCfg.anodeAreaM2);
+      expect(Math.abs(profI - out.currentA) / Math.max(1e-12, out.currentA)).toBeLessThan(1e-6);
+    }
+
+    // Repro B: Small Pt/C cathode (4 cm2, ptfe-8dl) at R_ext = 150 Ohm
+    const smallCatCfg = makeL2FeltConfig({
+      anodeThicknessM: 0.008,
+      cathodeAreaM2: 0.0004,
+      gdlId: 'ptfe-8dl',
+      cathodeMaterialId: 'pt-c',
+      externalResistanceOhm: 150,
+    });
+    const outSmall = evaluateCircuit(createDevelopedReferenceState(smallCatCfg), smallCatCfg);
+    expect(outSmall.solverStatus).toBe('transport_limited');
+    expect(outSmall.l2Profile?.converged).toBe(true);
+    expect(outSmall.l2Profile!.chargeBalanceResidualA).toBeLessThan(1e-8);
+    expect(outSmall.lossBreakdown.voltageBalanceResidualV).toBeGreaterThan(0);
+    const profISmall = integrateProfileCurrentA(outSmall, smallCatCfg.anodeAreaM2);
+    expect(Math.abs(profISmall - outSmall.currentA) / Math.max(1e-12, outSmall.currentA)).toBeLessThan(
+      1e-6
+    );
+
+    // Legacy 0.6.0 manifest omitting `fidelity` imported into an active L2 session MUST resolve to 'L1'
+    const activeL2Session = makeL2FeltConfig();
+    const minimal060: Record<string, unknown> = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      schemaVersion: '0.6.0',
+    };
+    delete minimal060.fidelity;
+    const imported = parseImportedManifestConfig(
+      JSON.stringify({ schemaVersion: '0.6.0', config: minimal060 }),
+      activeL2Session
+    );
+    expect(imported.ok).toBe(true);
+    expect(imported.config?.schemaVersion).toBe('0.7.0');
+    expect(imported.config?.fidelity).toBe('L1');
+  });
 });

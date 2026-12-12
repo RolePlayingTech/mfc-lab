@@ -179,6 +179,21 @@ export function migrateSimulationConfig(
       ? incomingCfg.gapConvention
       : 'hold_surface_gap_constant';
 
+  // Pre-0.7.0 manifests predated L2: never leak active session L2 fidelity when migrating legacy manifests
+  const isLegacyPreL2 =
+    incomingCfg.schemaVersion === undefined ||
+    incomingCfg.schemaVersion === '0.2.0' ||
+    incomingCfg.schemaVersion === '0.3.0' ||
+    incomingCfg.schemaVersion === '0.4.0' ||
+    incomingCfg.schemaVersion === '0.5.0' ||
+    incomingCfg.schemaVersion === '0.6.0';
+  const fidelity: SimulationConfig['fidelity'] =
+    incomingCfg.fidelity !== undefined
+      ? incomingCfg.fidelity
+      : isLegacyPreL2
+        ? 'L1'
+        : fallbackConfig.fidelity;
+
   // Strip deprecated `electrodeAreaM2` after clean migration into independent anode/cathode areas
   const restIncoming = { ...incomingCfg };
   delete restIncoming.electrodeAreaM2;
@@ -187,6 +202,7 @@ export function migrateSimulationConfig(
     ...fallbackConfig,
     ...restIncoming,
     schemaVersion: migratedSchema,
+    fidelity,
     anodeAreaM2,
     cathodeAreaM2,
     anodeThicknessM,

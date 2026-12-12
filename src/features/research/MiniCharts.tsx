@@ -1248,7 +1248,7 @@ export function L2PorousAnodeProfileChart({ profile, t }: L2PorousAnodeProfileCh
           {lp.computedBadge}
         </span>
         {!profile.converged && (
-          <span className="prov-chip prov-chip-warn">{lp.nonConvergedTag}</span>
+          <span className="prov-status-badge prov-status-illustrative">{lp.nonConvergedTag}</span>
         )}
       </div>
 

@@ -140,6 +140,23 @@ function formatDiffValue(
     ) {
       return t.parameters.substrates[val];
     }
+    if (
+      key === 'anodeThicknessState' &&
+      (val === 'dry_nominal' || val === 'wet_uncompressed' || val === 'compressed_in_cell')
+    ) {
+      return t.parameters.anodeThicknessStates[val];
+    }
+    if (
+      key === 'anodeCollectorGeometry' &&
+      (val === 'back_plate' || val === 'titanium_core_spine' || val === 'edge_frame')
+    ) {
+      return t.parameters.anodeCollectors[val];
+    }
+    if (key === 'gapConvention') {
+      return val === 'fixed_chamber_depth'
+        ? t.parameters.gapFixedDepth
+        : t.parameters.gapKeepConstant;
+    }
     return val;
   }
   switch (key) {

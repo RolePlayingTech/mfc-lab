@@ -169,6 +169,8 @@ export function AirCathodeAssembly({
   const gdlBackingSide = Math.min(Math.min(chamberH, chamberZ) - 0.04, cathodeSide + 0.06);
   const windowInner = THREE.MathUtils.clamp(cathodeSide - 0.06, 0.24, Math.min(chamberH, chamberZ) * 0.74);
   const ionSpan = Math.min(anodeSide, cathodeSide);
+  const anodeCollectorOffsetX =
+    !isBrush && config.anodeCollectorGeometry === 'back_plate' ? -anodeHalfX + 0.015 : 0;
 
   return (
     <group name="air_cathode_mfc_reactor">
@@ -327,14 +329,7 @@ export function AirCathodeAssembly({
               />
             </mesh>
             {/* Current collector stem extending through top acrylic plate */}
-            <mesh
-              position={[
-                config.anodeCollectorGeometry === 'back_plate' ? -anodeHalfX + 0.015 : 0,
-                halfH * 0.5 + 0.18,
-                0,
-              ]}
-              castShadow
-            >
+            <mesh position={[anodeCollectorOffsetX, halfH * 0.5 + 0.18, 0]} castShadow>
               <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
               <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
             </mesh>
@@ -463,7 +458,7 @@ export function AirCathodeAssembly({
 
       {/* External circuit PCB resistor block + red/black wires + wire-bound electrons */}
       <ExternalResistorAssembly
-        anodeLeadTop={[anodeX, halfH + 0.28, 0]}
+        anodeLeadTop={[anodeX + anodeCollectorOffsetX, halfH + 0.28, 0]}
         cathodeLeadTop={[cathodeX, halfH + 0.28, 0]}
         baseY={baseY}
         frontZ={halfZ}

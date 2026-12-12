@@ -1520,6 +1520,101 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     best = solvePhilGivenO2(o2Curr.cO2Face, o2Curr.kmO2, best.philL, 1e-11, 1e-11, true);
   }
 
+  // Exact Kirchhoff Current Law (KCL) enforcement when cathode O2 transport ceiling is active:
+  // If the unconstrained branch hit iTransportMaxA (or overpolarized into a stiff non-convergent region),
+  // solve the strictly monotonic equation I_anode(philL_cap) = iTransportMaxA at the transport-limit
+  // O2 boundary so ∫ a_s j_F dx * A_a === solvedI (0.00% KCL mismatch) and expose the true positive
+  // unclosed transport voltage surplus honestly in voltageBalanceResidualV.
+  if (best.cappedTransport || !best.inner.converged) {
+    const o2Cap = computeCO2Face(iTransportMaxA);
+    const solvePhilForTargetCurrent = (targetI: number, xGuess: number) => {
+      let lo = philLo;
+      let hi = philHi;
+      if (!best.inner.converged) {
+        initGuess(xGuess, o2Cap.cO2Face);
+      }
+      let xPrev = Math.max(lo + 1e-4, Math.min(hi - 1e-4, xGuess));
+      let innerCurr = solveInnerGivenBoundary(xPrev, o2Cap.cO2Face, o2Cap.kmO2, true, 28, 1e-11);
+      // h(philL) = iAnodeInt(philL) - targetI is strictly DECREASING in philL
+      let hPrev = innerCurr.iAnodeInt - targetI;
+      if (hPrev > 0) lo = xPrev;
+      else hi = xPrev;
+
+      let xOld = xPrev;
+      let hOld = hPrev;
+      let hasSec = false;
+      let secStreak = 0;
+
+      for (let it = 0; it < 64; it++) {
+        if (
+          innerCurr.converged &&
+          (Math.abs(hPrev) <= 1e-11 * Math.max(1e-9, targetI) || hi - lo <= 1e-13)
+        ) {
+          break;
+        }
+        let cand: number;
+        const dh = hPrev - hOld;
+        if (
+          hasSec &&
+          secStreak < 3 &&
+          Math.abs(dh) > 1e-18 &&
+          (secStreak === 0 || Math.abs(hPrev) < 0.65 * Math.abs(hOld))
+        ) {
+          const sec = xPrev - (hPrev * (xPrev - xOld)) / dh;
+          const margin = 0.05 * (hi - lo);
+          if (sec > lo + margin && sec < hi - margin) {
+            cand = sec;
+            secStreak += 1;
+          } else {
+            cand = 0.5 * (lo + hi);
+            secStreak = 0;
+          }
+        } else {
+          cand = 0.5 * (lo + hi);
+          secStreak = 0;
+        }
+
+        xOld = xPrev;
+        hOld = hPrev;
+        innerCurr = solveInnerGivenBoundary(cand, o2Cap.cO2Face, o2Cap.kmO2, true, 28, 1e-11);
+        xPrev = cand;
+        hPrev = innerCurr.iAnodeInt - targetI;
+        hasSec = true;
+        if (hPrev > 0) lo = cand;
+        else hi = cand;
+      }
+
+      const solvedCapI = Math.min(iTransportMaxA, Math.max(0, innerCurr.iAnodeInt));
+      const { etaC: etaCCap, etaConcC: etaConcCap } = evalCathodeOverpotentials(solvedCapI);
+      const philTargetCap =
+        solvedCapI * rSeries + etaCCap + etaConcCap - input.cathodeEquilibriumPotentialSheV;
+      return {
+        g: xPrev - philTargetCap,
+        philL: xPrev,
+        I: solvedCapI,
+        etaC: etaCCap,
+        etaConcC: etaConcCap,
+        cappedTransport: true,
+        cO2Face: o2Cap.cO2Face,
+        inner: innerCurr,
+      };
+    };
+
+    const mildGuess = Math.max(
+      philLo + 0.05,
+      Math.min(philHi - 0.02, -input.anodeEquilibriumPotentialSheV - 0.08)
+    );
+    const capSolved = solvePhilForTargetCurrent(iTransportMaxA, mildGuess);
+    // Note: surplusV = E_rev - (V_term + eta_an + etaC + I*R_ext_ohm + etaConcC) === +g(philL).
+    // When g(philL_cap) > 0, positive voltage surplus remains at I = iTransportMaxA -> transport_limited.
+    if (capSolved.inner.converged && capSolved.g >= -1e-9) {
+      best = capSolved;
+    } else if (capSolved.inner.converged && !best.inner.converged) {
+      // Unconstrained root lies in (capSolved.philL, philHi] without hitting iTransportMaxA
+      best = solvePhilGivenO2(o2Cap.cO2Face, o2Cap.kmO2, capSolved.philL + 0.01, 1e-11, 1e-11, true);
+    }
+  }
+
   const finalInner = best.inner;
   const isTransportLimited = best.cappedTransport;
   const solvedI = best.I;

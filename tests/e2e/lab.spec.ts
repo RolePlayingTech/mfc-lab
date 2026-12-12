@@ -144,8 +144,9 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // Switch to Mature (65%) and verify higher initial loaded power than fresh, then switch back to Fresh
     await expSection.locator('button[data-inoculum="mature"]').click();
-    await page.waitForTimeout(150);
-    const matureKpiDay0Power = await expSection.locator('.exp-kpi-card').nth(2).locator('strong').innerText();
+    const expPowerStrong = expSection.locator('.exp-kpi-card').nth(2).locator('strong');
+    await expect(expPowerStrong).not.toHaveText(freshKpiDay0Power, { timeout: 10_000 });
+    const matureKpiDay0Power = await expPowerStrong.innerText();
     expect(parseFloat(matureKpiDay0Power)).toBeGreaterThan(parseFloat(freshKpiDay0Power));
     await expSection.locator('button[data-inoculum="fresh"]').click();
     await expect(expSection.locator('button[data-inoculum="fresh"]')).toHaveAttribute('aria-pressed', 'true');

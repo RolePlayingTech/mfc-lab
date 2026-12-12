@@ -130,6 +130,8 @@ export function DualChamberAssembly({
     cathodeX,
   } = layout;
   const ionSpan = Math.min(anodeSide, cathodeSide);
+  const anodeCollectorOffsetX =
+    !isBrush && config.anodeCollectorGeometry === 'back_plate' ? -anodeHalfX + 0.015 : 0;
 
   const hideFrontWall = cameraPreset === 'cutaway' || cameraPreset === 'microscope';
   const isMicroscope = cameraPreset === 'microscope';
@@ -417,14 +419,7 @@ export function DualChamberAssembly({
                 metalness={0.14}
               />
             </mesh>
-            <mesh
-              position={[
-                config.anodeCollectorGeometry === 'back_plate' ? -anodeHalfX + 0.015 : 0,
-                halfH * 0.5 + 0.18,
-                0,
-              ]}
-              castShadow
-            >
+            <mesh position={[anodeCollectorOffsetX, halfH * 0.5 + 0.18, 0]} castShadow>
               <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
               <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
             </mesh>
@@ -500,7 +495,7 @@ export function DualChamberAssembly({
 
       {/* External PCB Resistor + Red/Black Wires + Electron Flow */}
       <ExternalResistorAssembly
-        anodeLeadTop={[anodeX, halfH + 0.28, 0]}
+        anodeLeadTop={[anodeX + anodeCollectorOffsetX, halfH + 0.28, 0]}
         cathodeLeadTop={[cathodeX, halfH + 0.28, 0]}
         baseY={baseY}
         frontZ={halfZ}
