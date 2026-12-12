@@ -136,3 +136,15 @@ c:\repos\mfc-lab\
   - 30-day deterministic worker seek (48 sampled checkpoints + polarization + sensitivity): **`483–567 ms`** wall time (well within `≤ 60 s` budget).
   - Headless **software WebGL (SwiftShader CPU rasterizer)** frame time: `p50 = 166.7 ms`, `p95 = 183.4 ms`. *(Software-renderer CI baseline only; hardware GPU desktop/mobile 60/30 fps profiling across Chromium/Firefox/Safari remains an explicit follow-up gate.)*
 - **Limitations & scientific honesty**: L1 electrochemistry and microbe/material scaling remain **illustrative reduced-order models**; no predictive claim for real wastewater performance is made prior to calibration against held-out experimental polarization and time-series datasets. See the [Issue #1 sensitivity, control-causality and solver consistency audit](audits/ISSUE_1_SENSITIVITY_AND_SOLVER_AUDIT.md) for the quantitative baseline matrix, control classification, and D1–D10 remediation record.
+
+---
+
+## 6. P2 Research Suite, Procedural 3D & Single-Canvas Showcase Architecture (`2026-12-12`)
+
+- **Dual-Worker Separation (`src/worker/simulation.worker.ts` + `src/worker/compute.worker.ts`):**
+  - `simulation.worker.ts` uses self-scheduling `setTimeout` ticks (preventing L2 `setInterval` stacking), preserves future scheduled interventions across backward `expSeek`, splits RK4/L2 integration steps strictly at intervention timestamps (`< 1e-5` speed invariance across `1×..43200×` & seek), and supports `expReplayProtocol` / `expLoadProtocolManifest` (`schemaVersion: '0.8.0'`).
+  - Heavy batch workloads (Issue #10 1D/2D sweeps, controlled material matrices, Triangular LHS uncertainty, and synchronized dual-reactor evaluations) run in a dedicated chunked `compute.worker.ts` yielding via `setTimeout(0)` with immediate job cancellation so live Band 1 sliders and Band 2 ticks remain sub-20 ms responsive.
+- **Offline Procedural PBR & Live 1D L2 Cross-Section (`src/scene/`):**
+  - `ProceduralTexturePool` generates bounded LRU offscreen Canvas albedo/bump/roughness/alpha sets (`high: 512`, `balanced: 256`, `eco: 128`) with strict `.dispose()` lifecycle, differentiating all electrode structure classes (`cloth`, `felt`, `brush`, `planar`, perforated metallic `stainless-mesh`, Voronoi `foam`, `granular`, `paper`) alongside PMMA acrylic panels, OLED precision load box, EPS biofilm layer, dynamic `cm`/`mm`/`µm` scale bar, and `L2FieldSlice3D` mapping exact 40-node solver profiles (`S(x)`, `O₂(x)`, `j_F(x)`, `φ_s`, `φ_l`) without ever fabricating fields in L0/L1.
+- **Dedicated Single-Canvas Lazy Showcase Mode (`src/features/showcase/`):**
+  - Strictly `React.lazy`-loaded ONLY when `mode === 'showcase'` (verified zero 3D/Showcase chunk fetches in Lab or No-WebGL 2D fallback); reuses the exact same `useSimulationWorker` and persistent `StudioScene` `<Canvas>` via `ShowcaseDirectorState` (`0` duplicate WebGL contexts, `0` duplicated equations) across 6 bilingual (`EN`/`PL`) interactive chapters, clearly badged schematic micro-EET views, 3D spatial loss pins, and real-worker 30-day startup timelapses.

@@ -6,38 +6,37 @@
 
 MFC Lab to przeglądarkowe, lokalne laboratorium wirtualne dla mikrobiologicznych ogniw paliwowych (ang. *Microbial Fuel Cells*, MFC). Łączy interaktywną wizualizację naukową z przejrzystym, powtarzalnym i stopniowo walidowanym silnikiem symulacyjnym — przystępne dla ciekawych świata odbiorców (tryb edukacyjny) oraz rygorystyczne dla badaczy (tryb naukowy).
 
-**Status (`2026-12-12`, kamienie milowe P0 i P1 zakończone):** wszystkie **3 zgłoszenia P0** (`#1`, `#2`, `#15`) oraz wszystkie **8 zgłoszeń P1** (`#3`, `#4`, `#5`, `#6`, `#7`, `#8`, `#9`, `#13`) zostały wdrożone, niezależnie zweryfikowane i zamknięte; otwarte pozostają elementy roadmapy P2 (`#10`, `#11`, `#12`) oraz P3 (`#14`). Wbudowane presety pozostają **poglądowe (ilustracyjne)** do czasu kalibracji i walidacji na niezależnych danych eksperymentalnych; nieprzetestowane środowiska (**Firefox**, **Safari/WebKit**, **fizyczne urządzenia mobilne**, **zdalny staging HTTPS**) są jawnie odnotowane.
+**Status (`2026-12-12`, kamienie milowe P0, P1 i P2 zakończone):** wszystkie zgłoszenia **P0** (`#1`, `#2`, `#15`, `#16`), **P1** (`#3`–`#9`, `#13`, `#17`) oraz **P2** (`#10`, `#11`, `#12`, `#18`, `#19`) zostały wdrożone, niezależnie zweryfikowane i zamknięte; odroczone pozostaje **P3** (`#14`). Wbudowane presety pozostają **poglądowe (ilustracyjne)** do czasu kalibracji i walidacji na niezależnych danych eksperymentalnych; nieprzetestowane środowiska (**Firefox**, **Safari/WebKit**, **fizyczne urządzenia mobilne**, **zdalny staging HTTPS**) są jawnie odnotowane.
 
 ## Szybki start
 
 ```bash
 npm ci                    # czysta instalacja z lockfile (Node >=22.12 || >=24, 0 podatności npm audit)
 npm run dev               # lokalny serwer deweloperski (http://localhost:5173)
-npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (118 testów jednostkowych) + build Vite 7
+npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (143 testy jednostkowe) + build Vite 7
 npm run smoke:static      # weryfikacja statycznego serwowania i ścisłego CSP w Node HTTP (bez vite preview)
-npm run test:e2e          # testy E2E i weryfikacja wizualna w Playwright (14 testów)
+npm run test:e2e          # testy E2E i weryfikacja wizualna w Playwright (18 testów)
 npm run perf:baseline     # profilowanie GPU/SwiftShader, rozmiaru paczek i wycieków WebGL
 ```
 
-## Zrealizowane możliwości i dwa tryby pracy
+## Zrealizowane możliwości i trzy tryby pracy
 
-Otwierasz laboratorium bezpośrednio w przeglądarce, bez zakładania konta. Oba tryby korzystają ze **wspólnego, czysto typowanego rdzenia `Float64` w Web Workerze oraz jednej sceny 3D/2D**:
+Otwierasz laboratorium bezpośrednio w przeglądarce, bez zakładania konta. Wszystkie trzy tryby (**Eksploracja** | **Badania** | **Pokaz / Showcase**) korzystają ze **wspólnego, czysto typowanego rdzenia `Float64` w Web Workerach oraz jednej sceny 3D/2D**:
 
-1. **Układ dwupasmowy (Laboratorium na żywo + Eksperyment w czasie):**
-   - **Pasmo 1 — Referencyjny stan rozwiniętego biofilmu na żywo:** każda zmiana parametrów natychmiast przelicza napięcie, gęstość prądu, gęstość mocy (`P/A_a`, `P/A_c`, `P/V`), chwilową wydajność kulombowską, krzywe polaryzacji, diagnostykę i geometrię 3D/2D bez klikania *Play* (stan referencyjny jest jawnie oznaczony jako migawka, a nie udowodniony stan ustalony).
-   - **Pasmo 2 — Opcjonalny eksperyment dynamiczny w czasie:** zamrożona migawka konfiguracji, wybór stanu początkowego (`świeże zaszczepienie` / `częściowo rozwinięty` / `dojrzały`), czas trwania `7/14/30/60 dni`, deterministyczny integrator RK4 niezależny od prędkości (`Start`/`Pauza`/`+1h`/`+1d`/`Reset`/`Seek`), rejestrowane interwencje bez cichego nadpisywania historii, jawne kryterium stabilizacji oraz nakładki porównawcze trajektorii.
-2. **Drabina wierności (`L0` / `L1` / `L2`) i fizyka sprzężona:**
-   - **Topologie:** jednokomorowe **Air-Cathode MFC** oraz dwukomorowe **H-Cell (PEM)**.
-   - **Rdzeń `L0`/`L1`/`L2`:** benchmark obwodowy `L0`, model zredukowany `L1` oraz **solwer `L2` 1D FVM porowatej anody** (`N = 40`, `Float64Array`, blokowy algorytm Thomasa 4×4 z obliczonymi polami `S(x)`, `O₂(x)`, `j_F(x)`).
-   - **Katalogi z proweniencją (`catalogSchemaVersion 1.0.0`) i mechanizmy:** rozdzielenie BET, powierzchni bio-dostępnej, ECSA i przewodności (bez zniekształcenia `sqrt(BET)`), kinetyka ORR `n_rds = 1` z krzywą obciążenia katalizatorem, dwuwarstwowy transport tlenu w GDL i zalanie, niezależne pola `A_a`/`A_c`, skalowanie Arrheniusa `σ(T)`/`i₀(T)` (`conductivityBasis`), półogniwa Nernsta `SHE` / `Ag/AgCl`, rozdzielone `catholytePh` w H-Cell, nieprzycięty człon ChZT, 3-ścieżkowy bilans ChZT, 4-stanowy rozruch biofilmu (`δ_b µm`) oraz kompatybilność substrat–mikroorganizm.
-3. **Diagnostyka naukowa, import CSV, kalibracja i walidacja (`Analiza` i `Walidacja`):**
-   - Polaryzacja półogniw (`SHE | Ag/AgCl`), wykres Tafela ORR katody, wyjaśniacz mechanizmu ograniczającego (kontrfaktyczne odciążenie `-10%`) i nieczułości parametrów oraz porównanie materiałów w identycznych warunkach w Web Workerze.
-   - Lokalny import plików CSV (dane nie opuszczają przeglądarki), dopasowane benchmarki literaturowe z DOI (`published_table_exact`, oddzielone od danych syntetycznych), ograniczona kalibracja LM z bramką identyfikowalności Fishera `κ_F`, przedziały ufności Student-`t` 95%, ocena na niezależnym zbiorze walidacyjnym (*held-out*), jawna blokada kalibracji 30-dniowej biologii z samej polaryzacji oraz eksport JSON/CSV/STL/OBJ.
+1. **Układ dwupasmowy (Laboratorium na żywo + Eksperyment w czasie `v0.8.0`):**
+   - **Pasmo 1 — Referencyjny stan rozwiniętego biofilmu na żywo:** każda zmiana parametrów natychmiast przelicza napięcie, gęstość prądu, gęstość mocy (`P/A_a`, `P/A_c`, `P/V`), chwilową wydajność kulombowską, krzywe polaryzacji, diagnostykę i geometrię 3D/2D bez klikania *Play*.
+   - **Pasmo 2 — Opcjonalny eksperyment dynamiczny i powtarzalne protokoły (`v0.8.0`):** zamrożona migawka konfiguracji (`fresh`/`partial`/`mature`, `7/14/30/60 dni`), deterministyczny integrator RK4 dzielący kroki dokładnie na znacznikach interwencji (`< 1e-5` między `1×..43200×` i *seek*), zachowywanie przyszłych interwencji przy przewijaniu wstecz, rozróżnienie **Odtwórz protokół** vs **Reset (te same ustawienia)** oraz eksport/import protokołów JSON v0.8.
+2. **Dedykowany tryb prezentacyjny (`Pokaz` / `?mode=showcase`):**
+   - Leniwie ładowany pełnoekranowy tryb wystawowo-konferencyjny współdzielący ten sam kontekst WebGL `StudioScene` i silnik fizyczny: 6 dwujęzycznych rozdziałów (`PL`/`EN`), anatomia rozłożona i przekrój, podróż do mikroskali EET (jawnie oznaczony jakościowy schemat mechanizmów EET), 3D piny strat napięcia z suwakiem `R_ext` na żywo, interaktywny przekrój pola 1D L2 w porowatej anodzie oraz 30-dniowy timelapse rozruchu biofilmu z prawdziwego workera.
+3. **Drabina wierności (`L0` / `L1` / `L2`), sweepy, niepewność i kalibracja:**
+   - **Rdzeń `L0`/`L1`/`L2`:** jednokomorowe **Air-Cathode MFC** (bezmembranowe lub z opcjonalnym PEM) i **H-Cell (PEM)**; ujednolicona kinetyka `n = 1` (L1/L2), zachowana masa biofilmu w `L2` (`N = 40`), termodynamika Nernsta zależna od substratu (`octan`, `mleczan`, `glukoza`, `ścieki`), aktywny parametr `maxUptakeRatePerS` oraz domknięty 3-ścieżkowy bilans ChZT.
+   - **Narzędzia badawcze (`compute.worker.ts`):** sweepy 1D, mapy cieplne interakcji 2D (np. rozstaw × grubość anody), kontrolowane macierze 2–8 materiałów/katalizatorów/mikroorganizmów/substratów, analiza niepewności LHS (`Triangular(min, nominal, max)` wyłącznie po udokumentowanych zakresach katalogowych + czułość Spearmana `ρ_S`), zsynchronizowane porównanie bliźniaczych reaktorów 2D oraz eksport publikacyjnych SVG/CSV/JSON.
+   - **Walidacja i kalibracja (`Analiza` i `Walidacja`):** lokalny import CSV, benchmarki DOI (m.in. Cheng 2006 `10.1016/j.elecom.2006.01.010`), ograniczona kalibracja LM (L1 i L2 Tier 1A/1B) z bramką Fishera `κ_F`, przedziały Student-`t` 95% i eksport CAD STL/OBJ.
 
 ## Fundamenty techniczne i zmierzone bramki jakości
 
-- **Stos produkcyjny:** jednopakietowy **Vite 7 + React + ścisły TypeScript + Three.js/R3F WebGL2 + dostępny fallback 2D SVG**, leniwe ładowanie sceny 3D (`React.lazy`) i eksporterów STL/OBJ, `sourcemap: 'hidden'`, ścisłe CSP (`public/_headers`), `WebGLErrorBoundary` i zwalnianie kontekstu `WEBGL_lose_context`.
-- **Zweryfikowane wyniki lokalne (`85b6f60`):** **`118/118` testów jednostkowych**, **`14/14` testów Playwright E2E**, **`0` podatności `npm audit`**, **`515,0 kB` gzip** całej paczki uruchomieniowej (budżet `5 000 kB`), **stałe 60 FPS (`p50/p95 = 16,7 ms`)** na GPU sprzętowym (`AMD Radeon 760M D3D11`, redukcja wywołań rysowania o `-50,7%` do `102`/`97` na klatkę), **`95–98 ms`** dla skoku 30/60 dni w workerze oraz **0 wycieków zasobów WebGL**.
+- **Stos produkcyjny i wizualizacja 3D:** **Vite 7 + React + ścisły TypeScript + Three.js/R3F WebGL2 + fallback 2D SVG**, proceduralne tekstury PBR materiałów elektrod (`cloth`, `felt`, `brush`, perforowana `stainless-mesh`, piana Voronoi, granulat), optyka PMMA, moduł obciążenia OLED, warstwa EPS ze skalą `cm`/`mm`/`µm`, profil 1D L2 na przekroju anody, skalowanie jakości (`HQ`/`Bal`/`Eco`), ścisłe CSP bez `unsafe-inline` (`public/_headers`) i kompaktowy nagłówek mobilny.
+- **Zweryfikowane wyniki lokalne:** **`143/143` testów jednostkowych (`15` plików)**, **`18/18` testów Playwright E2E**, **`0` podatności `npm audit`**, **`0` naruszeń ścisłego CSP** (Lab, Sweepy, Niepewność, Pokaz), **`651,89 kB` gzip** całej paczki (budżet `5 000 kB`), **stałe 60 FPS (`p50 = 16,7 ms`, `p95 = 16,7–16,8 ms`)** na GPU sprzętowym (`AMD Radeon 760M D3D11`, `100`/`106` wywołań rysowania, `-27–33%` trójkątów), **`112,8–128,8 ms`** dla skoku 30/60 dni w workerze oraz **0 wycieków zasobów WebGL**.
 - **Baza odniesienia (`MESS-Simulations`):** repozytorium [`Messai-io/MESS-Simulations`](https://github.com/Messai-io/MESS-Simulations) przypięte w [`vendor/mess-simulations/`](vendor/mess-simulations/) (MIT) oraz otwarte katalogi `Messai-io` udokumentowane w [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Dokumentacja i katalogi — od czego zacząć

@@ -215,3 +215,23 @@ Measured back-to-back in the same worktree on the same host (AMD Ryzen 5 7640HS,
 | Bundle Gzip: 2D Initial / 3D Initial / All Runtime | `146.15` / `398.85` / `400.49 kB` | **`146.41` / `399.28` / `400.92 kB`** | **PASS** (`+0.43 kB` gzip; `12.5×` under `5,000 kB` budget) |
 | Visual Parity (`Air-Cathode Light` & `H-Cell Dark Exploded` screenshots) | Baseline reference | **Identical contact shadows & PBR softbox reflections** | **PASS** (verified pixel-by-pixel; contact shadow re-bakes cleanly on H-Cell Exploded switch) |
 | Console / Page / CSP Errors | `0 / 0 / 0` | **`0 / 0 / 0`** | **PASS** |
+
+---
+
+## 10. Post-P2, Scientific Audit & Showcase Mode Verification (`2026-12-12`)
+
+Measured on the same host (Windows 11 Pro, AMD Ryzen 5 7640HS, Chromium `160.0.8195.19`) after integrating Issues `#10`, `#11`, `#12`, `#16`–`#19` (procedural PBR materials, PMMA optics, OLED load box, L2 1D field slice, 6-chapter Showcase Mode, dual-worker Sweeps/Triangular LHS Uncertainty, `v0.8.0` Protocol Manifests, and `SCI-01`–`SCI-10` physics/calibration fixes):
+
+| Gate / Metric | Post-P1 Baseline (`6c3bb15`) | Post-P2 & Showcase (Current `main`) | Status / Delta |
+|---|---|---|---|
+| **Unit Tests (`vitest`)** | `118/118` (`12` files) | **`143/143` (`15` files)** | **PASS** (`+25` tests: `SCI-01`–`10`, Sweeps/LHS, Protocol v0.8) |
+| **Playwright E2E (`npm run test:e2e`)** | `14/14` | **`18/18` (`1.8 m`)** | **PASS** (`+4` P2 & Showcase E2E suites incl. No-WebGL guard) |
+| **Strict Zero-`unsafe-inline` CSP** | Lab verified (`0` violations) | **Lab + Sweeps + LHS + Sync Dual + Band 2 + Showcase Ch 1–6 (`0` violations)** | **PASS** (`0` console/page/CSP errors) |
+| **`npm audit --audit-level=low`** | `0` vulnerabilities | **`0` vulnerabilities** | **PASS** |
+| **All-Runtime Gzip Bundle** | `515.0 kB` (budget `5,000 kB`) | **`651.89 kB`** (`2D-init 354.40 kB`, `3D-init 650.24 kB`) | **PASS** (`7.7×` under `5,000 kB` budget; includes `compute.worker` + lazy Showcase) |
+| **Hardware GPU Air-Cathode Idle** (`AMD Radeon 760M D3D11`) | `16.7 / 16.7 ms` · `102` draws · `121,916` tris | **`16.7 / 16.8 ms` (60 FPS) · `100` draws (`71` main / `29` offscreen) · `88,912` tris** | **PASS** (`-27.1%` tris, `-2` draws despite PBR + hardware upgrade) |
+| **Hardware GPU H-Cell Idle** (`AMD Radeon 760M D3D11`) | `16.7 / 16.8 ms` · `97` draws · `111,892` tris | **`16.7 / 16.7 ms` (60 FPS) · `106` draws (`78` main / `28` offscreen) · `75,170` tris** | **PASS** (`-32.8%` tris, 60 FPS locked) |
+| **Software SwiftShader Air-Cathode Idle** *(auto-`eco`)* | `116.6 / 116.7 ms` · `102` draws · `121,916` tris | **`50.0 / 50.1 ms` (20 FPS) · `70` draws (`0` offscreen) · `55,590` tris** | **PASS** (`-57.1%` frame time on software rasterizer) |
+| **Hardware Live-Browser Seek (`30d` / `60d`)** | `130.6 ms` / `178.6 ms` | **`112.81 ms` (`265.9 d/s`) / `128.76 ms` (`466 d/s`)** | **PASS** (`531×` under `60 s` budget) |
+| **5× Switch+Reset Post-GC Leaks (HW & SW)** | `heap +0.417 MB`, `0` GPU leaks | **HW `heap +0.498 MB` · SW `+0.467 MB` · `DOM -6`, `listeners 0`, `buffers/textures/programs/VAOs/FBOs = 0`** | **PASS** (`0` WebGL resource leaks) |
+| **Untested Environments (Disclosed)** | Firefox, Safari/WebKit, physical mobile, remote HTTPS | **Unchanged — still untested locally** | Disclosed honestly |
