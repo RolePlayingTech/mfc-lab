@@ -212,6 +212,12 @@ function applyEventChanges(cfg: SimulationConfig, ev: ExperimentEvent): Simulati
       case 'influentCodKgPerM3':
         next.influentCodKgPerM3 = Number(ch.currentValue);
         break;
+      case 'airSideRelativeHumidity':
+        next.airSideRelativeHumidity = Number(ch.currentValue);
+        break;
+      case 'airSideOxygenMoleFraction':
+        next.airSideOxygenMoleFraction = Number(ch.currentValue);
+        break;
       default:
         break;
     }
@@ -371,6 +377,16 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           ...cmd.patch,
           geometry: mergedGeometry,
         };
+        // Backward-compatible legacy shared-area patch support
+        if (cmd.patch.electrodeAreaM2 !== undefined) {
+          if (cmd.patch.anodeAreaM2 === undefined) {
+            candidate.anodeAreaM2 = cmd.patch.electrodeAreaM2;
+          }
+          if (cmd.patch.cathodeAreaM2 === undefined) {
+            candidate.cathodeAreaM2 = cmd.patch.electrodeAreaM2;
+          }
+          delete candidate.electrodeAreaM2;
+        }
         if (cmd.patch.geometry && cmd.patch.anodeVolumeM3 === undefined) {
           candidate.anodeVolumeM3 = computeGeometryVolumeM3(mergedGeometry);
         }

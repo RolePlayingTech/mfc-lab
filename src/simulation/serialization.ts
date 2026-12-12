@@ -1,4 +1,10 @@
 import {
+  getCathodeMaterial,
+  getDefaultGdlForTopology,
+  hasCathodeMaterial,
+  hasGdl,
+} from '../data/catalogs/materials.ts';
+import {
   type ExperimentParameterOverride,
   validateExperimentParameterOverride,
 } from '../data/catalogs/provenance.ts';
@@ -58,8 +64,90 @@ export interface ManifestImportResult {
 }
 
 /**
+ * Migrates a partial or legacy v0.2.0 / v0.3.0 SimulationConfig to current schema v0.4.0:
+ * - Maps legacy shared `electrodeAreaM2` -> independent `anodeAreaM2` and `cathodeAreaM2`
+ * - Populates topology-appropriate `gdlId`, `catalystLoadingMgPerCm2`, `airSideRelativeHumidity`,
+ *   and `airSideOxygenMoleFraction` without fabricating missing values for monolithic electrodes.
+ */
+export function migrateSimulationConfig(
+  incomingCfg: Partial<SimulationConfig>,
+  fallbackConfig: SimulationConfig,
+  incomingOverrides?: readonly ExperimentParameterOverride[]
+): SimulationConfig {
+  const migratedSchema =
+    incomingCfg.schemaVersion === '0.2.0' ||
+    incomingCfg.schemaVersion === '0.3.0' ||
+    incomingCfg.schemaVersion === '0.4.0'
+      ? CURRENT_SCHEMA_VERSION
+      : fallbackConfig.schemaVersion;
+
+  const legacyArea = incomingCfg.electrodeAreaM2;
+  const anodeAreaM2 =
+    incomingCfg.anodeAreaM2 !== undefined
+      ? incomingCfg.anodeAreaM2
+      : legacyArea !== undefined
+        ? legacyArea
+        : fallbackConfig.anodeAreaM2;
+  const cathodeAreaM2 =
+    incomingCfg.cathodeAreaM2 !== undefined
+      ? incomingCfg.cathodeAreaM2
+      : legacyArea !== undefined
+        ? legacyArea
+        : fallbackConfig.cathodeAreaM2;
+
+  const topology = incomingCfg.topology ?? fallbackConfig.topology;
+  const gdlId =
+    incomingCfg.gdlId !== undefined
+      ? incomingCfg.gdlId
+      : topology === 'air-cathode-mfc' || topology === 'dual-chamber-hcell'
+        ? getDefaultGdlForTopology(topology).id
+        : fallbackConfig.gdlId;
+
+  const cathodeMaterialId = incomingCfg.cathodeMaterialId ?? fallbackConfig.cathodeMaterialId;
+  const catalystLoadingMgPerCm2 =
+    incomingCfg.catalystLoadingMgPerCm2 !== undefined
+      ? incomingCfg.catalystLoadingMgPerCm2
+      : hasCathodeMaterial(cathodeMaterialId)
+        ? getCathodeMaterial(cathodeMaterialId).referenceLoadingMgPerCm2.value
+        : fallbackConfig.catalystLoadingMgPerCm2;
+
+  const researchOverrides =
+    incomingCfg.researchOverrides !== undefined
+      ? incomingCfg.researchOverrides
+      : incomingOverrides !== undefined
+        ? incomingOverrides
+        : fallbackConfig.researchOverrides;
+
+  // Strip deprecated `electrodeAreaM2` after clean migration into independent anode/cathode areas
+  const restIncoming = { ...incomingCfg };
+  delete restIncoming.electrodeAreaM2;
+
+  const candidate: SimulationConfig = {
+    ...fallbackConfig,
+    ...restIncoming,
+    schemaVersion: migratedSchema,
+    anodeAreaM2,
+    cathodeAreaM2,
+    gdlId: hasGdl(gdlId) ? gdlId : gdlId,
+    catalystLoadingMgPerCm2,
+    airSideRelativeHumidity:
+      incomingCfg.airSideRelativeHumidity ?? fallbackConfig.airSideRelativeHumidity,
+    airSideOxygenMoleFraction:
+      incomingCfg.airSideOxygenMoleFraction ?? fallbackConfig.airSideOxygenMoleFraction,
+    ...(researchOverrides && researchOverrides.length > 0 ? { researchOverrides } : {}),
+    geometry: {
+      ...fallbackConfig.geometry,
+      ...(incomingCfg.geometry ?? {}),
+    },
+  };
+  delete candidate.electrodeAreaM2;
+  return candidate;
+}
+
+/**
  * Parses and validates an imported JSON manifest with full backward compatibility for
- * legacy v0.2.0 / v0.3.0 manifests lacking `catalogSchemaVersion` or `catalogProvenance`.
+ * legacy v0.2.0 / v0.3.0 manifests (migrating shared `electrodeAreaM2` -> independent
+ * `anodeAreaM2` & `cathodeAreaM2`, default GDL & catalyst loading, and validating overrides).
  */
 export function parseImportedManifestConfig(
   rawJson: string,
@@ -113,20 +201,7 @@ export function parseImportedManifestConfig(
       }
     }
 
-    const migratedSchema =
-      incomingCfg.schemaVersion === '0.2.0' || incomingCfg.schemaVersion === '0.3.0'
-        ? CURRENT_SCHEMA_VERSION
-        : fallbackConfig.schemaVersion;
-
-    const candidate: SimulationConfig = {
-      ...fallbackConfig,
-      ...incomingCfg,
-      schemaVersion: migratedSchema,
-      geometry: {
-        ...fallbackConfig.geometry,
-        ...(incomingCfg.geometry ?? {}),
-      },
-    };
+    const candidate = migrateSimulationConfig(incomingCfg, fallbackConfig, overrides);
 
     const check = validateConfig(candidate);
     if (!check.valid) {
@@ -137,13 +212,17 @@ export function parseImportedManifestConfig(
       return { ok: false, errors };
     }
 
+    const effectiveOverrides = candidate.researchOverrides ?? overrides;
+
     return {
       ok: true,
       config: candidate,
       ...(typeof parsed.catalogSchemaVersion === 'string'
         ? { catalogSchemaVersion: parsed.catalogSchemaVersion }
         : {}),
-      ...(overrides ? { parameterOverrides: overrides } : {}),
+      ...(effectiveOverrides && effectiveOverrides.length > 0
+        ? { parameterOverrides: effectiveOverrides }
+        : {}),
       errors: [],
     };
   } catch {

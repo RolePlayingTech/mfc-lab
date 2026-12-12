@@ -123,11 +123,13 @@ export function DualChamberAssembly({
     leftCenterX,
     rightCenterX,
     outerHalfX,
-    electrodeSide,
+    anodeSide,
+    cathodeSide,
     anodeHalfX,
     anodeX,
     cathodeX,
   } = layout;
+  const ionSpan = Math.min(anodeSide, cathodeSide);
 
   const hideFrontWall = cameraPreset === 'cutaway' || cameraPreset === 'microscope';
   const isMicroscope = cameraPreset === 'microscope';
@@ -396,7 +398,7 @@ export function DualChamberAssembly({
       >
         {isBrush ? (
           <GraphiteBrushAnode
-            electrodeSide={electrodeSide}
+            electrodeSide={anodeSide}
             brushRadius={anodeHalfX}
             halfH={halfH}
             baseColor={anodeMat.color}
@@ -406,7 +408,7 @@ export function DualChamberAssembly({
         ) : (
           <>
             <mesh castShadow>
-              <boxGeometry args={[0.084, electrodeSide, electrodeSide]} />
+              <boxGeometry args={[0.084, anodeSide, anodeSide]} />
               <meshStandardMaterial
                 color={anodePlateStyle.color}
                 emissive={anodePlateStyle.emissive}
@@ -426,8 +428,8 @@ export function DualChamberAssembly({
       {/* DETERMINISTIC BIOFILM ON ANODE */}
       <BiofilmColonies
         centerX={isBrush ? anodeX : anodeX + anodeHalfX + 0.012}
-        widthY={electrodeSide}
-        widthZ={electrodeSide}
+        widthY={anodeSide}
+        widthZ={anodeSide}
         coverage={snapshot.biofilmCoverage}
         seed={config.seed}
         visualMode={visualMode}
@@ -447,7 +449,7 @@ export function DualChamberAssembly({
         }}
       >
         <mesh castShadow>
-          <boxGeometry args={[0.084, electrodeSide, electrodeSide]} />
+          <boxGeometry args={[0.084, cathodeSide, cathodeSide]} />
           <meshStandardMaterial
             color={cathodePlateStyle.color}
             emissive={cathodePlateStyle.emissive}
@@ -505,8 +507,8 @@ export function DualChamberAssembly({
       <IonTransportStream
         startX={anodeX + anodeHalfX + 0.06}
         endX={cathodeX - 0.12}
-        spanY={electrodeSide}
-        spanZ={electrodeSide}
+        spanY={ionSpan}
+        spanZ={ionSpan}
         currentA={snapshot.outputs.currentA}
         visualMode={visualMode}
         seed={config.seed}

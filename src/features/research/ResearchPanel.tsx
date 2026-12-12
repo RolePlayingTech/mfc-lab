@@ -7,20 +7,34 @@ import {
   CATHODE_MATERIALS,
   getAnodeMaterial,
   getAnodeSurfaceTreatment,
+  getCathodeAssemblyPreset,
+  getCathodeAssemblyPresetsForTopology,
   getCathodeMaterial,
   getDefaultGdlForTopology,
+  getGdl,
+  getGdlsForTopology,
   getMembraneMaterial,
+  hasGdl,
   MEMBRANE_MATERIALS,
 } from '../../data/catalogs/materials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import {
   deriveTafelSlopeMvPerDecade,
+  type ExperimentParameterOverride,
   type ProvenancedQuantity,
 } from '../../data/catalogs/provenance.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
-import { UnitConversions } from '../../simulation/constants.ts';
-import { buildManifestCatalogProvenance } from '../../simulation/engine.ts';
+import { Kinetics, UnitConversions } from '../../simulation/constants.ts';
+import {
+  buildManifestCatalogProvenance,
+  CATHODE_RESEARCH_OVERRIDE_SPECS,
+  type CathodeResearchOverridePath,
+  computeCathodeO2Transport,
+  resolveCanonicalOverridePath,
+  resolveElectrodeAreas,
+  resolveResearchOverrides,
+} from '../../simulation/engine.ts';
 import {
   parseImportedManifestConfig,
   serializeSimulationJson,
@@ -189,6 +203,38 @@ function ProvenanceDrawer({
   );
 }
 
+function upsertResearchOverride(
+  existing: readonly ExperimentParameterOverride[] | undefined,
+  path: CathodeResearchOverridePath,
+  value: number
+): ExperimentParameterOverride[] {
+  const spec = CATHODE_RESEARCH_OVERRIDE_SPECS[path];
+  const filtered = (existing ?? []).filter(
+    (ov) => resolveCanonicalOverridePath(ov.parameterPath) !== path
+  );
+  return [
+    ...filtered,
+    {
+      parameterPath: path,
+      overrideValue: value,
+      unit: spec.unit,
+      validRange: spec.validRange,
+      status: 'illustrative',
+      source: 'Experiment-local Research Mode override',
+    },
+  ];
+}
+
+function removeResearchOverride(
+  existing: readonly ExperimentParameterOverride[] | undefined,
+  path: CathodeResearchOverridePath
+): ExperimentParameterOverride[] | undefined {
+  const next = (existing ?? []).filter(
+    (ov) => resolveCanonicalOverridePath(ov.parameterPath) !== path
+  );
+  return next.length > 0 ? next : undefined;
+}
+
 export function ResearchPanel({
   sim,
   t,
@@ -225,7 +271,10 @@ export function ResearchPanel({
   const roundedKelvin = Math.round(config.temperatureK * 10) / 10;
   const codMgL = UnitConversions.kgPerM3ToMgPerL(config.initialCodKgPerM3);
   const influentCodMgL = UnitConversions.kgPerM3ToMgPerL(config.influentCodKgPerM3);
-  const areaCm2 = config.electrodeAreaM2 * 10000;
+  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
+  const anodeAreaCm2 = anodeAreaM2 * 10000;
+  const cathodeAreaCm2 = cathodeAreaM2 * 10000;
+  const areaRatioAcToAa = cathodeAreaM2 / Math.max(1e-9, anodeAreaM2);
   const spacingCm = config.electrodeSpacingM * 100;
   const volumeMl = config.anodeVolumeM3 * 1e6;
 
@@ -234,11 +283,89 @@ export function ResearchPanel({
   const treatment = getAnodeSurfaceTreatment(config.surfaceTreatmentId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
   const microbe = getMicrobe(config.microbeId);
-  const defaultGdl = getDefaultGdlForTopology(config.topology);
-  const cathodeImpliedTafelMv =
-    cathodeMat.transferCoefficientAlpha.value !== null
-      ? deriveTafelSlopeMvPerDecade(cathodeMat.transferCoefficientAlpha.value, 298.15)
+  const activeGdl = hasGdl(config.gdlId)
+    ? getGdl(config.gdlId)
+    : getDefaultGdlForTopology(config.topology);
+  const topologyGdls = getGdlsForTopology(config.topology);
+  const topologyCathodePresets = getCathodeAssemblyPresetsForTopology(config.topology);
+  const o2Transport = computeCathodeO2Transport(config);
+  const resolvedOverrides = resolveResearchOverrides(config.researchOverrides);
+  const activeOverrideCount = config.researchOverrides?.length ?? 0;
+
+  const refLoading = cathodeMat.referenceLoadingMgPerCm2.value;
+  const isCoatedCathode = refLoading !== null && refLoading > 0;
+  const activeLoading = isCoatedCathode
+    ? Math.max(0, config.catalystLoadingMgPerCm2 ?? refLoading)
+    : null;
+  const loadingHalf =
+    cathodeMat.utilizationHalfLoadingMgPerCm2.value ?? (isCoatedCathode ? refLoading * 0.3 : 1);
+  const loadingFactor =
+    isCoatedCathode && activeLoading !== null
+      ? Kinetics.catalystLoadingUtilizationFactor(activeLoading, refLoading, loadingHalf)
       : null;
+  const loadingSliderMax = isCoatedCathode
+    ? Math.max(
+        refLoading * 4,
+        cathodeMat.validLoadingRangeMgPerCm2 ? cathodeMat.validLoadingRangeMgPerCm2[1] * 1.25 : refLoading * 4
+      )
+    : 2;
+  const loadingSliderStep = loadingSliderMax <= 3 ? 0.05 : loadingSliderMax <= 15 ? 0.25 : 1;
+  const isLoadingOutOfRange =
+    isCoatedCathode &&
+    activeLoading !== null &&
+    activeLoading > 0 &&
+    cathodeMat.validLoadingRangeMgPerCm2 !== null &&
+    (activeLoading < cathodeMat.validLoadingRangeMgPerCm2[0] ||
+      activeLoading > cathodeMat.validLoadingRangeMgPerCm2[1]);
+
+  const catalogAlphaC = cathodeMat.transferCoefficientAlpha.value ?? 0.5;
+  const activeAlphaC = resolvedOverrides.cathodeTransferCoefficientAlpha ?? catalogAlphaC;
+  const cathodeDerivedTafelMv = deriveTafelSlopeMvPerDecade(activeAlphaC, config.temperatureK);
+  const catalogGdlPorosity = activeGdl.porosity.value ?? 0.6;
+  const activeGdlPorosity = resolvedOverrides.gdlPorosity ?? catalogGdlPorosity;
+  const catalogGdlSat = activeGdl.defaultWaterSaturation.value ?? 0.12;
+  const activeGdlSat = resolvedOverrides.gdlWaterSaturation ?? catalogGdlSat;
+  const catalogContactR = config.topology === 'dual-chamber-hcell' ? 12 : 8;
+  const activeContactR = resolvedOverrides.cathodeContactResistanceOhm ?? catalogContactR;
+
+  const handleApplyCathodePreset = (presetId: string) => {
+    if (!presetId) {
+      sim.updateLiveConfig({ cathodeAssemblyPresetId: null });
+      return;
+    }
+    const preset = getCathodeAssemblyPreset(presetId);
+    sim.updateLiveConfig({
+      cathodeAssemblyPresetId: preset.id,
+      cathodeMaterialId: preset.catalystFormulationId,
+      catalystLoadingMgPerCm2: preset.catalystLoadingMgPerCm2,
+      gdlId: preset.gdlId,
+    });
+  };
+
+  const handleCathodeMaterialChange = (nextId: string) => {
+    const nextCat = getCathodeMaterial(nextId);
+    sim.updateLiveConfig({
+      cathodeAssemblyPresetId: null,
+      cathodeMaterialId: nextId,
+      catalystLoadingMgPerCm2: nextCat.referenceLoadingMgPerCm2.value,
+    });
+  };
+
+  const handleSetOverride = (path: CathodeResearchOverridePath, value: number) => {
+    sim.updateLiveConfig({
+      researchOverrides: upsertResearchOverride(config.researchOverrides, path, value),
+    });
+  };
+
+  const handleResetOverride = (path: CathodeResearchOverridePath) => {
+    sim.updateLiveConfig({
+      researchOverrides: removeResearchOverride(config.researchOverrides, path),
+    });
+  };
+
+  const handleResetAllOverrides = () => {
+    sim.updateLiveConfig({ researchOverrides: undefined });
+  };
 
   const handleFidelityChange = (fidelity: ModelFidelity) => {
     sim.updateLiveConfig({ fidelity });
@@ -263,6 +390,9 @@ export function ResearchPanel({
       kind: 'reference',
       config,
       catalogProvenance: buildManifestCatalogProvenance(config),
+      ...(config.researchOverrides && config.researchOverrides.length > 0
+        ? { parameterOverrides: config.researchOverrides }
+        : {}),
       latestSnapshot: snapshot,
       polarization,
     };
@@ -758,9 +888,10 @@ export function ResearchPanel({
               <label htmlFor="select-cathode-material">{t.parameters.cathodeMaterial}</label>
               <select
                 id="select-cathode-material"
+                data-testid="cathode-catalyst-select"
                 disabled={isL0}
                 value={config.cathodeMaterialId}
-                onChange={(e) => sim.updateLiveConfig({ cathodeMaterialId: e.target.value })}
+                onChange={(e) => handleCathodeMaterialChange(e.target.value)}
               >
                 {CATHODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -774,6 +905,81 @@ export function ResearchPanel({
               {cathodeMat.warnings.length > 0 && (
                 <div className="inline-warn">{cathodeMat.warnings[0]}</div>
               )}
+
+              {/* Catalyst Loading control (explicitly disabled/N/A for monolithic bare electrodes) */}
+              {isCoatedCathode && activeLoading !== null ? (
+                <div className={`slider-field compact-subcontrol ${isL0 ? 'control-disabled' : ''}`}>
+                  <div className="slider-header">
+                    <span>{t.parameters.catalystLoading}</span>
+                    <div className="header-right-inline">
+                      <strong>
+                        {activeLoading.toFixed(loadingSliderStep < 0.1 ? 2 : 1)} {t.units.mgPerCm2}
+                      </strong>
+                      {loadingFactor !== null && (
+                        <span className="prov-chip" data-testid="loading-factor-chip">
+                          f={loadingFactor.toFixed(2)}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-snap"
+                        disabled={isL0}
+                        onClick={() =>
+                          sim.updateLiveConfig({
+                            cathodeAssemblyPresetId: null,
+                            catalystLoadingMgPerCm2: refLoading,
+                          })
+                        }
+                      >
+                        {t.parameters.catalystLoadingRefSnap}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label={t.parameters.catalystLoading}
+                    data-testid="catalyst-loading-slider"
+                    min={0}
+                    max={loadingSliderMax}
+                    step={loadingSliderStep}
+                    disabled={isL0}
+                    value={activeLoading}
+                    onChange={(e) =>
+                      sim.updateLiveConfig({
+                        cathodeAssemblyPresetId: null,
+                        catalystLoadingMgPerCm2: Number(e.target.value),
+                      })
+                    }
+                  />
+                  {cathodeMat.validLoadingRangeMgPerCm2 && (
+                    <div className="corpus-hint-row">
+                      <span className="corpus-hint-text">
+                        {t.research.provenanceInspector.fields.catalystLoading}: {refLoading}{' '}
+                        {t.units.mgPerCm2} [{cathodeMat.validLoadingRangeMgPerCm2[0]}–
+                        {cathodeMat.validLoadingRangeMgPerCm2[1]}]
+                      </span>
+                      <span
+                        className={`prov-status-badge prov-status-${cathodeMat.referenceLoadingMgPerCm2.status}`}
+                      >
+                        {t.research.provenanceInspector.statuses[cathodeMat.referenceLoadingMgPerCm2.status]}
+                      </span>
+                    </div>
+                  )}
+                  {activeLoading <= 0 && (
+                    <div className="inline-info" data-testid="loading-bare-recovery-note">
+                      {t.parameters.catalystLoadingBareRecovery}
+                    </div>
+                  )}
+                  {isLoadingOutOfRange && (
+                    <div className="inline-warn">{t.warnings.catalystLoadingOutOfRange}</div>
+                  )}
+                </div>
+              ) : (
+                <div className="inline-info" data-testid="loading-na-note">
+                  {t.parameters.catalystLoadingNotApplicable}
+                </div>
+              )}
+
               <ProvenanceDrawer
                 testId="provenance-drawer-cathode"
                 t={t}
@@ -800,9 +1006,17 @@ export function ResearchPanel({
                           ? t.research.provenanceInspector.unknownValue
                           : `${cathodeMat.orrElectronPathway}e⁻`,
                   },
+                  ...(loadingFactor !== null
+                    ? [
+                        {
+                          label: t.research.provenanceInspector.utilizationFactorLabel,
+                          value: `f_load = ${loadingFactor.toFixed(3)}`,
+                        },
+                      ]
+                    : []),
                   {
                     label: t.research.provenanceInspector.defaultGdlLabel,
-                    value: `${defaultGdl.name} — ${t.research.provenanceInspector.gdlMetadataTag}`,
+                    value: `${activeGdl.name} — ${t.research.provenanceInspector.gdlMetadataTag}`,
                   },
                 ]}
                 rows={[
@@ -810,6 +1024,11 @@ export function ResearchPanel({
                     key: 'referenceLoadingMgPerCm2',
                     label: t.research.provenanceInspector.fields.catalystLoading,
                     quantity: cathodeMat.referenceLoadingMgPerCm2,
+                  },
+                  {
+                    key: 'utilizationHalfLoadingMgPerCm2',
+                    label: t.research.provenanceInspector.fields.utilizationHalfLoading,
+                    quantity: cathodeMat.utilizationHalfLoadingMgPerCm2,
                   },
                   {
                     key: 'ecsaM2PerG',
@@ -830,10 +1049,7 @@ export function ResearchPanel({
                     key: 'transferCoefficientAlpha',
                     label: t.research.provenanceInspector.fields.alphaCathodic,
                     quantity: cathodeMat.transferCoefficientAlpha,
-                    extraNote:
-                      cathodeImpliedTafelMv !== null
-                        ? `${t.research.provenanceInspector.tafelImpliedNotePrefix}: ${cathodeImpliedTafelMv.toFixed(1)} mV/dec`
-                        : undefined,
+                    extraNote: `${t.research.provenanceInspector.tafelImpliedNotePrefix}: ${cathodeDerivedTafelMv.toFixed(1)} ${t.units.mvPerDec}`,
                   },
                   {
                     key: 'areaSpecificResistanceOhmM2',
@@ -846,11 +1062,6 @@ export function ResearchPanel({
                     quantity: cathodeMat.bulkSolidConductivitySPerM,
                   },
                   {
-                    key: 'gdlTransferCoeff',
-                    label: t.research.provenanceInspector.fields.gdlTransferCoeff,
-                    quantity: defaultGdl.measuredOxygenTransferCoeffMPerS,
-                  },
-                  {
                     key: 'reportedPeakPowerContextMWPerM2',
                     label: t.research.provenanceInspector.fields.contextPeakPower,
                     quantity: cathodeMat.reportedPeakPowerContextMWPerM2,
@@ -860,6 +1071,408 @@ export function ResearchPanel({
                 footerLicense={`${cathodeMat.license} (Materials Project: Jain et al. 2013)`}
               />
             </div>
+
+            {/* Catalogue-first Cathode Assembly Preset */}
+            <div className="select-field">
+              <label htmlFor="select-cathode-preset">{t.parameters.cathodeAssemblyPreset}</label>
+              <select
+                id="select-cathode-preset"
+                data-testid="cathode-preset-select"
+                disabled={isL0}
+                value={config.cathodeAssemblyPresetId ?? ''}
+                onChange={(e) => handleApplyCathodePreset(e.target.value)}
+              >
+                <option value="">{t.parameters.cathodeCustomPreset}</option>
+                {topologyCathodePresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Gas Diffusion Layer (GDL) Selector + Two-Film O2 Transport Provenance Drawer */}
+            <div className="select-field">
+              <label htmlFor="select-gdl">{t.parameters.gdlSelector}</label>
+              <select
+                id="select-gdl"
+                data-testid="gdl-select"
+                disabled={isL0 || config.topology === 'dual-chamber-hcell'}
+                value={activeGdl.id}
+                onChange={(e) =>
+                  sim.updateLiveConfig({
+                    cathodeAssemblyPresetId: null,
+                    gdlId: e.target.value,
+                  })
+                }
+              >
+                {topologyGdls.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              <small className="catalog-note">
+                {config.topology === 'dual-chamber-hcell'
+                  ? t.parameters.gdlSubmergedNote
+                  : `${activeGdl.notes} — j_lim,O2 = ${o2Transport.jLimO2Apm2.toFixed(2)} ${t.units.amperesPerM2}`}
+              </small>
+              {activeGdlSat >= 0.7 && config.topology === 'air-cathode-mfc' && !isL0 && (
+                <div className="inline-warn">{t.warnings.gdlFloodingRisk}</div>
+              )}
+              <ProvenanceDrawer
+                testId="provenance-drawer-gdl"
+                t={t}
+                badgeText={
+                  config.topology === 'air-cathode-mfc'
+                    ? `${activeGdl.ptfeDiffusionLayers} DL`
+                    : 'Aqueous'
+                }
+                metaItems={[
+                  {
+                    label: t.research.provenanceInspector.gdlArchitectureLabel,
+                    value: activeGdl.architecture,
+                  },
+                  {
+                    label: t.research.provenanceInspector.gdlLayersLabel,
+                    value: String(activeGdl.ptfeDiffusionLayers),
+                  },
+                  {
+                    label: t.research.provenanceInspector.gdlDerivedJLimLabel,
+                    value: `${o2Transport.jLimO2Apm2.toFixed(2)} ${t.units.amperesPerM2}`,
+                  },
+                  {
+                    label: t.research.provenanceInspector.gdlDerivedKCrossLabel,
+                    value: `${o2Transport.kCrossoverMPerS.toExponential(2)} m/s`,
+                  },
+                ]}
+                rows={[
+                  {
+                    key: 'thicknessM',
+                    label: t.research.provenanceInspector.fields.gdlThickness,
+                    quantity: activeGdl.thicknessM,
+                  },
+                  {
+                    key: 'porosity',
+                    label: t.research.provenanceInspector.fields.porosity,
+                    quantity: activeGdl.porosity,
+                  },
+                  {
+                    key: 'tortuosity',
+                    label: t.research.provenanceInspector.fields.gdlTortuosity,
+                    quantity: activeGdl.tortuosity,
+                  },
+                  {
+                    key: 'defaultWaterSaturation',
+                    label: t.research.provenanceInspector.fields.gdlSaturation,
+                    quantity: activeGdl.defaultWaterSaturation,
+                  },
+                  {
+                    key: 'catalystLiquidFilmM',
+                    label: t.research.provenanceInspector.fields.gdlLiquidFilm,
+                    quantity: activeGdl.catalystLiquidFilmM,
+                  },
+                  {
+                    key: 'measuredOxygenTransferCoeffMPerS',
+                    label: t.research.provenanceInspector.fields.gdlTransferCoeff,
+                    quantity: activeGdl.measuredOxygenTransferCoeffMPerS,
+                  },
+                  {
+                    key: 'contactAsrOhmM2',
+                    label: t.research.provenanceInspector.fields.gdlContactAsr,
+                    quantity: activeGdl.contactAsrOhmM2,
+                  },
+                ]}
+                footerSource={activeGdl.reference}
+                footerLicense={activeGdl.license}
+              />
+            </div>
+
+            {/* Air-side O2 & Humidity boundary conditions (Air-Cathode) */}
+            {config.topology === 'air-cathode-mfc' && (
+              <div className="air-boundary-group">
+                <div className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
+                  <div className="slider-header">
+                    <span>{t.parameters.airSideOxygen}</span>
+                    <div className="header-right-inline">
+                      <strong>
+                        {(config.airSideOxygenMoleFraction * 100).toFixed(1)} {t.units.percent}
+                      </strong>
+                      <button
+                        type="button"
+                        className="btn-snap"
+                        disabled={isL0}
+                        onClick={() => sim.updateLiveConfig({ airSideOxygenMoleFraction: 0.2095 })}
+                      >
+                        {t.parameters.airSideOxygenAmbientSnap}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label={t.parameters.airSideOxygen}
+                    data-testid="air-o2-slider"
+                    min={0.05}
+                    max={1.0}
+                    step={0.01}
+                    disabled={isL0}
+                    value={config.airSideOxygenMoleFraction}
+                    onChange={(e) =>
+                      sim.updateLiveConfig({ airSideOxygenMoleFraction: Number(e.target.value) })
+                    }
+                  />
+                </div>
+
+                <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
+                  <div className="slider-header">
+                    <span>{t.parameters.airSideHumidity}</span>
+                    <strong>
+                      {(config.airSideRelativeHumidity * 100).toFixed(0)} {t.units.percent}
+                    </strong>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label={t.parameters.airSideHumidity}
+                    data-testid="air-rh-slider"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    disabled={isL0}
+                    value={config.airSideRelativeHumidity}
+                    onChange={(e) =>
+                      sim.updateLiveConfig({ airSideRelativeHumidity: Number(e.target.value) })
+                    }
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* Collapsible Advanced Cathode Research Overrides (experiment-local, never mutates catalog) */}
+            <details
+              className={`provenance-drawer overrides-drawer ${isL0 ? 'control-disabled' : ''}`}
+              data-testid="cathode-overrides-drawer"
+            >
+              <summary className="provenance-summary">
+                <span className="provenance-summary-title">
+                  {t.parameters.cathodeResearchOverrides}
+                </span>
+                <span className="provenance-summary-badges">
+                  <span
+                    className={`prov-chip ${activeOverrideCount > 0 ? 'prov-chip-override-active' : ''}`}
+                  >
+                    {activeOverrideCount > 0
+                      ? `${activeOverrideCount} ${t.parameters.overridesActiveBadge}`
+                      : t.parameters.overridesNoneBadge}
+                  </span>
+                </span>
+              </summary>
+              <div className="provenance-body">
+                <div className="overrides-toolbar">
+                  <small className="catalog-note">{t.parameters.overridesDisclaimer}</small>
+                  <button
+                    type="button"
+                    className="btn-snap"
+                    data-testid="reset-overrides-btn"
+                    disabled={isL0 || activeOverrideCount === 0}
+                    onClick={handleResetAllOverrides}
+                  >
+                    {t.parameters.overridesResetAll}
+                  </button>
+                </div>
+
+                {/* Override 1: Cathodic transfer coeff alpha_c */}
+                <div className="override-row">
+                  <div className="override-row-head">
+                    <span className="prov-prop-name">{t.parameters.overrideAlphaC}</span>
+                    <div className="header-right-inline">
+                      {resolvedOverrides.cathodeTransferCoefficientAlpha !== undefined && (
+                        <>
+                          <span className="prov-status-badge prov-status-fitted">
+                            {t.parameters.overrideUserBadge}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-snap"
+                            disabled={isL0}
+                            onClick={() => handleResetOverride('cathode.transferCoefficientAlpha')}
+                          >
+                            {t.parameters.overridesResetOne}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="slider-header">
+                    <span className="muted">
+                      {t.parameters.overrideCatalogRefPrefix}: {catalogAlphaC.toFixed(2)} [0.15–0.85]
+                    </span>
+                    <strong>
+                      {activeAlphaC.toFixed(2)} ({cathodeDerivedTafelMv.toFixed(1)} {t.units.mvPerDec})
+                    </strong>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label={t.parameters.overrideAlphaC}
+                    data-testid="override-alpha-c-slider"
+                    min={0.15}
+                    max={0.85}
+                    step={0.01}
+                    disabled={isL0}
+                    value={activeAlphaC}
+                    onChange={(e) =>
+                      handleSetOverride('cathode.transferCoefficientAlpha', Number(e.target.value))
+                    }
+                  />
+                </div>
+
+                {/* Override 2 & 3: GDL Porosity & Water Saturation (Air-Cathode only) */}
+                {config.topology === 'air-cathode-mfc' && (
+                  <>
+                    <div className="override-row">
+                      <div className="override-row-head">
+                        <span className="prov-prop-name">{t.parameters.overrideGdlPorosity}</span>
+                        <div className="header-right-inline">
+                          {resolvedOverrides.gdlPorosity !== undefined && (
+                            <>
+                              <span className="prov-status-badge prov-status-fitted">
+                                {t.parameters.overrideUserBadge}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-snap"
+                                disabled={isL0}
+                                onClick={() => handleResetOverride('gdl.porosity')}
+                              >
+                                {t.parameters.overridesResetOne}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="slider-header">
+                        <span className="muted">
+                          {t.parameters.overrideCatalogRefPrefix}: {catalogGdlPorosity.toFixed(2)} [0.10–0.95]
+                        </span>
+                        <strong>{activeGdlPorosity.toFixed(2)} [-]</strong>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label={t.parameters.overrideGdlPorosity}
+                        data-testid="override-gdl-porosity-slider"
+                        min={0.1}
+                        max={0.95}
+                        step={0.02}
+                        disabled={isL0}
+                        value={activeGdlPorosity}
+                        onChange={(e) =>
+                          handleSetOverride('gdl.porosity', Number(e.target.value))
+                        }
+                      />
+                    </div>
+
+                    <div className="override-row">
+                      <div className="override-row-head">
+                        <span className="prov-prop-name">{t.parameters.overrideGdlSaturation}</span>
+                        <div className="header-right-inline">
+                          <button
+                            type="button"
+                            className="btn-snap"
+                            data-testid="override-flood-btn"
+                            disabled={isL0}
+                            onClick={() => handleSetOverride('gdl.waterSaturation', 0.85)}
+                          >
+                            {t.parameters.overrideFloodPreset}
+                          </button>
+                          {resolvedOverrides.gdlWaterSaturation !== undefined && (
+                            <>
+                              <span className="prov-status-badge prov-status-fitted">
+                                {t.parameters.overrideUserBadge}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-snap"
+                                disabled={isL0}
+                                onClick={() => handleResetOverride('gdl.waterSaturation')}
+                              >
+                                {t.parameters.overridesResetOne}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="slider-header">
+                        <span className="muted">
+                          {t.parameters.overrideCatalogRefPrefix}: {catalogGdlSat.toFixed(2)} [0.00–0.95]
+                        </span>
+                        <strong>
+                          {activeGdlSat.toFixed(2)} (j<sub>lim</sub>={o2Transport.jLimO2Apm2.toFixed(2)}{' '}
+                          {t.units.amperesPerM2})
+                        </strong>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label={t.parameters.overrideGdlSaturation}
+                        data-testid="override-gdl-saturation-slider"
+                        min={0}
+                        max={0.95}
+                        step={0.05}
+                        disabled={isL0}
+                        value={activeGdlSat}
+                        onChange={(e) =>
+                          handleSetOverride('gdl.waterSaturation', Number(e.target.value))
+                        }
+                      />
+                    </div>
+                  </>
+                )}
+
+                {/* Override 4: Cathode & collector contact resistance */}
+                <div className="override-row">
+                  <div className="override-row-head">
+                    <span className="prov-prop-name">{t.parameters.overrideCathodeContactR}</span>
+                    <div className="header-right-inline">
+                      {resolvedOverrides.cathodeContactResistanceOhm !== undefined && (
+                        <>
+                          <span className="prov-status-badge prov-status-fitted">
+                            {t.parameters.overrideUserBadge}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-snap"
+                            disabled={isL0}
+                            onClick={() => handleResetOverride('cathode.contactResistanceOhm')}
+                          >
+                            {t.parameters.overridesResetOne}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="slider-header">
+                    <span className="muted">
+                      {t.parameters.overrideCatalogRefPrefix}: {catalogContactR} {t.units.ohms} [0–100{' '}
+                      {t.units.ohms}]
+                    </span>
+                    <strong>
+                      {activeContactR.toFixed(0)} {t.units.ohms}
+                    </strong>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label={t.parameters.overrideCathodeContactR}
+                    data-testid="override-contact-r-slider"
+                    min={0}
+                    max={100}
+                    step={1}
+                    disabled={isL0}
+                    value={activeContactR}
+                    onChange={(e) =>
+                      handleSetOverride('cathode.contactResistanceOhm', Number(e.target.value))
+                    }
+                  />
+                </div>
+              </div>
+            </details>
 
             {config.topology === 'dual-chamber-hcell' && (
               <div className="select-field">
@@ -888,6 +1501,11 @@ export function ResearchPanel({
                       key: 'areaSpecificResistanceOhmM2',
                       label: t.research.provenanceInspector.fields.membraneAsr,
                       quantity: membrane.areaSpecificResistanceOhmM2,
+                    },
+                    {
+                      key: 'oxygenPermeabilityMPerS',
+                      label: t.research.provenanceInspector.fields.membranePermeability,
+                      quantity: membrane.oxygenPermeabilityMPerS,
                     },
                     {
                       key: 'oxygenCrossoverFactor',
@@ -1020,27 +1638,63 @@ export function ResearchPanel({
 
             <label className="slider-field">
               <div className="slider-header">
-                <span>{t.parameters.electrodeArea}</span>
+                <span>{t.parameters.anodeArea}</span>
                 <strong>
-                  {areaCm2.toFixed(0)} {t.units.squareCm}
+                  {anodeAreaCm2.toFixed(0)} {t.units.squareCm}
                 </strong>
               </div>
               <input
                 type="range"
+                aria-label={t.parameters.anodeArea}
+                data-testid="anode-area-slider"
                 min={4}
                 max={120}
-                step={2}
-                value={areaCm2}
-                onChange={(e) => sim.updateLiveConfig({ electrodeAreaM2: Number(e.target.value) / 10000 })}
+                step={1}
+                value={anodeAreaCm2}
+                onChange={(e) => sim.updateLiveConfig({ anodeAreaM2: Number(e.target.value) / 10000 })}
               />
               <CorpusRangeHint
                 range={CORPUS_RANGES.electrodeAreaCm2}
                 snapLabel={t.parameters.snapMedian}
                 onSnapMedian={() =>
-                  sim.updateLiveConfig({ electrodeAreaM2: CORPUS_RANGES.electrodeAreaCm2.p50 / 10000 })
+                  sim.updateLiveConfig({ anodeAreaM2: CORPUS_RANGES.electrodeAreaCm2.p50 / 10000 })
                 }
               />
             </label>
+
+            <div className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
+              <div className="slider-header">
+                <span>{t.parameters.cathodeArea}</span>
+                <div className="header-right-inline">
+                  <strong>
+                    {cathodeAreaCm2.toFixed(0)} {t.units.squareCm}
+                  </strong>
+                  <span className="prov-chip" data-testid="area-ratio-chip">
+                    A<sub>c</sub>/A<sub>a</sub>={areaRatioAcToAa.toFixed(2)}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-snap"
+                    data-testid="match-areas-btn"
+                    disabled={isL0}
+                    onClick={() => sim.updateLiveConfig({ cathodeAreaM2: anodeAreaM2 })}
+                  >
+                    {t.parameters.matchAnodeArea}
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                aria-label={t.parameters.cathodeArea}
+                data-testid="cathode-area-slider"
+                min={4}
+                max={120}
+                step={1}
+                disabled={isL0}
+                value={cathodeAreaCm2}
+                onChange={(e) => sim.updateLiveConfig({ cathodeAreaM2: Number(e.target.value) / 10000 })}
+              />
+            </div>
 
             <div className={`geo-triplet ${isL0 ? 'control-disabled' : ''}`}>
               <label className="slider-field">
@@ -1205,7 +1859,7 @@ export function ResearchPanel({
             </ul>
           </section>
 
-          <section className="card">
+          <section className="card" data-testid="cathode-orr-diagnostics">
             <h3>{t.research.conservationLedger}</h3>
             <div className="metrics-table">
               <div>
@@ -1239,6 +1893,58 @@ export function ResearchPanel({
                   {(snapshot.outputs.instantaneousCe * 100).toFixed(1)} {t.units.percent}
                 </strong>
               </div>
+              <div>
+                <span>{t.metrics.cathodePowerDensity}</span>
+                <strong>
+                  {snapshot.cathodePowerDensityMWPerM2.toFixed(1)} {t.units.milliwattsPerM2}
+                </strong>
+              </div>
+              <div>
+                <span>{t.metrics.volumetricPowerDensity}</span>
+                <strong>
+                  {snapshot.volumetricPowerDensityWPerM3.toFixed(2)} {t.units.wattsPerM3}
+                </strong>
+              </div>
+              <div>
+                <span>{t.metrics.cathodeCurrentDensity}</span>
+                <strong>
+                  {snapshot.cathodeCurrentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                </strong>
+              </div>
+              {!isL0 && (
+                <>
+                  <div>
+                    <span>{t.metrics.cathodeTafelSlope}</span>
+                    <strong>
+                      {snapshot.cathodeTafelSlopeMvPerDec.toFixed(1)} {t.units.mvPerDec}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.cathodeLimitingCurrent}</span>
+                    <strong>
+                      {snapshot.cathodeLimitingCurrentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.cathodeOverpotential}</span>
+                    <strong>
+                      {(snapshot.cathodeOverpotentialV * 1000).toFixed(1)} {t.units.millivolts}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.oxygenOrrFlux}</span>
+                    <strong>
+                      {(snapshot.oxygenOrrFluxMolPerS * 1e9).toFixed(2)} {t.units.nmolPerS}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t.metrics.oxygenCrossoverFlux}</span>
+                    <strong>
+                      {(snapshot.oxygenCrossoverFluxMolPerS * 1e9).toFixed(2)} {t.units.nmolPerS}
+                    </strong>
+                  </div>
+                </>
+              )}
               <div>
                 <span>{t.research.codBalanceResidual}</span>
                 <strong>{snapshot.massBalanceResidualKg.toExponential(2)} kg</strong>

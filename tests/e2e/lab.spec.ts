@@ -83,7 +83,9 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     expect(stlPath && fs.statSync(stlPath).size).toBeGreaterThan(1000);
 
     // 3. Preserve Issue #1 regression gates on Band 1: anode treatment filter, OCV toggle, manual R_int, L0 isolation, specific warnings, catalyst sensitivity
-    const treatmentOptions = await page.locator('.side-panel select').nth(1).locator('option').allTextContents();
+    const treatmentOptions = await page
+      .locator('#select-surface-treatment option')
+      .allTextContents();
     expect(treatmentOptions.length).toBe(7);
     expect(treatmentOptions.join(' ')).not.toContain('Gas-diffusion layer');
 
@@ -107,27 +109,27 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // L0 disables L1 controls and shows 5/5 physics checks
     await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
-    await expect(page.locator('.side-panel select').nth(0)).toBeDisabled();
+    await expect(page.locator('#select-anode-material')).toBeDisabled();
+    await expect(page.locator('#select-cathode-material')).toBeDisabled();
+    await expect(page.locator('#select-gdl')).toBeDisabled();
     await page.getByRole('tab', { name: 'Analyze' }).click();
     await expect(page.locator('[data-testid="ref-physics-checks"] li.check-pass')).toHaveCount(5);
     await page.getByRole('tab', { name: 'Parameters' }).click();
     await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
-    await expect(page.locator('.side-panel select').nth(2)).toBeEnabled();
+    await expect(page.locator('#select-cathode-material')).toBeEnabled();
 
     // Specific warning banners
-    await page.locator('.side-panel select').nth(3).selectOption('geoglobus_ahangari');
+    await page.locator('#select-microbe-species').selectOption('geoglobus_ahangari');
     await expect(page.locator('[data-warning-code="temperature_out_of_organism_range"]')).toBeVisible();
-    await page.locator('.side-panel select').nth(3).selectOption('geobacter_sulfurreducens_pca');
+    await page.locator('#select-microbe-species').selectOption('geobacter_sulfurreducens_pca');
     await expect(page.locator('[data-warning-code="temperature_out_of_organism_range"]')).toBeHidden();
 
     // Cathode catalyst sensitivity updates Band 1 immediately without pressing Play
-    await page.locator('.side-panel select').nth(2).selectOption('plain-carbon');
-    await page.waitForTimeout(200);
-    const plainCarbonPower = await page
-      .locator('[data-metric-id="powerDensity"] .prediction-value')
-      .innerText();
-    expect(plainCarbonPower).not.toEqual(initialRefPowerText);
-    await page.locator('.side-panel select').nth(2).selectOption('pt-c');
+    await page.locator('#select-cathode-material').selectOption('plain-carbon');
+    await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).not.toHaveText(
+      initialRefPowerText
+    );
+    await page.locator('#select-cathode-material').selectOption('pt-c');
     await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).toHaveText(initialRefPowerText);
 
     // 4. Band 2 Time-Dependent Experiment: Fresh vs Mature, Seek, Run/Pause, Speed, Drift Interventions, Trajectory Overlay
@@ -230,7 +232,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     // Analyze tab: verify Loss Breakdown, Polarization with operating-point marker, Tornado (no -0), 6/6 Physics checks
     await page.getByRole('tab', { name: 'Analyze' }).click();
     await expect(page.locator('.stacked-bar')).toBeVisible();
-    await expect(page.locator('.tornado-row')).toHaveCount(7);
+    await expect(page.locator('.tornado-row')).toHaveCount(8);
     const tornadoTexts = await page.locator('.tornado-nums').allTextContents();
     for (const txt of tornadoTexts) {
       expect(txt).not.toMatch(/(?:^|\s)-0(?:\s|\/|$)/);
@@ -345,28 +347,28 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await expect(cathodeProv).toHaveAttribute('open', '');
     await expect(cathodeProv).toContainText('PGM catalyst');
     await expect(cathodeProv).toContainText('0.5 mg/cm²');
-    await expect(cathodeProv).toContainText('n_rds=1 implied Tafel');
-    await expect(cathodeProv).toContainText('Catalogue metadata only in L1 (Issue #5)');
+    await expect(cathodeProv).toContainText('n_rds=1 derived Tafel');
+    await expect(cathodeProv).toContainText('Active two-film GDL transport');
     await cathodeProv.scrollIntoViewIfNeeded();
     await page.waitForTimeout(200);
     await maybeShot(page, 'issue3-provenance-cathode-en-light.png');
     await cathodeProv.locator('summary').click();
 
     // Verify biochar (high BET 350) does NOT beat graphite-brush (low BET 7) on untreated Air-Cathode
-    await page.locator('.side-panel select').nth(1).selectOption('none');
-    await page.locator('.side-panel select').nth(0).selectOption('graphite-brush');
+    await page.locator('#select-surface-treatment').selectOption('none');
+    await page.locator('#select-anode-material').selectOption('graphite-brush');
     await page.waitForTimeout(150);
     const brushPower = parseFloat(
       await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
     );
-    await page.locator('.side-panel select').nth(0).selectOption('biochar');
+    await page.locator('#select-anode-material').selectOption('biochar');
     await page.waitForTimeout(150);
     const biocharPower = parseFloat(
       await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
     );
     expect(brushPower).toBeGreaterThan(biocharPower);
-    await page.locator('.side-panel select').nth(0).selectOption('graphite-brush');
-    await page.locator('.side-panel select').nth(1).selectOption('heat-450');
+    await page.locator('#select-anode-material').selectOption('graphite-brush');
+    await page.locator('#select-surface-treatment').selectOption('heat-450');
 
     // 2. PL Dark Graphite theme — localized Provenance & Physical Basis drawers
     await page.getByRole('button', { name: 'Dark Graphite' }).click();
@@ -410,5 +412,191 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     expect(expManifest.catalogProvenance?.microbe?.id).toBe('geobacter_sulfurreducens_pca');
 
     expect(errors, `Console/page errors detected: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('verifies Issue #5 cathode ORR kinetics, catalyst loading, two-film GDL transport, flooding overrides, independent areas, and cathode masking (EN Light & PL Dark)', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      errors.push(err.message);
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('canvas', { timeout: 15_000 });
+    await page.waitForTimeout(900);
+
+    // 1. EN Light: Verify explicit normalization pill (P/A_a, P/A_c, P/V) and independent anode/cathode areas
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+    const normPill = page.getByTestId('normalization-pill');
+    await expect(normPill).toBeVisible();
+    await expect(normPill).toContainText('P/Aa:');
+    await expect(normPill).toContainText('P/Ac:');
+    await expect(normPill).toContainText('P/V:');
+
+    const anodeAreaSlider = page.getByTestId('anode-area-slider');
+    const cathodeAreaSlider = page.getByTestId('cathode-area-slider');
+    const areaRatioChip = page.getByTestId('area-ratio-chip');
+    const refPowerVal = page.locator('[data-metric-id="powerDensity"] .prediction-value');
+    await expect(areaRatioChip).toContainText('1.00');
+
+    // 2. Cathode masking check: compare graphite-brush vs graphite-plate at large vs small cathode area
+    await page.locator('#select-surface-treatment').selectOption('none');
+    await cathodeAreaSlider.fill('50');
+    await expect(areaRatioChip).toContainText('2.00');
+    await page.locator('#select-anode-material').selectOption('graphite-brush');
+    await page.waitForTimeout(250);
+    const brushLargeText = (await refPowerVal.innerText()).trim();
+    const pBrushLargeCat = parseFloat(brushLargeText);
+    await page.locator('#select-anode-material').selectOption('graphite-plate');
+    await expect(refPowerVal).not.toHaveText(brushLargeText);
+    const pPlateLargeCat = parseFloat(await refPowerVal.innerText());
+    const gainLargeCat = pBrushLargeCat - pPlateLargeCat;
+
+    await cathodeAreaSlider.fill('5');
+    await expect(areaRatioChip).toContainText('0.20');
+    await page.locator('#select-anode-material').selectOption('graphite-brush');
+    await page.waitForTimeout(250);
+    const pBrushSmallCat = parseFloat(await refPowerVal.innerText());
+    await page.locator('#select-anode-material').selectOption('graphite-plate');
+    await page.waitForTimeout(250);
+    const pPlateSmallCat = parseFloat(await refPowerVal.innerText());
+    const gainSmallCat = pBrushSmallCat - pPlateSmallCat;
+    expect(gainLargeCat).toBeGreaterThan(gainSmallCat);
+
+    // Match areas back to 25 cm² and restore default brush + heat-450
+    await anodeAreaSlider.fill('25');
+    await page.getByTestId('match-areas-btn').click();
+    await expect(areaRatioChip).toContainText('1.00');
+    await page.locator('#select-anode-material').selectOption('graphite-brush');
+    await page.locator('#select-surface-treatment').selectOption('heat-450');
+
+    // 3. Cathode assembly preset & catalyst loading curve (L = 0 bare recovery + diminishing returns)
+    const presetSelect = page.getByTestId('cathode-preset-select');
+    const loadingSlider = page.getByTestId('catalyst-loading-slider');
+    await presetSelect.selectOption('air-fe-n-c-4dl');
+    await expect(page.locator('#select-cathode-material')).toHaveValue('fe-n-c');
+    await expect(loadingSlider).toHaveValue('2');
+
+    await presetSelect.selectOption('air-ptc-05-4dl');
+    await expect(page.locator('#select-cathode-material')).toHaveValue('pt-c');
+    await expect(loadingSlider).toHaveValue('0.5');
+    await page.waitForTimeout(250);
+    const pLoad05Text = (await refPowerVal.innerText()).trim();
+    const pLoad05 = parseFloat(pLoad05Text);
+
+    await loadingSlider.fill('0.1');
+    await expect(refPowerVal).not.toHaveText(pLoad05Text);
+    const pLoad01Text = (await refPowerVal.innerText()).trim();
+    const pLoad01 = parseFloat(pLoad01Text);
+    expect(pLoad05).toBeGreaterThan(pLoad01);
+
+    await loadingSlider.fill('0');
+    await expect(page.getByTestId('loading-bare-recovery-note')).toBeVisible();
+    await expect(refPowerVal).not.toHaveText(pLoad01Text);
+    const pLoad0 = parseFloat(await refPowerVal.innerText());
+    expect(pLoad0).toBeLessThan(pLoad01);
+
+    // Restore Pt/C 0.5 mg/cm² + 4 PTFE DLs
+    await presetSelect.selectOption('air-ptc-05-4dl');
+    await expect(page.getByTestId('loading-bare-recovery-note')).toBeHidden();
+    await expect(refPowerVal).toHaveText(pLoad05Text);
+
+    // 4. GDL selector (0 DL vs 4 DL vs 8 DL) + GDL Provenance Drawer screenshot (EN Light)
+    const gdlSelect = page.getByTestId('gdl-select');
+    const gdlDrawer = page.getByTestId('provenance-drawer-gdl');
+    await gdlDrawer.locator('summary').click();
+    await expect(gdlDrawer).toHaveAttribute('open', '');
+    await expect(gdlDrawer).toContainText('A/m²');
+    await expect(gdlDrawer).toContainText('m/s');
+
+    await gdlSelect.selectOption('ptfe-0dl');
+    await page.waitForTimeout(150);
+    const gdlText0 = await gdlDrawer.innerText();
+    await gdlSelect.selectOption('ptfe-8dl');
+    await page.waitForTimeout(150);
+    const gdlText8 = await gdlDrawer.innerText();
+    expect(gdlText0).not.toEqual(gdlText8);
+    await gdlSelect.selectOption('ptfe-4dl');
+    await page.waitForTimeout(150);
+
+    await gdlDrawer.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await maybeShot(page, 'issue5-cathode-gdl-controls-en-light.png');
+    await gdlDrawer.locator('summary').click();
+
+    // 5. Advanced Cathode Research Overrides: Flood GDL to s_w = 0.85 -> transport_limited warning -> Reset
+    const overridesDrawer = page.getByTestId('cathode-overrides-drawer');
+    await overridesDrawer.locator('summary').click();
+    await expect(overridesDrawer).toHaveAttribute('open', '');
+    const pNormal = parseFloat(
+      await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
+    );
+    await page.getByTestId('override-flood-btn').click();
+    await page.waitForTimeout(200);
+    await expect(page.locator('[data-warning-code="transport_limited"]')).toBeVisible();
+    const pFlooded = parseFloat(
+      await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
+    );
+    expect(pFlooded).toBeLessThan(pNormal * 0.5);
+
+    await overridesDrawer.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await maybeShot(page, 'issue5-cathode-overrides-flooding-en-light.png');
+
+    // Verify Analyze tab cathode ORR diagnostics (n_rds = 1 Tafel slope ~91 mV/dec, NOT 29.9!) + v0.4.0 JSON export with parameterOverrides
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    const diagCard = page.getByTestId('cathode-orr-diagnostics');
+    await expect(diagCard).toBeVisible();
+    await expect(diagCard).toContainText('mV/dec');
+    await expect(diagCard).not.toContainText('29.9 mV/dec');
+
+    const [v04Download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('.side-panel').getByRole('button', { name: 'Export JSON' }).click(),
+    ]);
+    const v04Path = await v04Download.path();
+    expect(v04Path).toBeTruthy();
+    const v04Manifest = JSON.parse(fs.readFileSync(v04Path!, 'utf8')) as {
+      schemaVersion?: string;
+      catalogProvenance?: { gdl?: { id?: string } };
+      parameterOverrides?: Array<{ parameterPath?: string; overrideValue?: number }>;
+    };
+    expect(v04Manifest.schemaVersion).toBe('0.4.0');
+    expect(v04Manifest.catalogProvenance?.gdl?.id).toBe('ptfe-4dl');
+    expect(v04Manifest.parameterOverrides?.some((o) => o.parameterPath === 'gdl.waterSaturation')).toBe(true);
+
+    // Reset overrides cleanly and verify L0 disables cathode/GDL/loading controls
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await overridesDrawer.locator('summary').click();
+    await expect(overridesDrawer).toHaveAttribute('open', '');
+    await page.getByTestId('reset-overrides-btn').click();
+    await expect(page.locator('[data-warning-code="transport_limited"]')).toBeHidden();
+    await expect(refPowerVal).toHaveText(pLoad05Text);
+
+    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await expect(presetSelect).toBeDisabled();
+    await expect(loadingSlider).toBeDisabled();
+    await expect(gdlSelect).toBeDisabled();
+    await expect(cathodeAreaSlider).toBeDisabled();
+    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+
+    // 6. PL Dark Graphite verification & screenshot
+    await page.getByRole('button', { name: 'Dark Graphite' }).click();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await expect(page.getByTestId('normalization-pill')).toContainText('P/Aa:');
+    await gdlDrawer.locator('summary').click();
+    await expect(gdlDrawer).toContainText('Pochodzenie i baza fizyczna');
+    await gdlDrawer.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue5-cathode-gdl-pl-dark.png');
+
+    expect(errors, `Issue #5 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
 });

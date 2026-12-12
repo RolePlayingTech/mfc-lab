@@ -105,7 +105,8 @@ describe('Issue #1 — D3: transport_limited vs supply_limited status and voltag
         initialBiomassKgPerM3: 0.6,
         electrolyteConductivitySPerM: 2.5,
         electrodeSpacingM: 0.01,
-        electrodeAreaM2: 0.0008,
+        anodeAreaM2: 0.0008,
+        cathodeAreaM2: 0.0008,
         externalResistanceOhm: 5,
         anodeMaterialId: 'carbon-cloth',
         cathodeMaterialId: 'pt-c',
@@ -114,7 +115,10 @@ describe('Issue #1 — D3: transport_limited vs supply_limited status and voltag
       const snap = buildSnapshot(createInitialState(massCfg), massCfg);
       expect(snap.outputs.solverStatus).toBe('transport_limited');
       expect(snap.warnings).toContain('transport_limited');
-      expect(snap.voltageBalanceResidualV).toBeGreaterThan(0.1);
+      // With realistic n_rds=1 ORR kinetics (~91 mV/dec) and kinetic-coupled concentration
+      // overpotential -(RT/(alpha_c*F))*ln(1 - j/j_lim), internal losses consume ~0.79 V of E_rev (~0.845 V)
+      // at the 99.9% j_lim plateau, leaving >40 mV residual (>400x the 0.1 mV Kirchhoff tolerance).
+      expect(snap.voltageBalanceResidualV).toBeGreaterThan(0.04);
       expect(snap.voltageBalanceResidualV).toBeCloseTo(
         snap.outputs.lossBreakdown.voltageBalanceResidualV,
         12
@@ -372,7 +376,10 @@ describe('Issue #1 — D10: Polarization P_max accuracy and depleted-COD tornado
   it('captures true peak power density within < 0.5% across areas and both reactors', () => {
     for (const base of [AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET]) {
       for (const areaCm2 of [4, 25, 120]) {
-        const cfg = withPatch(base, { electrodeAreaM2: areaCm2 * 1e-4 });
+        const cfg = withPatch(base, {
+          anodeAreaM2: areaCm2 * 1e-4,
+          cathodeAreaM2: areaCm2 * 1e-4,
+        });
         const st = createInitialState(cfg);
         const curve = computePolarizationCurve(st, cfg);
         expect(curve.length).toBe(49);

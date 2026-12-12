@@ -206,6 +206,15 @@ export function useSimulationWorker(
           ...patch,
           geometry: mergedGeometry,
         };
+        if (patch.electrodeAreaM2 !== undefined) {
+          if (patch.anodeAreaM2 === undefined) {
+            candidate.anodeAreaM2 = patch.electrodeAreaM2;
+          }
+          if (patch.cathodeAreaM2 === undefined) {
+            candidate.cathodeAreaM2 = patch.electrodeAreaM2;
+          }
+          delete candidate.electrodeAreaM2;
+        }
         if (patch.geometry && patch.anodeVolumeM3 === undefined) {
           candidate.anodeVolumeM3 = computeGeometryVolumeM3(mergedGeometry);
         }

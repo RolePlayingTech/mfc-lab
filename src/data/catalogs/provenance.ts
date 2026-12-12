@@ -134,6 +134,8 @@ export interface ManifestCatalogProvenance {
   readonly anodeMaterial: ManifestCatalogSelectionSummary;
   readonly surfaceTreatment: ManifestCatalogSelectionSummary;
   readonly cathodeCatalyst: ManifestCatalogSelectionSummary;
+  readonly gdl: ManifestCatalogSelectionSummary;
+  readonly cathodeAssemblyPresetId?: string | null;
   readonly membraneMaterial: ManifestCatalogSelectionSummary;
   readonly microbe: ManifestCatalogSelectionSummary;
   readonly gdlCatalogueNote: string;

@@ -69,6 +69,20 @@ function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
       return t.parameters.membraneType;
     case 'microbeId':
       return t.parameters.microbeSpecies;
+    case 'gdlId':
+      return t.parameters.gdlSelector;
+    case 'catalystLoadingMgPerCm2':
+      return t.parameters.catalystLoading;
+    case 'airSideRelativeHumidity':
+      return t.parameters.airSideHumidity;
+    case 'airSideOxygenMoleFraction':
+      return t.parameters.airSideOxygen;
+    case 'researchOverrides':
+      return t.parameters.cathodeResearchOverrides;
+    case 'anodeAreaM2':
+      return t.parameters.anodeArea;
+    case 'cathodeAreaM2':
+      return t.parameters.cathodeArea;
     case 'electrodeAreaM2':
       return t.parameters.electrodeArea;
     case 'electrodeSpacingM':
@@ -111,8 +125,15 @@ function formatDiffValue(
     case 'initialCodKgPerM3':
     case 'influentCodKgPerM3':
       return `${UnitConversions.kgPerM3ToMgPerL(val).toFixed(0)} ${t.units.mgPerL}`;
+    case 'anodeAreaM2':
+    case 'cathodeAreaM2':
     case 'electrodeAreaM2':
       return `${(val * 10000).toFixed(0)} ${t.units.squareCm}`;
+    case 'catalystLoadingMgPerCm2':
+      return `${val.toFixed(2)} ${t.units.mgPerCm2}`;
+    case 'airSideRelativeHumidity':
+    case 'airSideOxygenMoleFraction':
+      return `${(val * 100).toFixed(1)} ${t.units.percent}`;
     case 'electrodeSpacingM':
     case 'geometry.widthM':
     case 'geometry.heightM':
@@ -218,6 +239,9 @@ export function DynamicExperimentSection({
       kind: 'experiment',
       config: expCfg,
       catalogProvenance: buildManifestCatalogProvenance(expCfg),
+      ...(expCfg.researchOverrides && expCfg.researchOverrides.length > 0
+        ? { parameterOverrides: expCfg.researchOverrides }
+        : {}),
       latestSnapshot: expSnap,
       initialCondition,
       durationDays,

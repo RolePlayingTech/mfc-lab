@@ -1,5 +1,6 @@
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import type { TranslationDictionary } from '../../i18n/types.ts';
+import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type {
   DominantLossSummary,
   SimulationConfig,
@@ -34,11 +35,15 @@ export function LivePredictionBar({
 }: LivePredictionBarProps) {
   const { outputs } = snapshot;
   const voltageV = outputs.voltageV;
-  const currentDensity = outputs.currentDensityApm2;
-  const powerDensityMw = outputs.powerDensityWpm2 * 1000;
+  const currentDensity = snapshot.anodeCurrentDensityApm2;
+  const powerDensityMw = snapshot.powerDensityMWPerM2;
+  const cathodePowerDensityMw = snapshot.cathodePowerDensityMWPerM2;
+  const volumetricPowerWPerM3 = snapshot.volumetricPowerDensityWPerM3;
   // Band 1 is strictly the developed-biofilm live reference snapshot -> always reports instantaneous CE
   const cePct = outputs.instantaneousCe * 100;
-  const areaCm2 = config.electrodeAreaM2 * 10000;
+  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
+  const anodeAreaCm2 = anodeAreaM2 * 10000;
+  const cathodeAreaCm2 = cathodeAreaM2 * 10000;
   const feedCodMgL = config.initialCodKgPerM3 * 1000;
 
   const dominantText =
@@ -109,9 +114,26 @@ export function LivePredictionBar({
           </span>
         </div>
         <div className="reference-context-meta">
-          <span className="meta-chip">
-            {t.reference.normalizationPrefix} {areaCm2.toFixed(0)} {t.units.squareCm}{' '}
-            {t.reference.projectedAnodeSuffix}
+          <span className="meta-chip meta-chip-norm" data-testid="normalization-pill">
+            <span>
+              {t.reference.normalizationPrefix} A<sub>a</sub>={anodeAreaCm2.toFixed(0)}{' '}
+              {t.units.squareCm} ({t.reference.projectedAnodeSuffix}) · A<sub>c</sub>=
+              {cathodeAreaCm2.toFixed(0)} {t.units.squareCm}
+            </span>
+            <span className="norm-divider" aria-hidden="true">
+              |
+            </span>
+            <span>
+              P/A<sub>a</sub>: <strong>{powerDensityMw.toFixed(1)}</strong>{' '}
+              {t.units.milliwattsPerM2}
+            </span>
+            <span>
+              P/A<sub>c</sub>: <strong>{cathodePowerDensityMw.toFixed(1)}</strong>{' '}
+              {t.units.milliwattsPerM2}
+            </span>
+            <span>
+              P/V: <strong>{volumetricPowerWPerM3.toFixed(2)}</strong> {t.units.wattsPerM3}
+            </span>
           </span>
           <span className="meta-chip meta-chip-loss" data-testid="dominant-loss-chip">
             {t.reference.dominantLossPrefix}: <strong>{dominantText}</strong>

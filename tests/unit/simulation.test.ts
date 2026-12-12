@@ -179,7 +179,7 @@ describe('L1 Dual-Chamber H-Cell vs Air-Cathode MFC physics', () => {
     expect(Math.max(...curve.map((p) => p.powerDensityWpm2))).toBeGreaterThan(0);
 
     const tornado = computeSensitivityTornado(stateAir, AIR_CATHODE_MFC_PRESET);
-    expect(tornado.length).toBe(7);
+    expect(tornado.length).toBe(8);
     expect(tornado[0].totalSwingMWpm2).toBeGreaterThanOrEqual(tornado[tornado.length - 1].totalSwingMWpm2);
 
     const snapAir = buildSnapshot(stateAir, AIR_CATHODE_MFC_PRESET);

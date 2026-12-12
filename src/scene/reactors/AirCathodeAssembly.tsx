@@ -1,7 +1,8 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { getAnodeMaterial, getCathodeMaterial } from '../../data/catalogs/materials.ts';
+import { getAnodeMaterial, getCathodeMaterial, getGdl } from '../../data/catalogs/materials.ts';
+import { resolveResearchOverrides } from '../../simulation/engine.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../../simulation/types.ts';
 import type { CameraPreset, ReactorPartId, SceneVisualMode } from '../types.ts';
 import {
@@ -98,6 +99,9 @@ export function AirCathodeAssembly({
 }: ReactorAssemblyProps) {
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
+  const gdl = getGdl(config.gdlId);
+  const overrides = resolveResearchOverrides(config.researchOverrides);
+  const effectiveSw = overrides.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12;
 
   const layout = useMemo(
     () => computeAirCathodeLayout(config, cameraPreset),
@@ -114,7 +118,8 @@ export function AirCathodeAssembly({
     halfH,
     halfZ,
     baseY,
-    electrodeSide,
+    anodeSide,
+    cathodeSide,
     anodeHalfX,
     anodeX,
     cathodeX,
@@ -142,7 +147,17 @@ export function AirCathodeAssembly({
   );
   const cathodeSelected = selectedPart === 'cathodeElectrode';
   const cathodeStyle = getSelectionMaterialProps(cathodeSelected, cathodeMat.color, 'solid');
-  const ptfeStyle = getSelectionMaterialProps(cathodeSelected, '#e2e8f0', 'solid');
+  const gdlBaseColor =
+    effectiveSw >= 0.65
+      ? '#64748b'
+      : gdl.architecture === 'bare-cloth'
+        ? '#3f3f46'
+        : gdl.architecture === 'rolled-ac-mesh'
+          ? '#94a3b8'
+          : gdl.ptfeDiffusionLayers >= 6
+            ? '#f1f5f9'
+            : '#e2e8f0';
+  const ptfeStyle = getSelectionMaterialProps(cathodeSelected, gdlBaseColor, 'solid');
 
   // Keep top reference probe & sampling septum strictly inside the top acrylic plate
   const probeX = THREE.MathUtils.clamp((anodeX + cathodeX) * 0.5 - 0.12, -halfX + 0.2, halfX - 0.28);
@@ -151,7 +166,9 @@ export function AirCathodeAssembly({
 
   // Exposed stainless mesh collector filaments across the open-air PTFE diffusion face
   const meshOffsets = [-0.32, -0.11, 0.11, 0.32];
-  const windowInner = Math.max(0.28, electrodeSide - 0.06);
+  const gdlBackingSide = Math.min(Math.min(chamberH, chamberZ) - 0.04, cathodeSide + 0.06);
+  const windowInner = THREE.MathUtils.clamp(cathodeSide - 0.06, 0.24, Math.min(chamberH, chamberZ) * 0.74);
+  const ionSpan = Math.min(anodeSide, cathodeSide);
 
   return (
     <group name="air_cathode_mfc_reactor">
@@ -290,7 +307,7 @@ export function AirCathodeAssembly({
       >
         {isBrush ? (
           <GraphiteBrushAnode
-            electrodeSide={electrodeSide}
+            electrodeSide={anodeSide}
             brushRadius={anodeHalfX}
             halfH={halfH}
             baseColor={anodeMat.color}
@@ -300,7 +317,7 @@ export function AirCathodeAssembly({
         ) : (
           <>
             <mesh castShadow>
-              <boxGeometry args={[0.08, electrodeSide, electrodeSide]} />
+              <boxGeometry args={[0.08, anodeSide, anodeSide]} />
               <meshStandardMaterial
                 color={anodePlateStyle.color}
                 emissive={anodePlateStyle.emissive}
@@ -321,8 +338,8 @@ export function AirCathodeAssembly({
       {/* Deterministic Seeded Electrogenic Biofilm on Anode */}
       <BiofilmColonies
         centerX={isBrush ? anodeX : anodeX + anodeHalfX + 0.012}
-        widthY={electrodeSide}
-        widthZ={electrodeSide}
+        widthY={anodeSide}
+        widthZ={anodeSide}
         coverage={snapshot.biofilmCoverage}
         seed={config.seed}
         visualMode={visualMode}
@@ -342,7 +359,7 @@ export function AirCathodeAssembly({
         >
           {/* Inner catalyst layer facing electrolyte */}
           <mesh position={[-0.024, 0, 0]} castShadow>
-            <boxGeometry args={[0.04, electrodeSide, electrodeSide]} />
+            <boxGeometry args={[0.04, cathodeSide, cathodeSide]} />
             <meshStandardMaterial
               color={cathodeStyle.color}
               emissive={cathodeStyle.emissive}
@@ -353,7 +370,7 @@ export function AirCathodeAssembly({
           </mesh>
           {/* Outer PTFE gas-diffusion layer (white/silver hydrophobic diffusion sheet exposed to ambient air) */}
           <mesh position={[0.016, 0, 0]}>
-            <boxGeometry args={[0.036, electrodeSide + 0.06, electrodeSide + 0.06]} />
+            <boxGeometry args={[0.036, gdlBackingSide, gdlBackingSide]} />
             <meshStandardMaterial
               color={ptfeStyle.color}
               emissive={ptfeStyle.emissive}
@@ -453,8 +470,8 @@ export function AirCathodeAssembly({
       <IonTransportStream
         startX={anodeX + anodeHalfX + 0.06}
         endX={cathodeX - 0.08}
-        spanY={electrodeSide}
-        spanZ={electrodeSide}
+        spanY={ionSpan}
+        spanZ={ionSpan}
         currentA={snapshot.outputs.currentA}
         visualMode={visualMode}
         seed={config.seed}
@@ -463,8 +480,8 @@ export function AirCathodeAssembly({
       {/* Ambient O2 markers approaching ONLY the outer air-breathing cathode face */}
       <AmbientOxygenCloud
         faceX={cathodeX + 0.2}
-        spanY={electrodeSide}
-        spanZ={electrodeSide}
+        spanY={cathodeSide}
+        spanZ={cathodeSide}
         active={visualMode === 'flow'}
         seed={config.seed}
       />

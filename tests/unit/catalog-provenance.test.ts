@@ -193,7 +193,6 @@ describe('Issue #3 — Versioned typed SI provenance catalogue schema (v1.0.0)',
     // GDL_CATALOG: Cheng & Logan (2006) measured k_O2 decreases monotonically with PTFE layers 0 -> 8
     expect(GDL_CATALOG.length).toBe(7);
     for (const gdl of GDL_CATALOG) {
-      expect(gdl.catalogueMetadataOnlyInL1).toBe(true);
       assertAllValidQuantities(gdl.id, [
         ['thicknessM', gdl.thicknessM],
         ['porosity', gdl.porosity],
@@ -214,7 +213,6 @@ describe('Issue #3 — Versioned typed SI provenance catalogue schema (v1.0.0)',
     // Cathode assembly presets reference real catalyst & GDL records
     expect(CATHODE_ASSEMBLY_PRESETS.length).toBeGreaterThanOrEqual(4);
     for (const preset of CATHODE_ASSEMBLY_PRESETS) {
-      expect(preset.catalogueMetadataOnlyInL1).toBe(true);
       expect(hasCathodeCatalyst(preset.catalystFormulationId)).toBe(true);
       expect(hasGdl(preset.gdlId)).toBe(true);
     }
@@ -376,7 +374,8 @@ describe('Issue #3 — Elimination of BET sqrt(SSA) distortion & solver conserva
       initialBiomassKgPerM3: 0.6,
       electrolyteConductivitySPerM: 2.5,
       electrodeSpacingM: 0.01,
-      electrodeAreaM2: 0.0008,
+      anodeAreaM2: 0.0008,
+      cathodeAreaM2: 0.0008,
       externalResistanceOhm: 5,
       surfaceTreatmentId: 'none',
     };
@@ -479,7 +478,7 @@ describe('Issue #3 — Manifest catalogSchemaVersion provenance & legacy backwar
     });
     const resV02 = parseImportedManifestConfig(legacyV02, AIR_CATHODE_MFC_PRESET);
     expect(resV02.ok).toBe(true);
-    expect(resV02.config?.schemaVersion).toBe('0.3.0');
+    expect(resV02.config?.schemaVersion).toBe('0.4.0');
     expect(resV02.config?.anodeMaterialId).toBe('carbon-felt');
     expect(resV02.config?.cathodeMaterialId).toBe('mno2');
 

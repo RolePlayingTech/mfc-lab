@@ -42,11 +42,18 @@ export const DUAL_CHAMBER_HCELL_PRESET: SimulationConfig = {
   membraneMaterialId: 'nafion-117',
   microbeId: 'mixed-wastewater-consortium',
 
+  cathodeAssemblyPresetId: 'hcell-ptc-submerged',
+  catalystLoadingMgPerCm2: 0.5, // mg Pt/cm² projected cathode area
+  gdlId: 'submerged-aqueous',
+  airSideRelativeHumidity: 0.5,
+  airSideOxygenMoleFraction: 0.2095,
+
   geometry: { ...HCELL_GEOMETRY },
 
   externalResistanceOhm: 250, // Ω
   anodeVolumeM3: computeGeometryVolumeM3(HCELL_GEOMETRY), // ~500 mL
-  electrodeAreaM2: 0.0025, // 25 cm²
+  anodeAreaM2: 0.0025, // 25 cm² projected anode area
+  cathodeAreaM2: 0.0025, // 25 cm² projected cathode area
   electrodeSpacingM: 0.04, // 4 cm
   electrolyteConductivitySPerM: 0.8, // 8 mS/cm (typical 50 mM PBS / municipal wastewater)
   deriveInternalResistance: true,
@@ -87,10 +94,17 @@ export const AIR_CATHODE_MFC_PRESET: SimulationConfig = {
   membraneMaterialId: 'membraneless',
   microbeId: 'geobacter_sulfurreducens_pca',
 
+  cathodeAssemblyPresetId: 'air-ptc-05-4dl',
+  catalystLoadingMgPerCm2: 0.5, // mg Pt/cm² projected cathode area (Cheng & Logan 2006)
+  gdlId: 'ptfe-4dl',
+  airSideRelativeHumidity: 0.5,
+  airSideOxygenMoleFraction: 0.2095,
+
   geometry: { ...AIR_CATHODE_GEOMETRY },
   anodeVolumeM3: computeGeometryVolumeM3(AIR_CATHODE_GEOMETRY), // ~309 mL
   flowRateM3PerS: computeGeometryVolumeM3(AIR_CATHODE_GEOMETRY) / (16 * 3600), // Continuous flow (HRT = 16 h)
-  electrodeAreaM2: 0.0025, // 25 cm²
+  anodeAreaM2: 0.0025, // 25 cm² projected anode area
+  cathodeAreaM2: 0.0025, // 25 cm² projected cathode area
   electrodeSpacingM: 0.02, // 2 cm
   externalResistanceOhm: 150, // Ω
   temperatureK: 301.15, // 28 °C (near corpus median)
@@ -196,6 +210,9 @@ export const EXPLORE_SCENARIOS: readonly ExploreScenario[] = [
       fidelity: 'L1',
       anodeMaterialId: 'carbon-cloth',
       cathodeMaterialId: 'mno2',
+      cathodeAssemblyPresetId: null,
+      catalystLoadingMgPerCm2: 3.0,
+      gdlId: 'submerged-aqueous',
       membraneMaterialId: 'nafion-117',
       initialCodKgPerM3: 1.0,
       influentCodKgPerM3: 1.0,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
+import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type { SimulationConfig } from '../../simulation/types.ts';
 import type { CameraPreset, ReactorPartId, SceneVisualMode } from '../types.ts';
 
@@ -28,7 +29,10 @@ export interface AirCathodeLayout {
   halfZ: number;
   baseY: number;
   floorY: number;
+  /** Back-compat alias for anodeSide consumed by StudioScene microscope camera targeting */
   electrodeSide: number;
+  anodeSide: number;
+  cathodeSide: number;
   anodeHalfX: number;
   spacingScene: number;
   anodeX: number;
@@ -52,7 +56,10 @@ export interface DualChamberLayout {
   leftCenterX: number;
   rightCenterX: number;
   outerHalfX: number;
+  /** Back-compat alias for anodeSide consumed by StudioScene microscope camera targeting */
   electrodeSide: number;
+  anodeSide: number;
+  cathodeSide: number;
   anodeHalfX: number;
   anodeX: number;
   cathodeX: number;
@@ -69,16 +76,15 @@ export function computeAirCathodeLayout(
   const scale = 20;
   const explode = cameraPreset === 'exploded' ? 0.46 : 0;
   const isBrush = config.anodeMaterialId === 'graphite-brush';
+  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
 
   const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * scale, 1.0, 2.2);
   const chamberZ = THREE.MathUtils.clamp(config.geometry.widthM * scale, 1.0, 2.2);
-  const electrodeSide = THREE.MathUtils.clamp(
-    Math.sqrt(config.electrodeAreaM2) * scale,
-    0.44,
-    Math.min(chamberH, chamberZ) * 0.74
-  );
+  const maxSide = Math.min(chamberH, chamberZ) * 0.76;
+  const anodeSide = THREE.MathUtils.clamp(Math.sqrt(anodeAreaM2) * scale, 0.36, maxSide);
+  const cathodeSide = THREE.MathUtils.clamp(Math.sqrt(cathodeAreaM2) * scale, 0.36, maxSide);
 
-  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(electrodeSide * 0.155, 0.085, 0.16) : 0.042;
+  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(anodeSide * 0.155, 0.085, 0.16) : 0.042;
   const minSpacingScene = anodeHalfX + 0.16;
 
   const chamberLenX = THREE.MathUtils.clamp(
@@ -120,7 +126,9 @@ export function computeAirCathodeLayout(
     halfZ,
     baseY,
     floorY,
-    electrodeSide,
+    electrodeSide: anodeSide,
+    anodeSide,
+    cathodeSide,
     anodeHalfX,
     spacingScene,
     anodeX,
@@ -140,6 +148,7 @@ export function computeDualChamberLayout(
   const scale = 18;
   const explode = cameraPreset === 'exploded' ? 0.5 : 0;
   const isBrush = config.anodeMaterialId === 'graphite-brush';
+  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
 
   const halfCellLenX = THREE.MathUtils.clamp(config.geometry.depthM * scale, 0.95, 1.85);
   const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * scale, 1.0, 2.0);
@@ -155,12 +164,10 @@ export function computeDualChamberLayout(
   const rightCenterX = +(halfCellLenX * 0.5 + bridgeGap * 0.5 + explode);
   const outerHalfX = Math.abs(rightCenterX) + halfCellLenX * 0.5;
 
-  const electrodeSide = THREE.MathUtils.clamp(
-    Math.sqrt(config.electrodeAreaM2) * scale,
-    0.44,
-    Math.min(chamberH, chamberZ) * 0.72
-  );
-  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(electrodeSide * 0.145, 0.08, 0.145) : 0.043;
+  const maxSide = Math.min(chamberH, chamberZ) * 0.74;
+  const anodeSide = THREE.MathUtils.clamp(Math.sqrt(anodeAreaM2) * scale, 0.36, maxSide);
+  const cathodeSide = THREE.MathUtils.clamp(Math.sqrt(cathodeAreaM2) * scale, 0.36, maxSide);
+  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(anodeSide * 0.145, 0.08, 0.145) : 0.043;
 
   // Keep anode and cathode strictly inside their respective acrylic chambers across all slider values
   const leftMinX = leftCenterX - halfCellLenX * 0.5 + anodeHalfX + 0.13;
@@ -187,7 +194,9 @@ export function computeDualChamberLayout(
     leftCenterX,
     rightCenterX,
     outerHalfX,
-    electrodeSide,
+    electrodeSide: anodeSide,
+    anodeSide,
+    cathodeSide,
     anodeHalfX,
     anodeX,
     cathodeX,

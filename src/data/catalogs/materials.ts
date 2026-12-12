@@ -173,8 +173,6 @@ export interface GasDiffusionLayerRecord {
   readonly name: string;
   readonly architecture: GdlArchitecture;
   readonly ptfeDiffusionLayers: number;
-  /** Catalogue metadata only in current L1; wired into two-film O₂ transport in Issue #5. */
-  readonly catalogueMetadataOnlyInL1: true;
   readonly thicknessM: ProvenancedQuantity<'m'>;
   readonly porosity: ProvenancedQuantity<'1'>;
   readonly tortuosity: ProvenancedQuantity<'1'>;
@@ -195,7 +193,6 @@ export interface CathodeAssemblyPreset {
   readonly catalystFormulationId: string;
   readonly catalystLoadingMgPerCm2: number | null;
   readonly gdlId: string;
-  readonly catalogueMetadataOnlyInL1: true;
   readonly status: ValueProvenanceStatus;
   readonly source: string;
   readonly license: string;
@@ -208,6 +205,8 @@ export interface MembraneMaterialRecord {
   readonly namePl: string;
   readonly areaSpecificResistanceOhmM2: ProvenancedQuantity<'Ω·m²'>;
   readonly oxygenCrossoverFactor: ProvenancedQuantity<'1'>;
+  /** SI separator O₂ mass-transfer coefficient k_O2,mem [m/s] (used in Dual-Chamber H-Cell crossover balance). */
+  readonly oxygenPermeabilityMPerS: ProvenancedQuantity<'m/s'>;
   readonly costPerSquareMeterUsd: ProvenancedQuantity<'USD/m²'>;
   readonly color: string;
   readonly reference: string;
@@ -993,7 +992,12 @@ interface RawCathodeInput {
   loadingStatus?: 'measured' | 'literature_range' | 'illustrative';
   loadingSource?: string;
   validLoadingRangeMgPerCm2: readonly [number, number] | null;
-  utilizationHalfLoadingMgPerCm2?: number;
+  utilizationHalfLoadingMgPerCm2?: {
+    value: number;
+    range: readonly [number, number];
+    source: string;
+    note?: string;
+  };
   ecsa?: {
     value: number;
     range: readonly [number, number];
@@ -1030,7 +1034,7 @@ function makeCathodeRecord(r: RawCathodeInput): CathodeCatalystFormulationRecord
       ? MESS_MATERIALS_SRC
       : `${r.reference}; ingested via ${MESS_MATERIALS_SRC}`;
   const impliedTafel = deriveTafelSlopeMvPerDecade(r.alpha, 298.15);
-  const alphaNote = `n_rds=1 implies b_c(25 °C) = ${impliedTafel.toFixed(1)} mV/dec from α=${r.alpha}; upstream MESS-Materials also listed an independent ${r.rawTafelMvDec} mV/dec that contradicts b=ln(10)RT/(αF). Retained α without inventing values; asymmetric n_rds=1 ORR activates in Issue #5.`;
+  const alphaNote = `Single n_rds=1 kinetic slope parameter: α_c=${r.alpha} yields b_c(25 °C) = ${impliedTafel.toFixed(1)} mV/dec via b=ln(10)RT/(α_c F) (upstream raw Tafel ${r.rawTafelMvDec} mV/dec reconciled into α_c rather than stored as an unconstrained independent knob).`;
 
   return {
     id: r.id,
@@ -1052,43 +1056,42 @@ function makeCathodeRecord(r: RawCathodeInput): CathodeCatalystFormulationRecord
             status: r.loadingStatus ?? 'literature_range',
             source: r.loadingSource ?? srcWithUpstream,
             license: r.loadingSource ? 'literature' : MESS_MATERIALS_LIC,
-            note: 'Reference formulation loading; interactive loading-curve kinetics wire in Issue #5.',
+            note: 'Reference formulation loading L_ref for diminishing-utilization loading curve f_load(L).',
           }
         : unknownQuantity({
             unit: 'mg/cm²',
             basis: 'projected_area',
-            conditions: 'Monolithic bare electrode or loading not specified in upstream snapshot',
-            method: 'Not applicable (bare electrode) or unreported upstream',
+            conditions: 'Monolithic bare electrode or biological cathode (no coated catalyst loading)',
+            method: 'Not applicable (bare / monolithic electrode)',
             source: srcWithUpstream,
             license: MESS_MATERIALS_LIC,
-            note:
-              r.chemistryClass === 'bare_metal' || r.chemistryClass === 'biocathode' || r.id === 'plain-carbon'
-                ? 'Monolithic / catalyst-free or biological cathode; catalyst loading is not applicable.'
-                : 'Loading was omitted in upstream MESS-Materials snapshot; left unknown rather than assumed.',
+            note: 'Monolithic / catalyst-free or biological cathode; catalyst loading is not applicable.',
           }),
     validLoadingRangeMgPerCm2: r.validLoadingRangeMgPerCm2,
     utilizationHalfLoadingMgPerCm2:
       r.utilizationHalfLoadingMgPerCm2 !== undefined
         ? {
-            value: r.utilizationHalfLoadingMgPerCm2,
+            value: r.utilizationHalfLoadingMgPerCm2.value,
             unit: 'mg/cm²',
-            range: [0.05, 0.15],
+            range: r.utilizationHalfLoadingMgPerCm2.range,
             basis: 'kinetic_apparent',
-            conditions: 'Diminishing-utilization loading saturation parameter for air-cathode Pt/C',
-            method: 'Literature trend fit to Cheng et al. (2006) 0.1–2.0 mg/cm² Pt/C MFC series',
+            conditions: 'Diminishing-utilization loading half-saturation parameter L_half',
+            method: 'Reduced-order loading utilization curve f_load(L) = L(L_ref+L_half)/(L_ref(L+L_half))',
             status: 'illustrative',
-            source: 'Cheng et al., Environ Sci Technol 2006, 40(1):364-369 (10.1021/es0512071)',
+            source: r.utilizationHalfLoadingMgPerCm2.source,
             license: 'literature',
-            note: 'Prepared for Issue #5 diminishing-utilization loading curve; inactive in current L1.',
+            ...(r.utilizationHalfLoadingMgPerCm2.note
+              ? { note: r.utilizationHalfLoadingMgPerCm2.note }
+              : {}),
           }
         : unknownQuantity({
             unit: 'mg/cm²',
             basis: 'kinetic_apparent',
             conditions: 'Loading-utilization curve parameter L_half',
-            method: 'No standardized MFC loading-series curve in upstream snapshot',
+            method: 'Not applicable (monolithic bare / biological cathode)',
             source: srcWithUpstream,
             license: MESS_MATERIALS_LIC,
-            note: 'Unknown until formulation-specific loading series data are ingested (Issue #5 / #9).',
+            note: 'Monolithic bare or biological cathode without coated loading series.',
           }),
     ecsaM2PerG: r.ecsa
       ? {
@@ -1128,12 +1131,12 @@ function makeCathodeRecord(r: RawCathodeInput): CathodeCatalystFormulationRecord
       value: r.i0Apm2,
       unit: 'A/m²',
       basis: 'projected_area',
-      conditions: 'Apparent projected-area ORR exchange current density proxy at 298.15 K, pH 7',
-      method: 'SI unit conversion (A/cm² × 10⁴) from upstream MESS-Materials snapshot',
+      conditions: 'Apparent projected-area ORR exchange current density at L_ref, pH 7, 25 °C (n_rds = 1)',
+      method: 'Reduced-order L1 neutral-pH ORR kinetic proxy (calibrated range pending Issue #9)',
       status: 'illustrative',
       source: srcWithUpstream,
       license: MESS_MATERIALS_LIC,
-      note: 'Used directly in L1 without √BET inflation; full n_rds=1 ORR + loading model activates in Issue #5.',
+      note: 'Used directly in parallel support + catalyst n_rds=1 Butler-Volmer without √BET inflation.',
     },
     transferCoefficientAlpha: {
       value: r.alpha,
@@ -1233,7 +1236,12 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     loadingStatus: 'measured',
     loadingSource: 'Cheng et al., Electrochem Commun 2006, 8(3):489-492 (10.1016/j.elecom.2005.12.020)',
     validLoadingRangeMgPerCm2: [0.1, 2.0],
-    utilizationHalfLoadingMgPerCm2: 0.08,
+    utilizationHalfLoadingMgPerCm2: {
+      value: 0.15,
+      range: [0.05, 0.25],
+      source: 'Cheng et al., Environ Sci Technol 2006, 40(1):364-369 (10.1021/es0512071)',
+      note: 'Reproduces Cheng et al. (2006) diminishing returns between 0.1 and 0.5–2.0 mg Pt/cm².',
+    },
     ecsa: {
       value: 60,
       range: [40, 85],
@@ -1245,8 +1253,8 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     rawBetM2PerG: 50,
     betStatus: 'illustrative',
     rawConductivityIndex: 100,
-    i0Apm2: 0.005,
-    alpha: 0.5,
+    i0Apm2: 0.025,
+    alpha: 0.65,
     rawTafelMvDec: 90,
     asrOhmM2: 0.0001,
     costUsdM2: 5000,
@@ -1265,13 +1273,21 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Carbon cloth / Vulcan carbon black',
     preparationMethod: 'Binder-bonded slurry coating (PTFE / Nafion)',
     orrElectronPathway: 'mixed_2_4',
-    referenceLoadingMgPerCm2: null,
-    validLoadingRangeMgPerCm2: null,
+    referenceLoadingMgPerCm2: 3.0,
+    loadingStatus: 'illustrative',
+    loadingSource: 'Roche et al., Bioelectrochemistry 2010 (illustrative coated MnO₂ loading)',
+    validLoadingRangeMgPerCm2: [0.5, 10.0],
+    utilizationHalfLoadingMgPerCm2: {
+      value: 1.0,
+      range: [0.4, 2.0],
+      source: 'MFC Lab P1 blueprint §2.2 (Roche et al., Bioelectrochemistry 2010 context)',
+      note: 'Illustrative non-PGM utilization curve; formulation-specific loading data pending Issue #9.',
+    },
     rawBetM2PerG: 80,
     betStatus: 'illustrative',
     rawConductivityIndex: 5,
-    i0Apm2: 0.0015,
-    alpha: 0.4,
+    i0Apm2: 0.006,
+    alpha: 0.54,
     rawTafelMvDec: 110,
     asrOhmM2: 0.0008,
     costUsdM2: 40,
@@ -1289,14 +1305,22 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Stainless-steel mesh / carbon cloth current collector',
     preparationMethod: 'Rolled PTFE-bonded AC powder layer',
     orrElectronPathway: 'mixed_2_4',
-    referenceLoadingMgPerCm2: null,
-    validLoadingRangeMgPerCm2: null,
+    referenceLoadingMgPerCm2: 30.0,
+    loadingStatus: 'literature_range',
+    loadingSource: 'Dong et al., Environ Sci Technol 2012, 46(23):13009-13015 (10.1021/es303619a)',
+    validLoadingRangeMgPerCm2: [5.0, 50.0],
+    utilizationHalfLoadingMgPerCm2: {
+      value: 10.0,
+      range: [4.0, 20.0],
+      source: 'MFC Lab P1 blueprint §2.2 (Dong et al., ES&T 2012 context)',
+      note: 'Illustrative rolled-AC utilization curve; ECSA remains unknown (never inferred from BET).',
+    },
     rawBetM2PerG: 1500,
     betStatus: 'literature_range',
     betRange: [800, 1800],
     rawConductivityIndex: 5,
-    i0Apm2: 0.0008,
-    alpha: 0.4,
+    i0Apm2: 0.0045,
+    alpha: 0.48,
     rawTafelMvDec: 130,
     asrOhmM2: 0.0005,
     costUsdM2: 30,
@@ -1314,14 +1338,22 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Carbon cloth / carbon black',
     preparationMethod: 'High-temperature pyrolysis + binder coat',
     orrElectronPathway: 4,
-    referenceLoadingMgPerCm2: null,
-    validLoadingRangeMgPerCm2: null,
+    referenceLoadingMgPerCm2: 2.0,
+    loadingStatus: 'illustrative',
+    loadingSource: 'MFC Lab P1 blueprint §2.2 (typical pyrolyzed Fe-N-C MFC catalyst loading)',
+    validLoadingRangeMgPerCm2: [0.5, 5.0],
+    utilizationHalfLoadingMgPerCm2: {
+      value: 0.6,
+      range: [0.25, 1.2],
+      source: 'MFC Lab P1 blueprint §2.2',
+      note: 'Illustrative non-PGM loading curve pending formulation-specific calibration (Issue #9).',
+    },
     rawBetM2PerG: 600,
     betStatus: 'literature_range',
     betRange: [300, 900],
     rawConductivityIndex: 20,
-    i0Apm2: 0.004,
-    alpha: 0.4,
+    i0Apm2: 0.015,
+    alpha: 0.6,
     rawTafelMvDec: 95,
     asrOhmM2: 0.0003,
     costUsdM2: 200,
@@ -1339,13 +1371,21 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Carbon cloth / carbon black',
     preparationMethod: 'Binder-bonded oxide nanoparticle coating',
     orrElectronPathway: 'mixed_2_4',
-    referenceLoadingMgPerCm2: null,
-    validLoadingRangeMgPerCm2: null,
+    referenceLoadingMgPerCm2: 3.0,
+    loadingStatus: 'illustrative',
+    loadingSource: 'MFC Lab P1 blueprint §2.2 (illustrative oxide loading)',
+    validLoadingRangeMgPerCm2: [0.5, 10.0],
+    utilizationHalfLoadingMgPerCm2: {
+      value: 1.0,
+      range: [0.4, 2.0],
+      source: 'MFC Lab P1 blueprint §2.2',
+      note: 'Illustrative loading curve; formulation-specific RDE/MFC series pending Issue #9.',
+    },
     rawBetM2PerG: 120,
     betStatus: 'illustrative',
     rawConductivityIndex: 10,
-    i0Apm2: 0.002,
-    alpha: 0.4,
+    i0Apm2: 0.008,
+    alpha: 0.54,
     rawTafelMvDec: 110,
     asrOhmM2: 0.001,
     costUsdM2: 300,
@@ -1368,8 +1408,8 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     rawBetM2PerG: 5,
     betStatus: 'illustrative',
     rawConductivityIndex: 8,
-    i0Apm2: 0.0005,
-    alpha: 0.3,
+    i0Apm2: 0.0008,
+    alpha: 0.4,
     rawTafelMvDec: 150,
     asrOhmM2: 0.0006,
     costUsdM2: 20,
@@ -1392,8 +1432,8 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     rawBetM2PerG: 1,
     betStatus: 'illustrative',
     rawConductivityIndex: 80,
-    i0Apm2: 0.0003,
-    alpha: 0.4,
+    i0Apm2: 0.00025,
+    alpha: 0.44,
     rawTafelMvDec: 130,
     asrOhmM2: 0.0002,
     costUsdM2: 50,
@@ -1422,7 +1462,7 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
       conditions: 'AISI 304 / 316L bulk stainless steel at 298 K',
       source: 'ASM Metals Handbook (AISI 304/316L resistivity ~72–74 µΩ·cm)',
     },
-    i0Apm2: 0.0002,
+    i0Apm2: 0.0001,
     alpha: 0.4,
     rawTafelMvDec: 150,
     asrOhmM2: 0.00005,
@@ -1442,14 +1482,22 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Black Pearl carbon black + PTFE/AC matrix',
     preparationMethod: 'Pyrolysis-free wet deposition onto carbon black',
     orrElectronPathway: 4,
-    referenceLoadingMgPerCm2: null,
-    validLoadingRangeMgPerCm2: null,
+    referenceLoadingMgPerCm2: 2.0,
+    loadingStatus: 'illustrative',
+    loadingSource: 'Santoro et al., ChemSusChem 2017 (illustrative coated catalyst loading)',
+    validLoadingRangeMgPerCm2: [0.5, 5.0],
+    utilizationHalfLoadingMgPerCm2: {
+      value: 0.6,
+      range: [0.25, 1.2],
+      source: 'MFC Lab P1 blueprint §2.2 (Santoro et al. 2017 context)',
+      note: 'Illustrative non-PGM utilization curve pending calibrated loading dataset (Issue #9).',
+    },
     rawBetM2PerG: 700,
     betStatus: 'literature_range',
     betRange: [400, 1000],
     rawConductivityIndex: 30,
-    i0Apm2: 0.0045,
-    alpha: 0.4,
+    i0Apm2: 0.018,
+    alpha: 0.62,
     rawTafelMvDec: 92,
     asrOhmM2: 0.0003,
     costUsdM2: 220,
@@ -1467,14 +1515,22 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Activated carbon / PTFE air-cathode matrix',
     preparationMethod: 'Sacrificial-support pyrolysis of Fe/Mn-AAPyr precursor',
     orrElectronPathway: 4,
-    referenceLoadingMgPerCm2: null,
-    validLoadingRangeMgPerCm2: null,
+    referenceLoadingMgPerCm2: 2.0,
+    loadingStatus: 'illustrative',
+    loadingSource: 'Kodali et al., J Power Sources 2017 (illustrative catalyst loading)',
+    validLoadingRangeMgPerCm2: [0.5, 5.0],
+    utilizationHalfLoadingMgPerCm2: {
+      value: 0.6,
+      range: [0.25, 1.2],
+      source: 'MFC Lab P1 blueprint §2.2 (Kodali et al. 2017 context)',
+      note: 'Illustrative non-PGM loading curve pending Issue #9 calibration.',
+    },
     rawBetM2PerG: 550,
     betStatus: 'literature_range',
     betRange: [300, 800],
     rawConductivityIndex: 25,
-    i0Apm2: 0.004,
-    alpha: 0.4,
+    i0Apm2: 0.014,
+    alpha: 0.6,
     rawTafelMvDec: 95,
     asrOhmM2: 0.00035,
     costUsdM2: 280,
@@ -1492,14 +1548,22 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Pyrolyzed sludge-derived carbon',
     preparationMethod: 'Waste-sludge pyrolysis with Mn/N doping',
     orrElectronPathway: 'mixed_2_4',
-    referenceLoadingMgPerCm2: null,
-    validLoadingRangeMgPerCm2: null,
+    referenceLoadingMgPerCm2: 2.5,
+    loadingStatus: 'illustrative',
+    loadingSource: 'Huang et al., Water Sci Technol 2019 (illustrative catalyst loading)',
+    validLoadingRangeMgPerCm2: [0.5, 8.0],
+    utilizationHalfLoadingMgPerCm2: {
+      value: 0.8,
+      range: [0.3, 1.6],
+      source: 'MFC Lab P1 blueprint §2.2 (Huang et al. 2019 context)',
+      note: 'Illustrative loading curve; ECSA unknown (never inferred from BET).',
+    },
     rawBetM2PerG: 900,
     betStatus: 'literature_range',
     betRange: [500, 1200],
     rawConductivityIndex: 12,
-    i0Apm2: 0.0035,
-    alpha: 0.4,
+    i0Apm2: 0.011,
+    alpha: 0.58,
     rawTafelMvDec: 100,
     asrOhmM2: 0.0005,
     costUsdM2: 12,
@@ -1529,7 +1593,7 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
       source: 'CRC Handbook / IACS standard (5.96×10⁷ S/m; upstream index 2000 was non-SI)',
     },
     i0Apm2: 0.0005,
-    alpha: 0.5,
+    alpha: 0.45,
     rawTafelMvDec: 130,
     asrOhmM2: 0.00003,
     costUsdM2: 80,
@@ -1958,6 +2022,7 @@ function makePtfeGdl(params: {
   porosity: number;
   tortuosity: number;
   defaultWaterSaturation: number;
+  catalystLiquidFilmM: number;
   kO2MPerS: number;
   contactAsrOhmM2: number;
   notes: string;
@@ -1967,7 +2032,6 @@ function makePtfeGdl(params: {
     name: params.name,
     architecture: params.layers === 0 ? 'bare-cloth' : 'air-breathing-ptfe',
     ptfeDiffusionLayers: params.layers,
-    catalogueMetadataOnlyInL1: true,
     thicknessM: {
       value: params.thicknessM,
       unit: 'm',
@@ -1985,7 +2049,7 @@ function makePtfeGdl(params: {
       range: [Math.max(0.2, params.porosity - 0.12), Math.min(0.88, params.porosity + 0.1)],
       basis: 'porous_void_fraction',
       conditions: 'Dry uncompressed GDL stack',
-      method: 'Reduced-order L1/Issue #5 transport parameter estimate',
+      method: 'Reduced-order two-film GDL transport parameter estimate',
       status: 'illustrative',
       source: `MFC Lab P1 blueprint §2.3 (${CHENG_LOGAN_2006_GDL_SRC} context)`,
       license: 'CC-BY-4.0',
@@ -2007,15 +2071,15 @@ function makePtfeGdl(params: {
       range: [0.05, 0.85],
       basis: 'gdl_transport',
       conditions: 'Baseline non-flooded air-cathode operating pore water fraction s_w',
-      method: 'Illustrative operating baseline (flooding sweeps in Issue #5)',
+      method: 'Illustrative operating baseline (flooding override up to 0.95)',
       status: 'illustrative',
       source: 'MFC Lab P1 blueprint §2.3',
       license: 'CC-BY-4.0',
     },
     catalystLiquidFilmM: {
-      value: 2.5e-5,
+      value: params.catalystLiquidFilmM,
       unit: 'm',
-      range: [1e-5, 6e-5],
+      range: [2e-6, 4e-5],
       basis: 'gdl_transport',
       conditions: 'Wetted ionomer / catalyst-layer liquid film thickness δ_cl,liq',
       method: 'Reduced-order L1 lumped liquid-film estimate (pending Issue #9 calibration)',
@@ -2032,7 +2096,7 @@ function makePtfeGdl(params: {
       status: 'measured',
       source: CHENG_LOGAN_2006_GDL_SRC,
       license: 'literature',
-      note: 'Exact SI conversion of Cheng & Logan (2006) Table 1 measured k_O2; wired into crossover/GDL solver in Issue #5.',
+      note: 'Exact SI conversion of Cheng & Logan (2006) Table 1 measured k_O2; actively couples GDL crossover flux.',
     },
     contactAsrOhmM2: {
       value: params.contactAsrOhmM2,
@@ -2052,18 +2116,19 @@ function makePtfeGdl(params: {
 }
 
 /**
- * Gas Diffusion Layer (GDL) catalogue prepared for Issue #5 two-film gas/liquid O₂ transport.
- * In current L1 (Issue #3), these records are exposed as structured catalogue metadata only.
+ * Gas Diffusion Layer (GDL) catalogue actively wired into two-film gas/liquid O₂ transport
+ * and decoupled O₂ crossover balance (Issue #5).
  */
 export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
   makePtfeGdl({
     id: 'ptfe-4dl',
     name: 'PTFE-coated carbon cloth (4 diffusion layers)',
     layers: 4,
-    thicknessM: 3.8e-4,
-    porosity: 0.62,
-    tortuosity: 2.5,
-    defaultWaterSaturation: 0.15,
+    thicknessM: 4.5e-4,
+    porosity: 0.6,
+    tortuosity: 2.2,
+    defaultWaterSaturation: 0.12,
+    catalystLiquidFilmM: 6.0e-6,
     kO2MPerS: 2.3e-5,
     contactAsrOhmM2: 1.5e-4,
     notes:
@@ -2074,22 +2139,24 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
     name: 'Bare carbon cloth (0 PTFE diffusion layers)',
     layers: 0,
     thicknessM: 3.5e-4,
-    porosity: 0.78,
+    porosity: 0.72,
     tortuosity: 1.8,
-    defaultWaterSaturation: 0.35,
+    defaultWaterSaturation: 0.1,
+    catalystLiquidFilmM: 4.0e-6,
     kO2MPerS: 3.3e-5,
     contactAsrOhmM2: 1.0e-4,
     notes:
-      'Uncoated cloth allows high initial O₂ flux but suffers high O₂ crossover (lowering CE) and water leakage/flooding.',
+      'Uncoated cloth allows highest O₂ flux (j_lim,O2) but suffers highest O₂ crossover (lowering CE) and higher risk of water weeping/flooding.',
   }),
   makePtfeGdl({
     id: 'ptfe-2dl',
     name: 'PTFE-coated carbon cloth (2 diffusion layers)',
     layers: 2,
-    thicknessM: 3.65e-4,
-    porosity: 0.7,
-    tortuosity: 2.1,
-    defaultWaterSaturation: 0.22,
+    thicknessM: 3.9e-4,
+    porosity: 0.66,
+    tortuosity: 2.0,
+    defaultWaterSaturation: 0.11,
+    catalystLiquidFilmM: 5.0e-6,
     kO2MPerS: 2.9e-5,
     contactAsrOhmM2: 1.2e-4,
     notes: 'Light PTFE diffusion coating — higher O₂ flux and crossover than 4-layer benchmark.',
@@ -2098,24 +2165,26 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
     id: 'ptfe-6dl',
     name: 'PTFE-coated carbon cloth (6 diffusion layers)',
     layers: 6,
-    thicknessM: 4.0e-4,
-    porosity: 0.52,
-    tortuosity: 3.0,
-    defaultWaterSaturation: 0.12,
+    thicknessM: 5.4e-4,
+    porosity: 0.5,
+    tortuosity: 2.8,
+    defaultWaterSaturation: 0.1,
+    catalystLiquidFilmM: 1.1e-5,
     kO2MPerS: 1.5e-5,
-    contactAsrOhmM2: 1.8e-4,
+    contactAsrOhmM2: 2.0e-4,
     notes: 'Thicker hydrophobic barrier lowers O₂ crossover further at the expense of lower j_lim,O2.',
   }),
   makePtfeGdl({
     id: 'ptfe-8dl',
     name: 'PTFE-coated carbon cloth (8 diffusion layers)',
     layers: 8,
-    thicknessM: 4.2e-4,
-    porosity: 0.4,
-    tortuosity: 3.8,
-    defaultWaterSaturation: 0.1,
+    thicknessM: 6.5e-4,
+    porosity: 0.42,
+    tortuosity: 3.5,
+    defaultWaterSaturation: 0.08,
+    catalystLiquidFilmM: 1.8e-5,
     kO2MPerS: 0.6e-5,
-    contactAsrOhmM2: 2.2e-4,
+    contactAsrOhmM2: 3.0e-4,
     notes: 'Heavy 8-layer PTFE barrier strongly suppresses crossover and constrains cathodic O₂ transport.',
   }),
   {
@@ -2123,7 +2192,6 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
     name: 'Rolled PTFE / activated-carbon GDL on stainless mesh',
     architecture: 'rolled-ac-mesh',
     ptfeDiffusionLayers: 1,
-    catalogueMetadataOnlyInL1: true,
     thicknessM: {
       value: 5.5e-4,
       unit: 'm',
@@ -2158,7 +2226,7 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
       license: 'CC-BY-4.0',
     },
     defaultWaterSaturation: {
-      value: 0.18,
+      value: 0.14,
       unit: '1',
       range: [0.05, 0.85],
       basis: 'gdl_transport',
@@ -2169,9 +2237,9 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
       license: 'CC-BY-4.0',
     },
     catalystLiquidFilmM: {
-      value: 3.0e-5,
+      value: 9.0e-6,
       unit: 'm',
-      range: [1.5e-5, 7.0e-5],
+      range: [4.0e-6, 3.0e-5],
       basis: 'gdl_transport',
       conditions: 'Wetted AC/PTFE catalyst boundary layer',
       method: 'Reduced-order L1 lumped liquid-film estimate',
@@ -2186,7 +2254,7 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
       method: 'Depends on pressing pressure and PTFE:CB ratio; not standardized across studies',
       source: 'Dong et al., ES&T 2012 (10.1021/es303619a)',
       license: 'literature',
-      note: 'Left unknown until a single rolled-cathode reaeration dataset is calibrated in Issue #5 / #9.',
+      note: 'Unknown primary value; L1 solver applies illustrative fallback 1.8×10⁻⁵ m/s until calibrated in Issue #9.',
     }),
     contactAsrOhmM2: {
       value: 2.0e-4,
@@ -2209,7 +2277,6 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
     name: 'Submerged aqueous cathode (no air GDL)',
     architecture: 'submerged-aqueous',
     ptfeDiffusionLayers: 0,
-    catalogueMetadataOnlyInL1: true,
     thicknessM: {
       value: 0,
       unit: 'm',
@@ -2252,7 +2319,7 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
       range: [3.0e-5, 1.5e-4],
       basis: 'gdl_transport',
       conditions: 'Sparged aqueous liquid boundary layer δ_bl on submerged cathode',
-      method: 'Reduced-order hydrodynamic boundary-layer estimate (Issue #5)',
+      method: 'Reduced-order hydrodynamic boundary-layer estimate',
       status: 'illustrative',
       source: 'MFC Lab P1 blueprint §2.3',
       license: 'CC-BY-4.0',
@@ -2260,7 +2327,7 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
     measuredOxygenTransferCoeffMPerS: unknownQuantity({
       unit: 'm/s',
       basis: 'gdl_transport',
-      conditions: 'Submerged H-Cell uses separator O₂ crossover + liquid boundary layer',
+      conditions: 'Submerged H-Cell uses separator O₂ permeability + aqueous boundary layer',
       method: 'Determined by sparging hydrodynamics and separator membrane',
       source: 'Dual-Chamber H-Cell topology',
       license: 'CC-BY-4.0',
@@ -2285,7 +2352,6 @@ export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
 
 /**
  * Catalogue-first Cathode Assembly Presets separating catalyst formulation, loading, and GDL.
- * Exposed as structured metadata in Issue #3 and wired as interactive selectors in Issue #5.
  */
 export const CATHODE_ASSEMBLY_PRESETS: readonly CathodeAssemblyPreset[] = [
   {
@@ -2295,20 +2361,30 @@ export const CATHODE_ASSEMBLY_PRESETS: readonly CathodeAssemblyPreset[] = [
     catalystFormulationId: 'pt-c',
     catalystLoadingMgPerCm2: 0.5,
     gdlId: 'ptfe-4dl',
-    catalogueMetadataOnlyInL1: true,
     status: 'literature_range',
     source: CHENG_LOGAN_2006_GDL_SRC,
     license: 'literature',
     notes: 'Classic laboratory single-chamber air-cathode reference assembly (Cheng & Logan 2006).',
   },
   {
+    id: 'air-fe-n-c-4dl',
+    name: 'Non-PGM M–N–C: Fe–N–C (2.0 mg/cm²) + 4-layer PTFE GDL',
+    topology: 'air-cathode-mfc',
+    catalystFormulationId: 'fe-n-c',
+    catalystLoadingMgPerCm2: 2.0,
+    gdlId: 'ptfe-4dl',
+    status: 'illustrative',
+    source: `MFC Lab P1 blueprint §2.2; ${CHENG_LOGAN_2006_GDL_SRC}`,
+    license: 'CC-BY-4.0',
+    notes: 'Pyrolyzed Fe–N–C catalyst paired with 4-layer PTFE carbon cloth GDL.',
+  },
+  {
     id: 'air-mno2-4dl',
-    name: 'Non-PGM Oxide: MnO₂ + 4-layer PTFE GDL',
+    name: 'Non-PGM Oxide: MnO₂ (3.0 mg/cm²) + 4-layer PTFE GDL',
     topology: 'air-cathode-mfc',
     catalystFormulationId: 'mno2',
-    catalystLoadingMgPerCm2: null,
+    catalystLoadingMgPerCm2: 3.0,
     gdlId: 'ptfe-4dl',
-    catalogueMetadataOnlyInL1: true,
     status: 'illustrative',
     source: `Roche et al., Bioelectrochemistry 2010; ${CHENG_LOGAN_2006_GDL_SRC}`,
     license: 'CC-BY-4.0',
@@ -2316,12 +2392,11 @@ export const CATHODE_ASSEMBLY_PRESETS: readonly CathodeAssemblyPreset[] = [
   },
   {
     id: 'air-ac-rolled',
-    name: 'Scalable Wastewater: Rolled Activated Carbon + PTFE/SS Mesh',
+    name: 'Scalable Wastewater: Rolled Activated Carbon (30 mg/cm²) + PTFE/SS Mesh',
     topology: 'air-cathode-mfc',
     catalystFormulationId: 'activated-carbon',
-    catalystLoadingMgPerCm2: null,
+    catalystLoadingMgPerCm2: 30.0,
     gdlId: 'rolled-ac-mesh',
-    catalogueMetadataOnlyInL1: true,
     status: 'illustrative',
     source: `Dong et al., ES&T 2012; ${MESS_MATERIALS_SRC}`,
     license: 'CC-BY-4.0',
@@ -2334,7 +2409,6 @@ export const CATHODE_ASSEMBLY_PRESETS: readonly CathodeAssemblyPreset[] = [
     catalystFormulationId: 'pt-c',
     catalystLoadingMgPerCm2: 0.5,
     gdlId: 'submerged-aqueous',
-    catalogueMetadataOnlyInL1: true,
     status: 'literature_range',
     source: 'Logan et al., ES&T 2006 (10.1021/es0605016)',
     license: 'literature',
@@ -2363,11 +2437,22 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       unit: '1',
       range: [0.04, 0.14],
       basis: 'membrane_ionic',
-      conditions: 'Reduced-order L1 O₂ crossover penalty proxy (replaced by k_O2,mem in Issue #5)',
+      conditions: 'Legacy dimensionless O₂ crossover reference (superseded by SI oxygenPermeabilityMPerS)',
       method: 'Illustrative L1 scaling proxy',
       status: 'illustrative',
       source: 'Logan et al., ES&T 2006; Kim et al., ES&T 2007 context',
       license: 'CC-BY-4.0',
+    },
+    oxygenPermeabilityMPerS: {
+      value: 2.0e-6,
+      unit: 'm/s',
+      range: [1.0e-6, 4.0e-6],
+      basis: 'membrane_ionic',
+      conditions: 'Hydrated Nafion 117 (~183 µm) dissolved-O₂ mass-transfer coefficient at 25 °C',
+      method: 'Two-chamber dissolved-oxygen permeability measurement (k_O2 = D_O2 / L_mem)',
+      status: 'literature_range',
+      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m); Chae et al., Bioresour Technol 2008',
+      license: 'literature',
     },
     costPerSquareMeterUsd: {
       value: 1400,
@@ -2403,11 +2488,22 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       unit: '1',
       range: [0.03, 0.1],
       basis: 'membrane_ionic',
-      conditions: 'Reduced-order L1 O₂ crossover proxy (lower O₂ permeability than Nafion 117)',
+      conditions: 'Legacy dimensionless O₂ crossover reference (superseded by SI oxygenPermeabilityMPerS)',
       method: 'Illustrative L1 scaling proxy',
       status: 'illustrative',
       source: 'Kim et al., ES&T 2007 (10.1021/es062202m)',
       license: 'CC-BY-4.0',
+    },
+    oxygenPermeabilityMPerS: {
+      value: 1.2e-6,
+      unit: 'm/s',
+      range: [6.0e-7, 2.5e-6],
+      basis: 'membrane_ionic',
+      conditions: 'Hydrated Ultrex CMI-7000 (~450 µm) dissolved-O₂ mass-transfer coefficient at 25 °C',
+      method: 'Two-chamber dissolved-oxygen permeability measurement',
+      status: 'literature_range',
+      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m)',
+      license: 'literature',
     },
     costPerSquareMeterUsd: {
       value: 80,
@@ -2443,10 +2539,21 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       unit: '1',
       range: [0.08, 0.22],
       basis: 'membrane_ionic',
-      conditions: 'Reduced-order L1 O₂ crossover proxy through macroporous clay wall',
+      conditions: 'Legacy dimensionless O₂ crossover reference (superseded by SI oxygenPermeabilityMPerS)',
       method: 'Illustrative L1 scaling proxy',
       status: 'illustrative',
       source: 'Behera et al., Bioresour Technol 2010',
+      license: 'CC-BY-4.0',
+    },
+    oxygenPermeabilityMPerS: {
+      value: 4.5e-6,
+      unit: 'm/s',
+      range: [2.0e-6, 9.0e-6],
+      basis: 'membrane_ionic',
+      conditions: 'Macroporous terracotta clay separator (~4 mm wall) dissolved-O₂ transfer coefficient',
+      method: 'Illustrative porous-wall diffusivity estimate',
+      status: 'illustrative',
+      source: 'Behera et al., Bioresour Technol 2010 (10.1016/j.biortech.2009.07.089)',
       license: 'CC-BY-4.0',
     },
     costPerSquareMeterUsd: {
@@ -2482,12 +2589,21 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       unit: '1',
       range: [0.12, 0.42],
       basis: 'membrane_ionic',
-      conditions: 'Reduced-order L1 air-cathode crossover proxy (replaced by GDL k_O2 in Issue #5)',
+      conditions: 'Legacy dimensionless O₂ crossover reference (superseded by GDL k_O2 + electrolyte dispersion)',
       method: 'Illustrative L1 scaling proxy',
       status: 'illustrative',
       source: 'Liu & Logan, ES&T 2004 (10.1021/es0499344)',
       license: 'CC-BY-4.0',
     },
+    oxygenPermeabilityMPerS: unknownQuantity({
+      unit: 'm/s',
+      basis: 'membrane_ionic',
+      conditions: 'Open single-chamber electrolyte (no membrane; crossover governed by GDL k_O2 + spacing)',
+      method: 'Not applicable (membraneless)',
+      source: 'Liu & Logan, ES&T 2004 (10.1021/es0499344)',
+      license: 'CC-BY-4.0',
+      note: 'In membraneless air-cathode cells, O₂ crossover is computed from GDL k_O2 in series with electrolyte dispersion.',
+    }),
     costPerSquareMeterUsd: {
       value: 0,
       unit: 'USD/m²',
@@ -2574,6 +2690,20 @@ export function getDefaultGdlForTopology(
   return topology === 'air-cathode-mfc' ? getGdl('ptfe-4dl') : getGdl('submerged-aqueous');
 }
 
+export function getGdlsForTopology(
+  topology: 'air-cathode-mfc' | 'dual-chamber-hcell'
+): readonly GasDiffusionLayerRecord[] {
+  return topology === 'air-cathode-mfc'
+    ? GDL_CATALOG.filter((g) => g.architecture !== 'submerged-aqueous')
+    : GDL_CATALOG.filter((g) => g.architecture === 'submerged-aqueous');
+}
+
 export function getCathodeAssemblyPreset(id: string): CathodeAssemblyPreset {
   return ASSEMBLY_PRESET_BY_ID.get(id) ?? CATHODE_ASSEMBLY_PRESETS[0];
+}
+
+export function getCathodeAssemblyPresetsForTopology(
+  topology: 'air-cathode-mfc' | 'dual-chamber-hcell'
+): readonly CathodeAssemblyPreset[] {
+  return CATHODE_ASSEMBLY_PRESETS.filter((p) => p.topology === topology);
 }

@@ -6,9 +6,9 @@ import type {
 
 export type ModelFidelity = 'L0' | 'L1';
 
-export type SchemaVersion = '0.2.0' | '0.3.0';
+export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0';
 
-export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.3.0';
+export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.4.0';
 
 export type ProvenanceStatus = 'illustrative' | 'literature' | 'calibrated';
 
@@ -117,6 +117,19 @@ export interface SimulationConfig {
   membraneMaterialId: string;
   microbeId: string;
 
+  /** Catalogue-first cathode assembly preset (optional; null when customized) */
+  cathodeAssemblyPresetId?: string | null;
+  /** Deposited catalyst loading L_cat [mg/cm² projected cathode area]; null for bare/monolithic cathodes */
+  catalystLoadingMgPerCm2: number | null;
+  /** Gas diffusion layer record ID from GDL_CATALOG */
+  gdlId: string;
+  /** Air-side relative humidity RH [0..1] */
+  airSideRelativeHumidity: number;
+  /** Dry air-side oxygen mole fraction y_O2 (0..1], default 0.2095 */
+  airSideOxygenMoleFraction: number;
+  /** Experiment-local Research Mode parameter overrides (never mutates global catalog) */
+  researchOverrides?: readonly ExperimentParameterOverride[];
+
   /** Parametric chamber geometry synced with 3D model and working volume */
   geometry: ChamberGeometry;
 
@@ -124,8 +137,15 @@ export interface SimulationConfig {
   externalResistanceOhm: number;
   /** Anode chamber working volume V [m³] (e.g. 0.0005 m³ = 500 mL) */
   anodeVolumeM3: number;
-  /** Projected anode electrode area A [m²] (e.g. 0.0025 m² = 25 cm²) */
-  electrodeAreaM2: number;
+  /** Projected anode electrode area A_a [m²] (primary normalization basis, e.g. 0.0025 m² = 25 cm²) */
+  anodeAreaM2: number;
+  /** Projected cathode electrode area A_c [m²] (independent of A_a, e.g. 0.0025 m² = 25 cm²) */
+  cathodeAreaM2: number;
+  /**
+   * @deprecated Legacy shared projected area alias retained strictly for v0.2.0/v0.3.0 manifest migration.
+   * Always prefer `anodeAreaM2` and `cathodeAreaM2` in v0.4.0+.
+   */
+  electrodeAreaM2?: number;
   /** Electrode spacing [m] (e.g. 0.04 m = 4 cm for H-cell, 0.02 m = 2 cm for Air-Cathode) */
   electrodeSpacingM: number;
   /** Electrolyte ionic conductivity σ [S/m] (e.g. 0.8 S/m ≈ 8 mS/cm for 50 mM PBS / wastewater) */
@@ -215,8 +235,18 @@ export interface CircuitOutputs {
   voltageV: number;
   currentA: number;
   powerW: number;
+  /** Current density normalized to projected anode area I / A_a [A/m²] */
   currentDensityApm2: number;
+  /** Explicit alias for I / A_a [A/m²] */
+  anodeCurrentDensityApm2: number;
+  /** Current density normalized to projected cathode area I / A_c [A/m²] */
+  cathodeCurrentDensityApm2: number;
+  /** Power density normalized to projected anode area P / A_a [W/m²] (primary convention) */
   powerDensityWpm2: number;
+  /** Power density normalized to projected cathode area P / A_c [W/m²] */
+  cathodePowerDensityWpm2: number;
+  /** Volumetric power density normalized to liquid chamber volume P / V_liq [W/m³] */
+  volumetricPowerDensityWPerM3: number;
   codUptakeRateKgPerM3S: number;
   electronSupplyBoundA: number;
   activationLossV: number;
@@ -224,6 +254,20 @@ export interface CircuitOutputs {
   cathodeActivationLossV: number;
   ohmicLossV: number;
   concentrationLossV: number;
+  /** Total cathodic overpotential (activation + O₂ concentration) [V] */
+  cathodeOverpotentialV: number;
+  /** Active cathode Tafel slope derived from α_c at operating T via n_rds = 1 [mV/dec] (0 in L0) */
+  cathodeTafelSlopeMvPerDec: number;
+  /** Two-film gas/liquid O₂ mass-transfer limiting current density j_lim,O2 [A/m²] (0 in L0) */
+  cathodeLimitingCurrentDensityApm2: number;
+  /** Cathode electrochemical ORR oxygen consumption flux I / (4F) [mol O₂/s] */
+  oxygenOrrFluxMolPerS: number;
+  /** Parasitic oxygen crossover flux entering anode chamber [mol O₂/s] */
+  oxygenCrossoverFluxMolPerS: number;
+  /** Aerobic COD sink consumed by crossover oxygen min(r_COD·V, M_O2·ṅ_O2,cross) [kg COD/s] */
+  aerobicCodSinkKgPerS: number;
+  /** Anaerobic COD available after deducting crossover oxygen sink [kg COD/s] */
+  anaerobicCodAvailableKgPerS: number;
   reversibleVoltageV: number;
   effectiveInternalResistanceOhm: number;
   ohmicBreakdown: DerivedOhmicBreakdown;
@@ -239,6 +283,26 @@ export interface SimulationSnapshot {
   snapshotKind: SnapshotKind;
   state: SimulationState;
   outputs: CircuitOutputs;
+  /** Primary power density normalized to projected anode area P / A_a [mW/m²] */
+  powerDensityMWPerM2: number;
+  /** Power density normalized to projected cathode area P / A_c [mW/m²] */
+  cathodePowerDensityMWPerM2: number;
+  /** Volumetric power density normalized to liquid chamber volume P / V_liq [W/m³] */
+  volumetricPowerDensityWPerM3: number;
+  /** Anode projected current density I / A_a [A/m²] */
+  anodeCurrentDensityApm2: number;
+  /** Cathode projected current density I / A_c [A/m²] */
+  cathodeCurrentDensityApm2: number;
+  /** Active n_rds = 1 cathode Tafel slope b_c(T) [mV/dec] */
+  cathodeTafelSlopeMvPerDec: number;
+  /** Cathode O₂ transport limiting current density j_lim,O2 [A/m²] */
+  cathodeLimitingCurrentDensityApm2: number;
+  /** Cathode ORR oxygen consumption rate I / (4F) [mol O₂/s] */
+  oxygenOrrFluxMolPerS: number;
+  /** Parasitic oxygen crossover flux into anode chamber [mol O₂/s] */
+  oxygenCrossoverFluxMolPerS: number;
+  /** Total cathodic overpotential (activation + concentration) [V] */
+  cathodeOverpotentialV: number;
   /** Fraction of initial+influent COD consumed/removed [0..1] */
   codRemovalFraction: number;
   /** Integrated Coulombic efficiency based on charge vs consumed COD [0..1] */
@@ -249,7 +313,7 @@ export interface SimulationSnapshot {
   voltageBalanceResidualV: number;
   /** Normalized biofilm thickness proxy [0..1] for deterministic visual mapping */
   biofilmCoverage: number;
-  /** Area-to-volume ratio A/V [m²/m³] */
+  /** Area-to-volume ratio A_a/V [m²/m³] */
   areaToVolumeRatioPerM: number;
   warnings: string[];
 }
@@ -286,7 +350,8 @@ export interface SensitivityBar {
     | 'temperatureK'
     | 'ph'
     | 'electrodeSpacingM'
-    | 'electrodeAreaM2'
+    | 'anodeAreaM2'
+    | 'cathodeAreaM2'
     | 'electrolyteConductivitySPerM'
     | 'currentCodKgPerM3';
   lowLabel: string;

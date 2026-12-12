@@ -85,11 +85,18 @@ export function computeSensitivityTornado(
       highPower: evalPowerMW({ electrodeSpacingM: config.electrodeSpacingM * 1.3 }),
     },
     {
-      parameterId: 'electrodeAreaM2',
+      parameterId: 'anodeAreaM2',
       lowLabel: '-25%',
       highLabel: '+25%',
-      lowPower: evalPowerMW({ electrodeAreaM2: Math.max(0.0002, config.electrodeAreaM2 * 0.75) }),
-      highPower: evalPowerMW({ electrodeAreaM2: config.electrodeAreaM2 * 1.25 }),
+      lowPower: evalPowerMW({ anodeAreaM2: Math.max(0.0002, config.anodeAreaM2 * 0.75) }),
+      highPower: evalPowerMW({ anodeAreaM2: config.anodeAreaM2 * 1.25 }),
+    },
+    {
+      parameterId: 'cathodeAreaM2',
+      lowLabel: '-25%',
+      highLabel: '+25%',
+      lowPower: evalPowerMW({ cathodeAreaM2: Math.max(0.0002, config.cathodeAreaM2 * 0.75) }),
+      highPower: evalPowerMW({ cathodeAreaM2: config.cathodeAreaM2 * 1.25 }),
     },
     {
       parameterId: 'electrolyteConductivitySPerM',
@@ -465,6 +472,8 @@ const OPERATING_CONFIG_KEYS = [
   'ph',
   'flowRateM3PerS',
   'influentCodKgPerM3',
+  'airSideRelativeHumidity',
+  'airSideOxygenMoleFraction',
 ] as const;
 
 const STRUCTURAL_CONFIG_KEYS = [
@@ -475,8 +484,10 @@ const STRUCTURAL_CONFIG_KEYS = [
   'surfaceTreatmentId',
   'membraneMaterialId',
   'microbeId',
+  'gdlId',
   'anodeVolumeM3',
-  'electrodeAreaM2',
+  'anodeAreaM2',
+  'cathodeAreaM2',
   'electrodeSpacingM',
   'electrolyteConductivitySPerM',
   'deriveInternalResistance',
@@ -491,6 +502,16 @@ const STRUCTURAL_CONFIG_KEYS = [
   'effectiveCoulombicFraction',
   'limitingCurrentDensityApm2',
 ] as const;
+
+function serializeOverridesDigest(
+  overrides?: SimulationConfig['researchOverrides']
+): string {
+  if (!overrides || overrides.length === 0) return 'none';
+  return [...overrides]
+    .sort((a, b) => a.parameterPath.localeCompare(b.parameterPath))
+    .map((ov) => `${ov.parameterPath}=${ov.overrideValue}`)
+    .join('; ');
+}
 
 /**
  * Compares the live laboratory config against an active experiment's frozen config.
@@ -546,6 +567,31 @@ export function diffExperimentConfig(
         currentValue: liveConfig.geometry[gKey],
       });
     }
+  }
+
+  const prevLoading = experimentConfig.catalystLoadingMgPerCm2;
+  const currLoading = liveConfig.catalystLoadingMgPerCm2;
+  if (
+    (prevLoading === null) !== (currLoading === null) ||
+    (prevLoading !== null && currLoading !== null && !valuesEqual(prevLoading, currLoading))
+  ) {
+    fields.push({
+      key: 'catalystLoadingMgPerCm2',
+      category: 'structural',
+      previousValue: prevLoading === null ? 'N/A' : prevLoading,
+      currentValue: currLoading === null ? 'N/A' : currLoading,
+    });
+  }
+
+  const prevOvSig = serializeOverridesDigest(experimentConfig.researchOverrides);
+  const currOvSig = serializeOverridesDigest(liveConfig.researchOverrides);
+  if (prevOvSig !== currOvSig) {
+    fields.push({
+      key: 'researchOverrides',
+      category: 'structural',
+      previousValue: prevOvSig,
+      currentValue: currOvSig,
+    });
   }
 
   if (fields.length === 0) {

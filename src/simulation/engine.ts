@@ -4,17 +4,25 @@ import {
   getAnodeMaterial,
   getCathodeMaterial,
   getDefaultGdlForTopology,
+  getGdl,
   getMembraneMaterial,
   getSurfaceTreatment,
   hasAnodeMaterial,
+  hasCathodeAssemblyPreset,
   hasCathodeMaterial,
+  hasGdl,
   hasMembraneMaterial,
   hasSurfaceTreatment,
   isAnodeSurfaceTreatment,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
-import type { ManifestCatalogProvenance } from '../data/catalogs/provenance.ts';
-import { Kinetics, PHYSICAL_CONSTANTS } from './constants.ts';
+import {
+  deriveTafelSlopeMvPerDecade,
+  type ExperimentParameterOverride,
+  type ManifestCatalogProvenance,
+  validateExperimentParameterOverride,
+} from '../data/catalogs/provenance.ts';
+import { GasLiquidTransport, Kinetics, PHYSICAL_CONSTANTS } from './constants.ts';
 import type {
   ChamberGeometry,
   CircuitOutputs,
@@ -32,6 +40,299 @@ import type {
 
 const MAX_SUBSTEP_S = 180; // 3-minute canonical max ODE substep for strict speed invariance (< 1e-6)
 const MAX_CFL_DILUTION_STEP = 0.25; // Ensures Q/V * h <= 0.25 (zero washout overshoot or mass violation)
+const TRANSPORT_PLATEAU_FRACTION = 0.999; // 99.9% of j_lim,O2 marks the O2 mass-transport ceiling
+const BULK_O2_DISPERSION_M2_PER_S = 3.0e-7; // Reduced-order L1 bulk electrolyte O2 dispersion (mild natural convection)
+const FALLBACK_ROLLED_GDL_KO2_M_PER_S = 1.8e-5; // Illustrative fallback when GDL measured k_O2 is unknown
+
+export type CathodeResearchOverridePath =
+  | 'cathode.transferCoefficientAlpha'
+  | 'gdl.porosity'
+  | 'gdl.waterSaturation'
+  | 'cathode.contactResistanceOhm'
+  | 'gdl.thicknessM'
+  | 'gdl.tortuosity'
+  | 'cathode.exchangeCurrentDensityApm2';
+
+export interface ResearchOverrideSpec {
+  readonly canonicalPath: CathodeResearchOverridePath;
+  readonly aliases: readonly string[];
+  readonly unit: string;
+  readonly validRange: readonly [number, number];
+}
+
+export const CATHODE_RESEARCH_OVERRIDE_SPECS: Readonly<
+  Record<CathodeResearchOverridePath, ResearchOverrideSpec>
+> = {
+  'cathode.transferCoefficientAlpha': {
+    canonicalPath: 'cathode.transferCoefficientAlpha',
+    aliases: ['cathodeTransferCoefficientAlpha'],
+    unit: '1',
+    validRange: [0.15, 0.85],
+  },
+  'gdl.porosity': {
+    canonicalPath: 'gdl.porosity',
+    aliases: ['gdlPorosity'],
+    unit: '1',
+    validRange: [0.1, 0.95],
+  },
+  'gdl.waterSaturation': {
+    canonicalPath: 'gdl.waterSaturation',
+    aliases: ['gdlWaterSaturation'],
+    unit: '1',
+    validRange: [0.0, 0.95],
+  },
+  'cathode.contactResistanceOhm': {
+    canonicalPath: 'cathode.contactResistanceOhm',
+    aliases: ['cathodeContactResistanceOhm'],
+    unit: 'Ω',
+    validRange: [0, 200],
+  },
+  'gdl.thicknessM': {
+    canonicalPath: 'gdl.thicknessM',
+    aliases: ['gdlThicknessM'],
+    unit: 'm',
+    validRange: [5e-5, 5e-3],
+  },
+  'gdl.tortuosity': {
+    canonicalPath: 'gdl.tortuosity',
+    aliases: ['gdlTortuosity'],
+    unit: '1',
+    validRange: [1.0, 10.0],
+  },
+  'cathode.exchangeCurrentDensityApm2': {
+    canonicalPath: 'cathode.exchangeCurrentDensityApm2',
+    aliases: ['cathodeExchangeCurrentDensityApm2'],
+    unit: 'A/m²',
+    validRange: [1e-6, 1.0],
+  },
+} as const;
+
+const OVERRIDE_ALIAS_TO_CANONICAL = new Map<string, CathodeResearchOverridePath>();
+for (const spec of Object.values(CATHODE_RESEARCH_OVERRIDE_SPECS)) {
+  OVERRIDE_ALIAS_TO_CANONICAL.set(spec.canonicalPath, spec.canonicalPath);
+  for (const alias of spec.aliases) {
+    OVERRIDE_ALIAS_TO_CANONICAL.set(alias, spec.canonicalPath);
+  }
+}
+
+export function resolveCanonicalOverridePath(
+  path: string
+): CathodeResearchOverridePath | null {
+  return OVERRIDE_ALIAS_TO_CANONICAL.get(path.trim()) ?? null;
+}
+
+export interface ResolvedResearchOverrides {
+  readonly cathodeTransferCoefficientAlpha?: number;
+  readonly gdlPorosity?: number;
+  readonly gdlWaterSaturation?: number;
+  readonly cathodeContactResistanceOhm?: number;
+  readonly gdlThicknessM?: number;
+  readonly gdlTortuosity?: number;
+  readonly cathodeExchangeCurrentDensityApm2?: number;
+}
+
+export function resolveResearchOverrides(
+  overrides?: readonly ExperimentParameterOverride[]
+): ResolvedResearchOverrides {
+  if (!overrides || overrides.length === 0) return {};
+  const resolved: {
+    cathodeTransferCoefficientAlpha?: number;
+    gdlPorosity?: number;
+    gdlWaterSaturation?: number;
+    cathodeContactResistanceOhm?: number;
+    gdlThicknessM?: number;
+    gdlTortuosity?: number;
+    cathodeExchangeCurrentDensityApm2?: number;
+  } = {};
+
+  for (const ov of overrides) {
+    if (!Number.isFinite(ov.overrideValue)) continue;
+    const canonical = resolveCanonicalOverridePath(ov.parameterPath);
+    switch (canonical) {
+      case 'cathode.transferCoefficientAlpha':
+        resolved.cathodeTransferCoefficientAlpha = ov.overrideValue;
+        break;
+      case 'gdl.porosity':
+        resolved.gdlPorosity = ov.overrideValue;
+        break;
+      case 'gdl.waterSaturation':
+        resolved.gdlWaterSaturation = ov.overrideValue;
+        break;
+      case 'cathode.contactResistanceOhm':
+        resolved.cathodeContactResistanceOhm = ov.overrideValue;
+        break;
+      case 'gdl.thicknessM':
+        resolved.gdlThicknessM = ov.overrideValue;
+        break;
+      case 'gdl.tortuosity':
+        resolved.gdlTortuosity = ov.overrideValue;
+        break;
+      case 'cathode.exchangeCurrentDensityApm2':
+        resolved.cathodeExchangeCurrentDensityApm2 = ov.overrideValue;
+        break;
+      default:
+        break;
+    }
+  }
+  return resolved;
+}
+
+export interface ResolvedElectrodeAreas {
+  readonly anodeAreaM2: number;
+  readonly cathodeAreaM2: number;
+}
+
+/**
+ * Resolves independent anode & cathode projected areas [m²], with backward-compatible
+ * fallback to legacy `electrodeAreaM2` when loading older configs.
+ */
+export function resolveElectrodeAreas(config: SimulationConfig): ResolvedElectrodeAreas {
+  const anodeAreaM2 = Number.isFinite(config.anodeAreaM2)
+    ? config.anodeAreaM2
+    : (config.electrodeAreaM2 ?? 0.0025);
+  const cathodeAreaM2 = Number.isFinite(config.cathodeAreaM2)
+    ? config.cathodeAreaM2
+    : (config.electrodeAreaM2 ?? anodeAreaM2);
+  return { anodeAreaM2, cathodeAreaM2 };
+}
+
+export interface CathodeO2TransportDiagnostics {
+  readonly pO2Pa: number;
+  readonly cGasMolPerM3: number;
+  readonly henryHcc: number;
+  readonly cSatLiqMolPerM3: number;
+  readonly dO2AirM2PerS: number;
+  readonly dO2WaterM2PerS: number;
+  readonly dEffGasM2PerS: number;
+  readonly kGasMPerS: number;
+  readonly rGasLiqEqSPerM: number;
+  readonly rLiqFilmSPerM: number;
+  readonly kOrrMPerS: number;
+  readonly jLimO2Apm2: number;
+  readonly kCrossoverMPerS: number;
+  readonly effectiveThicknessM: number;
+  readonly effectivePorosity: number | null;
+  readonly effectiveTortuosity: number | null;
+  readonly effectiveWaterSaturation: number;
+  readonly effectiveCatalystLiquidFilmM: number;
+}
+
+/**
+ * Computes exact SI two-film gas/liquid GDL oxygen transport (Air-Cathode) or submerged
+ * aqueous boundary-layer O2 transport (Dual-Chamber H-Cell), plus decoupled crossover conductance.
+ */
+export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2TransportDiagnostics {
+  const tempK = config.temperatureK;
+  const yO2 = config.airSideOxygenMoleFraction ?? PHYSICAL_CONSTANTS.AMBIENT_O2_MOLE_FRACTION;
+  const rh = config.airSideRelativeHumidity ?? 0.5;
+  const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
+  const overrides = resolveResearchOverrides(config.researchOverrides);
+
+  const pO2Pa = GasLiquidTransport.humidAirO2PartialPressurePa(tempK, yO2, rh);
+  const cGasMolPerM3 = pO2Pa / (PHYSICAL_CONSTANTS.GAS_CONSTANT * tempK);
+  const henryHcc = GasLiquidTransport.henryDimensionlessO2(tempK);
+  const cSatLiqMolPerM3 = henryHcc * cGasMolPerM3;
+  const dO2AirM2PerS = GasLiquidTransport.dO2AirM2PerS(tempK);
+  const dO2WaterM2PerS = GasLiquidTransport.dO2WaterM2PerS(tempK);
+
+  const deltaClM = Math.max(1e-7, gdl.catalystLiquidFilmM.value ?? 6.0e-6);
+
+  if (config.topology === 'dual-chamber-hcell' || gdl.architecture === 'submerged-aqueous') {
+    const deltaBlM = Math.max(1e-6, gdl.catalystLiquidFilmM.value ?? 6.0e-5);
+    const kOrrMPerS = dO2WaterM2PerS / deltaBlM;
+    const jLimO2Apm2 =
+      PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 *
+      PHYSICAL_CONSTANTS.FARADAY *
+      kOrrMPerS *
+      cSatLiqMolPerM3;
+
+    const membrane = getMembraneMaterial(config.membraneMaterialId);
+    const kCrossRaw =
+      membrane.id === 'membraneless'
+        ? 1 / (1 / 3.3e-5 + Math.max(1e-4, config.electrodeSpacingM) / BULK_O2_DISPERSION_M2_PER_S)
+        : (membrane.oxygenPermeabilityMPerS.value ?? 2.0e-6);
+    const kCrossoverMPerS = Math.min(kOrrMPerS, Math.max(0, kCrossRaw));
+
+    return {
+      pO2Pa,
+      cGasMolPerM3,
+      henryHcc,
+      cSatLiqMolPerM3,
+      dO2AirM2PerS,
+      dO2WaterM2PerS,
+      dEffGasM2PerS: 0,
+      kGasMPerS: 0,
+      rGasLiqEqSPerM: 0,
+      rLiqFilmSPerM: 1 / Math.max(1e-12, kOrrMPerS),
+      kOrrMPerS,
+      jLimO2Apm2,
+      kCrossoverMPerS,
+      effectiveThicknessM: gdl.thicknessM.value ?? 0,
+      effectivePorosity: gdl.porosity.value,
+      effectiveTortuosity: gdl.tortuosity.value,
+      effectiveWaterSaturation: gdl.defaultWaterSaturation.value ?? 1.0,
+      effectiveCatalystLiquidFilmM: deltaBlM,
+    };
+  }
+
+  // Air-Cathode: strict two-film series transport (gas-phase GDL pores + wetted catalyst/flooded film)
+  const thicknessM = Math.max(5e-5, overrides.gdlThicknessM ?? gdl.thicknessM.value ?? 4.5e-4);
+  const porosity = Math.min(0.95, Math.max(0.1, overrides.gdlPorosity ?? gdl.porosity.value ?? 0.6));
+  const tortuosity = Math.min(
+    10.0,
+    Math.max(1.0, overrides.gdlTortuosity ?? gdl.tortuosity.value ?? 2.2)
+  );
+  const sW = Math.min(
+    0.98,
+    Math.max(0, overrides.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12)
+  );
+
+  const epsOverTau = porosity / tortuosity;
+  const dEffGasM2PerS = Math.max(1e-12, dO2AirM2PerS * epsOverTau * Math.pow(1 - sW, 2.5));
+  const kGasMPerS = dEffGasM2PerS / thicknessM;
+  const rGasLiqEqSPerM = henryHcc / kGasMPerS;
+
+  // Wetted catalyst/ionomer film + flooded GDL liquid pore intrusion (Millington-Quirk effective liquid path)
+  const dEffLiqCl = dO2WaterM2PerS * 0.3;
+  const dEffLiqFloodedGdl = Math.max(1e-12, dO2WaterM2PerS * epsOverTau);
+  const floodedIntrusionM = 0.35 * sW * sW * thicknessM;
+  const rLiqFilmSPerM = deltaClM / dEffLiqCl + floodedIntrusionM / dEffLiqFloodedGdl;
+
+  const kOrrMPerS = 1 / (rGasLiqEqSPerM + rLiqFilmSPerM);
+  const jLimO2Apm2 =
+    PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 *
+    PHYSICAL_CONSTANTS.FARADAY *
+    kOrrMPerS *
+    cSatLiqMolPerM3;
+
+  // Parasitic O2 crossover into anode chamber (series: GDL k_O2 + bulk electrolyte spacing dispersion)
+  const kGdlMeasured = gdl.measuredOxygenTransferCoeffMPerS.value ?? FALLBACK_ROLLED_GDL_KO2_M_PER_S;
+  const kCrossRaw =
+    1 / (1 / Math.max(1e-9, kGdlMeasured) + Math.max(1e-4, config.electrodeSpacingM) / BULK_O2_DISPERSION_M2_PER_S);
+  // Physical mass-conservation bound: crossover through a flooded GDL cannot exceed k_O2,ORR supply rate
+  const kCrossoverMPerS = Math.min(kOrrMPerS, Math.max(0, kCrossRaw));
+
+  return {
+    pO2Pa,
+    cGasMolPerM3,
+    henryHcc,
+    cSatLiqMolPerM3,
+    dO2AirM2PerS,
+    dO2WaterM2PerS,
+    dEffGasM2PerS,
+    kGasMPerS,
+    rGasLiqEqSPerM,
+    rLiqFilmSPerM,
+    kOrrMPerS,
+    jLimO2Apm2,
+    kCrossoverMPerS,
+    effectiveThicknessM: thicknessM,
+    effectivePorosity: porosity,
+    effectiveTortuosity: tortuosity,
+    effectiveWaterSaturation: sW,
+    effectiveCatalystLiquidFilmM: deltaClM,
+  };
+}
 
 /**
  * Explicitly declared developed-biofilm reference biomass fraction (65% of X_max).
@@ -52,12 +353,20 @@ export const INOCULUM_BIOMASS_FRACTIONS: Record<InoculumConditionId, number> = {
 };
 
 /**
- * Deep-clones a SimulationConfig (preserving nested geometry immutability).
+ * Deep-clones a SimulationConfig (preserving nested geometry and researchOverrides immutability).
  */
 export function cloneConfig(config: SimulationConfig): SimulationConfig {
   return {
     ...config,
     geometry: { ...config.geometry },
+    ...(config.researchOverrides
+      ? {
+          researchOverrides: config.researchOverrides.map((ov) => ({
+            ...ov,
+            ...(ov.validRange ? { validRange: [ov.validRange[0], ov.validRange[1]] as const } : {}),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -82,7 +391,7 @@ export function buildManifestCatalogProvenance(
       ? getMembraneMaterial('membraneless')
       : getMembraneMaterial(config.membraneMaterialId);
   const microbe = getMicrobe(config.microbeId);
-  const defaultGdl = getDefaultGdlForTopology(config.topology);
+  const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
 
   return {
     catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
@@ -120,6 +429,7 @@ export function buildManifestCatalogProvenance(
       license: cathode.license,
       keyStatuses: {
         referenceLoadingMgPerCm2: cathode.referenceLoadingMgPerCm2.status,
+        utilizationHalfLoadingMgPerCm2: cathode.utilizationHalfLoadingMgPerCm2.status,
         ecsaM2PerG: cathode.ecsaM2PerG.status,
         betSpecificAreaM2PerG: cathode.betSpecificAreaM2PerG.status,
         exchangeCurrentDensityApm2: cathode.exchangeCurrentDensityApm2.status,
@@ -127,6 +437,22 @@ export function buildManifestCatalogProvenance(
         areaSpecificResistanceOhmM2: cathode.areaSpecificResistanceOhmM2.status,
       },
     },
+    gdl: {
+      id: gdl.id,
+      name: gdl.name,
+      source: gdl.reference,
+      license: gdl.license,
+      keyStatuses: {
+        thicknessM: gdl.thicknessM.status,
+        porosity: gdl.porosity.status,
+        tortuosity: gdl.tortuosity.status,
+        defaultWaterSaturation: gdl.defaultWaterSaturation.status,
+        catalystLiquidFilmM: gdl.catalystLiquidFilmM.status,
+        measuredOxygenTransferCoeffMPerS: gdl.measuredOxygenTransferCoeffMPerS.status,
+        contactAsrOhmM2: gdl.contactAsrOhmM2.status,
+      },
+    },
+    cathodeAssemblyPresetId: config.cathodeAssemblyPresetId ?? null,
     membraneMaterial: {
       id: membrane.id,
       name: membrane.name,
@@ -134,7 +460,7 @@ export function buildManifestCatalogProvenance(
       license: membrane.license,
       keyStatuses: {
         areaSpecificResistanceOhmM2: membrane.areaSpecificResistanceOhmM2.status,
-        oxygenCrossoverFactor: membrane.oxygenCrossoverFactor.status,
+        oxygenPermeabilityMPerS: membrane.oxygenPermeabilityMPerS.status,
       },
     },
     microbe: {
@@ -152,7 +478,7 @@ export function buildManifestCatalogProvenance(
         halfSaturationCodKgPerM3: microbe.halfSaturationCodKgPerM3.status,
       },
     },
-    gdlCatalogueNote: `Default topology GDL catalogue record "${defaultGdl.id}" (${defaultGdl.name}) is metadata only in current L1; two-film GDL transport activates in Issue #5.`,
+    gdlCatalogueNote: `Active two-film GDL transport record "${gdl.id}" (${gdl.name}); ${gdl.ptfeDiffusionLayers} PTFE diffusion layer(s).`,
   };
 }
 
@@ -169,7 +495,8 @@ export function computeGeometryVolumeM3(geometry: ChamberGeometry): number {
 
 /**
  * Derives physical ohmic resistance breakdown [Ω] from topology, geometry,
- * electrolyte conductivity, electrode materials, surface treatment, and membrane.
+ * electrolyte conductivity, independent anode/cathode projected areas,
+ * electrode materials, GDL contact ASR, surface treatment, membrane, and local overrides.
  */
 export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBreakdown {
   if (config.fidelity === 'L0' || !config.deriveInternalResistance) {
@@ -184,33 +511,54 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
 
   const anode = getAnodeMaterial(config.anodeMaterialId);
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
+  const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
+  const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
+  const overrides = resolveResearchOverrides(config.researchOverrides);
   const membrane =
     config.topology === 'air-cathode-mfc'
       ? getMembraneMaterial('membraneless')
       : getMembraneMaterial(config.membraneMaterialId);
 
-  const area = Math.max(1e-6, config.electrodeAreaM2);
+  const areas = resolveElectrodeAreas(config);
+  const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
+  const cathodeArea = Math.max(1e-6, areas.cathodeAreaM2);
+  const effectiveCrossSectionM2 = Math.sqrt(anodeArea * cathodeArea);
   const conductivity = Math.max(0.05, config.electrolyteConductivitySPerM);
 
   // Dual-chamber H-cell has an electrolyte bridge constriction factor; single-chamber air-cathode has open cross-section.
   const bridgeFactor = config.topology === 'dual-chamber-hcell' ? 2.2 : 1.05;
-  const electrolyteOhm = (bridgeFactor * config.electrodeSpacingM) / (conductivity * area);
+  const electrolyteOhm =
+    (bridgeFactor * config.electrodeSpacingM) / (conductivity * effectiveCrossSectionM2);
 
-  // Membrane/separator ionic resistance (bridge cross-section ~65% of electrode area in H-cell)
+  // Membrane/separator ionic resistance scales with min(A_a, A_c) (bridge constriction ~65% in H-cell)
   const membraneAreaFactor = config.topology === 'dual-chamber-hcell' ? 0.65 : 1.0;
   const membraneAsr = membrane.areaSpecificResistanceOhmM2.value ?? 0;
-  const membraneOhm = membraneAsr / (area * membraneAreaFactor);
+  const membraneOhm = membraneAsr / (Math.min(anodeArea, cathodeArea) * membraneAreaFactor);
 
-  // Electrode substrate + catalyst projected-area resistance (never uses quarantined upstream conductivity index)
+  // Electrode substrate + catalyst + GDL projected-area resistance (each normalized to its own projected area)
   const anodeAsrBase = anode.areaSpecificResistanceOhmM2.value ?? 0.0005;
   const treatmentResistanceFactor = Math.max(0.25, treatment.resistanceFactor.value ?? 1.0);
   const anodeAsr = anodeAsrBase * treatmentResistanceFactor;
-  const cathodeAsr = cathode.areaSpecificResistanceOhmM2.value ?? 0.0002;
-  const electrodesOhm = (anodeAsr + cathodeAsr) / area;
 
-  // Wire, terminal clip, and current-collector junction resistance
-  const contactsOhm = config.topology === 'dual-chamber-hcell' ? 12 : 8;
+  const refLoading = cathode.referenceLoadingMgPerCm2.value;
+  const isZeroLoadingCoated =
+    refLoading !== null &&
+    refLoading > 0 &&
+    config.catalystLoadingMgPerCm2 !== null &&
+    config.catalystLoadingMgPerCm2 <= 0;
+  const cathodeCatAsr = isZeroLoadingCoated
+    ? (bareCarbon.areaSpecificResistanceOhmM2.value ?? 0.0002)
+    : (cathode.areaSpecificResistanceOhmM2.value ?? 0.0002);
+  const gdlContactAsr = gdl.contactAsrOhmM2.value ?? 1.5e-4;
+  const electrodesOhm = anodeAsr / anodeArea + (cathodeCatAsr + gdlContactAsr) / cathodeArea;
+
+  // Wire, terminal clip, and current-collector junction resistance (overridable in Research Mode)
+  const defaultContactsOhm = config.topology === 'dual-chamber-hcell' ? 12 : 8;
+  const contactsOhm =
+    overrides.cathodeContactResistanceOhm !== undefined
+      ? Math.max(0, overrides.cathodeContactResistanceOhm)
+      : defaultContactsOhm;
 
   const totalOhmicOhm = electrolyteOhm + membraneOhm + electrodesOhm + contactsOhm;
 
@@ -248,14 +596,45 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   if (!Number.isFinite(config.anodeVolumeM3) || config.anodeVolumeM3 <= 0) {
     errors.push('anodeVolumeM3 must be > 0');
   }
-  if (!Number.isFinite(config.electrodeAreaM2) || config.electrodeAreaM2 <= 0) {
-    errors.push('electrodeAreaM2 must be > 0');
+  if (!Number.isFinite(config.anodeAreaM2) || config.anodeAreaM2 <= 0) {
+    errors.push('anodeAreaM2 must be > 0');
+  }
+  if (!Number.isFinite(config.cathodeAreaM2) || config.cathodeAreaM2 <= 0) {
+    errors.push('cathodeAreaM2 must be > 0');
+  }
+  if (
+    config.electrodeAreaM2 !== undefined &&
+    (!Number.isFinite(config.electrodeAreaM2) || config.electrodeAreaM2 <= 0)
+  ) {
+    errors.push('electrodeAreaM2 must be > 0 when provided');
   }
   if (!Number.isFinite(config.electrodeSpacingM) || config.electrodeSpacingM <= 0) {
     errors.push('electrodeSpacingM must be > 0');
   }
   if (!Number.isFinite(config.electrolyteConductivitySPerM) || config.electrolyteConductivitySPerM <= 0) {
     errors.push('electrolyteConductivitySPerM must be > 0');
+  }
+  if (
+    config.catalystLoadingMgPerCm2 !== null &&
+    (!Number.isFinite(config.catalystLoadingMgPerCm2) ||
+      config.catalystLoadingMgPerCm2 < 0 ||
+      config.catalystLoadingMgPerCm2 > 500)
+  ) {
+    errors.push('catalystLoadingMgPerCm2 must be null or within [0, 500] mg/cm²');
+  }
+  if (
+    !Number.isFinite(config.airSideRelativeHumidity) ||
+    config.airSideRelativeHumidity < 0 ||
+    config.airSideRelativeHumidity > 1
+  ) {
+    errors.push('airSideRelativeHumidity must be within [0, 1]');
+  }
+  if (
+    !Number.isFinite(config.airSideOxygenMoleFraction) ||
+    config.airSideOxygenMoleFraction <= 0 ||
+    config.airSideOxygenMoleFraction > 1
+  ) {
+    errors.push('airSideOxygenMoleFraction must be within (0, 1]');
   }
   if (
     !config.geometry ||
@@ -340,8 +719,40 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   if (!hasMembraneMaterial(config.membraneMaterialId)) {
     errors.push(`unknown membraneMaterialId: ${config.membraneMaterialId}`);
   }
+  if (!hasGdl(config.gdlId)) {
+    errors.push(`unknown gdlId: ${config.gdlId}`);
+  }
+  if (
+    config.cathodeAssemblyPresetId !== undefined &&
+    config.cathodeAssemblyPresetId !== null &&
+    !hasCathodeAssemblyPreset(config.cathodeAssemblyPresetId)
+  ) {
+    errors.push(`unknown cathodeAssemblyPresetId: ${config.cathodeAssemblyPresetId}`);
+  }
   if (!hasMicrobe(config.microbeId)) {
     errors.push(`unknown microbeId: ${config.microbeId}`);
+  }
+  if (config.researchOverrides !== undefined) {
+    if (!Array.isArray(config.researchOverrides)) {
+      errors.push('researchOverrides must be an array when provided');
+    } else {
+      for (const ov of config.researchOverrides) {
+        const baseErrs = validateExperimentParameterOverride(ov);
+        if (baseErrs.length > 0) {
+          errors.push(...baseErrs);
+          continue;
+        }
+        const canonical = resolveCanonicalOverridePath(ov.parameterPath);
+        if (canonical) {
+          const [lo, hi] = CATHODE_RESEARCH_OVERRIDE_SPECS[canonical].validRange;
+          if (ov.overrideValue < lo || ov.overrideValue > hi) {
+            errors.push(
+              `${ov.parameterPath}: overrideValue ${ov.overrideValue} outside domain [${lo}, ${hi}]`
+            );
+          }
+        }
+      }
+    }
   }
 
   // Empirical & organism validity warnings apply only to L1 (L0 is biology- and spacing-independent)
@@ -356,6 +767,23 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     }
     if (config.topology === 'air-cathode-mfc' && config.electrodeSpacingM < 0.01) {
       warnings.push('tight_spacing_oxygen_crossover');
+    }
+    if (hasCathodeMaterial(config.cathodeMaterialId) && config.catalystLoadingMgPerCm2 !== null && config.catalystLoadingMgPerCm2 > 0) {
+      const cat = getCathodeMaterial(config.cathodeMaterialId);
+      if (cat.validLoadingRangeMgPerCm2) {
+        const [minLoad, maxLoad] = cat.validLoadingRangeMgPerCm2;
+        if (config.catalystLoadingMgPerCm2 < minLoad || config.catalystLoadingMgPerCm2 > maxLoad) {
+          warnings.push('catalyst_loading_out_of_range');
+        }
+      }
+    }
+    if (config.topology === 'air-cathode-mfc' && hasGdl(config.gdlId)) {
+      const resolvedOv = resolveResearchOverrides(config.researchOverrides);
+      const gdl = getGdl(config.gdlId);
+      const sW = resolvedOv.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12;
+      if (sW >= 0.7) {
+        warnings.push('gdl_flooding_risk');
+      }
     }
   }
 
@@ -448,14 +876,18 @@ export function snapshotToHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
 }
 
 /**
- * Evaluates instantaneous electrical outputs, mechanistic losses, and biological uptake rate.
+ * Evaluates instantaneous electrical outputs, mechanistic losses, cathode ORR kinetics,
+ * two-film GDL O2 transport, decoupled O2 crossover balance, and biological uptake rate.
  */
 export function evaluateCircuit(state: SimulationState, config: SimulationConfig): CircuitOutputs {
-  const area = config.electrodeAreaM2;
+  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
+  const anodeArea = Math.max(1e-6, anodeAreaM2);
+  const cathodeArea = Math.max(1e-6, cathodeAreaM2);
+  const volumeM3 = Math.max(1e-9, config.anodeVolumeM3);
   const ohmicBreakdown = computeOhmicBreakdown(config);
   const rOhmic = ohmicBreakdown.totalOhmicOhm;
 
-  // L0: Linear equivalent circuit analytic benchmark
+  // L0: Linear equivalent circuit analytic benchmark (100% independent of biology, cathode ORR, GDL & cathode area)
   if (config.fidelity === 'L0') {
     if (!Number.isFinite(config.externalResistanceOhm)) {
       return {
@@ -463,7 +895,11 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
         currentA: 0,
         powerW: 0,
         currentDensityApm2: 0,
+        anodeCurrentDensityApm2: 0,
+        cathodeCurrentDensityApm2: 0,
         powerDensityWpm2: 0,
+        cathodePowerDensityWpm2: 0,
+        volumetricPowerDensityWPerM3: 0,
         codUptakeRateKgPerM3S: 0,
         electronSupplyBoundA: Number.POSITIVE_INFINITY,
         activationLossV: 0,
@@ -471,6 +907,13 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
         cathodeActivationLossV: 0,
         ohmicLossV: 0,
         concentrationLossV: 0,
+        cathodeOverpotentialV: 0,
+        cathodeTafelSlopeMvPerDec: 0,
+        cathodeLimitingCurrentDensityApm2: 0,
+        oxygenOrrFluxMolPerS: 0,
+        oxygenCrossoverFluxMolPerS: 0,
+        aerobicCodSinkKgPerS: 0,
+        anaerobicCodAvailableKgPerS: 0,
         reversibleVoltageV: config.openCircuitVoltageV,
         effectiveInternalResistanceOhm: rOhmic,
         ohmicBreakdown,
@@ -492,12 +935,17 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     const voltageV = currentA * config.externalResistanceOhm;
     const powerW = voltageV * currentA;
     const ohmicLossV = currentA * rOhmic;
+    const jAnode = currentA / anodeArea;
     return {
       voltageV,
       currentA,
       powerW,
-      currentDensityApm2: currentA / area,
-      powerDensityWpm2: powerW / area,
+      currentDensityApm2: jAnode,
+      anodeCurrentDensityApm2: jAnode,
+      cathodeCurrentDensityApm2: currentA / cathodeArea,
+      powerDensityWpm2: powerW / anodeArea,
+      cathodePowerDensityWpm2: powerW / cathodeArea,
+      volumetricPowerDensityWPerM3: powerW / volumeM3,
       codUptakeRateKgPerM3S: 0,
       electronSupplyBoundA: Number.POSITIVE_INFINITY,
       activationLossV: 0,
@@ -505,6 +953,13 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       cathodeActivationLossV: 0,
       ohmicLossV,
       concentrationLossV: 0,
+      cathodeOverpotentialV: 0,
+      cathodeTafelSlopeMvPerDec: 0,
+      cathodeLimitingCurrentDensityApm2: 0,
+      oxygenOrrFluxMolPerS: 0,
+      oxygenCrossoverFluxMolPerS: 0,
+      aerobicCodSinkKgPerS: 0,
+      anaerobicCodAvailableKgPerS: 0,
       reversibleVoltageV: config.openCircuitVoltageV,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
@@ -523,15 +978,13 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     };
   }
 
-  // L1: Well-mixed biological uptake + material/microbe-coupled nonlinear electrochemistry
+  // L1: Well-mixed biological uptake + material/microbe/cathode-ORR/GDL coupled nonlinear electrochemistry
   const anode = getAnodeMaterial(config.anodeMaterialId);
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
+  const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
-  const membrane =
-    config.topology === 'air-cathode-mfc'
-      ? getMembraneMaterial('membraneless')
-      : getMembraneMaterial(config.membraneMaterialId);
   const microbe = getMicrobe(config.microbeId);
+  const overrides = resolveResearchOverrides(config.researchOverrides);
 
   const monod = Kinetics.monod(state.codKgPerM3, config.halfSaturationCodKgPerM3);
 
@@ -552,7 +1005,7 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
   const phFactor = Kinetics.phGaussianFactor(config.ph, microbe.phOpt, phHalfSpan);
 
   // Surface biocompatibility and biofilm-accessible macro/mesoporous area modestly modulate effective uptake
-  // Strictly uses provenanced bioAccessibleAreaFactor — NEVER N₂ BET specificSurfaceArea!
+  // Strictly uses provenanced bioAccessibleAreaFactor — NEVER N₂ BET specificSurfaceArea or cathode catalyst!
   const anodeBioAccess = Math.max(0.5, anode.bioAccessibleAreaFactor.value ?? 1.0);
   const treatmentBioFactor = treatment.attachmentBiocompatFactor.value ?? 1.0;
   const surfaceBioFactor = Math.min(
@@ -569,33 +1022,43 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     monod *
     tempFactor *
     phFactor;
+  const rCodTotalKgPerS = codUptakeRateKgPerM3S * volumeM3;
 
-  // Oxygen crossover penalty (more significant in membraneless air-cathode at tight spacing)
-  const spacingRefM = 0.025;
-  const membraneCrossover = membrane.oxygenCrossoverFactor.value ?? 0.08;
-  const spacingPenalty =
-    config.topology === 'air-cathode-mfc'
-      ? Math.min(0.42, membraneCrossover * Math.min(2.0, spacingRefM / Math.max(0.005, config.electrodeSpacingM)))
-      : membraneCrossover * Math.min(1.5, spacingRefM / Math.max(0.008, config.electrodeSpacingM));
+  // Two-film gas/liquid GDL oxygen transport & decoupled crossover conductance
+  const transport = computeCathodeO2Transport(config);
+  const jLimO2Apm2 = transport.jLimO2Apm2;
 
-  const microbeCeBonus = microbe.ceBonus.value ?? 1.0;
-  const effectiveCeCeiling = Math.min(
-    0.92,
-    Math.max(0.08, config.effectiveCoulombicFraction * microbeCeBonus * (1 - spacingPenalty))
-  );
-
-  // Faradaic electron supply bound: I_supply = CE_eff * (4F / 0.032) * r_COD * V
+  // Anaerobic electrogenic recovery fraction f_an,e <= 1 - Y_net (zero double-counting: NO spacingPenalty multiplier!)
   const coulombsPerKgCod =
     (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY) /
     PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
-
-  const electronSupplyBoundA = Math.max(
-    0,
-    effectiveCeCeiling * coulombsPerKgCod * codUptakeRateKgPerM3S * config.anodeVolumeM3
+  const microbeCeBonus = microbe.ceBonus.value ?? 1.0;
+  const yNet = Math.min(0.9, Math.max(0, config.biomassYield));
+  const fAnEet = Math.min(
+    1 - yNet,
+    Math.max(0.08, config.effectiveCoulombicFraction * microbeCeBonus)
   );
 
-  // Reversible cell voltage: topology baseline (air-cathode has slightly higher O2 availability at GDL)
-  // modulated by substrate availability via Nernst-like term
+  /**
+   * Decoupled O2 balance at a candidate cell current I [A]:
+   * - Cathode ORR consumes ṅ_O2,ORR = I / (4F) [mol/s]
+   * - Parasitic crossover enters anode chamber at ṅ_O2,cross = k_O2,cross * C_O2,sat * max(0, 1 - j_c/j_lim) * A_c
+   * - Aerobic COD sink M_O2 * ṅ_O2,cross is deducted ONCE from total biological COD uptake before f_an,e
+   */
+  const calcO2AndSupply = (iA: number) => {
+    const jC = iA / cathodeArea;
+    const cClRatio = Math.max(0, 1 - jC / Math.max(1e-12, jLimO2Apm2));
+    const nO2Orr = iA / (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY);
+    const nO2Cross = transport.kCrossoverMPerS * transport.cSatLiqMolPerM3 * cClRatio * cathodeArea;
+    const codAerobicKgPerS = Math.min(rCodTotalKgPerS, PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG * nO2Cross);
+    const codAnaerobicKgPerS = Math.max(0, rCodTotalKgPerS - codAerobicKgPerS);
+    const iSupplyA = Math.max(0, fAnEet * coulombsPerKgCod * codAnaerobicKgPerS);
+    const ceCeiling =
+      rCodTotalKgPerS > 1e-15 ? fAnEet * (codAnaerobicKgPerS / rCodTotalKgPerS) : fAnEet;
+    return { nO2Orr, nO2Cross, codAerobicKgPerS, codAnaerobicKgPerS, iSupplyA, ceCeiling };
+  };
+
+  // Reversible cell voltage baseline (Issue #6 will replace this with half-cell SHE/AgCl Nernst)
   const topologyOcvShift = config.topology === 'air-cathode-mfc' ? 0.03 : 0.0;
   const substrateActivity = Math.max(
     1e-6,
@@ -609,20 +1072,70 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
         Math.log(Math.min(10, substrateActivity))
   );
 
+  // Cathode ORR kinetics (n_rds = 1, single α_c slope knob, parallel support + diminishing-utilization catalyst loading)
+  const supportI0Base = bareCarbon.exchangeCurrentDensityApm2.value ?? 2.5e-4;
+  const supportAlpha = bareCarbon.transferCoefficientAlpha.value ?? 0.44;
+
+  const refLoading = cathode.referenceLoadingMgPerCm2.value;
+  const isCoatedCatalyst = refLoading !== null && refLoading > 0;
+  const activeLoading = isCoatedCatalyst
+    ? Math.max(0, config.catalystLoadingMgPerCm2 ?? refLoading)
+    : 0;
+  const halfLoading =
+    cathode.utilizationHalfLoadingMgPerCm2.value ?? (isCoatedCatalyst ? refLoading * 0.3 : 1);
+  const fLoad = isCoatedCatalyst
+    ? Kinetics.catalystLoadingUtilizationFactor(activeLoading, refLoading, halfLoading)
+    : 0;
+
+  const pO2RefPa = PHYSICAL_CONSTANTS.AMBIENT_O2_MOLE_FRACTION * PHYSICAL_CONSTANTS.STANDARD_ATM_PA;
+  const o2KineticFactor = Math.sqrt(Math.max(1e-6, transport.pO2Pa / pO2RefPa));
+
+  const supportI0Eff = Math.max(1e-12, supportI0Base * o2KineticFactor);
+  const catI0Base =
+    overrides.cathodeExchangeCurrentDensityApm2 ??
+    cathode.exchangeCurrentDensityApm2.value ??
+    config.exchangeCurrentDensityApm2;
+  const catI0Eff = Math.max(1e-12, catI0Base * o2KineticFactor);
+
+  const catAlphaBase = cathode.transferCoefficientAlpha.value ?? 0.5;
+  const catAlphaEff = overrides.cathodeTransferCoefficientAlpha ?? catAlphaBase;
+  const supportAlphaEff =
+    isCoatedCatalyst && fLoad <= 0 && overrides.cathodeTransferCoefficientAlpha !== undefined
+      ? overrides.cathodeTransferCoefficientAlpha
+      : supportAlpha;
+  const effectiveCathodeAlpha =
+    isCoatedCatalyst && fLoad <= 0 ? supportAlphaEff : catAlphaEff;
+  const cathodeTafelSlopeMvPerDec = deriveTafelSlopeMvPerDecade(
+    effectiveCathodeAlpha,
+    config.temperatureK
+  );
+
   if (!Number.isFinite(config.externalResistanceOhm)) {
+    const o2Zero = calcO2AndSupply(0);
     return {
       voltageV: eRev,
       currentA: 0,
       powerW: 0,
       currentDensityApm2: 0,
+      anodeCurrentDensityApm2: 0,
+      cathodeCurrentDensityApm2: 0,
       powerDensityWpm2: 0,
+      cathodePowerDensityWpm2: 0,
+      volumetricPowerDensityWPerM3: 0,
       codUptakeRateKgPerM3S,
-      electronSupplyBoundA,
+      electronSupplyBoundA: o2Zero.iSupplyA,
       activationLossV: 0,
       anodeActivationLossV: 0,
       cathodeActivationLossV: 0,
       ohmicLossV: 0,
       concentrationLossV: 0,
+      cathodeOverpotentialV: 0,
+      cathodeTafelSlopeMvPerDec,
+      cathodeLimitingCurrentDensityApm2: jLimO2Apm2,
+      oxygenOrrFluxMolPerS: 0,
+      oxygenCrossoverFluxMolPerS: o2Zero.nO2Cross,
+      aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
+      anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
       reversibleVoltageV: eRev,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
@@ -635,35 +1148,37 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
         concentrationLossV: 0,
         voltageBalanceResidualV: 0,
       },
-      effectiveCeCeiling,
+      effectiveCeCeiling: o2Zero.ceCeiling,
       instantaneousCe: 0,
       solverStatus: 'open_circuit',
     };
   }
 
-  // Effective anode & cathode exchange current densities [A/m²]:
-  // - Anode uses ONLY provenanced bioAccessibleAreaFactor × treatment.accessibleAreaMultiplier (NEVER N₂ BET √SSA!).
-  // - Cathode uses ONLY provenanced catalyst exchangeCurrentDensityApm2 (NEVER √BET!).
-  // - Air-cathode GDL boost stays as explicit L1 topology placeholder until two-film GDL transport lands in Issue #5.
+  // Anode effective exchange current density [A/m²] (strictly provenanced bioAccessibleAreaFactor, NEVER √BET!)
   const treatmentAreaMultiplier = treatment.accessibleAreaMultiplier.value ?? 1.0;
   const anodeAccessibleFactor = anodeBioAccess * treatmentAreaMultiplier;
-  const cathodeGdlBoost = config.topology === 'air-cathode-mfc' ? 1.8 : 1.0;
-
   const anodeI0Base = anode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
-  const cathodeI0Base = cathode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
   const i0AnodeApm2 = Math.max(1e-6, anodeI0Base * anodeAccessibleFactor * 25);
-  const i0CathodeApm2 = Math.max(1e-6, cathodeI0Base * 10 * cathodeGdlBoost);
 
-  // Limiting current density depends strictly on topology O₂ supply config (NEVER anode N₂ BET!).
-  // Two-film gas/liquid GDL transport replaces this L1 parameter in Issue #5.
-  const effectiveLimitingApm2 =
-    config.limitingCurrentDensityApm2 * (config.topology === 'air-cathode-mfc' ? 1.45 : 1.0);
+  // Cathodic O2 transport limiting current [A] scales strictly with cathodeAreaM2 (NEVER anode area or BET!)
+  const iTransportMaxA = jLimO2Apm2 * cathodeArea * TRANSPORT_PLATEAU_FRACTION;
 
-  const iTransportMaxA = effectiveLimitingApm2 * area * 0.9999;
-  const isTransportBound = iTransportMaxA < electronSupplyBoundA;
-  const iUpperA = Math.min(electronSupplyBoundA, iTransportMaxA);
+  // Self-consistent upper current bound satisfying I <= min(I_supply(I), I_transport_max)
+  // Since I_supply(I) is monotone non-decreasing in I, fixed-point iteration from iTransportMaxA converges rapidly.
+  let iUpperA = Math.min(iTransportMaxA, calcO2AndSupply(iTransportMaxA).iSupplyA);
+  for (let k = 0; k < 12; k++) {
+    const nextBound = Math.min(iTransportMaxA, calcO2AndSupply(iUpperA).iSupplyA);
+    if (Math.abs(nextBound - iUpperA) <= 1e-15 * Math.max(1, iUpperA)) {
+      iUpperA = nextBound;
+      break;
+    }
+    iUpperA = nextBound;
+  }
+  const o2AtBound = calcO2AndSupply(iUpperA);
+  const isTransportBound = iTransportMaxA <= o2AtBound.iSupplyA;
 
   if (iUpperA <= 1e-12 || eRev <= 1e-9) {
+    const o2Zero = calcO2AndSupply(0);
     const cappedStatus: SolverStatus =
       eRev <= 1e-9
         ? 'no_feasible_solution'
@@ -675,14 +1190,25 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       currentA: 0,
       powerW: 0,
       currentDensityApm2: 0,
+      anodeCurrentDensityApm2: 0,
+      cathodeCurrentDensityApm2: 0,
       powerDensityWpm2: 0,
+      cathodePowerDensityWpm2: 0,
+      volumetricPowerDensityWPerM3: 0,
       codUptakeRateKgPerM3S,
-      electronSupplyBoundA,
+      electronSupplyBoundA: o2Zero.iSupplyA,
       activationLossV: 0,
       anodeActivationLossV: 0,
       cathodeActivationLossV: 0,
       ohmicLossV: 0,
       concentrationLossV: 0,
+      cathodeOverpotentialV: 0,
+      cathodeTafelSlopeMvPerDec,
+      cathodeLimitingCurrentDensityApm2: jLimO2Apm2,
+      oxygenOrrFluxMolPerS: 0,
+      oxygenCrossoverFluxMolPerS: o2Zero.nO2Cross,
+      aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
+      anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
       reversibleVoltageV: eRev,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
@@ -695,21 +1221,38 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
         concentrationLossV: 0,
         voltageBalanceResidualV: eRev,
       },
-      effectiveCeCeiling,
+      effectiveCeCeiling: o2Zero.ceCeiling,
       instantaneousCe: 0,
       solverStatus: cappedStatus,
     };
   }
 
   const computeLosses = (iA: number) => {
-    const j = iA / area;
-    const etaAnode = Kinetics.activationOverpotential(j, i0AnodeApm2, config.temperatureK, 2);
-    const etaCathode = Kinetics.activationOverpotential(j, i0CathodeApm2, config.temperatureK, 4);
+    const jAnode = iA / anodeArea;
+    const jCathode = iA / cathodeArea;
+    const etaAnode = Kinetics.activationOverpotential(jAnode, i0AnodeApm2, config.temperatureK, 2);
+    const etaCathode = isCoatedCatalyst
+      ? Kinetics.invertParallelCathodeButlerVolmer(
+          jCathode,
+          supportI0Eff,
+          supportAlphaEff,
+          catI0Eff,
+          catAlphaEff,
+          fLoad,
+          config.temperatureK
+        )
+      : Kinetics.invertAsymmetricButlerVolmer(
+          jCathode,
+          catI0Eff,
+          catAlphaEff,
+          config.temperatureK
+        );
     const etaOhm = iA * rOhmic;
-    const ratio = Math.min(0.9999, j / effectiveLimitingApm2);
+    const ratioO2 = Math.min(TRANSPORT_PLATEAU_FRACTION, jCathode / Math.max(1e-12, jLimO2Apm2));
     const etaConc =
-      -((PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) / (2 * PHYSICAL_CONSTANTS.FARADAY)) *
-      Math.log(1 - ratio);
+      -((PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) /
+        (effectiveCathodeAlpha * PHYSICAL_CONSTANTS.FARADAY)) *
+      Math.log(1 - ratioO2);
     return { etaAnode, etaCathode, etaOhm, etaConc };
   };
 
@@ -721,19 +1264,31 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 
   const f0 = residual(0);
   if (f0 < 0) {
+    const o2Zero = calcO2AndSupply(0);
     return {
       voltageV: 0,
       currentA: 0,
       powerW: 0,
       currentDensityApm2: 0,
+      anodeCurrentDensityApm2: 0,
+      cathodeCurrentDensityApm2: 0,
       powerDensityWpm2: 0,
+      cathodePowerDensityWpm2: 0,
+      volumetricPowerDensityWPerM3: 0,
       codUptakeRateKgPerM3S,
-      electronSupplyBoundA,
+      electronSupplyBoundA: o2Zero.iSupplyA,
       activationLossV: 0,
       anodeActivationLossV: 0,
       cathodeActivationLossV: 0,
       ohmicLossV: 0,
       concentrationLossV: 0,
+      cathodeOverpotentialV: 0,
+      cathodeTafelSlopeMvPerDec,
+      cathodeLimitingCurrentDensityApm2: jLimO2Apm2,
+      oxygenOrrFluxMolPerS: 0,
+      oxygenCrossoverFluxMolPerS: o2Zero.nO2Cross,
+      aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
+      anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
       reversibleVoltageV: eRev,
       effectiveInternalResistanceOhm: rOhmic,
       ohmicBreakdown,
@@ -746,7 +1301,7 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
         concentrationLossV: 0,
         voltageBalanceResidualV: eRev,
       },
-      effectiveCeCeiling,
+      effectiveCeCeiling: o2Zero.ceCeiling,
       instantaneousCe: 0,
       solverStatus: 'no_feasible_solution',
     };
@@ -760,16 +1315,64 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     solvedI = iUpperA;
     status = isTransportBound ? 'transport_limited' : 'supply_limited';
   } else {
+    // Safeguarded Newton-Raphson with exact analytic derivative d(residual)/dI (< 8 iterations to 1e-13 V)
+    const fThermo = PHYSICAL_CONSTANTS.FARADAY / (PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK);
+    const invFThermo = 1 / fThermo;
+    const concPrefactor = invFThermo / effectiveCathodeAlpha;
+    const rTotalLinear = rOhmic + config.externalResistanceOhm;
+    const i0CatEffScaled = isCoatedCatalyst ? fLoad * catI0Eff : catI0Eff;
+
     let lo = 0;
     let hi = iUpperA;
-    for (let iter = 0; iter < 64; iter++) {
-      const mid = 0.5 * (lo + hi);
-      if (residual(mid) > 0) {
-        lo = mid;
-      } else {
-        hi = mid;
+    // Start from linear ohmic estimate clipped strictly inside (lo, hi)
+    let curr = Math.min(hi * 0.5, Math.max(lo, (eRev * 0.5) / Math.max(1e-6, rTotalLinear)));
+    if (!(curr > lo && curr < hi)) curr = 0.5 * (lo + hi);
+
+    for (let iter = 0; iter < 48; iter++) {
+      const { etaAnode, etaCathode, etaOhm, etaConc } = computeLosses(curr);
+      const rVal = eRev - etaAnode - etaCathode - etaOhm - etaConc - curr * config.externalResistanceOhm;
+      if (Math.abs(rVal) <= 1e-13 * Math.max(1, eRev)) {
+        lo = curr;
+        hi = curr;
+        break;
       }
-      if (hi - lo <= 1e-12 * Math.max(1, hi)) break;
+      if (rVal > 0) {
+        lo = curr;
+      } else {
+        hi = curr;
+      }
+      if (hi - lo <= 1e-13 * Math.max(1, hi)) break;
+
+      // Exact analytic derivative df/dI < 0
+      const jA = curr / anodeArea;
+      const dEtaAdI = invFThermo / (anodeArea * Math.hypot(jA, 2 * i0AnodeApm2));
+
+      let dJdEtaC: number;
+      if (isCoatedCatalyst && i0CatEffScaled > 0) {
+        const ePosS = Math.exp(supportAlphaEff * fThermo * etaCathode);
+        const eNegS = Math.exp(-(1 - supportAlphaEff) * fThermo * etaCathode);
+        const ePosC = Math.exp(catAlphaEff * fThermo * etaCathode);
+        const eNegC = Math.exp(-(1 - catAlphaEff) * fThermo * etaCathode);
+        dJdEtaC =
+          fThermo *
+          (supportI0Eff * (supportAlphaEff * ePosS + (1 - supportAlphaEff) * eNegS) +
+            i0CatEffScaled * (catAlphaEff * ePosC + (1 - catAlphaEff) * eNegC));
+      } else {
+        const activeI0 = isCoatedCatalyst ? supportI0Eff : catI0Eff;
+        const activeA = isCoatedCatalyst ? supportAlphaEff : catAlphaEff;
+        const ePos = Math.exp(activeA * fThermo * etaCathode);
+        const eNeg = Math.exp(-(1 - activeA) * fThermo * etaCathode);
+        dJdEtaC = fThermo * activeI0 * (activeA * ePos + (1 - activeA) * eNeg);
+      }
+      const dEtaCdI = 1 / Math.max(1e-15, cathodeArea * dJdEtaC);
+
+      const jC = curr / cathodeArea;
+      const denomConc = Math.max(1e-12, jLimO2Apm2 * (1 - Math.min(TRANSPORT_PLATEAU_FRACTION, jC / Math.max(1e-12, jLimO2Apm2))));
+      const dEtaConcDI = concPrefactor / (cathodeArea * denomConc);
+
+      const dfdI = -(dEtaAdI + dEtaCdI + dEtaConcDI + rTotalLinear);
+      const next = curr - rVal / dfdI;
+      curr = next > lo && next < hi ? next : 0.5 * (lo + hi);
     }
     solvedI = 0.5 * (lo + hi);
   }
@@ -778,24 +1381,39 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
   const terminalV = Math.max(0, solvedI * config.externalResistanceOhm);
   const powerW = terminalV * solvedI;
   const voltageBalanceResidualV = eRev - (terminalV + etaAnode + etaCathode + etaOhm + etaConc);
+  const o2Solved = calcO2AndSupply(solvedI);
 
-  const theoreticalCurrentA = coulombsPerKgCod * codUptakeRateKgPerM3S * config.anodeVolumeM3;
+  const theoreticalCurrentA = coulombsPerKgCod * rCodTotalKgPerS;
   const instantaneousCe =
     theoreticalCurrentA > 1e-12 ? Math.min(1, Math.max(0, solvedI / theoreticalCurrentA)) : 0;
+
+  const jAnode = solvedI / anodeArea;
+  const jCathode = solvedI / cathodeArea;
 
   return {
     voltageV: terminalV,
     currentA: solvedI,
     powerW,
-    currentDensityApm2: solvedI / area,
-    powerDensityWpm2: powerW / area,
+    currentDensityApm2: jAnode,
+    anodeCurrentDensityApm2: jAnode,
+    cathodeCurrentDensityApm2: jCathode,
+    powerDensityWpm2: powerW / anodeArea,
+    cathodePowerDensityWpm2: powerW / cathodeArea,
+    volumetricPowerDensityWPerM3: powerW / volumeM3,
     codUptakeRateKgPerM3S,
-    electronSupplyBoundA,
+    electronSupplyBoundA: o2Solved.iSupplyA,
     activationLossV: etaAnode + etaCathode,
     anodeActivationLossV: etaAnode,
     cathodeActivationLossV: etaCathode,
     ohmicLossV: etaOhm,
     concentrationLossV: etaConc,
+    cathodeOverpotentialV: etaCathode + etaConc,
+    cathodeTafelSlopeMvPerDec,
+    cathodeLimitingCurrentDensityApm2: jLimO2Apm2,
+    oxygenOrrFluxMolPerS: o2Solved.nO2Orr,
+    oxygenCrossoverFluxMolPerS: o2Solved.nO2Cross,
+    aerobicCodSinkKgPerS: o2Solved.codAerobicKgPerS,
+    anaerobicCodAvailableKgPerS: o2Solved.codAnaerobicKgPerS,
     reversibleVoltageV: eRev,
     effectiveInternalResistanceOhm: rOhmic,
     ohmicBreakdown,
@@ -808,7 +1426,7 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       concentrationLossV: etaConc,
       voltageBalanceResidualV,
     },
-    effectiveCeCeiling,
+    effectiveCeCeiling: o2Solved.ceCeiling,
     instantaneousCe,
     solverStatus: status,
   };
@@ -861,12 +1479,23 @@ export function buildSnapshot(
       ? 0
       : Math.min(1, Math.max(0, state.biomassKgPerM3 / Math.max(1e-6, config.maxBiomassKgPerM3)));
 
-  const areaToVolumeRatioPerM = config.electrodeAreaM2 / Math.max(1e-9, V);
+  const { anodeAreaM2 } = resolveElectrodeAreas(config);
+  const areaToVolumeRatioPerM = anodeAreaM2 / Math.max(1e-9, V);
 
   return {
     snapshotKind,
     state: { ...state },
     outputs,
+    powerDensityMWPerM2: outputs.powerDensityWpm2 * 1000,
+    cathodePowerDensityMWPerM2: outputs.cathodePowerDensityWpm2 * 1000,
+    volumetricPowerDensityWPerM3: outputs.volumetricPowerDensityWPerM3,
+    anodeCurrentDensityApm2: outputs.anodeCurrentDensityApm2,
+    cathodeCurrentDensityApm2: outputs.cathodeCurrentDensityApm2,
+    cathodeTafelSlopeMvPerDec: outputs.cathodeTafelSlopeMvPerDec,
+    cathodeLimitingCurrentDensityApm2: outputs.cathodeLimitingCurrentDensityApm2,
+    oxygenOrrFluxMolPerS: outputs.oxygenOrrFluxMolPerS,
+    oxygenCrossoverFluxMolPerS: outputs.oxygenCrossoverFluxMolPerS,
+    cathodeOverpotentialV: outputs.cathodeOverpotentialV,
     codRemovalFraction,
     coulombicEfficiency,
     massBalanceResidualKg,

@@ -411,7 +411,8 @@ export function SensitivityTornadoChart({ bars, t }: SensitivityTornadoChartProp
     temperatureK: t.parameters.temperature,
     ph: t.parameters.ph,
     electrodeSpacingM: t.parameters.electrodeSpacing,
-    electrodeAreaM2: t.parameters.electrodeArea,
+    anodeAreaM2: t.parameters.anodeArea,
+    cathodeAreaM2: t.parameters.cathodeArea,
     electrolyteConductivitySPerM: t.parameters.electrolyteConductivity,
     currentCodKgPerM3: t.parameters.currentCod,
   };

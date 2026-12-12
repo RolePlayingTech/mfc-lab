@@ -1,5 +1,7 @@
 import type { KeyboardEvent } from 'react';
+import { getGdl } from '../data/catalogs/materials.ts';
 import type { TranslationDictionary } from '../i18n/types.ts';
+import { resolveElectrodeAreas } from '../simulation/engine.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
 import type { ReactorPartId, StudioTheme } from './types.ts';
 
@@ -27,6 +29,18 @@ export function Reactor2DFallback({
   const powerDensityMw = (snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1);
   const codMgL = (snapshot.state.codKgPerM3 * 1000).toFixed(0);
   const biofilmWidth = snapshot.biofilmCoverage <= 0 ? 0 : 8 + snapshot.biofilmCoverage * 26;
+  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
+  const anodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(anodeAreaM2 * 10000) * 14));
+  const cathodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(cathodeAreaM2 * 10000) * 14));
+  const anodeY = 205 - anodeHeight * 0.5;
+  const cathodeY = 205 - cathodeHeight * 0.5;
+  const gdl = getGdl(config.gdlId);
+  const gdlShortLabel =
+    gdl.architecture === 'rolled-ac-mesh'
+      ? 'PTFE/SS'
+      : gdl.ptfeDiffusionLayers > 0
+        ? `${gdl.ptfeDiffusionLayers} DL PTFE`
+        : t.viewport2d.gdlPtfe;
 
   const strokePrimary = isLight ? '#334155' : '#64748b';
   const textPrimary = isLight ? '#0f172a' : '#e2e8f0';
@@ -101,9 +115,9 @@ export function Reactor2DFallback({
             {/* Anode Electrode */}
             <rect
               x="176"
-              y="135"
+              y={anodeY}
               width="28"
-              height="140"
+              height={anodeHeight}
               rx="4"
               fill="#1f2937"
               stroke={strokeFor('anodeElectrode', '#475569')}
@@ -114,9 +128,9 @@ export function Reactor2DFallback({
             {biofilmWidth > 0 && (
               <rect
                 x="204"
-                y="142"
+                y={anodeY + 6}
                 width={biofilmWidth}
-                height="126"
+                height={Math.max(40, anodeHeight - 12)}
                 rx="5"
                 fill="#65a30d"
                 fillOpacity="0.82"
@@ -128,9 +142,9 @@ export function Reactor2DFallback({
             {/* Air-Cathode Catalyst + GDL on right wall */}
             <rect
               x="454"
-              y="130"
+              y={cathodeY}
               width="26"
-              height="150"
+              height={cathodeHeight}
               rx="3"
               fill="#64748b"
               stroke={strokeFor('cathodeElectrode', '#334155')}
@@ -154,7 +168,7 @@ export function Reactor2DFallback({
               {t.viewport2d.ambientOxygen}
             </text>
             <text x="540" y="216" textAnchor="middle" fill={textMuted} fontSize="12">
-              {t.viewport2d.gdlPtfe}
+              {gdlShortLabel}
             </text>
             <text x="330" y="210" textAnchor="middle" fill="var(--chart-red)" fontSize="13" fontWeight="600">
               {t.viewport2d.cationsFlow}
@@ -205,9 +219,9 @@ export function Reactor2DFallback({
             {/* Anode */}
             <rect
               x="140"
-              y="138"
+              y={anodeY}
               width="26"
-              height="136"
+              height={anodeHeight}
               rx="4"
               fill="#1f2937"
               stroke={strokeFor('anodeElectrode', '#475569')}
@@ -218,9 +232,9 @@ export function Reactor2DFallback({
             {biofilmWidth > 0 && (
               <rect
                 x="166"
-                y="145"
+                y={anodeY + 6}
                 width={biofilmWidth}
-                height="122"
+                height={Math.max(40, anodeHeight - 12)}
                 rx="5"
                 fill="#65a30d"
                 fillOpacity="0.82"
@@ -232,9 +246,9 @@ export function Reactor2DFallback({
             {/* Cathode */}
             <rect
               x="492"
-              y="138"
+              y={cathodeY}
               width="26"
-              height="136"
+              height={cathodeHeight}
               rx="4"
               fill="#64748b"
               stroke={strokeFor('cathodeElectrode', '#334155')}
