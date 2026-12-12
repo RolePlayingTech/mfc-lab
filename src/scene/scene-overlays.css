@@ -356,7 +356,16 @@
   }
 
   .studio-bottomleft-stack {
-    max-width: calc(100% - 24px);
-    bottom: 46px;
+    max-width: calc(100% - 142px);
+    left: 8px;
+    bottom: 8px;
+  }
+
+  .studio-scale-card {
+    padding: 4px 7px;
+  }
+
+  .studio-scale-dims {
+    display: none;
   }
 }

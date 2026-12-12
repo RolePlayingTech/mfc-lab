@@ -869,6 +869,8 @@ export interface TranslationDictionary {
     noFeasibleSolution: string;
     l2SolverNonConverged: string;
     substrateDepletedNernstFloor: string;
+    backPlateTwoActiveFaces: string;
+    electrodeSpacingExceedsChamberDepth: string;
     webglFallbackActive: string;
     invalidManifest: string;
   };

@@ -909,6 +909,10 @@ export const en: TranslationDictionary = {
       'L2 1D porous-anode solver did not reach full convergence tolerance at this extreme operating point; residuals are exposed in the spatial profile.',
     substrateDepletedNernstFloor:
       'Bulk biodegradable COD is depleted (S = 0); loaded current is zero and ideal Nernst potential is floored at S_floor = 10⁻⁶ kg/m³.',
+    backPlateTwoActiveFaces:
+      'Back-plate collector with 2 active faces is physically inconsistent: the sealed back plate blocks electrolyte contact on face x = 0.',
+    electrodeSpacingExceedsChamberDepth:
+      'Electrode spacing exceeds chamber depth; spacing cannot physically fit inside the declared chamber dimension.',
     webglFallbackActive: 'WebGL2 unavailable — switched to accessible 2D schematic.',
     invalidManifest: 'Imported manifest JSON failed configuration validation.',
   },

@@ -67,6 +67,10 @@ function formatWarningMessage(code: string, t: TranslationDictionary): string {
       return t.warnings.l2SolverNonConverged;
     case 'substrate_depleted_nernst_floor':
       return t.warnings.substrateDepletedNernstFloor;
+    case 'back_plate_two_active_faces':
+      return t.warnings.backPlateTwoActiveFaces;
+    case 'electrode_spacing_exceeds_chamber_depth':
+      return t.warnings.electrodeSpacingExceedsChamberDepth;
     default:
       return t.warnings.outOfRange;
   }
@@ -684,6 +688,7 @@ export function App() {
       <DynamicExperimentSection
         sim={sim}
         t={t}
+        locale={locale}
         sceneSource={sceneSource}
         onSceneSourceChange={setSceneSource}
         savedRuns={runs}

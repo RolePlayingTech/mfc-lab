@@ -909,6 +909,10 @@ export const pl: TranslationDictionary = {
       'Solwer 1D porowatej anody L2 nie osiągnął pełnej zbieżności w tym skrajnym punkcie pracy; reszty bilansu pokazano na wykresie przestrzennym.',
     substrateDepletedNernstFloor:
       'Biodegradowalne ChZT w komorze jest wyczerpane (S = 0); prąd pod obciążeniem wynosi zero, a potencjał Nernsta jest ograniczony progiem S_floor = 10⁻⁶ kg/m³.',
+    backPlateTwoActiveFaces:
+      'Kolektor płytowy z tyłu przy 2 aktywnych powierzchniach jest fizycznie sprzeczny: tylna płyta blokuje dostęp elektrolitu przy x = 0.',
+    electrodeSpacingExceedsChamberDepth:
+      'Rozstaw elektrod przekracza głębokość komory; elektrody nie mieszczą się w zadeklarowanym wymiarze reaktora.',
     webglFallbackActive: 'WebGL2 jest niedostępny — przełączono na schemat 2D.',
     invalidManifest: 'Zaimportowany manifest JSON nie przeszedł walidacji parametrów.',
   },
