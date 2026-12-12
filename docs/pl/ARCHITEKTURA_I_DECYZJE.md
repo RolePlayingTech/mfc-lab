@@ -122,3 +122,29 @@ c:\repos\mfc-lab\
 2. **Krok B — Silnik L0/L1 i Web Worker:** Przeniesienie i naprawa wybranych równań z `vendor/mess-simulations`, implementacja modeli L0 i L1 z testami bilansu COD/elektronów oraz uruchomienie workera.
 3. **Krok C — Scena 3D i oba tryby UI (`PL` / `EN`):** Zbudowanie proceduralnego dwukomorowego reaktora (przekrój, widok rozłożony, zbliżenie biofilmu, widok 2D) oraz interfejsów `Explore` i `Research Lab` z przełącznikiem języka `PL | EN`.
 4. **Krok D — Testy E2E, regresja wizualna i profilowanie:** Testy Playwright na obu trybach i widokach mobilnych, przegląd zrzutów ekranu oraz pomiary wydajności (FPS / czas klatki / przepustowość workera).
+
+
+---
+
+## 6. Uwaga UX: wybór poziomu modelu w Laboratorium (2026-12-12)
+
+**Status: zaakceptowany kierunek do uwzględnienia przy kolejnej zmianie interfejsu; notatka projektowa, bez implementacji w tym commicie.**
+
+Obecny przełącznik `L0 / L1 / L2` wybiera **poziom szczegółowości i zakres fizyki modelu**, a nie warunki pracy ogniwa. Interfejs powinien komunikować tę różnicę wprost.
+
+### Proponowane nazwy
+
+| Poziom | Etykieta w interfejsie | Znaczenie |
+| --- | --- | --- |
+| `L0` | **L0 – Uproszczony obwód** | Analityczny obwód zastępczy `E_oc / R_int`; benchmark elektryczny bez biologii, kinetyki elektrod i transportu. |
+| `L1` | **L1 – Biologia i elektrochemia** | Skupiony, dobrze wymieszany model sprzęgający ChZT, biomasę/biofilm, kinetykę Monoda, Butlera–Volmera i straty elektrochemiczne; bez rozkładów przestrzennych wewnątrz anody. |
+| `L2` | **L2 – Przestrzenny model anody 1D** | Rozszerzenie L1 o przestrzenne obliczenia metodą objętości skończonych (FVM): profile substratu i tlenu, potencjały fazy stałej i ciekłej oraz lokalna gęstość prądu w porowatej anodzie. |
+
+### Zasady prezentacji w UI
+
+- Dodać widoczną etykietę **„Poziom modelu”** bezpośrednio nad przełącznikiem L0/L1/L2. Nie zmieniać bezrefleksyjnie nagłówka całej karty „Warunki pracy” na „Poziom modelu”: karta zawiera również tryb wsadowy/przepływowy i rezystancję obciążenia. Jeśli potrzebny jest jeden wspólny nagłówek karty, można rozważyć **„Model i warunki pracy”**.
+- Dodać krótkie opisy lub podpowiedzi kontekstowe dla każdego poziomu, wyjaśniające zarówno to, co model uwzględnia, jak i najważniejsze ograniczenia (zwłaszcza brak gradientów przestrzennych w L1).
+- Zachować oznaczenie pochodzenia parametrów, ale wyraźnie oddzielić je od poziomu modelu. **„Ilustracyjny” / „Literaturowy” / „Skalibrowany” opisuje pochodzenie lub status parametrów, a nie poziom L0/L1/L2**; nie może wyglądać jak kolejny tryb symulacji.
+- Rekomendowany punkt startowy dla typowej pracy: **L1**. L0 pozostaje prostym benchmarkiem/analitycznym punktem odniesienia, a L2 trybem do badań wpływu transportu i geometrii porowatej anody.
+- Nie sugerować, że wyższy poziom automatycznie oznacza wynik bliższy rzeczywistości. Większa szczegółowość modelu nie zastępuje walidacji; parametry oznaczone jako ilustracyjne nadal dają wyniki poglądowe, również w L2.
+
