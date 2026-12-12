@@ -112,6 +112,7 @@ export const en: TranslationDictionary = {
     catalystLoadingNotApplicable: 'N/A — monolithic / uncatalyzed electrode',
     catalystLoadingBareRecovery: 'L = 0 mg/cm² — bare carbon-cloth support kinetics recovered.',
     gdlSelector: 'Gas diffusion layer (GDL)',
+    gdlSubmergedBadge: 'Aqueous',
     gdlSubmergedNote: 'Submerged aqueous catholyte (no air-breathing GDL in Dual-Chamber H-Cell).',
     airSideOxygen: 'Air-side O₂ mole fraction',
     airSideOxygenAmbientSnap: 'Air (21%)',

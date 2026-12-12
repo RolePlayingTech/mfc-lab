@@ -111,12 +111,14 @@ export function migrateSimulationConfig(
         ? getCathodeMaterial(cathodeMaterialId).referenceLoadingMgPerCm2.value
         : fallbackConfig.catalystLoadingMgPerCm2;
 
+  // Resolve experiment-local overrides strictly from the imported manifest — never leak
+  // active session overrides, cathode presets, or manual R overrides from fallbackConfig.
   const researchOverrides =
     incomingCfg.researchOverrides !== undefined
       ? incomingCfg.researchOverrides
       : incomingOverrides !== undefined
         ? incomingOverrides
-        : fallbackConfig.researchOverrides;
+        : undefined;
 
   // Strip deprecated `electrodeAreaM2` after clean migration into independent anode/cathode areas
   const restIncoming = { ...incomingCfg };
@@ -134,13 +136,20 @@ export function migrateSimulationConfig(
       incomingCfg.airSideRelativeHumidity ?? fallbackConfig.airSideRelativeHumidity,
     airSideOxygenMoleFraction:
       incomingCfg.airSideOxygenMoleFraction ?? fallbackConfig.airSideOxygenMoleFraction,
-    ...(researchOverrides && researchOverrides.length > 0 ? { researchOverrides } : {}),
     geometry: {
       ...fallbackConfig.geometry,
       ...(incomingCfg.geometry ?? {}),
     },
   };
   delete candidate.electrodeAreaM2;
+  if (researchOverrides !== undefined && (!Array.isArray(researchOverrides) || researchOverrides.length > 0)) {
+    candidate.researchOverrides = researchOverrides;
+  } else {
+    delete candidate.researchOverrides;
+  }
+  if (incomingCfg.cathodeAssemblyPresetId === undefined) {
+    delete candidate.cathodeAssemblyPresetId;
+  }
   return candidate;
 }
 

@@ -1126,7 +1126,7 @@ export function ResearchPanel({
                 badgeText={
                   config.topology === 'air-cathode-mfc'
                     ? `${activeGdl.ptfeDiffusionLayers} DL`
-                    : 'Aqueous'
+                    : t.parameters.gdlSubmergedBadge
                 }
                 metaItems={[
                   {

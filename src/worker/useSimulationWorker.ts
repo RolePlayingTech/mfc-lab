@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_MFC_CONFIG } from '../data/presets.ts';
+import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
+import { migrateSimulationConfig } from '../simulation/serialization.ts';
 import {
   classifyDominantLoss,
   computeSensitivityTornado,
@@ -30,6 +31,17 @@ import type {
   WorkerCommand,
   WorkerMessage,
 } from './protocol.ts';
+
+function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
+  const cloned = cloneConfig(config);
+  if (cloned.schemaVersion === '0.2.0' || cloned.schemaVersion === '0.3.0') {
+    const fallback = getPresetForTopology(
+      cloned.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc'
+    );
+    return migrateSimulationConfig(cloned, fallback);
+  }
+  return cloned;
+}
 
 function createInitialReferenceDomain(config: SimulationConfig): ReferenceDomainState {
   const cfg = cloneConfig(config);
@@ -227,11 +239,11 @@ export function useSimulationWorker(
 
   const setLiveConfig = useCallback(
     (newConfig: SimulationConfig) => {
-      const cloned = cloneConfig(newConfig);
-      if (validateConfig(cloned).valid) {
-        setLiveConfigState(cloned);
+      const normalized = normalizeIncomingConfig(newConfig);
+      if (validateConfig(normalized).valid) {
+        setLiveConfigState(normalized);
       }
-      post({ type: 'setLiveConfig', config: cloned });
+      post({ type: 'setLiveConfig', config: normalized });
     },
     [post]
   );

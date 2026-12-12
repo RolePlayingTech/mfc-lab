@@ -114,6 +114,7 @@ export interface TranslationDictionary {
     catalystLoadingNotApplicable: string;
     catalystLoadingBareRecovery: string;
     gdlSelector: string;
+    gdlSubmergedBadge: string;
     gdlSubmergedNote: string;
     airSideOxygen: string;
     airSideOxygenAmbientSnap: string;

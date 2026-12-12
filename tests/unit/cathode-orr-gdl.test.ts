@@ -663,5 +663,120 @@ describe('Issue #5 — Schema v0.4.0 Migration, OCV Infinity, L0 Independence & 
     expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, airSideRelativeHumidity: 1.5 }).valid).toBe(false);
     expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, airSideOxygenMoleFraction: 0 }).valid).toBe(false);
     expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, catalystLoadingMgPerCm2: -0.2 }).valid).toBe(false);
+
+    // Topology-GDL compatibility strictly enforced (prevents 10x H-Cell j_lim inflation or invalid Air GDL)
+    const hcellAirGdl = validateConfig({ ...DUAL_CHAMBER_HCELL_PRESET, gdlId: 'ptfe-4dl' });
+    expect(hcellAirGdl.valid).toBe(false);
+    expect(hcellAirGdl.errors.join(' ')).toContain('incompatible');
+
+    const airSubmergedGdl = validateConfig({
+      ...AIR_CATHODE_MFC_PRESET,
+      gdlId: 'submerged-aqueous',
+    });
+    expect(airSubmergedGdl.valid).toBe(false);
+    expect(airSubmergedGdl.errors.join(' ')).toContain('incompatible');
+
+    // Non-object / null researchOverrides entries must fail validation cleanly without throwing TypeError
+    const nullOverrideCfg = {
+      ...AIR_CATHODE_MFC_PRESET,
+      researchOverrides: [null as unknown as NonNullable<SimulationConfig['researchOverrides']>[number]],
+    };
+    expect(() => validateConfig(nullOverrideCfg)).not.toThrow();
+    expect(validateConfig(nullOverrideCfg).valid).toBe(false);
+  });
+
+  it('closes exact O(1) supply fixed point under flooded supply-limited conditions with zero CE/current violation', () => {
+    // Exact repro from science verification: flooded GDL (k_cross == k_ORR -> L = f_an,e ~ 0.72) + low COD/biomass
+    for (const sw of [0.75, 0.8, 0.85, 0.92, 0.95]) {
+      const cfg: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        initialCodKgPerM3: 0.15,
+        influentCodKgPerM3: 0.15,
+        initialBiomassKgPerM3: 0.03,
+        externalResistanceOhm: 10,
+        researchOverrides: [
+          {
+            parameterPath: 'gdl.waterSaturation',
+            overrideValue: sw,
+            unit: '1',
+            validRange: [0, 0.98],
+            status: 'illustrative',
+            source: 'flooded supply fixed-point regression',
+          },
+        ],
+      };
+      const snap = buildSnapshot(createInitialState(cfg), cfg, 'reference');
+      expect(snap.outputs.currentA).toBeLessThanOrEqual(snap.outputs.electronSupplyBoundA + 1e-15);
+      expect(snap.outputs.instantaneousCe).toBeLessThanOrEqual(snap.outputs.effectiveCeCeiling + 1e-15);
+      if (sw === 0.8) {
+        expect(snap.outputs.solverStatus).toBe('supply_limited');
+        expect(Math.abs(snap.outputs.currentA - snap.outputs.electronSupplyBoundA)).toBeLessThan(1e-14);
+      }
+    }
+
+    // Crossover-dominated regime (I_bio <= I_cross,0): exact fixed point is strictly I = 0
+    const zeroNetCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      initialCodKgPerM3: 0.01,
+      influentCodKgPerM3: 0.01,
+      initialBiomassKgPerM3: 0.005,
+      externalResistanceOhm: 10,
+      gdlId: 'ptfe-0dl',
+    };
+    const zeroSnap = buildSnapshot(createInitialState(zeroNetCfg), zeroNetCfg, 'reference');
+    expect(zeroSnap.outputs.currentA).toBe(0);
+    expect(zeroSnap.outputs.electronSupplyBoundA).toBe(0);
+    expect(zeroSnap.outputs.instantaneousCe).toBe(0);
+    expect(zeroSnap.outputs.solverStatus).toBe('supply_limited');
+  });
+
+  it('does not leak active session researchOverrides or cathodeAssemblyPresetId into clean imported manifests', () => {
+    const activeSessionWithOverrides: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      cathodeAssemblyPresetId: 'air-ptc-05-4dl',
+      researchOverrides: [
+        {
+          parameterPath: 'gdl.waterSaturation',
+          overrideValue: 0.85,
+          unit: '1',
+          validRange: [0, 0.98],
+          status: 'illustrative',
+          source: 'active session flooded test',
+        },
+      ],
+    };
+
+    // Clean v0.4.0 manifest with NO overrides and NO cathodeAssemblyPresetId
+    const cleanV04 = serializeSimulationJson({
+      schemaVersion: '0.4.0',
+      config: {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        cathodeAssemblyPresetId: undefined,
+        researchOverrides: undefined,
+        externalResistanceOhm: 220,
+      },
+    });
+    const resCleanV04 = parseImportedManifestConfig(cleanV04, activeSessionWithOverrides);
+    expect(resCleanV04.ok).toBe(true);
+    expect(resCleanV04.config?.researchOverrides).toBeUndefined();
+    expect(resCleanV04.config?.cathodeAssemblyPresetId).toBeUndefined();
+    expect(resCleanV04.config?.externalResistanceOhm).toBe(220);
+
+    // Clean legacy v0.3.0 manifest imported while session has active overrides
+    const cleanV03 = JSON.stringify({
+      schemaVersion: '0.3.0',
+      config: {
+        schemaVersion: '0.3.0',
+        topology: 'dual-chamber-hcell',
+        electrodeAreaM2: 0.002,
+        externalResistanceOhm: 300,
+      },
+    });
+    const resCleanV03 = parseImportedManifestConfig(cleanV03, activeSessionWithOverrides);
+    expect(resCleanV03.ok).toBe(true);
+    expect(resCleanV03.config?.schemaVersion).toBe('0.4.0');
+    expect(resCleanV03.config?.gdlId).toBe('submerged-aqueous');
+    expect(resCleanV03.config?.researchOverrides).toBeUndefined();
+    expect(resCleanV03.config?.cathodeAssemblyPresetId).toBeUndefined();
   });
 });

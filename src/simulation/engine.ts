@@ -134,7 +134,7 @@ export interface ResolvedResearchOverrides {
 export function resolveResearchOverrides(
   overrides?: readonly ExperimentParameterOverride[]
 ): ResolvedResearchOverrides {
-  if (!overrides || overrides.length === 0) return {};
+  if (!Array.isArray(overrides) || overrides.length === 0) return {};
   const resolved: {
     cathodeTransferCoefficientAlpha?: number;
     gdlPorosity?: number;
@@ -146,7 +146,7 @@ export function resolveResearchOverrides(
   } = {};
 
   for (const ov of overrides) {
-    if (!Number.isFinite(ov.overrideValue)) continue;
+    if (!ov || typeof ov !== 'object' || !Number.isFinite(ov.overrideValue)) continue;
     const canonical = resolveCanonicalOverridePath(ov.parameterPath);
     switch (canonical) {
       case 'cathode.transferCoefficientAlpha':
@@ -359,12 +359,18 @@ export function cloneConfig(config: SimulationConfig): SimulationConfig {
   return {
     ...config,
     geometry: { ...config.geometry },
-    ...(config.researchOverrides
+    ...(Array.isArray(config.researchOverrides)
       ? {
-          researchOverrides: config.researchOverrides.map((ov) => ({
-            ...ov,
-            ...(ov.validRange ? { validRange: [ov.validRange[0], ov.validRange[1]] as const } : {}),
-          })),
+          researchOverrides: config.researchOverrides.map((ov) =>
+            ov && typeof ov === 'object'
+              ? {
+                  ...ov,
+                  ...(ov.validRange
+                    ? { validRange: [ov.validRange[0], ov.validRange[1]] as const }
+                    : {}),
+                }
+              : ov
+          ),
         }
       : {}),
   };
@@ -721,6 +727,20 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   }
   if (!hasGdl(config.gdlId)) {
     errors.push(`unknown gdlId: ${config.gdlId}`);
+  } else {
+    const gdl = getGdl(config.gdlId);
+    if (config.topology === 'dual-chamber-hcell' && gdl.architecture !== 'submerged-aqueous') {
+      errors.push(
+        `gdlId "${config.gdlId}" (${gdl.architecture}) is incompatible with dual-chamber-hcell topology (requires submerged-aqueous)`
+      );
+    } else if (
+      config.topology === 'air-cathode-mfc' &&
+      gdl.architecture === 'submerged-aqueous'
+    ) {
+      errors.push(
+        `gdlId "${config.gdlId}" (submerged-aqueous) is incompatible with air-cathode-mfc topology`
+      );
+    }
   }
   if (
     config.cathodeAssemblyPresetId !== undefined &&
@@ -737,6 +757,10 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
       errors.push('researchOverrides must be an array when provided');
     } else {
       for (const ov of config.researchOverrides) {
+        if (!ov || typeof ov !== 'object') {
+          errors.push('each researchOverrides entry must be an object');
+          continue;
+        }
         const baseErrs = validateExperimentParameterOverride(ov);
         if (baseErrs.length > 0) {
           errors.push(...baseErrs);
@@ -1163,19 +1187,37 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
   // Cathodic O2 transport limiting current [A] scales strictly with cathodeAreaM2 (NEVER anode area or BET!)
   const iTransportMaxA = jLimO2Apm2 * cathodeArea * TRANSPORT_PLATEAU_FRACTION;
 
-  // Self-consistent upper current bound satisfying I <= min(I_supply(I), I_transport_max)
-  // Since I_supply(I) is monotone non-decreasing in I, fixed-point iteration from iTransportMaxA converges rapidly.
-  let iUpperA = Math.min(iTransportMaxA, calcO2AndSupply(iTransportMaxA).iSupplyA);
-  for (let k = 0; k < 12; k++) {
-    const nextBound = Math.min(iTransportMaxA, calcO2AndSupply(iUpperA).iSupplyA);
-    if (Math.abs(nextBound - iUpperA) <= 1e-15 * Math.max(1, iUpperA)) {
-      iUpperA = nextBound;
-      break;
+  // Exact O(1) closed-form fixed point of I_supply(I) = max(0, I_bio - I_cross,0 + L * I) on [0, I_trans]:
+  // Since k_cross <= k_ORR and f_an,e <= 1 - Y_net < 1, slope L = f_an,e * (k_cross / k_ORR) < 1 strictly.
+  // Eliminates Picard convergence lag under flooded GDL regimes (L -> f_an,e), closing currentA <= electronSupplyBoundA
+  // and instantaneousCe <= effectiveCeCeiling to machine precision (< 1e-15).
+  const iBioMaxA = fAnEet * coulombsPerKgCod * rCodTotalKgPerS;
+  const iLimRawA = jLimO2Apm2 * cathodeArea;
+  const iCrossZeroA =
+    iLimRawA > 0
+      ? fAnEet *
+        PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 *
+        PHYSICAL_CONSTANTS.FARADAY *
+        transport.kCrossoverMPerS *
+        transport.cSatLiqMolPerM3 *
+        cathodeArea
+      : 0;
+  const slopeL = iLimRawA > 0 ? iCrossZeroA / iLimRawA : 0;
+  const iSupplyFixedA =
+    iBioMaxA <= iCrossZeroA
+      ? 0
+      : slopeL < 1 - 1e-12
+        ? (iBioMaxA - iCrossZeroA) / (1 - slopeL)
+        : Number.POSITIVE_INFINITY;
+  const isTransportBound = iTransportMaxA <= iSupplyFixedA;
+  let iUpperA = Math.min(iTransportMaxA, iSupplyFixedA);
+  // Guard IEEE-754 last-bit rounding so solved current never exceeds electronSupplyBoundA even by 1 ULP
+  if (!isTransportBound && iUpperA > 0) {
+    const supAtUpper = calcO2AndSupply(iUpperA).iSupplyA;
+    if (iUpperA > supAtUpper) {
+      iUpperA = Math.max(0, iUpperA * (1 - 1e-15));
     }
-    iUpperA = nextBound;
   }
-  const o2AtBound = calcO2AndSupply(iUpperA);
-  const isTransportBound = iTransportMaxA <= o2AtBound.iSupplyA;
 
   if (iUpperA <= 1e-12 || eRev <= 1e-9) {
     const o2Zero = calcO2AndSupply(0);

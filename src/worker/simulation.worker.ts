@@ -2,7 +2,9 @@ import {
   AIR_CATHODE_MFC_PRESET,
   DEFAULT_MFC_CONFIG,
   DUAL_CHAMBER_HCELL_PRESET,
+  getPresetForTopology,
 } from '../data/presets.ts';
+import { migrateSimulationConfig } from '../simulation/serialization.ts';
 import {
   classifyDominantLoss,
   computeSensitivityTornado,
@@ -330,6 +332,17 @@ function isExperimentIdleAtZero(): boolean {
   );
 }
 
+function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
+  const cloned = cloneConfig(config);
+  if (cloned.schemaVersion === '0.2.0' || cloned.schemaVersion === '0.3.0') {
+    const fallback = getPresetForTopology(
+      cloned.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc'
+    );
+    return migrateSimulationConfig(cloned, fallback);
+  }
+  return cloned;
+}
+
 self.onmessage = (event: MessageEvent<WorkerCommand>) => {
   const cmd = event.data;
   const reqId = cmd.requestId ?? 0;
@@ -337,7 +350,7 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
   try {
     switch (cmd.type) {
       case 'init': {
-        const candidate = cloneConfig(cmd.config);
+        const candidate = normalizeIncomingConfig(cmd.config);
         const check = validateConfig(candidate);
         if (!check.valid) {
           emitError(check.errors.join('; '), reqId);
@@ -412,7 +425,7 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'setLiveConfig': {
-        const candidate = cloneConfig(cmd.config);
+        const candidate = normalizeIncomingConfig(cmd.config);
         const check = validateConfig(candidate);
         if (!check.valid) {
           emitError(check.errors.join('; '), reqId);

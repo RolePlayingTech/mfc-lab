@@ -240,7 +240,10 @@ export function validateExperimentParameterOverride(
   override: ExperimentParameterOverride
 ): string[] {
   const errors: string[] = [];
-  if (!override.parameterPath || override.parameterPath.trim().length === 0) {
+  if (!override || typeof override !== 'object') {
+    return ['override entry must be an object'];
+  }
+  if (typeof override.parameterPath !== 'string' || override.parameterPath.trim().length === 0) {
     errors.push('parameterPath must be non-empty');
   }
   if (!Number.isFinite(override.overrideValue)) {

@@ -112,6 +112,7 @@ export const pl: TranslationDictionary = {
     catalystLoadingNotApplicable: 'Nie dotyczy — elektroda lita / bez katalizatora',
     catalystLoadingBareRecovery: 'L = 0 mg/cm² — odtworzona kinetyka gołego nośnika węglowego.',
     gdlSelector: 'Warstwa dyfuzyjna gazu (GDL)',
+    gdlSubmergedBadge: 'Wodny',
     gdlSubmergedNote: 'Katoda zanurzona w napowietrzanym katolicie (brak GDL w układzie H-Cell).',
     airSideOxygen: 'Ułamek molowy O₂ (strona powietrza)',
     airSideOxygenAmbientSnap: 'Powietrze (21%)',

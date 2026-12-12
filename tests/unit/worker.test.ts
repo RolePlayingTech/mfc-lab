@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIR_CATHODE_MFC_PRESET } from '../../src/data/presets.ts';
+import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import type { SimulationConfig } from '../../src/simulation/types.ts';
 import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
 
 describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', () => {
@@ -247,5 +248,83 @@ describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', 
     const afterSync = lastByType('experimentSnapshot')?.experiment;
     expect(afterSync!.config.externalResistanceOhm).toBe(500);
     expect(afterSync!.config.ph).toBeCloseTo(7.4, 8);
+  });
+
+  it('migrates legacy 0.3.0 SavedRun configs on init and setLiveConfig while keeping 0.4.0 validation strict', () => {
+    const legacy030Run = {
+      schemaVersion: '0.3.0',
+      topology: 'dual-chamber-hcell',
+      fidelity: 'L1',
+      seed: 42,
+      provenance: 'illustrative',
+      anodeMaterialId: 'carbon-cloth',
+      cathodeMaterialId: 'pt-c',
+      surfaceTreatmentId: 'none',
+      membraneMaterialId: 'nafion-117',
+      microbeId: 'geobacter_sulfurreducens_pca',
+      geometry: { shape: 'rectangular', widthM: 0.08, heightM: 0.08, depthM: 0.08 },
+      externalResistanceOhm: 280,
+      anodeVolumeM3: 0.000512,
+      electrodeAreaM2: 0.0022,
+      electrodeSpacingM: 0.04,
+      electrolyteConductivitySPerM: 0.8,
+      deriveInternalResistance: true,
+      temperatureK: 298.15,
+      ph: 7.0,
+      flowRateM3PerS: 0,
+      initialCodKgPerM3: 1.0,
+      influentCodKgPerM3: 1.0,
+      initialBiomassKgPerM3: 0.25,
+      openCircuitVoltageV: 0.78,
+      internalResistanceOhm: 35,
+      maxUptakeRatePerS: 1.6e-5,
+      halfSaturationCodKgPerM3: 0.12,
+      biomassYield: 0.18,
+      biomassDecayRatePerS: 3.5e-7,
+      maxBiomassKgPerM3: 0.65,
+      effectiveCoulombicFraction: 0.65,
+      exchangeCurrentDensityApm2: 0.08,
+      limitingCurrentDensityApm2: 6.0,
+    } as unknown as SimulationConfig;
+
+    // 1. Legacy 0.3.0 config accepted cleanly in init
+    posted.length = 0;
+    dispatch({ type: 'init', config: legacy030Run, requestId: 40 });
+    expect(lastByType('error')).toBeUndefined();
+    const initRef = lastByType('referenceResult')?.reference;
+    expect(initRef?.config.schemaVersion).toBe('0.4.0');
+    expect(initRef?.config.anodeAreaM2).toBeCloseTo(0.0022, 12);
+    expect(initRef?.config.cathodeAreaM2).toBeCloseTo(0.0022, 12);
+    expect(initRef?.config.gdlId).toBe('submerged-aqueous');
+    expect(initRef?.config.catalystLoadingMgPerCm2).toBe(0.5);
+
+    // 2. Legacy 0.3.0 SavedRun loaded via setLiveConfig migrates cleanly
+    const legacy030Air = {
+      ...legacy030Run,
+      topology: 'air-cathode-mfc',
+      membraneMaterialId: 'membraneless',
+      electrodeAreaM2: 0.0031,
+      externalResistanceOhm: 175,
+    } as unknown as SimulationConfig;
+    posted.length = 0;
+    dispatch({ type: 'setLiveConfig', config: legacy030Air, requestId: 41 });
+    expect(lastByType('error')).toBeUndefined();
+    const loadedRef = lastByType('referenceResult')?.reference;
+    expect(loadedRef?.config.schemaVersion).toBe('0.4.0');
+    expect(loadedRef?.config.topology).toBe('air-cathode-mfc');
+    expect(loadedRef?.config.anodeAreaM2).toBeCloseTo(0.0031, 12);
+    expect(loadedRef?.config.cathodeAreaM2).toBeCloseTo(0.0031, 12);
+    expect(loadedRef?.config.gdlId).toBe('ptfe-4dl');
+
+    // 3. Invalid 0.4.0 config (topology-GDL mismatch) remains strictly rejected
+    posted.length = 0;
+    dispatch({
+      type: 'setLiveConfig',
+      config: { ...DUAL_CHAMBER_HCELL_PRESET, gdlId: 'ptfe-4dl' },
+      requestId: 42,
+    });
+    const errMsg = lastByType('error');
+    expect(errMsg).toBeDefined();
+    expect(errMsg?.message).toContain('incompatible');
   });
 });
