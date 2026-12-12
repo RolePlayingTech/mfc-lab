@@ -77,7 +77,8 @@ export const DUAL_CHAMBER_HCELL_PRESET: SimulationConfig = {
   openCircuitVoltageV: 0.76, // V
   internalResistanceOhm: 85, // fallback when deriveInternalResistance = false
 
-  maxUptakeRatePerS: 1.6e-5, // ~1.38 d⁻¹ max specific COD uptake (electrogenic biofilm scale)
+  // Active electrogenic biofilm specific COD uptake rate (~32.8 d⁻¹; Marcus et al. 2007 scale), live in L1 & L2
+  maxUptakeRatePerS: 3.8e-4,
   halfSaturationCodKgPerM3: 0.12, // 120 mg/L
   biomassYield: 0.18,
   biomassDecayRatePerS: 3.5e-7, // ~0.03 d⁻¹

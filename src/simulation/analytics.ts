@@ -1203,7 +1203,7 @@ export function diagnoseLimitingMechanism(
     }
 
     const totalActV = outputs.anodeActivationLossV + outputs.cathodeActivationLossV;
-    if (outputs.ohmicLossV > 0.1 && outputs.ohmicLossV > 1.8 * Math.max(1e-4, totalActV)) {
+    if (outputs.ohmicLossV > 0.1 && outputs.ohmicLossV > 1.5 * Math.max(1e-4, totalActV)) {
       insensitivityFactors.push({
         id: 'ohmic_dominance_masking_kinetics',
         metrics: {

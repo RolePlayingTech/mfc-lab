@@ -11,6 +11,7 @@ import {
   type ExperimentParameterOverride,
   validateExperimentParameterOverride,
 } from '../data/catalogs/provenance.ts';
+import { PHYSICAL_CONSTANTS } from './constants.ts';
 import { validateConfig } from './engine.ts';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -196,6 +197,16 @@ export function migrateSimulationConfig(
         ? 'L1'
         : fallbackConfig.fidelity;
 
+  // Pre-0.7.0 manifests stored the legacy unwired placeholder q_max = 1.6e-5 s⁻¹;
+  // migrate that legacy placeholder to active electrogenic biofilm scale (3.8e-4 s⁻¹)
+  // while preserving any custom explicit user q_max values.
+  const maxUptakeRatePerS =
+    incomingCfg.maxUptakeRatePerS === undefined
+      ? fallbackConfig.maxUptakeRatePerS
+      : isLegacyPreL2 && Math.abs(incomingCfg.maxUptakeRatePerS - 1.6e-5) < 1e-12
+        ? PHYSICAL_CONSTANTS.DEFAULT_ELECTROGENIC_QMAX_PER_S
+        : incomingCfg.maxUptakeRatePerS;
+
   // Strip deprecated `electrodeAreaM2` after clean migration into independent anode/cathode areas
   const restIncoming = { ...incomingCfg };
   delete restIncoming.electrodeAreaM2;
@@ -205,6 +216,7 @@ export function migrateSimulationConfig(
     ...restIncoming,
     schemaVersion: migratedSchema,
     fidelity,
+    maxUptakeRatePerS,
     anodeAreaM2,
     cathodeAreaM2,
     anodeThicknessM,
