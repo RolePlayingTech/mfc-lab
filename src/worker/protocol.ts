@@ -5,7 +5,11 @@ import type {
   ExperimentRunState,
   HistoryPoint,
   InoculumConditionId,
+  LimitingMechanismDiagnosis,
+  MatchedMaterialCompareKind,
+  MatchedMaterialCompareResult,
   PhysicsCheckItem,
+  PolarizationAnalysis,
   PolarizationPoint,
   SensitivityBar,
   SimulationConfig,
@@ -28,8 +32,10 @@ export interface ReferenceDomainState {
   config: SimulationConfig;
   snapshot: SimulationSnapshot;
   polarization: PolarizationPoint[];
+  polarizationAnalysis: PolarizationAnalysis;
   sensitivity: SensitivityBar[];
   dominantLoss: DominantLossSummary;
+  limitingDiagnosis: LimitingMechanismDiagnosis;
   sanityChecks: PhysicsCheckItem[];
   generation: number;
 }
@@ -124,6 +130,13 @@ export type WorkerCommand =
       days?: number;
       mode?: 'reference' | 'experiment';
       requestId?: number;
+    }
+  | {
+      type: 'runMatchedMaterialCompare';
+      kind: MatchedMaterialCompareKind;
+      compareMaterialId: string;
+      baseMaterialId?: string;
+      requestId?: number;
     };
 
 export type WorkerMessage =
@@ -140,6 +153,11 @@ export type WorkerMessage =
   | {
       type: 'quickPairResult';
       result: QuickPairComparisonResult;
+      requestId: number;
+    }
+  | {
+      type: 'matchedMaterialCompareResult';
+      result: MatchedMaterialCompareResult;
       requestId: number;
     }
   | {

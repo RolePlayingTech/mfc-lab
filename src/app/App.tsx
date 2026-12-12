@@ -547,6 +547,7 @@ export function App() {
             config={liveCfg}
             snapshot={refSnap}
             dominantLoss={sim.reference.dominantLoss}
+            limitingDiagnosis={sim.reference.limitingDiagnosis}
             t={t}
           />
         </section>

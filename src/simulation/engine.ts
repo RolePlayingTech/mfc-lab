@@ -31,6 +31,7 @@ import {
 } from './constants.ts';
 import type {
   ChamberGeometry,
+  CircuitCounterfactualRelief,
   CircuitOutputs,
   ConfigValidationResult,
   DerivedOhmicBreakdown,
@@ -1054,12 +1055,32 @@ export function snapshotToHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
  * Evaluates instantaneous electrical outputs, mechanistic losses, cathode ORR kinetics,
  * two-film GDL O2 transport, decoupled O2 crossover balance, and biological uptake rate.
  */
-export function evaluateCircuit(state: SimulationState, config: SimulationConfig): CircuitOutputs {
+export function evaluateCircuit(
+  state: SimulationState,
+  config: SimulationConfig,
+  relief?: CircuitCounterfactualRelief
+): CircuitOutputs {
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
   const anodeArea = Math.max(1e-6, anodeAreaM2);
   const cathodeArea = Math.max(1e-6, cathodeAreaM2);
   const volumeM3 = Math.max(1e-9, config.anodeVolumeM3);
-  const ohmicBreakdown = computeOhmicBreakdown(config);
+  const ohmicScale = relief?.ohmicScale ?? 1;
+  const cathodeActScale = relief?.cathodeActivationScale ?? 1;
+  const anodeActScale = relief?.anodeActivationScale ?? 1;
+  const o2TransScale = relief?.o2TransportScale ?? 1;
+  const supplyScale = relief?.electronSupplyScale ?? 1;
+
+  const rawOhmicBreakdown = computeOhmicBreakdown(config);
+  const ohmicBreakdown: DerivedOhmicBreakdown =
+    ohmicScale === 1
+      ? rawOhmicBreakdown
+      : {
+          electrolyteOhm: rawOhmicBreakdown.electrolyteOhm * ohmicScale,
+          membraneOhm: rawOhmicBreakdown.membraneOhm * ohmicScale,
+          electrodesOhm: rawOhmicBreakdown.electrodesOhm * ohmicScale,
+          contactsOhm: rawOhmicBreakdown.contactsOhm * ohmicScale,
+          totalOhmicOhm: rawOhmicBreakdown.totalOhmicOhm * ohmicScale,
+        };
   const rOhmic = ohmicBreakdown.totalOhmicOhm;
 
   // L0: Linear equivalent circuit analytic benchmark (100% independent of biology, cathode ORR, GDL & cathode area)
@@ -1216,12 +1237,13 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     state.biomassKgPerM3 *
     monod *
     tempFactor *
-    phFactor;
+    phFactor *
+    supplyScale;
   const rCodTotalKgPerS = codUptakeRateKgPerM3S * volumeM3;
 
   // Two-film gas/liquid GDL oxygen transport & decoupled crossover conductance
   const transport = computeCathodeO2Transport(config);
-  const jLimO2Apm2 = transport.jLimO2Apm2;
+  const jLimO2Apm2 = transport.jLimO2Apm2 * o2TransScale;
 
   // Anaerobic electrogenic recovery fraction f_an,e <= 1 - Y_net (zero double-counting: NO spacingPenalty multiplier!)
   const coulombsPerKgCod =
@@ -1477,8 +1499,9 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
   const computeLosses = (iA: number) => {
     const jAnode = iA / anodeArea;
     const jCathode = iA / cathodeArea;
-    const etaAnode = Kinetics.activationOverpotential(jAnode, i0AnodeApm2, config.temperatureK, 2);
-    const etaCathode = isCoatedCatalyst
+    const etaAnode =
+      Kinetics.activationOverpotential(jAnode, i0AnodeApm2, config.temperatureK, 2) * anodeActScale;
+    const rawEtaCathode = isCoatedCatalyst
       ? Kinetics.invertParallelCathodeButlerVolmer(
           jCathode,
           supportI0Eff,
@@ -1494,13 +1517,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
           catAlphaEff,
           config.temperatureK
         );
+    const etaCathode = rawEtaCathode * cathodeActScale;
     const etaOhm = iA * rOhmic;
     const ratioO2 = Math.min(TRANSPORT_PLATEAU_FRACTION, jCathode / Math.max(1e-12, jLimO2Apm2));
     const etaConc =
       -((PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) /
         (effectiveCathodeAlpha * PHYSICAL_CONSTANTS.FARADAY)) *
       Math.log(1 - ratioO2);
-    return { etaAnode, etaCathode, etaOhm, etaConc };
+    return { etaAnode, etaCathode, rawEtaCathode, etaOhm, etaConc };
   };
 
   // Residual f(I) = E_rev - losses(I) - I * R_ext. Strictly decreasing in I.
@@ -1584,7 +1608,7 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     if (!(curr > lo && curr < hi)) curr = 0.5 * (lo + hi);
 
     for (let iter = 0; iter < 48; iter++) {
-      const { etaAnode, etaCathode, etaOhm, etaConc } = computeLosses(curr);
+      const { etaAnode, etaCathode, rawEtaCathode, etaOhm, etaConc } = computeLosses(curr);
       const rVal = eRev - etaAnode - etaCathode - etaOhm - etaConc - curr * config.externalResistanceOhm;
       if (Math.abs(rVal) <= 1e-13 * Math.max(1, eRev)) {
         lo = curr;
@@ -1600,14 +1624,14 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 
       // Exact analytic derivative df/dI < 0
       const jA = curr / anodeArea;
-      const dEtaAdI = invFThermo / (anodeArea * Math.hypot(jA, 2 * i0AnodeApm2));
+      const dEtaAdI = (invFThermo / (anodeArea * Math.hypot(jA, 2 * i0AnodeApm2))) * anodeActScale;
 
       let dJdEtaC: number;
       if (isCoatedCatalyst && i0CatEffScaled > 0) {
-        const ePosS = Math.exp(supportAlphaEff * fThermo * etaCathode);
-        const eNegS = Math.exp(-(1 - supportAlphaEff) * fThermo * etaCathode);
-        const ePosC = Math.exp(catAlphaEff * fThermo * etaCathode);
-        const eNegC = Math.exp(-(1 - catAlphaEff) * fThermo * etaCathode);
+        const ePosS = Math.exp(supportAlphaEff * fThermo * rawEtaCathode);
+        const eNegS = Math.exp(-(1 - supportAlphaEff) * fThermo * rawEtaCathode);
+        const ePosC = Math.exp(catAlphaEff * fThermo * rawEtaCathode);
+        const eNegC = Math.exp(-(1 - catAlphaEff) * fThermo * rawEtaCathode);
         dJdEtaC =
           fThermo *
           (supportI0Eff * (supportAlphaEff * ePosS + (1 - supportAlphaEff) * eNegS) +
@@ -1615,11 +1639,11 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
       } else {
         const activeI0 = isCoatedCatalyst ? supportI0Eff : catI0Eff;
         const activeA = isCoatedCatalyst ? supportAlphaEff : catAlphaEff;
-        const ePos = Math.exp(activeA * fThermo * etaCathode);
-        const eNeg = Math.exp(-(1 - activeA) * fThermo * etaCathode);
+        const ePos = Math.exp(activeA * fThermo * rawEtaCathode);
+        const eNeg = Math.exp(-(1 - activeA) * fThermo * rawEtaCathode);
         dJdEtaC = fThermo * activeI0 * (activeA * ePos + (1 - activeA) * eNeg);
       }
-      const dEtaCdI = 1 / Math.max(1e-15, cathodeArea * dJdEtaC);
+      const dEtaCdI = cathodeActScale / Math.max(1e-15, cathodeArea * dJdEtaC);
 
       const jC = curr / cathodeArea;
       const denomConc = Math.max(1e-12, jLimO2Apm2 * (1 - Math.min(TRANSPORT_PLATEAU_FRACTION, jC / Math.max(1e-12, jLimO2Apm2))));
@@ -1888,7 +1912,36 @@ export function stepSimulation(
 }
 
 /**
- * Computes a quasi-steady polarization curve (I–V and P–I) at the current frozen state.
+ * Maps an authoritative `evaluateCircuit` output directly into an extended `PolarizationPoint`
+ * (zero duplicate equations; guarantees exact half-cell potential and loss identity).
+ */
+export function circuitOutputToPolarizationPoint(
+  externalResistanceOhm: number,
+  out: CircuitOutputs
+): PolarizationPoint {
+  return {
+    externalResistanceOhm,
+    currentA: out.currentA,
+    currentDensityApm2: out.currentDensityApm2,
+    anodeCurrentDensityApm2: out.anodeCurrentDensityApm2,
+    cathodeCurrentDensityApm2: out.cathodeCurrentDensityApm2,
+    voltageV: out.voltageV,
+    powerW: out.powerW,
+    powerDensityWpm2: out.powerDensityWpm2,
+    cathodePowerDensityWpm2: out.cathodePowerDensityWpm2,
+    anodeOperatingPotentialSheV: out.anodeOperatingPotentialSheV,
+    cathodeOperatingPotentialSheV: out.cathodeOperatingPotentialSheV,
+    anodeActivationLossV: out.anodeActivationLossV,
+    cathodeActivationLossV: out.cathodeActivationLossV,
+    ohmicLossV: out.ohmicLossV,
+    concentrationLossV: out.concentrationLossV,
+    voltageBalanceResidualV: out.lossBreakdown.voltageBalanceResidualV,
+    solverStatus: out.solverStatus,
+  };
+}
+
+/**
+ * Computes a quasi-steady polarization curve (I–V, P–I, and half-cell E_an / E_cat) at the current frozen state.
  * Uses a log-spaced grid spanning [2 Ω, 50 kΩ], adaptively refines the peak-power load R_opt
  * (capturing sharp supply/transport-limited knees to < 0.5% error), and includes the active R_ext.
  */
@@ -1973,25 +2026,11 @@ export function computePolarizationCurve(
     ...config,
     externalResistanceOhm: Number.POSITIVE_INFINITY,
   });
-  points.push({
-    externalResistanceOhm: Number.POSITIVE_INFINITY,
-    currentA: 0,
-    currentDensityApm2: 0,
-    voltageV: ocvOut.voltageV,
-    powerW: 0,
-    powerDensityWpm2: 0,
-  });
+  points.push(circuitOutputToPolarizationPoint(Number.POSITIVE_INFINITY, ocvOut));
 
   for (const rExt of resistances) {
     const out = evaluateCircuit(state, { ...config, externalResistanceOhm: rExt });
-    points.push({
-      externalResistanceOhm: rExt,
-      currentA: out.currentA,
-      currentDensityApm2: out.currentDensityApm2,
-      voltageV: out.voltageV,
-      powerW: out.powerW,
-      powerDensityWpm2: out.powerDensityWpm2,
-    });
+    points.push(circuitOutputToPolarizationPoint(rExt, out));
   }
 
   return points.sort((a, b) => a.currentA - b.currentA || b.voltageV - a.voltageV);

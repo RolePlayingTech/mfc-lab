@@ -1,11 +1,39 @@
+import {
+  getAnodeMaterial,
+  getCathodeMaterial,
+  hasAnodeMaterial,
+  hasCathodeMaterial,
+} from '../data/catalogs/materials.ts';
 import { getMicrobe } from '../data/catalogs/microbes.ts';
-import { evaluateCircuit } from './engine.ts';
+import {
+  buildSnapshot,
+  circuitOutputToPolarizationPoint,
+  cloneConfig,
+  computePolarizationCurve,
+  createDevelopedReferenceState,
+  evaluateCircuit,
+  resolveElectrodeAreas,
+} from './engine.ts';
 import type {
+  CathodeTafelDiagnostics,
+  CathodeTafelPoint,
+  ComputedBoundUtilizations,
   ConfigDiffField,
   ConfigDiffResult,
+  CounterfactualReliefSensitivities,
   DominantLossSummary,
   HistoryPoint,
+  InsensitivityFactor,
+  LimitingEvidenceMetrics,
+  LimitingMechanismDiagnosis,
+  LimitingRegimeId,
+  MatchedMaterialCompareKind,
+  MatchedMaterialCompareResult,
+  MatchedMaterialCompareSide,
+  ObservedVoltageLossLedger,
   PhysicsCheckItem,
+  PolarizationAnalysis,
+  PolarizationPoint,
   SavedRun,
   SensitivityBar,
   SimulationConfig,
@@ -13,6 +41,7 @@ import type {
   SimulationState,
   StabilizationAssessment,
   StabilizationCriteria,
+  UnavailableMechanismId,
 } from './types.ts';
 
 export const DEFAULT_STABILIZATION_CRITERIA: StabilizationCriteria = {
@@ -659,5 +688,628 @@ export function compareRuns(runA: SavedRun, runB: SavedRun): RunComparisonSummar
     deltaOhmicOhm:
       runB.snapshot.outputs.effectiveInternalResistanceOhm -
       runA.snapshot.outputs.effectiveInternalResistanceOhm,
+  };
+}
+
+/**
+ * Extracts fixed-load point, peak-power (P_max, R_opt) point, load-matching fraction,
+ * and Cathode ORR Tafel diagnostics directly from the authoritative `evaluateCircuit` sweep.
+ * Marks Cathode ORR Tafel explicitly unavailable in L0 circuit mode.
+ */
+export function analyzePolarizationCurve(
+  state: SimulationState,
+  config: SimulationConfig,
+  precomputedPolarization?: PolarizationPoint[]
+): PolarizationAnalysis {
+  const polarization = precomputedPolarization ?? computePolarizationCurve(state, config);
+  const fixedOut = evaluateCircuit(state, config);
+  const fixedLoadPoint = circuitOutputToPolarizationPoint(config.externalResistanceOhm, fixedOut);
+
+  let peakPowerPoint: PolarizationPoint = fixedLoadPoint;
+  for (const pt of polarization) {
+    if (pt.powerDensityWpm2 > peakPowerPoint.powerDensityWpm2) {
+      peakPowerPoint = pt;
+    }
+  }
+
+  // In L0, analytical optimum is R_opt = R_int; include it even if R_int lies outside [2, 50000] Ω
+  if (config.fidelity === 'L0' && Number.isFinite(config.internalResistanceOhm) && config.internalResistanceOhm > 0) {
+    const l0OptOut = evaluateCircuit(state, {
+      ...config,
+      externalResistanceOhm: config.internalResistanceOhm,
+    });
+    if (l0OptOut.powerDensityWpm2 > peakPowerPoint.powerDensityWpm2) {
+      peakPowerPoint = circuitOutputToPolarizationPoint(config.internalResistanceOhm, l0OptOut);
+    }
+  }
+
+  const fixedLoadPowerDensityMWpm2 = fixedLoadPoint.powerDensityWpm2 * 1000;
+  const peakPowerDensityMWpm2 = peakPowerPoint.powerDensityWpm2 * 1000;
+  const optimalResistanceOhm =
+    peakPowerPoint.powerDensityWpm2 > 1e-12 && Number.isFinite(peakPowerPoint.externalResistanceOhm)
+      ? peakPowerPoint.externalResistanceOhm
+      : null;
+  const loadMatchingFraction =
+    peakPowerDensityMWpm2 > 1e-9
+      ? Math.min(1, Math.max(0, fixedLoadPowerDensityMWpm2 / peakPowerDensityMWpm2))
+      : 0;
+
+  let cathodeTafel: CathodeTafelDiagnostics;
+  if (config.fidelity === 'L0') {
+    cathodeTafel = {
+      available: false,
+      unavailableReason: 'l0_circuit_model',
+      tafelSlopeMvPerDec: null,
+      limitingCurrentDensityApm2: null,
+      log10LimitingCurrentDensity: null,
+      operatingPoint: null,
+      points: [],
+      asymptoteLine: null,
+    };
+  } else {
+    const rawTafel: CathodeTafelPoint[] = [];
+    for (const pt of polarization) {
+      if (pt.cathodeCurrentDensityApm2 > 1e-9 && pt.cathodeActivationLossV > 1e-12) {
+        rawTafel.push({
+          externalResistanceOhm: pt.externalResistanceOhm,
+          cathodeCurrentDensityApm2: pt.cathodeCurrentDensityApm2,
+          log10CathodeCurrentDensity: Math.log10(pt.cathodeCurrentDensityApm2),
+          cathodeActivationLossV: pt.cathodeActivationLossV,
+          concentrationLossV: pt.concentrationLossV,
+          solverStatus: pt.solverStatus,
+        });
+      }
+    }
+    rawTafel.sort((a, b) => a.log10CathodeCurrentDensity - b.log10CathodeCurrentDensity);
+
+    // Deduplicate stacked capped points (e.g. multiple supply_limited loads at identical j_c)
+    const tafelPoints: CathodeTafelPoint[] = [];
+    for (const pt of rawTafel) {
+      const prev = tafelPoints[tafelPoints.length - 1];
+      if (
+        !prev ||
+        Math.abs(pt.log10CathodeCurrentDensity - prev.log10CathodeCurrentDensity) > 1e-5
+      ) {
+        tafelPoints.push(pt);
+      }
+    }
+
+    const operatingPoint: CathodeTafelPoint | null =
+      fixedLoadPoint.cathodeCurrentDensityApm2 > 1e-9 && fixedLoadPoint.cathodeActivationLossV > 1e-12
+        ? {
+            externalResistanceOhm: fixedLoadPoint.externalResistanceOhm,
+            cathodeCurrentDensityApm2: fixedLoadPoint.cathodeCurrentDensityApm2,
+            log10CathodeCurrentDensity: Math.log10(fixedLoadPoint.cathodeCurrentDensityApm2),
+            cathodeActivationLossV: fixedLoadPoint.cathodeActivationLossV,
+            concentrationLossV: fixedLoadPoint.concentrationLossV,
+            solverStatus: fixedLoadPoint.solverStatus,
+          }
+        : null;
+
+    const slopeMv = fixedOut.cathodeTafelSlopeMvPerDec;
+    const jLim = fixedOut.cathodeLimitingCurrentDensityApm2;
+    let asymptoteLine: CathodeTafelDiagnostics['asymptoteLine'] = null;
+    if (tafelPoints.length >= 2 && slopeMv > 0) {
+      const hiPt = tafelPoints[tafelPoints.length - 1];
+      const loPt = tafelPoints[0];
+      const slopeVPerDec = slopeMv / 1000;
+      const xHi = hiPt.log10CathodeCurrentDensity;
+      const yHi = hiPt.cathodeActivationLossV;
+      const xLo = Math.min(loPt.log10CathodeCurrentDensity, xHi - 0.25);
+      const yAtXLo = yHi - slopeVPerDec * (xHi - xLo);
+      if (yAtXLo >= 0) {
+        asymptoteLine = { startLog10J: xLo, startEtaV: yAtXLo, endLog10J: xHi, endEtaV: yHi };
+      } else {
+        const xZero = xHi - yHi / slopeVPerDec;
+        asymptoteLine = { startLog10J: xZero, startEtaV: 0, endLog10J: xHi, endEtaV: yHi };
+      }
+    }
+
+    cathodeTafel = {
+      available: true,
+      unavailableReason: null,
+      tafelSlopeMvPerDec: slopeMv,
+      limitingCurrentDensityApm2: jLim,
+      log10LimitingCurrentDensity: jLim > 1e-12 ? Math.log10(jLim) : null,
+      operatingPoint,
+      points: tafelPoints,
+      asymptoteLine,
+    };
+  }
+
+  return {
+    fixedLoadPoint,
+    peakPowerPoint,
+    optimalResistanceOhm,
+    fixedLoadPowerDensityMWpm2,
+    peakPowerDensityMWpm2,
+    loadMatchingFraction,
+    cathodeTafel,
+  };
+}
+
+const L1_UNAVAILABLE_MECHANISMS: readonly UnavailableMechanismId[] = [
+  'anode_porous_transport',
+  'local_biofilm_ph_gradient',
+  'cathode_oh_gradient',
+  'dynamic_bulk_ph_drift',
+] as const;
+
+const L0_UNAVAILABLE_MECHANISMS: readonly UnavailableMechanismId[] = [
+  'l0_electrochemistry_and_biology',
+  'anode_porous_transport',
+  'local_biofilm_ph_gradient',
+  'cathode_oh_gradient',
+] as const;
+
+/**
+ * Pure scientific limiting-mechanism diagnosis strictly separating:
+ * 1. Observed voltage-loss ledger [V] directly from solver output (plus unmodeled mechanisms)
+ * 2. Computed bound utilizations (I/I_supply, I/I_lim,O2, R_ext/R_opt)
+ * 3. Exact counterfactual -10%-relief marginal power sensitivities via `evaluateCircuit`
+ * 4. Inferred primary & secondary limiting regime + quantitative parameter-insensitivity factors
+ */
+export function diagnoseLimitingMechanism(
+  config: SimulationConfig,
+  state: SimulationState,
+  snapshot: SimulationSnapshot,
+  precomputedPolarization?: PolarizationPoint[]
+): LimitingMechanismDiagnosis {
+  const analysis = analyzePolarizationCurve(state, config, precomputedPolarization);
+  const { outputs } = snapshot;
+  const isL0 = config.fidelity === 'L0';
+  const isOpenCircuit =
+    outputs.solverStatus === 'open_circuit' || !Number.isFinite(config.externalResistanceOhm);
+  const { cathodeAreaM2 } = resolveElectrodeAreas(config);
+
+  const observedLossLedger: ObservedVoltageLossLedger = {
+    reversibleVoltageV: outputs.lossBreakdown.reversibleVoltageV,
+    availableExternalDropV: outputs.voltageV,
+    anodeActivationLossV: outputs.anodeActivationLossV,
+    cathodeActivationLossV: outputs.cathodeActivationLossV,
+    ohmicLossV: outputs.ohmicLossV,
+    concentrationLossV: outputs.concentrationLossV,
+    voltageBalanceResidualV: outputs.lossBreakdown.voltageBalanceResidualV,
+    unavailableMechanisms: isL0 ? L0_UNAVAILABLE_MECHANISMS : L1_UNAVAILABLE_MECHANISMS,
+  };
+
+  const electronSupplyBoundA =
+    isL0 || !Number.isFinite(outputs.electronSupplyBoundA) ? null : outputs.electronSupplyBoundA;
+  const electronSupplyUtilization = isL0
+    ? null
+    : electronSupplyBoundA !== null && electronSupplyBoundA > 1e-12
+      ? Math.min(1, Math.max(0, outputs.currentA / electronSupplyBoundA))
+      : outputs.solverStatus === 'supply_limited'
+        ? 1
+        : 0;
+
+  const oxygenTransportBoundA = isL0
+    ? null
+    : outputs.cathodeLimitingCurrentDensityApm2 * Math.max(1e-6, cathodeAreaM2);
+  const oxygenTransportUtilization = isL0
+    ? null
+    : oxygenTransportBoundA !== null && oxygenTransportBoundA > 1e-12
+      ? Math.min(1, Math.max(0, outputs.currentA / oxygenTransportBoundA))
+      : outputs.solverStatus === 'transport_limited'
+        ? 1
+        : 0;
+
+  const loadToOptimumRatio =
+    !isOpenCircuit && analysis.optimalResistanceOhm !== null && analysis.optimalResistanceOhm > 1e-9
+      ? config.externalResistanceOhm / analysis.optimalResistanceOhm
+      : null;
+
+  const bounds: ComputedBoundUtilizations = {
+    electronSupplyUtilization,
+    oxygenTransportUtilization,
+    loadToOptimumRatio,
+    loadMatchingFraction: analysis.loadMatchingFraction,
+    isOpenCircuit,
+    currentA: outputs.currentA,
+    electronSupplyBoundA,
+    oxygenTransportBoundA,
+    optimalResistanceOhm: analysis.optimalResistanceOhm,
+    externalResistanceOhm: config.externalResistanceOhm,
+  };
+
+  const baseP = outputs.powerDensityWpm2;
+  const canPerturb = !isOpenCircuit && baseP > 1e-12;
+  const pctDelta = (nextP: number): number => ((nextP - baseP) / baseP) * 100;
+
+  const sensitivities: CounterfactualReliefSensitivities = canPerturb
+    ? {
+        matchOptimalLoadDeltaPct: Math.max(
+          0,
+          pctDelta(analysis.peakPowerPoint.powerDensityWpm2)
+        ),
+        ohmicRelief10PctDeltaPct: pctDelta(
+          evaluateCircuit(state, config, { ohmicScale: 0.9 }).powerDensityWpm2
+        ),
+        cathodeKineticRelief10PctDeltaPct: isL0
+          ? null
+          : pctDelta(
+              evaluateCircuit(state, config, { cathodeActivationScale: 0.9 }).powerDensityWpm2
+            ),
+        anodeKineticRelief10PctDeltaPct: isL0
+          ? null
+          : pctDelta(
+              evaluateCircuit(state, config, { anodeActivationScale: 0.9 }).powerDensityWpm2
+            ),
+        gdlTransportRelief10PctDeltaPct: isL0
+          ? null
+          : pctDelta(
+              evaluateCircuit(state, config, { o2TransportScale: 1 / 0.9 }).powerDensityWpm2
+            ),
+        bioSupplyRelief10PctDeltaPct: isL0
+          ? null
+          : pctDelta(
+              evaluateCircuit(state, config, { electronSupplyScale: 1 / 0.9 }).powerDensityWpm2
+            ),
+      }
+    : {
+        matchOptimalLoadDeltaPct: null,
+        ohmicRelief10PctDeltaPct: null,
+        cathodeKineticRelief10PctDeltaPct: null,
+        anodeKineticRelief10PctDeltaPct: null,
+        gdlTransportRelief10PctDeltaPct: null,
+        bioSupplyRelief10PctDeltaPct: null,
+      };
+
+  const internalCandidates: Array<{
+    regime: LimitingRegimeId;
+    deltaPct: number;
+    lossV: number;
+  }> = [
+    {
+      regime: 'ohmic_limited',
+      deltaPct: sensitivities.ohmicRelief10PctDeltaPct ?? 0,
+      lossV: outputs.ohmicLossV,
+    },
+    {
+      regime: 'cathode_orr_kinetic_limited',
+      deltaPct: sensitivities.cathodeKineticRelief10PctDeltaPct ?? 0,
+      lossV: outputs.cathodeActivationLossV,
+    },
+    {
+      regime: 'anode_activation_or_biofilm_limited',
+      deltaPct: sensitivities.anodeKineticRelief10PctDeltaPct ?? 0,
+      lossV: outputs.anodeActivationLossV,
+    },
+    {
+      regime: 'cathode_o2_transport_limited',
+      deltaPct: sensitivities.gdlTransportRelief10PctDeltaPct ?? 0,
+      lossV: outputs.concentrationLossV,
+    },
+  ];
+  internalCandidates.sort((a, b) => {
+    if (Math.abs(b.deltaPct - a.deltaPct) > 1e-4) return b.deltaPct - a.deltaPct;
+    return b.lossV - a.lossV;
+  });
+
+  const nonTransportLosses = internalCandidates
+    .filter((c) => c.regime !== 'cathode_o2_transport_limited')
+    .sort((a, b) => b.lossV - a.lossV);
+
+  let primaryMechanism: LimitingRegimeId;
+  let secondaryMechanism: LimitingRegimeId | null = null;
+
+  if (isOpenCircuit) {
+    primaryMechanism = 'open_circuit';
+    secondaryMechanism = null;
+  } else if (isL0) {
+    if (
+      loadToOptimumRatio !== null &&
+      loadToOptimumRatio > 2.0 &&
+      analysis.loadMatchingFraction < 0.8
+    ) {
+      primaryMechanism = 'external_load_dominated';
+      secondaryMechanism = 'circuit_internal_resistance_limited';
+    } else {
+      primaryMechanism = 'circuit_internal_resistance_limited';
+      secondaryMechanism =
+        loadToOptimumRatio !== null &&
+        loadToOptimumRatio < 0.5 &&
+        analysis.loadMatchingFraction < 0.8
+          ? 'external_load_dominated'
+          : null;
+    }
+  } else if (
+    outputs.solverStatus === 'supply_limited' ||
+    (outputs.solverStatus === 'no_feasible_solution' &&
+      (state.codKgPerM3 <= 1e-9 ||
+        state.biomassKgPerM3 <= 1e-9 ||
+        (electronSupplyBoundA !== null && electronSupplyBoundA <= 1e-12)))
+  ) {
+    primaryMechanism = 'bio_or_cod_supply_limited';
+    if (oxygenTransportUtilization !== null && oxygenTransportUtilization >= 0.85) {
+      secondaryMechanism = 'cathode_o2_transport_limited';
+    } else if (
+      loadToOptimumRatio !== null &&
+      loadToOptimumRatio < 0.5 &&
+      analysis.loadMatchingFraction < 0.8
+    ) {
+      secondaryMechanism = 'external_load_dominated';
+    } else if (nonTransportLosses[0] && nonTransportLosses[0].lossV > 0.01) {
+      secondaryMechanism = nonTransportLosses[0].regime;
+    }
+  } else if (
+    outputs.solverStatus === 'transport_limited' ||
+    (oxygenTransportUtilization !== null && oxygenTransportUtilization >= 0.85)
+  ) {
+    primaryMechanism = 'cathode_o2_transport_limited';
+    if (electronSupplyUtilization !== null && electronSupplyUtilization >= 0.85) {
+      secondaryMechanism = 'bio_or_cod_supply_limited';
+    } else {
+      const topOther = internalCandidates.find(
+        (c) => c.regime !== 'cathode_o2_transport_limited'
+      );
+      if (topOther && (topOther.deltaPct > 0.25 || topOther.lossV > 0.02)) {
+        secondaryMechanism = topOther.regime;
+      }
+    }
+  } else if (
+    loadToOptimumRatio !== null &&
+    loadToOptimumRatio > 2.0 &&
+    analysis.loadMatchingFraction < 0.8
+  ) {
+    primaryMechanism = 'external_load_dominated';
+    secondaryMechanism = internalCandidates[0]?.regime ?? null;
+  } else {
+    primaryMechanism = internalCandidates[0]?.regime ?? 'ohmic_limited';
+    const second = internalCandidates[1];
+    if (second && (second.deltaPct > 0.25 || second.lossV > 0.015)) {
+      secondaryMechanism = second.regime;
+    } else if (
+      loadToOptimumRatio !== null &&
+      loadToOptimumRatio > 1.5 &&
+      analysis.loadMatchingFraction < 0.9
+    ) {
+      secondaryMechanism = 'external_load_dominated';
+    }
+  }
+
+  // Quantitative explanations for why certain parameter changes appear small or zero here
+  const insensitivityFactors: InsensitivityFactor[] = [];
+
+  if (isOpenCircuit) {
+    insensitivityFactors.push({
+      id: 'open_circuit_zero_current',
+      metrics: {
+        reversibleVoltageMv: outputs.reversibleVoltageV * 1000,
+      },
+    });
+  }
+
+  if (isL0) {
+    insensitivityFactors.push({
+      id: 'l0_material_biology_independent',
+      metrics: {
+        internalResistanceOhm: outputs.effectiveInternalResistanceOhm,
+        reversibleVoltageMv: outputs.reversibleVoltageV * 1000,
+      },
+    });
+  }
+
+  if (
+    !isOpenCircuit &&
+    loadToOptimumRatio !== null &&
+    loadToOptimumRatio > 1.8 &&
+    analysis.loadMatchingFraction < 0.85
+  ) {
+    insensitivityFactors.push({
+      id: 'external_load_tail_dominance',
+      metrics: {
+        externalResistanceOhm: config.externalResistanceOhm,
+        optimalResistanceOhm: analysis.optimalResistanceOhm ?? 0,
+        loadToOptimumRatio,
+        loadMatchingPct: analysis.loadMatchingFraction * 100,
+      },
+    });
+  }
+
+  if (!isL0 && !isOpenCircuit) {
+    if (outputs.solverStatus === 'supply_limited') {
+      insensitivityFactors.push({
+        id: 'bio_supply_cap_masking_electrodes',
+        metrics: {
+          currentMa: outputs.currentA * 1000,
+          supplyBoundMa: (electronSupplyBoundA ?? 0) * 1000,
+          surplusMv: Math.max(0, outputs.lossBreakdown.voltageBalanceResidualV) * 1000,
+        },
+      });
+    } else if (
+      electronSupplyUtilization !== null &&
+      electronSupplyUtilization < 0.65 &&
+      outputs.solverStatus === 'ok'
+    ) {
+      insensitivityFactors.push({
+        id: 'biological_supply_headroom',
+        metrics: {
+          currentMa: outputs.currentA * 1000,
+          supplyBoundMa: (electronSupplyBoundA ?? 0) * 1000,
+          supplyUtilizationPct: electronSupplyUtilization * 100,
+        },
+      });
+    }
+
+    if (
+      outputs.solverStatus === 'transport_limited' ||
+      (oxygenTransportUtilization !== null && oxygenTransportUtilization >= 0.8)
+    ) {
+      insensitivityFactors.push({
+        id: 'cathode_o2_transport_masking',
+        metrics: {
+          cathodeCurrentDensityApm2: outputs.cathodeCurrentDensityApm2,
+          jLimO2Apm2: outputs.cathodeLimitingCurrentDensityApm2,
+          o2UtilizationPct: (oxygenTransportUtilization ?? 1) * 100,
+        },
+      });
+    }
+
+    if (
+      outputs.cathodeActivationLossV > 0.12 &&
+      outputs.cathodeActivationLossV > 2.5 * Math.max(1e-4, outputs.anodeActivationLossV)
+    ) {
+      insensitivityFactors.push({
+        id: 'cathode_kinetics_masking_anode',
+        metrics: {
+          cathodeActMv: outputs.cathodeActivationLossV * 1000,
+          anodeActMv: outputs.anodeActivationLossV * 1000,
+          ratio: outputs.cathodeActivationLossV / Math.max(1e-4, outputs.anodeActivationLossV),
+        },
+      });
+    }
+
+    const totalActV = outputs.anodeActivationLossV + outputs.cathodeActivationLossV;
+    if (outputs.ohmicLossV > 0.1 && outputs.ohmicLossV > 1.8 * Math.max(1e-4, totalActV)) {
+      insensitivityFactors.push({
+        id: 'ohmic_dominance_masking_kinetics',
+        metrics: {
+          ohmicMv: outputs.ohmicLossV * 1000,
+          totalActMv: totalActV * 1000,
+          totalOhmicOhm: outputs.effectiveInternalResistanceOhm,
+        },
+      });
+    }
+
+    if (
+      config.topology === 'air-cathode-mfc' &&
+      (electronSupplyUtilization === null || electronSupplyUtilization < 0.75)
+    ) {
+      insensitivityFactors.push({
+        id: 'single_chamber_shared_ph',
+        metrics: {
+          ph: config.ph,
+          bioPhActivityPct: outputs.biologicalPhActivityFactor * 100,
+        },
+      });
+    }
+  }
+
+  const evidenceMetrics: LimitingEvidenceMetrics = {
+    fixedLoadPowerMWpm2: analysis.fixedLoadPowerDensityMWpm2,
+    peakPowerMWpm2: analysis.peakPowerDensityMWpm2,
+    optimalResistanceOhm: analysis.optimalResistanceOhm,
+    loadMatchingFraction: analysis.loadMatchingFraction,
+    loadToOptimumRatio,
+    electronSupplyUtilization,
+    oxygenTransportUtilization,
+    totalOhmicOhm: outputs.effectiveInternalResistanceOhm,
+    reversibleVoltageMv: outputs.reversibleVoltageV * 1000,
+    terminalVoltageMv: outputs.voltageV * 1000,
+  };
+
+  return {
+    fidelity: config.fidelity,
+    solverStatus: outputs.solverStatus,
+    observedLossLedger,
+    bounds,
+    sensitivities,
+    primaryMechanism,
+    secondaryMechanism,
+    evidenceMetrics,
+    insensitivityFactors,
+  };
+}
+
+function buildMatchedCompareSide(
+  cfg: SimulationConfig,
+  kind: MatchedMaterialCompareKind
+): MatchedMaterialCompareSide {
+  const refState = createDevelopedReferenceState(cfg);
+  const snapshot = buildSnapshot(refState, cfg, 'reference');
+  const polarization = computePolarizationCurve(refState, cfg);
+  const polarizationAnalysis = analyzePolarizationCurve(refState, cfg, polarization);
+  const limitingDiagnosis = diagnoseLimitingMechanism(cfg, refState, snapshot, polarization);
+  const materialId = kind === 'anode' ? cfg.anodeMaterialId : cfg.cathodeMaterialId;
+  const materialName =
+    kind === 'anode'
+      ? getAnodeMaterial(materialId).name
+      : getCathodeMaterial(materialId).name;
+
+  return {
+    materialId,
+    materialName,
+    catalystLoadingMgPerCm2: kind === 'cathode' ? cfg.catalystLoadingMgPerCm2 : null,
+    config: cloneConfig(cfg),
+    snapshot,
+    polarization,
+    polarizationAnalysis,
+    limitingDiagnosis,
+  };
+}
+
+/**
+ * Evaluates two anode materials OR two cathode catalysts under identical active configuration
+ * and frozen developed-biofilm reference state, returning full whole-cell + half-cell sweeps,
+ * fixed-load KPIs, peak-power (P_max, R_opt) KPIs, and limiting-mechanism diagnoses for both A & B.
+ */
+export function computeMatchedMaterialComparison(
+  baseConfig: SimulationConfig,
+  kind: MatchedMaterialCompareKind,
+  compareMaterialId: string,
+  baseGeneration = 0,
+  baseMaterialId?: string
+): MatchedMaterialCompareResult {
+  if (kind === 'anode') {
+    if (!hasAnodeMaterial(compareMaterialId)) {
+      throw new Error(`Unknown comparison anodeMaterialId: ${compareMaterialId}`);
+    }
+    if (baseMaterialId !== undefined && !hasAnodeMaterial(baseMaterialId)) {
+      throw new Error(`Unknown baseline anodeMaterialId: ${baseMaterialId}`);
+    }
+  } else {
+    if (!hasCathodeMaterial(compareMaterialId)) {
+      throw new Error(`Unknown comparison cathodeMaterialId: ${compareMaterialId}`);
+    }
+    if (baseMaterialId !== undefined && !hasCathodeMaterial(baseMaterialId)) {
+      throw new Error(`Unknown baseline cathodeMaterialId: ${baseMaterialId}`);
+    }
+  }
+
+  const configA = cloneConfig(baseConfig);
+  if (baseMaterialId !== undefined) {
+    if (kind === 'anode') {
+      configA.anodeMaterialId = baseMaterialId;
+    } else if (baseMaterialId !== configA.cathodeMaterialId) {
+      configA.cathodeMaterialId = baseMaterialId;
+      configA.cathodeAssemblyPresetId = null;
+      configA.catalystLoadingMgPerCm2 =
+        getCathodeMaterial(baseMaterialId).referenceLoadingMgPerCm2.value;
+    }
+  }
+
+  const configB = cloneConfig(configA);
+  if (kind === 'anode') {
+    configB.anodeMaterialId = compareMaterialId;
+  } else if (compareMaterialId !== configA.cathodeMaterialId) {
+    configB.cathodeMaterialId = compareMaterialId;
+    configB.cathodeAssemblyPresetId = null;
+    configB.catalystLoadingMgPerCm2 =
+      getCathodeMaterial(compareMaterialId).referenceLoadingMgPerCm2.value;
+  }
+
+  const sideA = buildMatchedCompareSide(configA, kind);
+  const sideB = buildMatchedCompareSide(configB, kind);
+
+  const pFixA = sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2;
+  const pFixB = sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2;
+  const pPeakA = sideA.polarizationAnalysis.peakPowerDensityMWpm2;
+  const pPeakB = sideB.polarizationAnalysis.peakPowerDensityMWpm2;
+  const rOptA = sideA.polarizationAnalysis.optimalResistanceOhm;
+  const rOptB = sideB.polarizationAnalysis.optimalResistanceOhm;
+
+  return {
+    kind,
+    baseGeneration,
+    sideA,
+    sideB,
+    deltaFixedLoadPowerMWpm2: pFixB - pFixA,
+    deltaFixedLoadPowerPct: pFixA > 1e-6 ? ((pFixB - pFixA) / pFixA) * 100 : null,
+    deltaPeakPowerMWpm2: pPeakB - pPeakA,
+    deltaPeakPowerPct: pPeakA > 1e-6 ? ((pPeakB - pPeakA) / pPeakA) * 100 : null,
+    deltaFixedLoadVoltageMv:
+      (sideB.snapshot.outputs.voltageV - sideA.snapshot.outputs.voltageV) * 1000,
+    deltaOptimalResistanceOhm: rOptA !== null && rOptB !== null ? rOptB - rOptA : null,
   };
 }

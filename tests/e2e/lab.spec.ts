@@ -730,4 +730,190 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     expect(errors, `Issue #6 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
+
+  test('verifies Issue #8 Half-Cell Polarization (SHE/Ag-AgCl), Cathode Tafel, Limiting-Mechanism Explainer, Regime Switches, L0 Unavailability, and Matched Material Overlay (EN Light & PL Dark)', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      errors.push(err.message);
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('canvas', { timeout: 15_000 });
+    await page.waitForTimeout(900);
+
+    // 1. EN Light: Band 1 limiting-regime chip + Analyze tab diagnostics
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page.getByTestId('limiting-regime-chip')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    const limitingPanel = page.getByTestId('limiting-mechanism-panel');
+    await expect(limitingPanel).toBeVisible();
+    await expect(page.getByTestId('limiting-primary-regime')).toBeVisible();
+    await expect(page.getByTestId('limiting-bounds-grid')).toBeVisible();
+    await expect(page.getByTestId('limiting-sensitivity-table')).toBeVisible();
+    await expect(page.getByTestId('insensitivity-explainer')).toBeVisible();
+    await expect(page.getByTestId('unmodeled-mechanisms-note')).toContainText('Not modeled in L1');
+
+    // Whole-cell polarization chart marks BOTH fixed-load and peak-power (P_max, R_opt) with frozen-state caption
+    const wholeCell = page.getByTestId('whole-cell-polarization-chart');
+    await expect(wholeCell.locator('[data-marker="fixed-load"]')).toBeVisible();
+    await expect(wholeCell.locator('[data-marker="peak-power"]')).toBeVisible();
+    await expect(page.getByTestId('polarization-caption-strip')).toContainText('Frozen-state sweep');
+    await expect(page.getByTestId('polarization-peak-summary')).toContainText('Pmax=');
+
+    // Half-cell polarization chart & synced SHE <-> Ag/AgCl toggle
+    const halfCellChart = page.getByTestId('half-cell-polarization-chart');
+    await expect(halfCellChart).toBeVisible();
+    await expect(halfCellChart).toHaveAttribute('data-ref-scale', 'SHE');
+    await expect(page.getByTestId('half-cell-axis-scale')).toContainText('vs SHE');
+    const yMaxShe = (await page.getByTestId('half-cell-y-max').textContent())?.trim() ?? '';
+    const yMinShe = (await page.getByTestId('half-cell-y-min').textContent())?.trim() ?? '';
+
+    await page.getByTestId('half-cell-ref-scale-toggle').getByRole('button', { name: 'Ag/AgCl' }).click();
+    await expect(halfCellChart).toHaveAttribute('data-ref-scale', 'AgAgCl');
+    await expect(page.getByTestId('half-cell-axis-scale')).toContainText('vs Ag/AgCl');
+    await expect(page.getByTestId('half-cell-y-max')).not.toHaveText(yMaxShe);
+    await expect(page.getByTestId('half-cell-y-min')).not.toHaveText(yMinShe);
+    await expect(page.getByTestId('ledger-e-an-eq')).toContainText('vs Ag/AgCl');
+
+    await page.getByTestId('half-cell-ref-scale-toggle').getByRole('button', { name: 'SHE' }).click();
+    await expect(halfCellChart).toHaveAttribute('data-ref-scale', 'SHE');
+    await expect(page.getByTestId('half-cell-y-max')).toHaveText(yMaxShe);
+
+    // Cathode ORR Tafel chart
+    const tafelChart = page.getByTestId('cathode-tafel-chart');
+    await expect(tafelChart).toBeVisible();
+    await expect(page.getByTestId('tafel-slope-badge')).toContainText('mV/dec');
+    await expect(page.getByTestId('tafel-slope-badge')).not.toContainText('29.9');
+
+    // Matched-condition Cathode Catalyst Overlay (Pt/C vs Plain Carbon under identical frozen conditions)
+    const axisToggle = page.getByTestId('matched-compare-axis-toggle');
+    await axisToggle.locator('button[data-compare-axis="cathode"]').click();
+    await expect(page.getByTestId('matched-compare-select')).toHaveValue('plain-carbon');
+    const matchedTable = page.getByTestId('matched-compare-table');
+    await expect(matchedTable).toBeVisible();
+    await expect(matchedTable).toContainText('Fixed-load P(R_ext)');
+    await expect(matchedTable).toContainText('Peak power P_max');
+    await expect(wholeCell.locator('[data-marker="compare-peak-power"]')).toBeVisible();
+
+    // Screenshot 1 (EN Light): Limiting-Mechanism Diagnostics + Band 1 Regime Badge
+    await limitingPanel.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue8-analyze-diagnostics-en-light.png');
+
+    // Screenshot 2 (EN Light): Matched-Condition Catalyst Overlay + Whole-Cell Polarization
+    await page.getByTestId('matched-material-overlay-card').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue8-matched-overlay-en-light.png');
+
+    // Screenshot 3 (EN Light): Half-Cell Polarization + Cathode ORR Tafel with Catalyst B Overlay
+    await page.getByTestId('half-cell-polarization-card').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue8-halfcell-tafel-en-light.png');
+
+    // Verify Anode overlay axis switches cleanly too, then turn overlay off
+    await axisToggle.locator('button[data-compare-axis="anode"]').click();
+    await expect(matchedTable).toBeVisible();
+    await axisToggle.locator('button[data-compare-axis="none"]').click();
+    await expect(matchedTable).toHaveCount(0);
+
+    // 2. Regime switches: OCV (∞ Ω) and Flooded GDL (s_w = 0.85 -> cathode_o2_transport_limited)
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await expect(page.getByTestId('limiting-regime-chip')).toHaveAttribute(
+      'data-regime-id',
+      'open_circuit'
+    );
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('limiting-primary-regime')).toHaveAttribute(
+      'data-regime-id',
+      'open_circuit'
+    );
+    await expect(page.getByTestId('insensitivity-explainer')).toContainText('zero current');
+
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+
+    const overridesDrawer = page.getByTestId('cathode-overrides-drawer');
+    await overridesDrawer.locator('summary').click();
+    await expect(overridesDrawer).toHaveAttribute('open', '');
+    await page.getByTestId('override-flood-btn').click();
+    await expect(page.getByTestId('limiting-regime-chip')).toHaveAttribute(
+      'data-regime-id',
+      'cathode_o2_transport_limited'
+    );
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('limiting-primary-regime')).toHaveAttribute(
+      'data-regime-id',
+      'cathode_o2_transport_limited'
+    );
+    await expect(
+      page.locator('[data-insensitivity-id="cathode_o2_transport_masking"]')
+    ).toBeVisible();
+
+    // Reset flooding override
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await overridesDrawer.locator('summary').click();
+    await page.getByTestId('reset-overrides-btn').click();
+    await expect(page.getByTestId('limiting-regime-chip')).not.toHaveAttribute(
+      'data-regime-id',
+      'cathode_o2_transport_limited'
+    );
+
+    // 3. L0 honest unavailability checks (Half-Cell & Tafel hidden with explicit notices; N/A (L0) bounds)
+    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('half-cell-unavailable-l0')).toBeVisible();
+    await expect(page.getByTestId('cathode-tafel-unavailable-l0')).toBeVisible();
+    await expect(page.getByTestId('half-cell-polarization-chart')).toHaveCount(0);
+    await expect(page.getByTestId('cathode-tafel-chart')).toHaveCount(0);
+    await expect(page.getByTestId('bound-supply-val')).toContainText('N/A (L0)');
+    await expect(page.getByTestId('bound-o2-val')).toContainText('N/A (L0)');
+    await expect(page.getByTestId('matched-material-overlay-card')).toContainText(
+      'inactive in L0'
+    );
+
+    // Restore L1
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+
+    // 4. PL Dark Graphite verification & screenshots
+    await page.getByRole('button', { name: 'Dark Graphite' }).click();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await page.getByRole('tab', { name: 'Analiza' }).click();
+    await expect(limitingPanel).toContainText('Diagnostyka ograniczeń i małej wrażliwości');
+    await expect(page.getByTestId('unmodeled-mechanisms-note')).toContainText('Niemodelowane w L1');
+    await expect(page.getByTestId('half-cell-polarization-card')).toContainText(
+      'Polaryzacja półogniw'
+    );
+    await expect(page.getByTestId('cathode-tafel-card')).toContainText('Wykres Tafela ORR katody');
+
+    // Enable MnO2 cathode overlay + Ag/AgCl scale in PL Dark for full visual inspection
+    await axisToggle.locator('button[data-compare-axis="cathode"]').click();
+    await page.getByTestId('matched-compare-select').selectOption('mno2');
+    await expect(matchedTable).toBeVisible();
+    await page.getByTestId('half-cell-ref-scale-toggle').getByRole('button', { name: 'Ag/AgCl' }).click();
+    await expect(page.getByTestId('half-cell-axis-scale')).toContainText('wzgl. Ag/AgCl');
+
+    await limitingPanel.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue8-analyze-diagnostics-pl-dark.png');
+
+    await page.getByTestId('matched-material-overlay-card').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue8-matched-overlay-pl-dark.png');
+
+    await page.getByTestId('half-cell-polarization-card').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue8-halfcell-tafel-pl-dark.png');
+
+    expect(errors, `Issue #8 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
 });

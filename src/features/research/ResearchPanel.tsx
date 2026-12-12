@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
   ANODE_MATERIALS,
@@ -48,13 +48,21 @@ import {
 import {
   CURRENT_SCHEMA_VERSION,
   type ExperimentManifest,
+  type MatchedMaterialCompareResult,
   type ModelFidelity,
   type SavedRun,
 } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
+import { LimitingMechanismPanel } from './LimitingMechanismPanel.tsx';
 import {
+  MatchedMaterialOverlayCard,
+  type MatchedOverlayAxis,
+} from './MatchedMaterialOverlayCard.tsx';
+import {
+  CathodeTafelChart,
   CorpusRangeHint,
+  HalfCellPolarizationChart,
   LossBreakdownChart,
   PolarizationChart,
   SensitivityTornadoChart,
@@ -261,11 +269,23 @@ export function ResearchPanel({
   onDeleteRun,
 }: ResearchPanelProps) {
   const { liveConfig: config, reference } = sim;
-  const { snapshot, polarization, sensitivity, sanityChecks } = reference;
+  const {
+    snapshot,
+    polarization,
+    polarizationAnalysis,
+    sensitivity,
+    limitingDiagnosis,
+    sanityChecks,
+  } = reference;
 
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [refScale, setRefScale] = useState<'SHE' | 'AgAgCl'>('SHE');
+  const [compareAxis, setCompareAxis] = useState<MatchedOverlayAxis>('none');
+  const [compareMaterialId, setCompareMaterialId] = useState<string>('plain-carbon');
+  const [matchedCompareResult, setMatchedCompareResult] =
+    useState<MatchedMaterialCompareResult | null>(null);
+  const latestCompareReqRef = useRef(0);
   const [lastFiniteResistanceOhm, setLastFiniteResistanceOhm] = useState<number>(() =>
     Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 150
   );
@@ -274,6 +294,45 @@ export function ResearchPanel({
   const isOpenCircuit = !Number.isFinite(config.externalResistanceOhm);
   const isContinuous = config.flowRateM3PerS > 1e-15;
   const isHCell = config.topology === 'dual-chamber-hcell';
+
+  const handleCompareAxisChange = (nextAxis: MatchedOverlayAxis) => {
+    setCompareAxis(nextAxis);
+    if (nextAxis === 'anode') {
+      const defaultAlt =
+        ANODE_MATERIALS.find((m) => m.id !== config.anodeMaterialId)?.id ??
+        ANODE_MATERIALS[0].id;
+      setCompareMaterialId(defaultAlt);
+    } else if (nextAxis === 'cathode') {
+      const preferred = config.cathodeMaterialId === 'plain-carbon' ? 'pt-c' : 'plain-carbon';
+      setCompareMaterialId(preferred);
+    }
+  };
+
+  useEffect(() => {
+    if (compareAxis === 'none' || isL0) return;
+    const reqId = sim.runMatchedMaterialCompare(
+      { kind: compareAxis, compareMaterialId },
+      (res) => {
+        if (reqId === latestCompareReqRef.current) {
+          setMatchedCompareResult(res);
+        }
+      }
+    );
+    latestCompareReqRef.current = reqId;
+  }, [compareAxis, compareMaterialId, isL0, reference.generation, sim]);
+
+  const activeMatchedCompare =
+    compareAxis !== 'none' &&
+    !isL0 &&
+    matchedCompareResult !== null &&
+    matchedCompareResult.kind === compareAxis &&
+    matchedCompareResult.sideB.materialId === compareMaterialId
+      ? matchedCompareResult
+      : null;
+  const matchedCompareLoading =
+    compareAxis !== 'none' &&
+    !isL0 &&
+    (activeMatchedCompare === null || activeMatchedCompare.baseGeneration !== reference.generation);
   const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
   const nernstSlopeMvPerPh =
     ((Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) /
@@ -429,12 +488,15 @@ export function ResearchPanel({
   };
 
   const handleExportPolarizationCsv = () => {
+    const refTag = refScale === 'SHE' ? 'V_vs_SHE' : 'V_vs_AgAgCl_satKCl';
+    const toRefPotential = (eSheV: number) =>
+      refScale === 'SHE' ? eSheV : sheToAgAgClV(eSheV, config.temperatureK);
     const header =
-      'external_resistance_ohm,current_A,current_density_A_m2,voltage_V,power_W,power_density_W_m2\n';
+      `external_resistance_ohm,current_A,anode_current_density_A_m2,cathode_current_density_A_m2,voltage_V,power_W,power_density_W_m2,anode_operating_potential_${refTag},cathode_operating_potential_${refTag},anode_activation_loss_V,cathode_activation_loss_V,ohmic_loss_V,concentration_loss_V,solver_status\n`;
     const rows = polarization
       .map(
         (p) =>
-          `${Number.isFinite(p.externalResistanceOhm) ? p.externalResistanceOhm.toFixed(2) : 'Infinity'},${p.currentA.toExponential(5)},${p.currentDensityApm2.toExponential(5)},${p.voltageV.toExponential(5)},${p.powerW.toExponential(5)},${p.powerDensityWpm2.toExponential(5)}`
+          `${Number.isFinite(p.externalResistanceOhm) ? p.externalResistanceOhm.toFixed(2) : 'Infinity'},${p.currentA.toExponential(5)},${p.anodeCurrentDensityApm2.toExponential(5)},${p.cathodeCurrentDensityApm2.toExponential(5)},${p.voltageV.toExponential(5)},${p.powerW.toExponential(5)},${p.powerDensityWpm2.toExponential(5)},${toRefPotential(p.anodeOperatingPotentialSheV).toFixed(5)},${toRefPotential(p.cathodeOperatingPotentialSheV).toFixed(5)},${p.anodeActivationLossV.toExponential(5)},${p.cathodeActivationLossV.toExponential(5)},${p.ohmicLossV.toExponential(5)},${p.concentrationLossV.toExponential(5)},${p.solverStatus}`
       )
       .join('\n');
     downloadBlob(`mfc-lab-${config.topology}-polarization.csv`, header + rows, 'text/csv');
@@ -1947,15 +2009,18 @@ export function ResearchPanel({
             </button>
           </div>
 
-          <section className="card">
-            <h3>{t.research.lossBreakdown}</h3>
-            <LossBreakdownChart
-              lossBreakdown={snapshot.outputs.lossBreakdown}
-              ohmicBreakdown={snapshot.outputs.ohmicBreakdown}
-              solverStatus={snapshot.outputs.solverStatus}
-              t={t}
-            />
-          </section>
+          <LimitingMechanismPanel diagnosis={limitingDiagnosis} t={t} />
+
+          <MatchedMaterialOverlayCard
+            config={config}
+            axis={compareAxis}
+            compareMaterialId={compareMaterialId}
+            result={activeMatchedCompare}
+            loading={matchedCompareLoading}
+            onAxisChange={handleCompareAxisChange}
+            onCompareMaterialChange={setCompareMaterialId}
+            t={t}
+          />
 
           <section className="card">
             <div className="row-between">
@@ -1972,13 +2037,113 @@ export function ResearchPanel({
             </div>
             <PolarizationChart
               points={polarization}
+              comparePoints={activeMatchedCompare?.sideB.polarization}
+              compareLabel={activeMatchedCompare?.sideB.materialName}
+              comparePeakPowerPoint={
+                activeMatchedCompare
+                  ? {
+                      currentDensityApm2:
+                        activeMatchedCompare.sideB.polarizationAnalysis.peakPowerPoint
+                          .currentDensityApm2,
+                      voltageV:
+                        activeMatchedCompare.sideB.polarizationAnalysis.peakPowerPoint.voltageV,
+                      powerDensityWpm2:
+                        activeMatchedCompare.sideB.polarizationAnalysis.peakPowerPoint
+                          .powerDensityWpm2,
+                      externalResistanceOhm:
+                        activeMatchedCompare.sideB.polarizationAnalysis.optimalResistanceOhm,
+                    }
+                  : undefined
+              }
               voltageLabel={t.metrics.voltage}
               powerLabel={t.metrics.powerDensity}
               operatingPoint={{
-                currentDensityApm2: snapshot.outputs.currentDensityApm2,
-                voltageV: snapshot.outputs.voltageV,
-                powerDensityWpm2: snapshot.outputs.powerDensityWpm2,
+                currentDensityApm2: polarizationAnalysis.fixedLoadPoint.currentDensityApm2,
+                voltageV: polarizationAnalysis.fixedLoadPoint.voltageV,
+                powerDensityWpm2: polarizationAnalysis.fixedLoadPoint.powerDensityWpm2,
+                externalResistanceOhm: config.externalResistanceOhm,
               }}
+              peakPowerPoint={{
+                currentDensityApm2: polarizationAnalysis.peakPowerPoint.currentDensityApm2,
+                voltageV: polarizationAnalysis.peakPowerPoint.voltageV,
+                powerDensityWpm2: polarizationAnalysis.peakPowerPoint.powerDensityWpm2,
+                externalResistanceOhm: polarizationAnalysis.optimalResistanceOhm,
+              }}
+              anodeAreaCm2={anodeAreaCm2}
+              cathodeAreaCm2={cathodeAreaCm2}
+              frozenStateCaption
+              t={t}
+            />
+          </section>
+
+          <section className="card" data-testid="half-cell-polarization-card">
+            <div className="row-between">
+              <h3>{t.research.diagnostics.halfCellChartTitle}</h3>
+              {!isL0 && (
+                <div
+                  className="segmented compact-ref-toggle"
+                  role="group"
+                  aria-label={t.research.electrochemistryLedger.referenceScaleLabel}
+                  data-testid="half-cell-ref-scale-toggle"
+                >
+                  <button
+                    type="button"
+                    className={refScale === 'SHE' ? 'active' : ''}
+                    aria-pressed={refScale === 'SHE'}
+                    onClick={() => setRefScale('SHE')}
+                  >
+                    SHE
+                  </button>
+                  <button
+                    type="button"
+                    className={refScale === 'AgAgCl' ? 'active' : ''}
+                    aria-pressed={refScale === 'AgAgCl'}
+                    onClick={() => setRefScale('AgAgCl')}
+                  >
+                    Ag/AgCl
+                  </button>
+                </div>
+              )}
+            </div>
+            <HalfCellPolarizationChart
+              points={polarization}
+              comparePoints={activeMatchedCompare?.sideB.polarization}
+              compareLabel={activeMatchedCompare?.sideB.materialName}
+              operatingPoint={polarizationAnalysis.fixedLoadPoint}
+              peakPowerPoint={polarizationAnalysis.peakPowerPoint}
+              refScale={refScale}
+              temperatureK={config.temperatureK}
+              isL0={isL0}
+              anodeAreaCm2={anodeAreaCm2}
+              cathodeAreaCm2={cathodeAreaCm2}
+              t={t}
+            />
+          </section>
+
+          <section className="card" data-testid="cathode-tafel-card">
+            <h3>{t.research.diagnostics.tafelChartTitle}</h3>
+            <CathodeTafelChart
+              tafel={polarizationAnalysis.cathodeTafel}
+              compareTafel={
+                activeMatchedCompare?.kind === 'cathode'
+                  ? activeMatchedCompare.sideB.polarizationAnalysis.cathodeTafel
+                  : undefined
+              }
+              compareLabel={
+                activeMatchedCompare?.kind === 'cathode'
+                  ? activeMatchedCompare.sideB.materialName
+                  : undefined
+              }
+              t={t}
+            />
+          </section>
+
+          <section className="card">
+            <h3>{t.research.lossBreakdown}</h3>
+            <LossBreakdownChart
+              lossBreakdown={snapshot.outputs.lossBreakdown}
+              ohmicBreakdown={snapshot.outputs.ohmicBreakdown}
+              solverStatus={snapshot.outputs.solverStatus}
               t={t}
             />
           </section>

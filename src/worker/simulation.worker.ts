@@ -6,8 +6,11 @@ import {
 } from '../data/presets.ts';
 import { migrateSimulationConfig } from '../simulation/serialization.ts';
 import {
+  analyzePolarizationCurve,
   classifyDominantLoss,
+  computeMatchedMaterialComparison,
   computeSensitivityTornado,
+  diagnoseLimitingMechanism,
   diffExperimentConfig,
   evaluateStabilization,
   extractOperatingPatch,
@@ -108,16 +111,20 @@ function buildReferencePayload(): ReferenceDomainState {
   const refState = createDevelopedReferenceState(liveConfig);
   const snapshot = buildSnapshot(refState, liveConfig, 'reference');
   const polarization = computePolarizationCurve(refState, liveConfig);
+  const polarizationAnalysis = analyzePolarizationCurve(refState, liveConfig, polarization);
   const sensitivity = computeSensitivityTornado(refState, liveConfig);
   const dominantLoss = classifyDominantLoss(snapshot);
+  const limitingDiagnosis = diagnoseLimitingMechanism(liveConfig, refState, snapshot, polarization);
   const sanityChecks = runPhysicsSanityChecks(snapshot, liveConfig);
 
   return {
     config: cloneConfig(liveConfig),
     snapshot,
     polarization,
+    polarizationAnalysis,
     sensitivity,
     dominantLoss,
+    limitingDiagnosis,
     sanityChecks,
     generation: referenceGeneration,
   };
@@ -638,6 +645,27 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
             airSnapshot: buildSnapshot(airState, airConfig, snapKind),
             airPolarization: computePolarizationCurve(airState, airConfig),
           },
+          requestId: reqId,
+        };
+        self.postMessage(msg);
+        break;
+      }
+
+      case 'runMatchedMaterialCompare': {
+        if (cmd.kind !== 'anode' && cmd.kind !== 'cathode') {
+          emitError(`Invalid matched material compare kind: ${String(cmd.kind)}`, reqId);
+          return;
+        }
+        const result = computeMatchedMaterialComparison(
+          liveConfig,
+          cmd.kind,
+          cmd.compareMaterialId,
+          referenceGeneration,
+          cmd.baseMaterialId
+        );
+        const msg: WorkerMessage = {
+          type: 'matchedMaterialCompareResult',
+          result,
           requestId: reqId,
         };
         self.postMessage(msg);

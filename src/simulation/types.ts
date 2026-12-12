@@ -6,6 +6,8 @@ import type {
 
 export type ModelFidelity = 'L0' | 'L1';
 
+export type ReferenceElectrodeScale = 'SHE' | 'AgAgCl_satKCl';
+
 export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0' | '0.5.0';
 
 export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.5.0';
@@ -363,13 +365,235 @@ export interface SimulationSnapshot {
   warnings: string[];
 }
 
+export interface CircuitCounterfactualRelief {
+  /** Multiplies total ohmic resistance R_ohmic by scale (e.g. 0.9 for -10% ohmic relief) */
+  readonly ohmicScale?: number;
+  /** Multiplies cathode activation overpotential eta_act,c by scale (e.g. 0.9 for -10% ORR kinetic relief) */
+  readonly cathodeActivationScale?: number;
+  /** Multiplies anode activation overpotential eta_act,a by scale (e.g. 0.9 for -10% anode kinetic relief) */
+  readonly anodeActivationScale?: number;
+  /** Multiplies cathode O2 limiting current j_lim,O2 by scale (e.g. 1/0.9 for -10% transport-resistance relief) */
+  readonly o2TransportScale?: number;
+  /** Multiplies biological COD oxidation / electron supply capacity by scale (e.g. 1/0.9 for -10% supply-cap relief) */
+  readonly electronSupplyScale?: number;
+}
+
 export interface PolarizationPoint {
   externalResistanceOhm: number;
   currentA: number;
+  /** Primary projected-anode current density I / A_a [A/m²] */
   currentDensityApm2: number;
+  /** Explicit alias for I / A_a [A/m²] */
+  anodeCurrentDensityApm2: number;
+  /** Projected-cathode current density I / A_c [A/m²] */
+  cathodeCurrentDensityApm2: number;
   voltageV: number;
   powerW: number;
+  /** Primary projected-anode power density P / A_a [W/m²] */
   powerDensityWpm2: number;
+  /** Projected-cathode power density P / A_c [W/m²] */
+  cathodePowerDensityWpm2: number;
+  /** Anode operating potential vs SHE: E_an,eq + eta_act,a [V vs SHE] (0 in L0) */
+  anodeOperatingPotentialSheV: number;
+  /** Cathode operating potential vs SHE: E_cat,eq - eta_act,c - eta_conc,c [V vs SHE] (E_oc in L0) */
+  cathodeOperatingPotentialSheV: number;
+  /** Anode activation overpotential eta_act,a [V] */
+  anodeActivationLossV: number;
+  /** Cathode ORR activation overpotential eta_act,c [V] */
+  cathodeActivationLossV: number;
+  /** Ohmic voltage drop I * R_ohm [V] */
+  ohmicLossV: number;
+  /** Cathode O2 mass-transport concentration overpotential eta_conc,c [V] */
+  concentrationLossV: number;
+  /** Voltage balance residual E_rev - (V_cell + losses) [V] */
+  voltageBalanceResidualV: number;
+  /** Authoritative solver branch status at this load */
+  solverStatus: SolverStatus;
+}
+
+export interface CathodeTafelPoint {
+  externalResistanceOhm: number;
+  cathodeCurrentDensityApm2: number;
+  log10CathodeCurrentDensity: number;
+  cathodeActivationLossV: number;
+  concentrationLossV: number;
+  solverStatus: SolverStatus;
+}
+
+export interface CathodeTafelDiagnostics {
+  /** Strictly false in L0 (circuit model has no electrode ORR kinetics); true in L1 */
+  available: boolean;
+  unavailableReason: 'l0_circuit_model' | null;
+  /** Exact analytical n_rds = 1 Tafel slope b_c(T) = ln(10)*R*T/(alpha_c*F) [mV/dec] (null in L0) */
+  tafelSlopeMvPerDec: number | null;
+  /** Cathode two-film O2 transport limiting current density j_lim,O2 [A/m²] (null in L0) */
+  limitingCurrentDensityApm2: number | null;
+  /** log10(j_lim,O2) [log10(A/m²)] (null in L0) */
+  log10LimitingCurrentDensity: number | null;
+  /** Active fixed-load operating point on the Tafel plane (null in L0 or when I <= 0) */
+  operatingPoint: CathodeTafelPoint | null;
+  /** Monotonically ordered kinetic points with j_c > 0 */
+  points: CathodeTafelPoint[];
+  /** Reference analytical Tafel asymptote anchored at the high-current kinetic region */
+  asymptoteLine: {
+    startLog10J: number;
+    startEtaV: number;
+    endLog10J: number;
+    endEtaV: number;
+  } | null;
+}
+
+export interface PolarizationAnalysis {
+  /** Operating point at active config.externalResistanceOhm */
+  fixedLoadPoint: PolarizationPoint;
+  /** Peak-power point on the quasi-steady sweep (P_max, R_opt) */
+  peakPowerPoint: PolarizationPoint;
+  /** Optimal external load resistance at peak power R_opt [Ω] (null if P_max <= 0) */
+  optimalResistanceOhm: number | null;
+  /** Fixed-load anode-normalized power density P_op / A_a [mW/m²] */
+  fixedLoadPowerDensityMWpm2: number;
+  /** Peak anode-normalized power density P_max / A_a [mW/m²] */
+  peakPowerDensityMWpm2: number;
+  /** Load-matching fraction P_op / P_max in [0, 1] */
+  loadMatchingFraction: number;
+  /** Cathode ORR Tafel diagnostic series (unavailable in L0) */
+  cathodeTafel: CathodeTafelDiagnostics;
+}
+
+export type LimitingRegimeId =
+  | 'open_circuit'
+  | 'bio_or_cod_supply_limited'
+  | 'cathode_o2_transport_limited'
+  | 'external_load_dominated'
+  | 'ohmic_limited'
+  | 'cathode_orr_kinetic_limited'
+  | 'anode_activation_or_biofilm_limited'
+  | 'circuit_internal_resistance_limited';
+
+export type UnavailableMechanismId =
+  | 'anode_porous_transport'
+  | 'local_biofilm_ph_gradient'
+  | 'cathode_oh_gradient'
+  | 'dynamic_bulk_ph_drift'
+  | 'l0_electrochemistry_and_biology';
+
+export interface ObservedVoltageLossLedger {
+  reversibleVoltageV: number;
+  /** Terminal cell voltage available across external load R_ext [V] */
+  availableExternalDropV: number;
+  anodeActivationLossV: number;
+  cathodeActivationLossV: number;
+  ohmicLossV: number;
+  concentrationLossV: number;
+  voltageBalanceResidualV: number;
+  /** Mechanisms explicitly not calculated in the active model fidelity (never fabricated) */
+  unavailableMechanisms: readonly UnavailableMechanismId[];
+}
+
+export interface ComputedBoundUtilizations {
+  /** I / I_supply in [0, 1] (null in L0) */
+  electronSupplyUtilization: number | null;
+  /** I / I_lim,O2 in [0, 1] (null in L0) */
+  oxygenTransportUtilization: number | null;
+  /** R_ext / R_opt (null at open circuit or when R_opt unavailable) */
+  loadToOptimumRatio: number | null;
+  /** P_op / P_max in [0, 1] */
+  loadMatchingFraction: number;
+  isOpenCircuit: boolean;
+  currentA: number;
+  electronSupplyBoundA: number | null;
+  oxygenTransportBoundA: number | null;
+  optimalResistanceOhm: number | null;
+  externalResistanceOhm: number;
+}
+
+export interface CounterfactualReliefSensitivities {
+  /** % power density change when switching R_ext -> R_opt (null at OCV or P_op = 0) */
+  matchOptimalLoadDeltaPct: number | null;
+  /** % power density change under exact -10% total ohmic resistance relief */
+  ohmicRelief10PctDeltaPct: number | null;
+  /** % power density change under exact -10% cathode ORR activation relief (null in L0) */
+  cathodeKineticRelief10PctDeltaPct: number | null;
+  /** % power density change under exact -10% anode activation relief (null in L0) */
+  anodeKineticRelief10PctDeltaPct: number | null;
+  /** % power density change under exact -10% O2 mass-transport resistance relief (null in L0) */
+  gdlTransportRelief10PctDeltaPct: number | null;
+  /** % power density change under exact -10% biological supply-cap relief (null in L0) */
+  bioSupplyRelief10PctDeltaPct: number | null;
+}
+
+export type InsensitivityFactorId =
+  | 'open_circuit_zero_current'
+  | 'l0_material_biology_independent'
+  | 'external_load_tail_dominance'
+  | 'biological_supply_headroom'
+  | 'bio_supply_cap_masking_electrodes'
+  | 'cathode_o2_transport_masking'
+  | 'cathode_kinetics_masking_anode'
+  | 'ohmic_dominance_masking_kinetics'
+  | 'single_chamber_shared_ph';
+
+export interface InsensitivityFactor {
+  id: InsensitivityFactorId;
+  metrics: Readonly<Record<string, number>>;
+}
+
+export interface LimitingEvidenceMetrics {
+  fixedLoadPowerMWpm2: number;
+  peakPowerMWpm2: number;
+  optimalResistanceOhm: number | null;
+  loadMatchingFraction: number;
+  loadToOptimumRatio: number | null;
+  electronSupplyUtilization: number | null;
+  oxygenTransportUtilization: number | null;
+  totalOhmicOhm: number;
+  reversibleVoltageMv: number;
+  terminalVoltageMv: number;
+}
+
+export interface LimitingMechanismDiagnosis {
+  fidelity: ModelFidelity;
+  solverStatus: SolverStatus;
+  /** Strictly observed solver-computed voltage-loss ledger [V] (never inferred bottlenecks) */
+  observedLossLedger: ObservedVoltageLossLedger;
+  /** Exact solver bound utilizations (null where unmodeled in L0) */
+  bounds: ComputedBoundUtilizations;
+  /** Exact counterfactual -10%-relief marginal power sensitivities from evaluateCircuit */
+  sensitivities: CounterfactualReliefSensitivities;
+  /** Inferred primary limiting constraint */
+  primaryMechanism: LimitingRegimeId;
+  /** Secondary co-limiting constraint when significant, else null */
+  secondaryMechanism: LimitingRegimeId | null;
+  /** Structured numeric evidence backing the diagnosis */
+  evidenceMetrics: LimitingEvidenceMetrics;
+  /** Quantified explanations for why specific parameter edits produce small/zero power changes here */
+  insensitivityFactors: readonly InsensitivityFactor[];
+}
+
+export type MatchedMaterialCompareKind = 'anode' | 'cathode';
+
+export interface MatchedMaterialCompareSide {
+  materialId: string;
+  materialName: string;
+  catalystLoadingMgPerCm2: number | null;
+  config: SimulationConfig;
+  snapshot: SimulationSnapshot;
+  polarization: PolarizationPoint[];
+  polarizationAnalysis: PolarizationAnalysis;
+  limitingDiagnosis: LimitingMechanismDiagnosis;
+}
+
+export interface MatchedMaterialCompareResult {
+  kind: MatchedMaterialCompareKind;
+  baseGeneration: number;
+  sideA: MatchedMaterialCompareSide;
+  sideB: MatchedMaterialCompareSide;
+  deltaFixedLoadPowerMWpm2: number;
+  deltaFixedLoadPowerPct: number | null;
+  deltaPeakPowerMWpm2: number;
+  deltaPeakPowerPct: number | null;
+  deltaFixedLoadVoltageMv: number;
+  deltaOptimalResistanceOhm: number | null;
 }
 
 export interface HistoryPoint {

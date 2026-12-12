@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
 import { migrateSimulationConfig } from '../simulation/serialization.ts';
 import {
+  analyzePolarizationCurve,
   classifyDominantLoss,
   computeSensitivityTornado,
+  diagnoseLimitingMechanism,
   diffExperimentConfig,
   evaluateStabilization,
   runPhysicsSanityChecks,
@@ -22,6 +24,8 @@ import type {
   ConfigDiffResult,
   ExperimentDurationDays,
   InoculumConditionId,
+  MatchedMaterialCompareKind,
+  MatchedMaterialCompareResult,
   SimulationConfig,
 } from '../simulation/types.ts';
 import type {
@@ -51,12 +55,15 @@ function createInitialReferenceDomain(config: SimulationConfig): ReferenceDomain
   const cfg = cloneConfig(config);
   const st = createDevelopedReferenceState(cfg);
   const snapshot = buildSnapshot(st, cfg, 'reference');
+  const polarization = computePolarizationCurve(st, cfg);
   return {
     config: cfg,
     snapshot,
-    polarization: computePolarizationCurve(st, cfg),
+    polarization,
+    polarizationAnalysis: analyzePolarizationCurve(st, cfg, polarization),
     sensitivity: computeSensitivityTornado(st, cfg),
     dominantLoss: classifyDominantLoss(snapshot),
+    limitingDiagnosis: diagnoseLimitingMechanism(cfg, st, snapshot, polarization),
     sanityChecks: runPhysicsSanityChecks(snapshot, cfg),
     generation: 0,
   };
@@ -121,11 +128,19 @@ export interface SimulationController {
   }) => void;
   expApplyIntervention: () => void;
 
-  // Worker utility
+  // Worker utilities
   runQuickPairCompare: (
     onResult: (result: QuickPairComparisonResult) => void,
     options?: { days?: number; mode?: 'reference' | 'experiment' }
   ) => void;
+  runMatchedMaterialCompare: (
+    options: {
+      kind: MatchedMaterialCompareKind;
+      compareMaterialId: string;
+      baseMaterialId?: string;
+    },
+    onResult: (result: MatchedMaterialCompareResult) => void
+  ) => number;
 }
 
 export function useSimulationWorker(
@@ -138,6 +153,9 @@ export function useSimulationWorker(
   const quickPairCallbacksRef = useRef<Map<number, (result: QuickPairComparisonResult) => void>>(
     new Map()
   );
+  const matchedCompareCallbacksRef = useRef<
+    Map<number, (result: MatchedMaterialCompareResult) => void>
+  >(new Map());
 
   const [liveConfig, setLiveConfigState] = useState<SimulationConfig>(() =>
     cloneConfig(initialConfig)
@@ -164,6 +182,7 @@ export function useSimulationWorker(
     latestRefGenRef.current = 0;
     latestExpGenRef.current = 0;
     const callbacksMap = quickPairCallbacksRef.current;
+    const matchedCallbacksMap = matchedCompareCallbacksRef.current;
 
     worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
       const msg = event.data;
@@ -184,8 +203,15 @@ export function useSimulationWorker(
           callbacksMap.delete(msg.requestId);
           cb(msg.result);
         }
+      } else if (msg.type === 'matchedMaterialCompareResult') {
+        const cb = matchedCallbacksMap.get(msg.requestId);
+        if (cb) {
+          matchedCallbacksMap.delete(msg.requestId);
+          cb(msg.result);
+        }
       } else if (msg.type === 'error') {
         callbacksMap.delete(msg.requestId);
+        matchedCallbacksMap.delete(msg.requestId);
         setError(msg.message);
       }
     };
@@ -206,6 +232,7 @@ export function useSimulationWorker(
 
     return () => {
       callbacksMap.clear();
+      matchedCallbacksMap.clear();
       worker.terminate();
       workerRef.current = null;
     };
@@ -331,6 +358,27 @@ export function useSimulationWorker(
     [post]
   );
 
+  const runMatchedMaterialCompare = useCallback(
+    (
+      options: {
+        kind: MatchedMaterialCompareKind;
+        compareMaterialId: string;
+        baseMaterialId?: string;
+      },
+      onResult: (result: MatchedMaterialCompareResult) => void
+    ): number => {
+      const reqId = post({
+        type: 'runMatchedMaterialCompare',
+        kind: options.kind,
+        compareMaterialId: options.compareMaterialId,
+        baseMaterialId: options.baseMaterialId,
+      });
+      matchedCompareCallbacksRef.current.set(reqId, onResult);
+      return reqId;
+    },
+    [post]
+  );
+
   const configDiff = useMemo(
     () => diffExperimentConfig(liveConfig, experiment.config),
     [liveConfig, experiment.config]
@@ -355,5 +403,6 @@ export function useSimulationWorker(
     expReset,
     expApplyIntervention,
     runQuickPairCompare,
+    runMatchedMaterialCompare,
   };
 }

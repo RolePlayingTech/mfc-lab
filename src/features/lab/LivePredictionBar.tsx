@@ -3,6 +3,7 @@ import type { TranslationDictionary } from '../../i18n/types.ts';
 import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type {
   DominantLossSummary,
+  LimitingMechanismDiagnosis,
   SimulationConfig,
   SimulationSnapshot,
 } from '../../simulation/types.ts';
@@ -11,6 +12,7 @@ interface LivePredictionBarProps {
   config: SimulationConfig;
   snapshot: SimulationSnapshot;
   dominantLoss: DominantLossSummary;
+  limitingDiagnosis: LimitingMechanismDiagnosis;
   t: TranslationDictionary;
 }
 
@@ -31,6 +33,7 @@ export function LivePredictionBar({
   config,
   snapshot,
   dominantLoss,
+  limitingDiagnosis,
   t,
 }: LivePredictionBarProps) {
   const { outputs } = snapshot;
@@ -137,6 +140,14 @@ export function LivePredictionBar({
           </span>
           <span className="meta-chip meta-chip-loss" data-testid="dominant-loss-chip">
             {t.reference.dominantLossPrefix}: <strong>{dominantText}</strong>
+          </span>
+          <span
+            className="meta-chip meta-chip-regime"
+            data-testid="limiting-regime-chip"
+            data-regime-id={limitingDiagnosis.primaryMechanism}
+          >
+            {t.research.diagnostics.limitingBadgePrefix}:{' '}
+            <strong>{t.research.diagnostics.regimes[limitingDiagnosis.primaryMechanism]}</strong>
           </span>
         </div>
       </div>
