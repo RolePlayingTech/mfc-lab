@@ -405,6 +405,19 @@ export function ResearchPanel({
 
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
+  const anodeDisplay = t.research.materialLabels.anodes[anodeMat.id] ?? {
+    name: anodeMat.name,
+    description: anodeMat.notes,
+    warnings: anodeMat.warnings,
+  };
+  const cathodeDisplay = t.research.materialLabels.cathodes[cathodeMat.id] ?? {
+    name: cathodeMat.name,
+    description: cathodeMat.notes,
+    warnings: cathodeMat.warnings,
+    formulationName: cathodeMat.formulationName,
+    supportMaterial: cathodeMat.supportMaterial,
+    preparationMethod: cathodeMat.preparationMethod,
+  };
   const treatment = getAnodeSurfaceTreatment(config.surfaceTreatmentId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
   const microbe = getMicrobe(config.microbeId);
@@ -1008,15 +1021,15 @@ export function ResearchPanel({
               >
                 {ANODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} (${m.costPerSquareMeterUsd.value ?? '—'}/m²)
+                    {t.research.materialLabels.anodes[m.id]?.name ?? m.name}
                   </option>
                 ))}
               </select>
               <small className="catalog-note">
-                {anodeMat.notes} — <em>{anodeMat.reference}</em>
+                {anodeDisplay.description} — <em>{anodeMat.reference}</em>
               </small>
-              {anodeMat.warnings.length > 0 && (
-                <div className="inline-warn">{anodeMat.warnings[0]}</div>
+              {anodeDisplay.warnings.length > 0 && (
+                <div className="inline-warn">{anodeDisplay.warnings[0]}</div>
               )}
               <ProvenanceDrawer
                 testId="provenance-drawer-anode"
@@ -1158,15 +1171,15 @@ export function ResearchPanel({
               >
                 {CATHODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} (${m.costPerSquareMeterUsd.value ?? '—'}/m²)
+                    {t.research.materialLabels.cathodes[m.id]?.name ?? m.name}
                   </option>
                 ))}
               </select>
               <small className="catalog-note">
-                {cathodeMat.notes} — <em>{cathodeMat.reference}</em>
+                {cathodeDisplay.description} — <em>{cathodeMat.reference}</em>
               </small>
-              {cathodeMat.warnings.length > 0 && (
-                <div className="inline-warn">{cathodeMat.warnings[0]}</div>
+              {cathodeDisplay.warnings.length > 0 && (
+                <div className="inline-warn">{cathodeDisplay.warnings[0]}</div>
               )}
 
               {/* Catalyst Loading control (explicitly disabled/N/A for monolithic bare electrodes) */}
@@ -1250,15 +1263,15 @@ export function ResearchPanel({
                 metaItems={[
                   {
                     label: t.research.provenanceInspector.formulationLabel,
-                    value: cathodeMat.formulationName,
+                    value: cathodeDisplay.formulationName ?? cathodeMat.formulationName,
                   },
                   {
                     label: t.research.provenanceInspector.supportLabel,
-                    value: cathodeMat.supportMaterial,
+                    value: cathodeDisplay.supportMaterial ?? cathodeMat.supportMaterial,
                   },
                   {
                     label: t.research.provenanceInspector.preparationLabel,
-                    value: cathodeMat.preparationMethod,
+                    value: cathodeDisplay.preparationMethod ?? cathodeMat.preparationMethod,
                   },
                   {
                     label: t.research.provenanceInspector.orrPathwayLabel,
