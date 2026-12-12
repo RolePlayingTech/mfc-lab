@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detectInitialLocale, dictionaries, formatUnit } from '../../src/i18n/index.ts';
+import { ANODE_MATERIALS, CATHODE_MATERIALS } from '../../src/data/catalogs/materials.ts';
 
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -32,6 +33,17 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     expect(dictionaries.pl.research.runs.metricCol).toBe('Metryka');
     expect(dictionaries.pl.experiment.sectionTitle).toContain('Eksperyment w czasie');
     expect(dictionaries.pl.reference.stateDisclosureL1).toContain('nie stan ustalony');
+  });
+
+  it('localizes every anode and cathode material in Polish', () => {
+    const anodeLabels = dictionaries.pl.research.materialLabels.anodes;
+    const cathodeLabels = dictionaries.pl.research.materialLabels.cathodes;
+    expect(Object.keys(anodeLabels).sort()).toEqual(ANODE_MATERIALS.map((material) => material.id).sort());
+    expect(Object.keys(cathodeLabels).sort()).toEqual(CATHODE_MATERIALS.map((material) => material.id).sort());
+    expect(anodeLabels['carbon-cloth'].name).toBe('Tkanina węglowa');
+    expect(anodeLabels['carbon-felt'].description).toContain('porowatość');
+    expect(cathodeLabels['pt-c'].name).toContain('Platyna');
+    expect(cathodeLabels['pt-c'].formulationName).toContain('Nafion');
   });
 
   it('detects Polish and English browser locales cleanly', () => {
