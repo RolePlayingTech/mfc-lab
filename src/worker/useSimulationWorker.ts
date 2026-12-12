@@ -42,7 +42,8 @@ function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
     cloned.schemaVersion === '0.2.0' ||
     cloned.schemaVersion === '0.3.0' ||
     cloned.schemaVersion === '0.4.0' ||
-    cloned.schemaVersion === '0.5.0'
+    cloned.schemaVersion === '0.5.0' ||
+    cloned.schemaVersion === '0.6.0'
   ) {
     const fallback = getPresetForTopology(
       cloned.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc'

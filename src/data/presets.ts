@@ -56,6 +56,11 @@ export const DUAL_CHAMBER_HCELL_PRESET: SimulationConfig = {
   anodeAreaM2: 0.0025, // 25 cm² projected anode area
   cathodeAreaM2: 0.0025, // 25 cm² projected cathode area
   electrodeSpacingM: 0.04, // 4 cm
+  anodeThicknessM: 0.0012, // 1.2 mm woven carbon cloth sheet
+  anodeThicknessState: 'wet_uncompressed',
+  anodeActiveFaces: 1,
+  anodeCollectorGeometry: 'back_plate',
+  gapConvention: 'hold_surface_gap_constant',
   electrolyteConductivitySPerM: 0.8, // 8 mS/cm (typical 50 mM PBS / municipal wastewater at 25 °C)
   conductivityBasis: 'reference_25C',
   deriveInternalResistance: true,
@@ -110,6 +115,11 @@ export const AIR_CATHODE_MFC_PRESET: SimulationConfig = {
   anodeAreaM2: 0.0025, // 25 cm² projected anode area
   cathodeAreaM2: 0.0025, // 25 cm² projected cathode area
   electrodeSpacingM: 0.02, // 2 cm
+  anodeThicknessM: 0.0064, // 6.4 mm porous anode depth (Ahn & Logan 2013 middle felt / brush reference)
+  anodeThicknessState: 'wet_uncompressed',
+  anodeActiveFaces: 1,
+  anodeCollectorGeometry: 'titanium_core_spine',
+  gapConvention: 'hold_surface_gap_constant',
   externalResistanceOhm: 150, // Ω
   temperatureK: 301.15, // 28 °C (near corpus median)
   initialBiomassKgPerM3: 0.26,

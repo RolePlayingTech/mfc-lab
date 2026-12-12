@@ -93,6 +93,16 @@ function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
       return t.parameters.electrodeArea;
     case 'electrodeSpacingM':
       return t.parameters.electrodeSpacing;
+    case 'anodeThicknessM':
+      return t.parameters.anodeThickness;
+    case 'anodeThicknessState':
+      return t.parameters.anodeThicknessStateLabel;
+    case 'anodeActiveFaces':
+      return t.parameters.anodeActiveFacesLabel;
+    case 'anodeCollectorGeometry':
+      return t.parameters.anodeCollectorLabel;
+    case 'gapConvention':
+      return t.parameters.gapConventionLabel;
     case 'electrolyteConductivitySPerM':
       return t.parameters.electrolyteConductivity;
     case 'anodeVolumeM3':
@@ -159,6 +169,10 @@ function formatDiffValue(
     case 'geometry.heightM':
     case 'geometry.depthM':
       return `${(val * 100).toFixed(1)} ${t.units.centimeters}`;
+    case 'anodeThicknessM':
+      return `${(val * 1000).toFixed(1)} ${t.units.millimeters}`;
+    case 'anodeActiveFaces':
+      return val === 2 ? t.parameters.anodeActiveFaceTwo : t.parameters.anodeActiveFaceOne;
     case 'anodeVolumeM3':
       return `${(val * 1e6).toFixed(0)} ${t.units.milliliters}`;
     case 'electrolyteConductivitySPerM':
@@ -333,8 +347,8 @@ export function DynamicExperimentSection({
         </div>
       </div>
 
-      {/* L1 Startup Limitations Disclosure */}
-      {expCfg.fidelity === 'L1' && (
+      {/* L1/L2 Startup Limitations Disclosure */}
+      {expCfg.fidelity !== 'L0' && (
         <div className="exp-disclosure" role="note">
           <strong>{t.experiment.startupDisclosureTitle}</strong> {t.experiment.startupDisclosureBody}
         </div>
@@ -656,8 +670,8 @@ export function DynamicExperimentSection({
         </div>
       </div>
 
-      {/* 4-State Biofilm & 3-Pathway COD Allocation Strip (L1) */}
-      {expCfg.fidelity === 'L1' &&
+      {/* 4-State Biofilm & 3-Pathway COD Allocation Strip (L1 / L2) */}
+      {expCfg.fidelity !== 'L0' &&
         (() => {
           const fEet = expSnap.codFluxElectrogenicKgPerS;
           const fAer = expSnap.codFluxAerobicCrossoverKgPerS;

@@ -1,0 +1,392 @@
+import { describe, expect, it } from 'vitest';
+import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import type { ExperimentParameterOverride } from '../../src/data/catalogs/provenance.ts';
+import {
+  computeSensitivityTornado,
+  diagnoseLimitingMechanism,
+  diffExperimentConfig,
+  runPhysicsSanityChecks,
+} from '../../src/simulation/analytics.ts';
+import {
+  buildSnapshot,
+  cloneConfig,
+  computePolarizationCurve,
+  createDevelopedReferenceState,
+  createExperimentInitialState,
+  evaluateCircuit,
+  stepSimulation,
+  validateConfig,
+} from '../../src/simulation/engine.ts';
+import {
+  parseImportedManifestConfig,
+  serializeSimulationJson,
+} from '../../src/simulation/serialization.ts';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type SimulationConfig,
+} from '../../src/simulation/types.ts';
+
+function makeAnodeOverride(
+  parameterPath: string,
+  overrideValue: number,
+  unit: string
+): ExperimentParameterOverride {
+  return {
+    parameterPath,
+    overrideValue,
+    unit,
+    source: 'Issue #4 unit verification fixture',
+    status: 'illustrative',
+  };
+}
+
+function makeL2FeltConfig(patch: Partial<SimulationConfig> = {}): SimulationConfig {
+  return {
+    ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+    fidelity: 'L2',
+    anodeMaterialId: 'carbon-felt',
+    anodeCollectorGeometry: 'back_plate',
+    anodeThicknessM: 0.0064,
+    anodeThicknessState: 'wet_uncompressed',
+    anodeActiveFaces: 1,
+    gapConvention: 'hold_surface_gap_constant',
+    ...patch,
+  };
+}
+
+describe('Issue #4 Stage 4A — Independent porous geometry schema 0.7.0 & L0/L1 honesty', () => {
+  it('keeps L0 and L1 frozen operating V/I/P strictly unchanged across 1–20 mm anode thickness under hold_surface_gap_constant while updating volumes', () => {
+    for (const fidelity of ['L0', 'L1'] as const) {
+      const thinCfg: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        fidelity,
+        anodeMaterialId: 'carbon-felt',
+        anodeThicknessM: 0.001,
+        gapConvention: 'hold_surface_gap_constant',
+      };
+      const thickCfg: SimulationConfig = {
+        ...cloneConfig(thinCfg),
+        anodeThicknessM: 0.02,
+      };
+
+      const thinSnap = buildSnapshot(createDevelopedReferenceState(thinCfg), thinCfg, 'reference');
+      const thickSnap = buildSnapshot(createDevelopedReferenceState(thickCfg), thickCfg, 'reference');
+
+      // Strictly zero L0/L1 thickness multiplier & zero fabricated spatial fields
+      expect(thinSnap.l2Profile).toBeNull();
+      expect(thickSnap.l2Profile).toBeNull();
+      expect(thickSnap.outputs.voltageV).toBe(thinSnap.outputs.voltageV);
+      expect(thickSnap.outputs.currentA).toBe(thinSnap.outputs.currentA);
+      expect(thickSnap.outputs.powerW).toBe(thinSnap.outputs.powerW);
+      expect(thickSnap.outputs.powerDensityWpm2).toBe(thinSnap.outputs.powerDensityWpm2);
+      expect(thickSnap.effectiveSurfaceGapM).toBeCloseTo(thinSnap.effectiveSurfaceGapM, 12);
+
+      // Material displacement volume & liquid working volume are explicitly distinct and conserved
+      expect(thickSnap.anodeMaterialVolumeM3).toBeGreaterThan(thinSnap.anodeMaterialVolumeM3 * 15);
+      expect(thickSnap.anodeLiquidWorkingVolumeM3).toBeLessThan(thinSnap.anodeLiquidWorkingVolumeM3);
+      expect(thickSnap.anodeMaterialVolumeM3 + thickSnap.anodeLiquidWorkingVolumeM3).toBeCloseTo(
+        thickCfg.anodeVolumeM3,
+        12
+      );
+    }
+  });
+
+  it('narrows effectiveSurfaceGapM honestly under fixed_chamber_depth', () => {
+    const base = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1' as const,
+      gapConvention: 'fixed_chamber_depth' as const,
+      anodeThicknessM: 0.002,
+    };
+    const thick = { ...cloneConfig(base), anodeThicknessM: 0.02 };
+    const sThin = buildSnapshot(createDevelopedReferenceState(base), base, 'reference');
+    const sThick = buildSnapshot(createDevelopedReferenceState(thick), thick, 'reference');
+
+    expect(sThin.effectiveSurfaceGapM).toBeCloseTo(base.geometry.depthM - 0.002, 10);
+    expect(sThick.effectiveSurfaceGapM).toBeCloseTo(thick.geometry.depthM - 0.02, 10);
+    expect(sThick.effectiveSurfaceGapM).toBeLessThan(sThin.effectiveSurfaceGapM);
+  });
+
+  it('validates porous geometry fields & overrides and migrates legacy 0.2.0..0.6.0 manifests to 0.7.0 cleanly', () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe('0.7.0');
+    expect(AIR_CATHODE_MFC_PRESET.schemaVersion).toBe('0.7.0');
+    expect(DUAL_CHAMBER_HCELL_PRESET.schemaVersion).toBe('0.7.0');
+
+    // Out-of-domain rejections
+    expect(validateConfig(makeL2FeltConfig({ anodeThicknessM: 0.00005 })).valid).toBe(false);
+    expect(validateConfig(makeL2FeltConfig({ anodeThicknessM: 0.05 })).valid).toBe(false);
+    expect(
+      validateConfig(
+        makeL2FeltConfig({ anodeActiveFaces: 3 as unknown as SimulationConfig['anodeActiveFaces'] })
+      ).valid
+    ).toBe(false);
+    expect(
+      validateConfig(
+        makeL2FeltConfig({
+          researchOverrides: [makeAnodeOverride('anode.porosity', 1.2, '1')],
+        })
+      ).valid
+    ).toBe(false);
+
+    // Legacy 0.6.0 manifest migration without session override leakage
+    const sessionWithOverrides = makeL2FeltConfig({
+      anodeThicknessM: 0.025,
+      gapConvention: 'fixed_chamber_depth',
+      researchOverrides: [makeAnodeOverride('anode.effectiveConductivitySPerM', 0.3, 'S/m')],
+    });
+    const legacy060Raw: Record<string, unknown> = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      schemaVersion: '0.6.0',
+      anodeMaterialId: 'carbon-felt',
+      externalResistanceOhm: 'Infinity',
+    };
+    delete legacy060Raw.anodeThicknessM;
+    delete legacy060Raw.anodeCollectorGeometry;
+    delete legacy060Raw.gapConvention;
+
+    const migrated = parseImportedManifestConfig(
+      JSON.stringify({ schemaVersion: '0.6.0', config: legacy060Raw }),
+      sessionWithOverrides
+    );
+    expect(migrated.ok).toBe(true);
+    expect(migrated.config?.schemaVersion).toBe('0.7.0');
+    expect(migrated.config?.anodeCollectorGeometry).toBe('back_plate');
+    expect(migrated.config?.gapConvention).toBe('hold_surface_gap_constant');
+    expect(migrated.config?.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
+    expect(migrated.config?.researchOverrides).toBeUndefined();
+
+    // Round-trip L2 v0.7.0 manifest with porous overrides
+    const l2WithOv = makeL2FeltConfig({
+      anodeThicknessM: 0.012,
+      anodeActiveFaces: 2,
+      anodeThicknessState: 'compressed_in_cell',
+      researchOverrides: [makeAnodeOverride('anode.effectiveConductivitySPerM', 1.5, 'S/m')],
+    });
+    const serialized = serializeSimulationJson({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      kind: 'reference',
+      config: l2WithOv,
+    });
+    const reimported = parseImportedManifestConfig(serialized, DUAL_CHAMBER_HCELL_PRESET);
+    expect(reimported.ok).toBe(true);
+    expect(reimported.config?.fidelity).toBe('L2');
+    expect(reimported.config?.anodeThicknessM).toBeCloseTo(0.012, 10);
+    expect(reimported.config?.anodeActiveFaces).toBe(2);
+    expect(reimported.config?.anodeThicknessState).toBe('compressed_in_cell');
+    expect(reimported.config?.researchOverrides?.[0]?.overrideValue).toBeCloseTo(1.5, 10);
+
+    // Structural diff classification for porous geometry changes
+    const diff = diffExperimentConfig(
+      makeL2FeltConfig({ anodeThicknessM: 0.015 }),
+      makeL2FeltConfig({ anodeThicknessM: 0.0064 })
+    );
+    expect(diff.severity).toBe('structural');
+    expect(diff.fields.some((f) => f.key === 'anodeThicknessM')).toBe(true);
+  });
+});
+
+describe('Issue #4 Stage 4B — L2 1D porous anode FVM convergence, balances & 5 physical regimes', () => {
+  it('converges monotonically across N = 20, 40, 80 with < 2% error at N = 40 and tight charge/mass/voltage closure', () => {
+    const cfg = makeL2FeltConfig({ anodeThicknessM: 0.0064 });
+    const state = createDevelopedReferenceState(cfg);
+
+    const out20 = evaluateCircuit(state, cfg, undefined, { meshNodes: 20 });
+    const out40 = evaluateCircuit(state, cfg, undefined, { meshNodes: 40 });
+    const out80 = evaluateCircuit(state, cfg, undefined, { meshNodes: 80 });
+
+    for (const out of [out20, out40, out80]) {
+      expect(out.l2Profile).not.toBeNull();
+      expect(out.l2Profile!.converged).toBe(true);
+      expect(out.l2Profile!.chargeBalanceResidualA).toBeLessThan(1e-8);
+      expect(out.l2Profile!.massBalanceResidualKgPerS).toBeLessThan(1e-12);
+      expect(Math.abs(out.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-9);
+    }
+
+    const p20 = out20.powerDensityWpm2;
+    const p40 = out40.powerDensityWpm2;
+    const p80 = out80.powerDensityWpm2;
+    const err20 = Math.abs(p20 - p80) / p80;
+    const err40 = Math.abs(p40 - p80) / p80;
+
+    expect(err40).toBeLessThan(err20);
+    expect(err40).toBeLessThan(0.02);
+
+    const snap40 = buildSnapshot(state, cfg, 'reference');
+    const checks = runPhysicsSanityChecks(snap40, cfg);
+    expect(checks.every((c) => c.passed)).toBe(true);
+  });
+
+  it('reproduces all 5 emergent porous-anode thickness regimes without forced monotonicity', () => {
+    const evalP = (patch: Partial<SimulationConfig>, L_m: number) => {
+      const cfg = makeL2FeltConfig({ ...patch, anodeThicknessM: L_m });
+      const out = evaluateCircuit(createDevelopedReferenceState(cfg), cfg);
+      expect(out.l2Profile?.converged).toBe(true);
+      return out;
+    };
+
+    // Regime 1: Baseline felt rises from thin to intermediate thickness and saturates as inner substrate depletes
+    const r1Thin = evalP({ externalResistanceOhm: 100 }, 0.0015);
+    const r1Mid = evalP({ externalResistanceOhm: 100 }, 0.008);
+    const r1Thick = evalP({ externalResistanceOhm: 100 }, 0.024);
+    expect(r1Mid.powerDensityWpm2).toBeGreaterThan(r1Thin.powerDensityWpm2 * 3);
+    expect(Math.min(...r1Thick.l2Profile!.substrateKgPerM3)).toBeLessThan(0.01);
+    expect(r1Thick.l2Profile!.solidOhmicDropV).toBeGreaterThan(r1Mid.l2Profile!.solidOhmicDropV * 2);
+
+    // Regime 2: Low substrate diffusivity D_S causes early plateau well below baseline
+    const lowDiffPatch: Partial<SimulationConfig> = {
+      externalResistanceOhm: 100,
+      researchOverrides: [makeAnodeOverride('anode.substrateDiffusivityM2PerS', 1e-10, 'm²/s')],
+    };
+    const r2At4 = evalP(lowDiffPatch, 0.004);
+    const r2At14 = evalP(lowDiffPatch, 0.014);
+    expect(r2At14.powerDensityWpm2).toBeLessThan(r1Mid.powerDensityWpm2 * 0.25);
+    expect(Math.abs(r2At14.powerDensityWpm2 - r2At4.powerDensityWpm2) / r2At4.powerDensityWpm2).toBeLessThan(
+      0.05
+    );
+
+    // Regime 3: Low solid conductivity sigma_eff = 0.25 S/m produces genuine peak-and-decline at thick felt
+    const lowSigmaPatch: Partial<SimulationConfig> = {
+      externalResistanceOhm: 100,
+      researchOverrides: [makeAnodeOverride('anode.effectiveConductivitySPerM', 0.25, 'S/m')],
+    };
+    const r3At1_5 = evalP(lowSigmaPatch, 0.0015);
+    const r3At8 = evalP(lowSigmaPatch, 0.008);
+    const r3At24 = evalP(lowSigmaPatch, 0.024);
+    expect(r3At8.powerDensityWpm2).toBeGreaterThan(r3At1_5.powerDensityWpm2 * 3);
+    expect(r3At24.powerDensityWpm2).toBeLessThan(r3At8.powerDensityWpm2 * 0.9);
+    expect(r3At24.l2Profile!.solidOhmicDropV).toBeGreaterThan(0.1);
+
+    // Regime 4: High O2 crossover thin-anode poisoning vs thick anoxic shielding (Ahn & Logan 2013)
+    const highO2Patch: Partial<SimulationConfig> = {
+      externalResistanceOhm: 100,
+      gdlId: 'ptfe-0dl',
+      electrodeSpacingM: 0.01,
+    };
+    const r4Thin = evalP(highO2Patch, 0.0005);
+    const r4Shielded = evalP(highO2Patch, 0.01);
+    expect(r4Thin.l2Profile!.anoxicFraction).toBeLessThan(0.25);
+    expect(r4Shielded.l2Profile!.anoxicFraction).toBeGreaterThan(0.8);
+    expect(r4Shielded.powerDensityWpm2).toBeGreaterThan(r4Thin.powerDensityWpm2 * 20);
+
+    // Regime 5: Cathode-limited masking keeps power nearly flat across 1.5 -> 14 mm
+    const catLimitedPatch: Partial<SimulationConfig> = {
+      externalResistanceOhm: 150,
+      cathodeAreaM2: 0.0004,
+      cathodeMaterialId: 'plain-carbon',
+      gdlId: 'ptfe-8dl',
+    };
+    const r5At1_5 = evalP(catLimitedPatch, 0.0015);
+    const r5At14 = evalP(catLimitedPatch, 0.014);
+    const relSpread =
+      Math.abs(r5At14.powerDensityWpm2 - r5At1_5.powerDensityWpm2) / r5At1_5.powerDensityWpm2;
+    expect(relSpread).toBeLessThan(0.15);
+  });
+
+  it('captures collector geometry, active faces, compression state, and L2 limiting-mechanism diagnostics', () => {
+    // Ti core spine halves solid ohmic drop path compared to back plate on thick resistive felt
+    const backCfg = makeL2FeltConfig({
+      anodeThicknessM: 0.02,
+      anodeCollectorGeometry: 'back_plate',
+      externalResistanceOhm: 100,
+      researchOverrides: [makeAnodeOverride('anode.effectiveConductivitySPerM', 0.25, 'S/m')],
+    });
+    const spineCfg = { ...cloneConfig(backCfg), anodeCollectorGeometry: 'titanium_core_spine' as const };
+    const outBack = evaluateCircuit(createDevelopedReferenceState(backCfg), backCfg);
+    const outSpine = evaluateCircuit(createDevelopedReferenceState(spineCfg), spineCfg);
+    expect(outSpine.l2Profile!.solidOhmicDropV).toBeLessThan(outBack.l2Profile!.solidOhmicDropV * 0.6);
+    expect(outSpine.powerDensityWpm2).toBeGreaterThan(outBack.powerDensityWpm2);
+
+    // Two active anolyte faces increase power under substrate diffusion limitation
+    const oneFaceCfg = makeL2FeltConfig({
+      anodeThicknessM: 0.01,
+      anodeActiveFaces: 1,
+      externalResistanceOhm: 100,
+      researchOverrides: [makeAnodeOverride('anode.substrateDiffusivityM2PerS', 1e-10, 'm²/s')],
+    });
+    const twoFaceCfg = { ...cloneConfig(oneFaceCfg), anodeActiveFaces: 2 as const };
+    const out1 = evaluateCircuit(createDevelopedReferenceState(oneFaceCfg), oneFaceCfg);
+    const out2 = evaluateCircuit(createDevelopedReferenceState(twoFaceCfg), twoFaceCfg);
+    expect(out2.powerDensityWpm2).toBeGreaterThan(out1.powerDensityWpm2 * 1.3);
+
+    // Compression decreases effective pore porosity and raises solid conductivity
+    const wetCfg = makeL2FeltConfig({ anodeThicknessState: 'wet_uncompressed' });
+    const compCfg = makeL2FeltConfig({ anodeThicknessState: 'compressed_in_cell' });
+    const outWet = evaluateCircuit(createDevelopedReferenceState(wetCfg), wetCfg);
+    const outComp = evaluateCircuit(createDevelopedReferenceState(compCfg), compCfg);
+    expect(outComp.l2Profile!.effectivePorePorosity).toBeLessThan(
+      outWet.l2Profile!.effectivePorePorosity
+    );
+    expect(outComp.l2Profile!.effectiveConductivitySPerM).toBeGreaterThan(
+      outWet.l2Profile!.effectiveConductivitySPerM
+    );
+
+    // Limiting-mechanism diagnosis removes anode_porous_transport from unavailableMechanisms in L2
+    const stateBack = createDevelopedReferenceState(backCfg);
+    const snapBack = buildSnapshot(stateBack, backCfg, 'reference');
+    const polBack = computePolarizationCurve(stateBack, backCfg);
+    const diagL2 = diagnoseLimitingMechanism(backCfg, stateBack, snapBack, polBack);
+    expect(diagL2.observedLossLedger.unavailableMechanisms).not.toContain('anode_porous_transport');
+    expect(diagL2.sensitivities.anodePorousTransportRelief10PctDeltaPct).not.toBeNull();
+    expect(diagL2.sensitivities.anodePorousTransportRelief10PctDeltaPct!).toBeGreaterThan(0);
+
+    // Sensitivity tornado adds anodeThicknessM in L2 (9 bars) while preserving 8 bars in L1
+    const tornadoL2 = computeSensitivityTornado(stateBack, backCfg);
+    expect(tornadoL2).toHaveLength(9);
+    expect(tornadoL2.some((b) => b.parameterId === 'anodeThicknessM')).toBe(true);
+    const l1Cfg = { ...cloneConfig(AIR_CATHODE_MFC_PRESET), fidelity: 'L1' as const };
+    expect(computeSensitivityTornado(createDevelopedReferenceState(l1Cfg), l1Cfg)).toHaveLength(8);
+  });
+
+  it('handles edge cases (OCV Infinity, abiotic, depleted), 7-day L2 COD conservation, and H-Cell L2 cleanly', () => {
+    // 1. OCV Infinity
+    const ocvCfg = makeL2FeltConfig({ externalResistanceOhm: Number.POSITIVE_INFINITY });
+    const ocvOut = evaluateCircuit(createDevelopedReferenceState(ocvCfg), ocvCfg);
+    expect(ocvOut.solverStatus).toBe('open_circuit');
+    expect(ocvOut.currentA).toBe(0);
+    expect(ocvOut.voltageV).toBeCloseTo(ocvOut.reversibleVoltageV, 9);
+    expect(ocvOut.l2Profile?.converged).toBe(true);
+
+    // 2. Abiotic (zero biomass)
+    const cfg = makeL2FeltConfig();
+    const abioticState = {
+      ...createDevelopedReferenceState(cfg),
+      biomassKgPerM3: 0,
+      suspendedBiomassKgPerM3: 0,
+      attachedActiveBiofilmKgPerM2: 0,
+      attachedInactiveBiofilmKgPerM2: 0,
+    };
+    const abioticOut = evaluateCircuit(abioticState, cfg);
+    expect(abioticOut.currentA).toBe(0);
+    expect(abioticOut.powerW).toBe(0);
+    expect(abioticOut.l2Profile?.converged).toBe(true);
+
+    // 3. Depleted substrate (S = 0)
+    const depletedState = { ...createDevelopedReferenceState(cfg), codKgPerM3: 0 };
+    const depletedOut = evaluateCircuit(depletedState, cfg);
+    expect(depletedOut.currentA).toBe(0);
+    expect(depletedOut.l2Profile?.converged).toBe(true);
+
+    // 4. 7-day L2 Band 2 dynamic experiment COD mass conservation < 1e-12 kg
+    let dynState = createExperimentInitialState(cfg, 'fresh');
+    for (let day = 0; day < 7; day++) {
+      dynState = stepSimulation(dynState, cfg, 86400);
+    }
+    const snap7 = buildSnapshot(dynState, cfg, 'experiment');
+    expect(Math.abs(snap7.massBalanceResidualKg)).toBeLessThan(1e-12);
+    expect(snap7.coulombicEfficiency).toBeGreaterThan(0);
+    expect(snap7.coulombicEfficiency).toBeLessThanOrEqual(1);
+    expect(snap7.outputs.l2Profile?.converged).toBe(true);
+
+    // 5. Dual-Chamber H-Cell L2 runs cleanly without errors and closes balances
+    const hcellL2: SimulationConfig = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      fidelity: 'L2',
+      anodeThicknessM: 0.005,
+    };
+    const hcellOut = evaluateCircuit(createDevelopedReferenceState(hcellL2), hcellL2);
+    expect(hcellOut.l2Profile?.converged).toBe(true);
+    expect(hcellOut.powerDensityWpm2).toBeGreaterThan(0);
+    expect(hcellOut.l2Profile!.chargeBalanceResidualA).toBeLessThan(1e-8);
+    expect(Math.abs(hcellOut.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-9);
+  });
+});

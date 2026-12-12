@@ -404,9 +404,9 @@ describe('Issue #7 — 4. Biofilm startup dynamics, carrying capacity, abiotic s
 
 describe('Issue #7 — 5. Schema 0.6.0 migration, structural diff, OCV Infinity & L0 isolation', () => {
   it('migrates legacy 0.2.0..0.5.0 manifests cleanly to 0.6.0 with microbe-inferred substrate, round-trips OCV Infinity, and rejects invalid substrateType', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe('0.6.0');
-    expect(AIR_CATHODE_MFC_PRESET.schemaVersion).toBe('0.6.0');
-    expect(DUAL_CHAMBER_HCELL_PRESET.schemaVersion).toBe('0.6.0');
+    expect(CURRENT_SCHEMA_VERSION).toBe('0.7.0');
+    expect(AIR_CATHODE_MFC_PRESET.schemaVersion).toBe('0.7.0');
+    expect(DUAL_CHAMBER_HCELL_PRESET.schemaVersion).toBe('0.7.0');
 
     // Legacy 0.5.0 Geobacter manifest without substrateType -> migrates to 'acetate' (does NOT leak session 'glucose')
     const sessionWithGlucose: SimulationConfig = {
@@ -424,7 +424,7 @@ describe('Issue #7 — 5. Schema 0.6.0 migration, structural diff, OCV Infinity 
       sessionWithGlucose
     );
     expect(imported050.ok).toBe(true);
-    expect(imported050.config?.schemaVersion).toBe('0.6.0');
+    expect(imported050.config?.schemaVersion).toBe('0.7.0');
     expect(imported050.config?.substrateType).toBe('acetate');
     expect(imported050.config?.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
 
@@ -443,7 +443,7 @@ describe('Issue #7 — 5. Schema 0.6.0 migration, structural diff, OCV Infinity 
     });
     const reimp = parseImportedManifestConfig(raw, DUAL_CHAMBER_HCELL_PRESET);
     expect(reimp.ok).toBe(true);
-    expect(reimp.config?.schemaVersion).toBe('0.6.0');
+    expect(reimp.config?.schemaVersion).toBe('0.7.0');
     expect(reimp.config?.substrateType).toBe('lactate');
     expect(reimp.config?.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
 

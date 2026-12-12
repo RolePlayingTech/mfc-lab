@@ -84,13 +84,21 @@ export function computeAirCathodeLayout(
   const anodeSide = THREE.MathUtils.clamp(Math.sqrt(anodeAreaM2) * scale, 0.36, maxSide);
   const cathodeSide = THREE.MathUtils.clamp(Math.sqrt(cathodeAreaM2) * scale, 0.36, maxSide);
 
-  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(anodeSide * 0.155, 0.085, 0.16) : 0.042;
-  const minSpacingScene = anodeHalfX + 0.16;
+  const rawThicknessScene = (config.anodeThicknessM ?? 0.0064) * scale;
+  const anodeHalfX = isBrush
+    ? THREE.MathUtils.clamp(Math.max(anodeSide * 0.14, rawThicknessScene * 0.55), 0.08, 0.28)
+    : THREE.MathUtils.clamp(rawThicknessScene * 0.5, 0.022, 0.28);
+  const minSurfaceGapScene = 0.14;
+  const minSpacingScene = anodeHalfX + minSurfaceGapScene;
 
+  const isFixedDepth = config.gapConvention === 'fixed_chamber_depth';
   const chamberLenX = THREE.MathUtils.clamp(
-    Math.max(config.geometry.depthM, config.electrodeSpacingM + 0.028) * scale,
-    Math.max(1.1, minSpacingScene + 0.54),
-    2.6
+    Math.max(
+      config.geometry.depthM,
+      isFixedDepth ? config.geometry.depthM : config.electrodeSpacingM + config.anodeThicknessM + 0.022
+    ) * scale,
+    Math.max(1.1, minSpacingScene + anodeHalfX + 0.36),
+    2.65
   );
 
   const halfX = chamberLenX * 0.5;
@@ -100,13 +108,25 @@ export function computeAirCathodeLayout(
   const floorY = -halfH - 0.245;
 
   const cathodeBaseX = halfX - 0.06;
-  const maxSpacingScene = Math.max(minSpacingScene, chamberLenX - 0.34 - anodeHalfX);
-  const spacingScene = THREE.MathUtils.clamp(
-    config.electrodeSpacingM * scale,
-    minSpacingScene,
-    maxSpacingScene
-  );
-  const anodeBaseX = cathodeBaseX - spacingScene;
+  const backWallLimitX = -halfX + 0.16 + anodeHalfX;
+  const maxSpacingScene = Math.max(minSpacingScene, cathodeBaseX - backWallLimitX);
+  let anodeBaseX: number;
+  let spacingScene: number;
+  if (isFixedDepth) {
+    // Fixed chamber depth: collector stays near back endplate while growing thickness narrows the front liquid gap
+    const fixedBackX = Math.max(-halfX + 0.18, cathodeBaseX - config.geometry.depthM * scale * 0.72);
+    anodeBaseX = THREE.MathUtils.clamp(
+      fixedBackX + anodeHalfX,
+      backWallLimitX,
+      cathodeBaseX - minSpacingScene
+    );
+    spacingScene = cathodeBaseX - anodeBaseX;
+  } else {
+    // Hold surface gap constant: front active face stays at cathodeBaseX - electrodeSpacingM * scale
+    const desiredCenterSpacing = config.electrodeSpacingM * scale + anodeHalfX;
+    spacingScene = THREE.MathUtils.clamp(desiredCenterSpacing, minSpacingScene, maxSpacingScene);
+    anodeBaseX = cathodeBaseX - spacingScene;
+  }
 
   const cathodeX = cathodeBaseX + explode * 0.85;
   const anodeX = anodeBaseX - explode * 0.35;
@@ -167,7 +187,10 @@ export function computeDualChamberLayout(
   const maxSide = Math.min(chamberH, chamberZ) * 0.74;
   const anodeSide = THREE.MathUtils.clamp(Math.sqrt(anodeAreaM2) * scale, 0.36, maxSide);
   const cathodeSide = THREE.MathUtils.clamp(Math.sqrt(cathodeAreaM2) * scale, 0.36, maxSide);
-  const anodeHalfX = isBrush ? THREE.MathUtils.clamp(anodeSide * 0.145, 0.08, 0.145) : 0.043;
+  const rawThicknessScene = (config.anodeThicknessM ?? 0.0012) * scale;
+  const anodeHalfX = isBrush
+    ? THREE.MathUtils.clamp(Math.max(anodeSide * 0.135, rawThicknessScene * 0.5), 0.08, 0.22)
+    : THREE.MathUtils.clamp(rawThicknessScene * 0.5, 0.022, 0.22);
 
   // Keep anode and cathode strictly inside their respective acrylic chambers across all slider values
   const leftMinX = leftCenterX - halfCellLenX * 0.5 + anodeHalfX + 0.13;

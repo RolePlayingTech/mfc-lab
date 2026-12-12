@@ -88,6 +88,7 @@ export interface TranslationDictionary {
   parameters: {
     fidelityL0Option: string;
     fidelityL1Option: string;
+    fidelityL2Option: string;
     externalResistance: string;
     openCircuitToggle: string;
     manualInternalResistance: string;
@@ -101,6 +102,37 @@ export interface TranslationDictionary {
     cathodeArea: string;
     matchAnodeArea: string;
     electrodeSpacing: string;
+    anodeThickness: string;
+    anodeThicknessBadgeL0: string;
+    anodeThicknessBadgeL1: string;
+    anodeThicknessBadgeL2: string;
+    anodeThicknessStateLabel: string;
+    anodeThicknessStates: {
+      dry_nominal: string;
+      wet_uncompressed: string;
+      compressed_in_cell: string;
+    };
+    anodeActiveFacesLabel: string;
+    anodeActiveFaceOne: string;
+    anodeActiveFaceTwo: string;
+    anodeCollectorLabel: string;
+    anodeCollectors: {
+      back_plate: string;
+      titanium_core_spine: string;
+      edge_frame: string;
+    };
+    gapConventionLabel: string;
+    gapKeepConstant: string;
+    gapFixedDepth: string;
+    liquidVolumeShort: string;
+    materialVolumeShort: string;
+    effectiveGapShort: string;
+    anodePorousOverrides: string;
+    overrideAnodePorosity: string;
+    overrideAnodeTortuosity: string;
+    overrideAnodeVolArea: string;
+    overrideAnodeConductivity: string;
+    overrideAnodeDiffusivity: string;
     electrolyteConductivity: string;
     conductivityBasisLabel: string;
     conductivityBasisRef25: string;
@@ -230,6 +262,7 @@ export interface TranslationDictionary {
     barAriaLabel: string;
     badge: string;
     stateDisclosureL1: string;
+    stateDisclosureL2: string;
     stateDisclosureL0: string;
     normalizationPrefix: string;
     projectedAnodeSuffix: string;
@@ -595,8 +628,10 @@ export interface TranslationDictionary {
       sensAnodeKineticLabel: string;
       sensGdlTransportLabel: string;
       sensBioSupplyLabel: string;
+      sensAnodePorousLabel: string;
       insensitivityHeading: string;
       insensitivityNoneActive: string;
+      unmodeledHeadingL2: string;
       unmodeledHeadingL1: string;
       unmodeledHeadingL0: string;
       regimes: {
@@ -607,7 +642,28 @@ export interface TranslationDictionary {
         ohmic_limited: string;
         cathode_orr_kinetic_limited: string;
         anode_activation_or_biofilm_limited: string;
+        anode_porous_transport_limited: string;
         circuit_internal_resistance_limited: string;
+      };
+      l2Profile: {
+        title: string;
+        computedBadge: string;
+        unavailableTitle: string;
+        unavailableBody: string;
+        xAxisLabel: string;
+        collectorTag: string;
+        anolyteFaceTag: string;
+        substrateSeries: string;
+        oxygenSeries: string;
+        currentSeries: string;
+        solidDropLabel: string;
+        poreIonicDropLabel: string;
+        anoxicFractionLabel: string;
+        effPorosityLabel: string;
+        chargeResidualLabel: string;
+        massResidualLabel: string;
+        provenancePrefix: string;
+        nonConvergedTag: string;
       };
       unavailableMechanisms: {
         anode_porous_transport: string;
@@ -682,6 +738,7 @@ export interface TranslationDictionary {
     supplyLimited: string;
     transportLimited: string;
     noFeasibleSolution: string;
+    l2SolverNonConverged: string;
     substrateDepletedNernstFloor: string;
     webglFallbackActive: string;
     invalidManifest: string;
@@ -697,6 +754,7 @@ export interface TranslationDictionary {
     milliwattsPerM2: string;
     wattsPerM3: string;
     amperesPerM2: string;
+    amperesPerM3: string;
     mgPerCm2: string;
     mvPerDec: string;
     nmolPerS: string;
@@ -712,6 +770,7 @@ export interface TranslationDictionary {
     coulombs: string;
     percent: string;
     centimeters: string;
+    millimeters: string;
     squareCm: string;
     milliliters: string;
     siemensPerM: string;

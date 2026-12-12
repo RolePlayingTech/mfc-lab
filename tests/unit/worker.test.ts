@@ -292,7 +292,7 @@ describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', 
     dispatch({ type: 'init', config: legacy030Run, requestId: 40 });
     expect(lastByType('error')).toBeUndefined();
     const initRef = lastByType('referenceResult')?.reference;
-    expect(initRef?.config.schemaVersion).toBe('0.6.0');
+    expect(initRef?.config.schemaVersion).toBe('0.7.0');
     expect(initRef?.config.substrateType).toBe('acetate');
     expect(initRef?.config.anodeAreaM2).toBeCloseTo(0.0022, 12);
     expect(initRef?.config.cathodeAreaM2).toBeCloseTo(0.0022, 12);
@@ -311,7 +311,7 @@ describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', 
     dispatch({ type: 'setLiveConfig', config: legacy030Air, requestId: 41 });
     expect(lastByType('error')).toBeUndefined();
     const loadedRef = lastByType('referenceResult')?.reference;
-    expect(loadedRef?.config.schemaVersion).toBe('0.6.0');
+    expect(loadedRef?.config.schemaVersion).toBe('0.7.0');
     expect(loadedRef?.config.substrateType).toBe('acetate');
     expect(loadedRef?.config.topology).toBe('air-cathode-mfc');
     expect(loadedRef?.config.anodeAreaM2).toBeCloseTo(0.0031, 12);

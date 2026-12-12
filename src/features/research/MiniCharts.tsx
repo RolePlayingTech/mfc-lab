@@ -4,6 +4,7 @@ import { sheToAgAgClV } from '../../simulation/constants.ts';
 import type {
   CathodeTafelDiagnostics,
   DerivedOhmicBreakdown,
+  L2SpatialProfile,
   LossBreakdown,
   PolarizationPoint,
   SensitivityBar,
@@ -1135,6 +1136,7 @@ export function SensitivityTornadoChart({ bars, t }: SensitivityTornadoChartProp
     cathodeAreaM2: t.parameters.cathodeArea,
     electrolyteConductivitySPerM: t.parameters.electrolyteConductivity,
     currentCodKgPerM3: t.parameters.currentCod,
+    anodeThicknessM: t.parameters.anodeThickness,
   };
 
   const maxAbs = Math.max(
@@ -1174,6 +1176,201 @@ export function SensitivityTornadoChart({ bars, t }: SensitivityTornadoChartProp
           </div>
         );
       })}
+    </div>
+  );
+}
+
+interface L2PorousAnodeProfileChartProps {
+  profile: L2SpatialProfile | null;
+  t: TranslationDictionary;
+}
+
+export function L2PorousAnodeProfileChart({ profile, t }: L2PorousAnodeProfileChartProps) {
+  const lp = t.research.diagnostics.l2Profile;
+
+  if (!profile) {
+    return (
+      <div className="chart-unavailable-box" data-testid="l2-profile-unavailable">
+        <strong>{lp.unavailableTitle}</strong>
+        <p style={{ margin: '4px 0 0' }}>{lp.unavailableBody}</p>
+      </div>
+    );
+  }
+
+  const N = profile.xM.length;
+  const LaMm = profile.anodeThicknessM * 1000;
+  const sMgL = profile.substrateKgPerM3.map((v) => v * 1000);
+  const o2MgL = profile.oxygenMolPerM3.map((v) => v * 32);
+  const jf = profile.localFaradaicCurrentDensityApm3;
+
+  const maxS = Math.max(10, ...sMgL);
+  const maxO2 = Math.max(0.5, ...o2MgL);
+  const maxJf = Math.max(1, ...jf);
+
+  const width = 360;
+  const height = 176;
+  const padLeft = 42;
+  const padRight = 44;
+  const padTop = 20;
+  const padBottom = 28;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const toX = (xM: number) =>
+    padLeft + (Math.min(1, Math.max(0, xM / Math.max(1e-9, profile.anodeThicknessM))) * plotW);
+  const toYNorm = (frac: number) =>
+    padTop + plotH - Math.min(1, Math.max(0, frac)) * plotH;
+
+  const sPath = profile.xM
+    .map((x, i) => `${i === 0 ? 'M' : 'L'}${toX(x).toFixed(1)},${toYNorm(sMgL[i] / maxS).toFixed(1)}`)
+    .join(' ');
+  const o2Path = profile.xM
+    .map(
+      (x, i) => `${i === 0 ? 'M' : 'L'}${toX(x).toFixed(1)},${toYNorm(o2MgL[i] / maxO2).toFixed(1)}`
+    )
+    .join(' ');
+  const jfPath = profile.xM
+    .map((x, i) => `${i === 0 ? 'M' : 'L'}${toX(x).toFixed(1)},${toYNorm(jf[i] / maxJf).toFixed(1)}`)
+    .join(' ');
+  const jfArea =
+    N > 0
+      ? `${jfPath} L${toX(profile.xM[N - 1]).toFixed(1)},${(padTop + plotH).toFixed(1)} L${toX(profile.xM[0]).toFixed(1)},${(padTop + plotH).toFixed(1)} Z`
+      : '';
+
+  const sMin = Math.min(...sMgL);
+  const o2Face = o2MgL[N - 1] ?? 0;
+  const provStatuses = t.research.provenanceInspector.statuses;
+
+  return (
+    <div className="l2-profile-wrap" data-testid="l2-spatial-profile-chart">
+      <div className="chart-legend" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+        <span className="prov-chip prov-chip-computed" data-testid="l2-computed-badge">
+          {lp.computedBadge}
+        </span>
+        {!profile.converged && (
+          <span className="prov-chip prov-chip-warn">{lp.nonConvergedTag}</span>
+        )}
+      </div>
+
+      <div className="chart-legend">
+        <span className="legend-item">
+          <i className="dot" style={{ background: 'var(--chart-teal)' }} /> {lp.substrateSeries}
+        </span>
+        <span className="legend-item">
+          <i className="dot" style={{ background: 'var(--chart-amber)' }} /> {lp.oxygenSeries}
+        </span>
+        <span className="legend-item">
+          <i className="dot" style={{ background: 'var(--chart-blue)' }} /> {lp.currentSeries}
+        </span>
+      </div>
+
+      <svg
+        className="chart-svg"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={lp.title}
+      >
+        {[0, 0.5, 1].map((f) => {
+          const y = toYNorm(f);
+          return (
+            <line
+              key={f}
+              x1={padLeft}
+              y1={y}
+              x2={width - padRight}
+              y2={y}
+              stroke="var(--chart-axis)"
+              strokeDasharray="3 3"
+            />
+          );
+        })}
+
+        {/* Local Faradaic volumetric current fill + line */}
+        {jfArea && <path d={jfArea} fill="var(--chart-blue)" fillOpacity={0.14} />}
+        {jfPath && <path d={jfPath} fill="none" stroke="var(--chart-blue)" strokeWidth={2} />}
+
+        {/* Substrate S(x) */}
+        {sPath && <path d={sPath} fill="none" stroke="var(--chart-teal)" strokeWidth={2} />}
+
+        {/* Dissolved O2(x) */}
+        {o2Path && (
+          <path
+            d={o2Path}
+            fill="none"
+            stroke="var(--chart-amber)"
+            strokeWidth={1.8}
+            strokeDasharray="4 2.5"
+          />
+        )}
+
+        {/* Left axis: S(x) [mg/L] */}
+        <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fontSize={9} fill="var(--chart-teal)">
+          {maxS.toFixed(0)}
+        </text>
+        <text x={padLeft - 4} y={padTop + plotH + 3} textAnchor="end" fontSize={9} fill="var(--chart-teal)">
+          0
+        </text>
+        <text x={padLeft} y={12} fontSize={9} fill="var(--chart-teal)">
+          S ({t.units.mgPerL})
+        </text>
+
+        {/* Right axis: j_F(x) [A/m³] */}
+        <text x={width - padRight + 4} y={padTop + 4} fontSize={9} fill="var(--chart-blue)">
+          {maxJf >= 100 ? maxJf.toFixed(0) : maxJf.toFixed(1)}
+        </text>
+        <text x={width - padRight + 4} y={padTop + plotH + 3} fontSize={9} fill="var(--chart-blue)">
+          0
+        </text>
+        <text x={width - padRight} y={12} textAnchor="end" fontSize={9} fill="var(--chart-blue)">
+          j_F ({t.units.amperesPerM3})
+        </text>
+
+        {/* X axis: x from 0 (collector) to L_a (bulk face) */}
+        <text x={padLeft} y={height - 10} fontSize={9} fill="var(--muted)">
+          0 {t.units.millimeters} ({lp.collectorTag})
+        </text>
+        <text x={width - padRight} y={height - 10} textAnchor="end" fontSize={9} fill="var(--muted)">
+          {LaMm.toFixed(1)} {t.units.millimeters} ({lp.anolyteFaceTag})
+        </text>
+      </svg>
+
+      <div className="l2-profile-metrics" data-testid="l2-profile-metrics">
+        <div className="l2-metric-cell">
+          <span>{lp.solidDropLabel}</span>
+          <strong>
+            {(profile.solidOhmicDropV * 1000).toFixed(2)} {t.units.millivolts}
+          </strong>
+        </div>
+        <div className="l2-metric-cell">
+          <span>{lp.poreIonicDropLabel}</span>
+          <strong>
+            {(profile.poreIonicDropV * 1000).toFixed(2)} {t.units.millivolts}
+          </strong>
+        </div>
+        <div className="l2-metric-cell">
+          <span>{lp.anoxicFractionLabel}</span>
+          <strong>{(profile.anoxicFraction * 100).toFixed(0)}%</strong>
+        </div>
+        <div className="l2-metric-cell">
+          <span>{lp.effPorosityLabel}</span>
+          <strong>{profile.effectivePorePorosity.toFixed(2)}</strong>
+        </div>
+        <div className="l2-metric-cell">
+          <span>{lp.chargeResidualLabel}</span>
+          <strong>{profile.chargeBalanceResidualA.toExponential(1)} A</strong>
+        </div>
+        <div className="l2-metric-cell">
+          <span>{lp.massResidualLabel}</span>
+          <strong>{profile.massBalanceResidualKgPerS.toExponential(1)} kg/s</strong>
+        </div>
+      </div>
+
+      <p className="catalog-note" style={{ marginTop: 6, marginBottom: 0 }}>
+        S_min = {sMin.toFixed(0)} {t.units.mgPerL} · O₂,face = {o2Face.toFixed(2)} {t.units.mgPerL} ·
+        σ_eff = {profile.effectiveConductivitySPerM.toFixed(1)} {t.units.siemensPerM} (
+        {provStatuses[profile.porousPropertyProvenance.effectiveConductivityStatus]}) · D_S,eff ={' '}
+        {profile.effectiveSubstrateDiffusivityM2PerS.toExponential(2)} m²/s
+      </p>
     </div>
   );
 }

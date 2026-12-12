@@ -4,13 +4,38 @@ import type {
   ManifestCatalogProvenance,
 } from '../data/catalogs/provenance.ts';
 
-export type ModelFidelity = 'L0' | 'L1';
+export type ModelFidelity = 'L0' | 'L1' | 'L2';
 
 export type ReferenceElectrodeScale = 'SHE' | 'AgAgCl_satKCl';
 
-export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0' | '0.5.0' | '0.6.0';
+export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0' | '0.5.0' | '0.6.0' | '0.7.0';
 
-export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.6.0';
+export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.7.0';
+
+export type AnodeThicknessState = 'dry_nominal' | 'wet_uncompressed' | 'compressed_in_cell';
+
+export const ANODE_THICKNESS_STATES: readonly AnodeThicknessState[] = [
+  'dry_nominal',
+  'wet_uncompressed',
+  'compressed_in_cell',
+] as const;
+
+export type AnodeActiveFaces = 1 | 2;
+
+export type AnodeCollectorGeometry = 'back_plate' | 'titanium_core_spine' | 'edge_frame';
+
+export const ANODE_COLLECTOR_GEOMETRIES: readonly AnodeCollectorGeometry[] = [
+  'back_plate',
+  'titanium_core_spine',
+  'edge_frame',
+] as const;
+
+export type ElectrodeGapConvention = 'hold_surface_gap_constant' | 'fixed_chamber_depth';
+
+export const ELECTRODE_GAP_CONVENTIONS: readonly ElectrodeGapConvention[] = [
+  'hold_surface_gap_constant',
+  'fixed_chamber_depth',
+] as const;
 
 export type SubstrateType = 'acetate' | 'lactate' | 'glucose' | 'wastewater';
 
@@ -163,6 +188,20 @@ export interface SimulationConfig {
   electrodeAreaM2?: number;
   /** Electrode spacing [m] (e.g. 0.04 m = 4 cm for H-cell, 0.02 m = 2 cm for Air-Cathode) */
   electrodeSpacingM: number;
+  /** Physical anode material thickness L_a [m] (0.0002..0.030 m; strictly distinct from biofilm thickness δ_b) */
+  anodeThicknessM: number;
+  /** Measurement / compression state of anodeThicknessM */
+  anodeThicknessState: AnodeThicknessState;
+  /** Number of anode faces exposed to bulk anolyte (1 = cathode-facing only; 2 = double-sided) */
+  anodeActiveFaces: AnodeActiveFaces;
+  /** Current-collector placement governing electronic conduction path in porous anode */
+  anodeCollectorGeometry: AnodeCollectorGeometry;
+  /**
+   * Inter-electrode gap convention when varying anodeThicknessM:
+   * - 'hold_surface_gap_constant' (default): keeps active surface-to-cathode gap fixed at electrodeSpacingM.
+   * - 'fixed_chamber_depth': back-anchored anode grows toward cathode, shrinking liquid gap d_ac = depth - L_a.
+   */
+  gapConvention: ElectrodeGapConvention;
   /** Electrolyte ionic conductivity σ [S/m] (e.g. 0.8 S/m ≈ 8 mS/cm for 50 mM PBS / wastewater) */
   electrolyteConductivitySPerM: number;
   /**
@@ -275,6 +314,68 @@ export type SolverStatus =
   | 'transport_limited'
   | 'no_feasible_solution';
 
+export interface L2PorousPropertyProvenance {
+  readonly porosityStatus: 'measured' | 'literature_range' | 'fitted' | 'illustrative' | 'unknown';
+  readonly tortuosityStatus: 'measured' | 'literature_range' | 'fitted' | 'illustrative' | 'unknown';
+  readonly volumetricAreaStatus: 'measured' | 'literature_range' | 'fitted' | 'illustrative' | 'unknown';
+  readonly effectiveConductivityStatus:
+    | 'measured'
+    | 'literature_range'
+    | 'fitted'
+    | 'illustrative'
+    | 'unknown';
+  readonly substrateDiffusivityStatus:
+    | 'measured'
+    | 'literature_range'
+    | 'fitted'
+    | 'illustrative'
+    | 'unknown';
+}
+
+/**
+ * Authoritative 1D porous-anode reaction-diffusion-conduction finite-volume solution
+ * across x ∈ [0, L_a] (x = 0 backing / collector side; x = L_a anolyte / cathode-facing side).
+ * Strictly populated ONLY when config.fidelity === 'L2'; strictly null in L0 and L1.
+ */
+export interface L2SpatialProfile {
+  readonly meshNodes: number;
+  readonly anodeThicknessM: number;
+  /** Cell-center positions x_i ∈ (0, L_a) [m] */
+  readonly xM: readonly number[];
+  /** Local pore biodegradable COD concentration S(x) [kg O₂-eq/m³] */
+  readonly substrateKgPerM3: readonly number[];
+  /** Local pore dissolved oxygen concentration C_O2(x) [mol/m³] */
+  readonly oxygenMolPerM3: readonly number[];
+  /** Local solid matrix electronic potential φ_s(x) [V vs SHE] */
+  readonly solidPotentialSheV: readonly number[];
+  /** Local pore electrolyte ionic potential φ_l(x) relative to bulk interface φ_l(L_a) = 0 [V] */
+  readonly electrolytePotentialV: readonly number[];
+  /** Local volumetric Faradaic anodic current density a_s·j_F(x) [A/m³] */
+  readonly localFaradaicCurrentDensityApm3: readonly number[];
+  /** Effective liquid-filled pore porosity ε_l after biofilm pore blockage [-] */
+  readonly effectivePorePorosity: number;
+  /** Effective porous solid electronic conductivity σ_eff used by solver [S/m] */
+  readonly effectiveConductivitySPerM: number;
+  /** Effective pore substrate diffusivity D_eff,S = D_S·ε_l/τ_a [m²/s] */
+  readonly effectiveSubstrateDiffusivityM2PerS: number;
+  /** Solid-phase electronic potential drop across porous matrix max(φ_s) - min(φ_s) [V] */
+  readonly solidOhmicDropV: number;
+  /** Pore electrolyte ionic potential drop across porous matrix max(φ_l) - min(φ_l) [V] */
+  readonly poreIonicDropV: number;
+  /** Fraction of porous anode volume under anoxic conditions (C_O2(x) <= K_I,O2) [0..1] */
+  readonly anoxicFraction: number;
+  /** Global charge-conservation residual max(|I_solid - I_F|, |I_ionic - I_F|) [A] */
+  readonly chargeBalanceResidualA: number;
+  /** Global substrate mass-conservation residual |J_S,in - ∫ r'''_COD dx| [kg COD/s] */
+  readonly massBalanceResidualKgPerS: number;
+  /** Whether the coupled block-Thomas Newton + outer circuit solver converged */
+  readonly converged: boolean;
+  /** Total inner Newton-Raphson iterations accumulated at the converged operating point */
+  readonly iterations: number;
+  /** Explicit provenance tags for every porous transport coefficient used in this solve */
+  readonly porousPropertyProvenance: L2PorousPropertyProvenance;
+}
+
 export interface CircuitOutputs {
   voltageV: number;
   currentA: number;
@@ -353,6 +454,8 @@ export interface CircuitOutputs {
   effectiveCeCeiling: number;
   /** Instantaneous faradaic recovery I / (4F/0.032 * r_COD * V) [0..1] */
   instantaneousCe: number;
+  /** Computed 1D porous-anode FVM spatial field profile (strictly null in L0 and L1) */
+  l2Profile: L2SpatialProfile | null;
   solverStatus: SolverStatus;
 }
 
@@ -431,6 +534,14 @@ export interface SimulationSnapshot {
   instantaneousYieldFraction: number;
   /** Area-to-volume ratio A_a/V [m²/m³] */
   areaToVolumeRatioPerM: number;
+  /** Solid anode material displacement volume A_a · L_a · (1 - ε_a) [m³] */
+  anodeMaterialVolumeM3: number;
+  /** Liquid anolyte working volume max(minVol, V_chamber - V_material) [m³] */
+  anodeLiquidWorkingVolumeM3: number;
+  /** Effective active-surface-to-cathode liquid gap d_ac [m] under config.gapConvention */
+  effectiveSurfaceGapM: number;
+  /** Computed 1D porous-anode FVM spatial field profile (strictly null in L0 and L1) */
+  l2Profile: L2SpatialProfile | null;
   warnings: string[];
 }
 
@@ -445,6 +556,8 @@ export interface CircuitCounterfactualRelief {
   readonly o2TransportScale?: number;
   /** Multiplies biological COD oxidation / electron supply capacity by scale (e.g. 1/0.9 for -10% supply-cap relief) */
   readonly electronSupplyScale?: number;
+  /** Multiplies L2 porous-anode transport & conduction (D_eff, σ_eff, κ_eff) by scale (e.g. 1/0.9 for -10% porous resistance relief) */
+  readonly porousTransportScale?: number;
 }
 
 export interface PolarizationPoint {
@@ -537,6 +650,7 @@ export type LimitingRegimeId =
   | 'ohmic_limited'
   | 'cathode_orr_kinetic_limited'
   | 'anode_activation_or_biofilm_limited'
+  | 'anode_porous_transport_limited'
   | 'circuit_internal_resistance_limited';
 
 export type UnavailableMechanismId =
@@ -589,6 +703,8 @@ export interface CounterfactualReliefSensitivities {
   gdlTransportRelief10PctDeltaPct: number | null;
   /** % power density change under exact -10% biological supply-cap relief (null in L0) */
   bioSupplyRelief10PctDeltaPct: number | null;
+  /** % power density change under exact -10% L2 porous-anode transport/conduction resistance relief (null in L0/L1) */
+  anodePorousTransportRelief10PctDeltaPct: number | null;
 }
 
 export type InsensitivityFactorId =
@@ -700,6 +816,7 @@ export interface SensitivityBar {
     | 'electrodeSpacingM'
     | 'anodeAreaM2'
     | 'cathodeAreaM2'
+    | 'anodeThicknessM'
     | 'electrolyteConductivitySPerM'
     | 'currentCodKgPerM3';
   lowLabel: string;

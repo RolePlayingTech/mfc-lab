@@ -535,7 +535,7 @@ describe('Issue #6 — Conservation, L0 Strict Independence, Legacy Migration & 
     const raw = serializeSimulationJson(manifest, 2);
     const reimported = parseImportedManifestConfig(raw, AIR_CATHODE_MFC_PRESET);
     expect(reimported.ok).toBe(true);
-    expect(reimported.config?.schemaVersion).toBe('0.6.0');
+    expect(reimported.config?.schemaVersion).toBe('0.7.0');
     expect(reimported.config?.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
     expect(reimported.config?.catholytePh).toBeCloseTo(5.5, 10);
     expect(reimported.config?.conductivityBasis).toBe('measured_at_operating_T');

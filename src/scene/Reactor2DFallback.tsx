@@ -32,6 +32,13 @@ export function Reactor2DFallback({
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
   const anodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(anodeAreaM2 * 10000) * 14));
   const cathodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(cathodeAreaM2 * 10000) * 14));
+  const anodeThicknessPx = Math.max(
+    14,
+    Math.min(54, 14 + ((config.anodeThicknessM ?? 0.0064) / 0.03) * 40)
+  );
+  const anodeRectX =
+    config.gapConvention === 'fixed_chamber_depth' ? 162 : Math.max(138, 204 - anodeThicknessPx);
+  const anodeRightX = anodeRectX + anodeThicknessPx;
   const anodeY = 205 - anodeHeight * 0.5;
   const cathodeY = 205 - cathodeHeight * 0.5;
   const gdl = getGdl(config.gdlId);
@@ -114,9 +121,9 @@ export function Reactor2DFallback({
             />
             {/* Anode Electrode */}
             <rect
-              x="176"
+              x={anodeRectX}
               y={anodeY}
-              width="28"
+              width={anodeThicknessPx}
               height={anodeHeight}
               rx="4"
               fill="#1f2937"
@@ -127,7 +134,7 @@ export function Reactor2DFallback({
             {/* Biofilm */}
             {biofilmWidth > 0 && (
               <rect
-                x="204"
+                x={anodeRightX}
                 y={anodeY + 6}
                 width={biofilmWidth}
                 height={Math.max(40, anodeHeight - 12)}

@@ -154,6 +154,16 @@ export function computeSensitivityTornado(
     },
   ];
 
+  if (config.fidelity === 'L2') {
+    specs.push({
+      parameterId: 'anodeThicknessM',
+      lowLabel: '-50%',
+      highLabel: '+80%',
+      lowPower: evalPowerMW({ anodeThicknessM: Math.max(0.0002, config.anodeThicknessM * 0.5) }),
+      highPower: evalPowerMW({ anodeThicknessM: Math.min(0.03, config.anodeThicknessM * 1.8) }),
+    });
+  }
+
   return specs
     .map((s) => {
       const deltaLow = s.lowPower - baseMW;
@@ -224,7 +234,7 @@ export function runPhysicsSanityChecks(
   ];
 
   // L0 is an electrical equivalent-circuit benchmark independent of microbiology
-  if (config.fidelity === 'L1') {
+  if (config.fidelity !== 'L0') {
     const microbe = getMicrobe(config.microbeId);
     const tempC = config.temperatureK - 273.15;
     const organismOk =
@@ -387,7 +397,7 @@ export function evaluateStabilization(
   const last = history[history.length - 1];
   const isBatch = config.flowRateM3PerS <= 1e-15;
   if (
-    config.fidelity === 'L1' &&
+    config.fidelity !== 'L0' &&
     isBatch &&
     config.initialCodKgPerM3 > 1e-9 &&
     (last.codKgPerM3 < criteria.depletedCodFraction * config.initialCodKgPerM3 ||
@@ -521,6 +531,11 @@ const STRUCTURAL_CONFIG_KEYS = [
   'anodeVolumeM3',
   'anodeAreaM2',
   'cathodeAreaM2',
+  'anodeThicknessM',
+  'anodeThicknessState',
+  'anodeActiveFaces',
+  'anodeCollectorGeometry',
+  'gapConvention',
   'electrodeSpacingM',
   'electrolyteConductivitySPerM',
   'conductivityBasis',
@@ -831,6 +846,12 @@ export function analyzePolarizationCurve(
   };
 }
 
+const L2_UNAVAILABLE_MECHANISMS: readonly UnavailableMechanismId[] = [
+  'local_biofilm_ph_gradient',
+  'cathode_oh_gradient',
+  'dynamic_bulk_ph_drift',
+] as const;
+
 const L1_UNAVAILABLE_MECHANISMS: readonly UnavailableMechanismId[] = [
   'anode_porous_transport',
   'local_biofilm_ph_gradient',
@@ -861,6 +882,7 @@ export function diagnoseLimitingMechanism(
   const analysis = analyzePolarizationCurve(state, config, precomputedPolarization);
   const { outputs } = snapshot;
   const isL0 = config.fidelity === 'L0';
+  const isL2 = config.fidelity === 'L2';
   const isOpenCircuit =
     outputs.solverStatus === 'open_circuit' || !Number.isFinite(config.externalResistanceOhm);
   const { cathodeAreaM2 } = resolveElectrodeAreas(config);
@@ -873,7 +895,11 @@ export function diagnoseLimitingMechanism(
     ohmicLossV: outputs.ohmicLossV,
     concentrationLossV: outputs.concentrationLossV,
     voltageBalanceResidualV: outputs.lossBreakdown.voltageBalanceResidualV,
-    unavailableMechanisms: isL0 ? L0_UNAVAILABLE_MECHANISMS : L1_UNAVAILABLE_MECHANISMS,
+    unavailableMechanisms: isL0
+      ? L0_UNAVAILABLE_MECHANISMS
+      : isL2
+        ? L2_UNAVAILABLE_MECHANISMS
+        : L1_UNAVAILABLE_MECHANISMS,
   };
 
   const electronSupplyBoundA =
@@ -948,6 +974,11 @@ export function diagnoseLimitingMechanism(
           : pctDelta(
               evaluateCircuit(state, config, { electronSupplyScale: 1 / 0.9 }).powerDensityWpm2
             ),
+        anodePorousTransportRelief10PctDeltaPct: isL2
+          ? pctDelta(
+              evaluateCircuit(state, config, { porousTransportScale: 1 / 0.9 }).powerDensityWpm2
+            )
+          : null,
       }
     : {
         matchOptimalLoadDeltaPct: null,
@@ -956,6 +987,7 @@ export function diagnoseLimitingMechanism(
         anodeKineticRelief10PctDeltaPct: null,
         gdlTransportRelief10PctDeltaPct: null,
         bioSupplyRelief10PctDeltaPct: null,
+        anodePorousTransportRelief10PctDeltaPct: null,
       };
 
   const internalCandidates: Array<{
@@ -984,6 +1016,13 @@ export function diagnoseLimitingMechanism(
       lossV: outputs.concentrationLossV,
     },
   ];
+  if (isL2 && outputs.l2Profile) {
+    internalCandidates.push({
+      regime: 'anode_porous_transport_limited',
+      deltaPct: sensitivities.anodePorousTransportRelief10PctDeltaPct ?? 0,
+      lossV: outputs.l2Profile.solidOhmicDropV + outputs.l2Profile.poreIonicDropV,
+    });
+  }
   internalCandidates.sort((a, b) => {
     if (Math.abs(b.deltaPct - a.deltaPct) > 1e-4) return b.deltaPct - a.deltaPct;
     return b.lossV - a.lossV;

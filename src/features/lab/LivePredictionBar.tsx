@@ -113,7 +113,9 @@ export function LivePredictionBar({
           <span className="reference-disclosure">
             {config.fidelity === 'L0'
               ? t.reference.stateDisclosureL0
-              : `${t.reference.stateDisclosureL1} (S = ${feedCodMgL.toFixed(0)} ${t.units.mgPerL})`}
+              : config.fidelity === 'L2'
+                ? `${t.reference.stateDisclosureL2} (S = ${feedCodMgL.toFixed(0)} ${t.units.mgPerL})`
+                : `${t.reference.stateDisclosureL1} (S = ${feedCodMgL.toFixed(0)} ${t.units.mgPerL})`}
           </span>
         </div>
         <div className="reference-context-meta">

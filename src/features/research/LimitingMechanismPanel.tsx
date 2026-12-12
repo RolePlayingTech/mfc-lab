@@ -68,6 +68,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
   const { observedLossLedger, bounds, sensitivities, primaryMechanism, secondaryMechanism } =
     diagnosis;
   const isL0 = diagnosis.fidelity === 'L0';
+  const isL2 = diagnosis.fidelity === 'L2';
 
   const supplyPct =
     bounds.electronSupplyUtilization !== null ? bounds.electronSupplyUtilization * 100 : null;
@@ -126,6 +127,16 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
           : '—',
       deltaPct: sensitivities.bioSupplyRelief10PctDeltaPct,
     },
+    ...(isL2
+      ? [
+          {
+            key: 'anode_porous',
+            label: d.sensAnodePorousLabel,
+            observedText: `${(observedLossLedger.anodeActivationLossV * 1000).toFixed(1)} ${t.units.millivolts}`,
+            deltaPct: sensitivities.anodePorousTransportRelief10PctDeltaPct,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -274,7 +285,9 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
 
       {/* Block 5: Honest Unmodeled Mechanisms Disclosure */}
       <div className="diag-unmodeled-box" data-testid="unmodeled-mechanisms-note">
-        <strong>{isL0 ? d.unmodeledHeadingL0 : d.unmodeledHeadingL1}:</strong>{' '}
+        <strong>
+          {isL0 ? d.unmodeledHeadingL0 : isL2 ? d.unmodeledHeadingL2 : d.unmodeledHeadingL1}:
+        </strong>{' '}
         <span>
           {observedLossLedger.unavailableMechanisms
             .map((id) => d.unavailableMechanisms[id])

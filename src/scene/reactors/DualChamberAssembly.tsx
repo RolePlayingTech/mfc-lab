@@ -408,7 +408,7 @@ export function DualChamberAssembly({
         ) : (
           <>
             <mesh castShadow>
-              <boxGeometry args={[0.084, anodeSide, anodeSide]} />
+              <boxGeometry args={[anodeHalfX * 2, anodeSide, anodeSide]} />
               <meshStandardMaterial
                 color={anodePlateStyle.color}
                 emissive={anodePlateStyle.emissive}
@@ -417,7 +417,14 @@ export function DualChamberAssembly({
                 metalness={0.14}
               />
             </mesh>
-            <mesh position={[0, halfH * 0.5 + 0.18, 0]} castShadow>
+            <mesh
+              position={[
+                config.anodeCollectorGeometry === 'back_plate' ? -anodeHalfX + 0.015 : 0,
+                halfH * 0.5 + 0.18,
+                0,
+              ]}
+              castShadow
+            >
               <cylinderGeometry args={[0.022, 0.022, halfH + 0.24, 12]} />
               <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
             </mesh>

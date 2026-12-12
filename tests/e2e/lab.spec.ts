@@ -175,11 +175,10 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // Edit Band 1 R_ext while Band 2 is paused at Day 8 -> Band 1 updates immediately, Band 2 shows Drift Banner!
     await page.getByTestId('r-ext-slider').fill('480');
-    await page.waitForTimeout(200);
-    const updatedRefPower = await page
-      .locator('[data-metric-id="powerDensity"] .prediction-value')
-      .innerText();
-    expect(updatedRefPower).not.toEqual(initialRefPowerText);
+    await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).not.toHaveText(
+      initialRefPowerText,
+      { timeout: 10_000 }
+    );
 
     await expect(page.getByTestId('config-drift-banner')).toBeVisible();
     await expect(page.getByTestId('drift-apply-intervention')).toBeVisible();
@@ -567,7 +566,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
       catalogProvenance?: { gdl?: { id?: string } };
       parameterOverrides?: Array<{ parameterPath?: string; overrideValue?: number }>;
     };
-    expect(v04Manifest.schemaVersion).toBe('0.6.0');
+    expect(v04Manifest.schemaVersion).toBe('0.7.0');
     expect(v04Manifest.catalogProvenance?.gdl?.id).toBe('ptfe-4dl');
     expect(v04Manifest.parameterOverrides?.some((o) => o.parameterPath === 'gdl.waterSaturation')).toBe(true);
 
@@ -1026,5 +1025,114 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     expect(hasHorizOverflow).toBe(false);
 
     expect(errors, `Issue #7 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('Issue #4: L1 geometry-only anode thickness honesty, L2 1D porous anode FVM solver, spatial profile chart & EN/PL parity', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      errors.push(err.message);
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('canvas', { timeout: 15_000 });
+    await page.waitForTimeout(800);
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+    const refPowerVal = page.locator('.live-prediction-bar .prediction-card').nth(2).locator('.prediction-value');
+    const thicknessSlider = page.getByTestId('anode-thickness-slider');
+    const modeBadge = page.getByTestId('anode-thickness-mode-badge');
+    const volumeReadout = page.getByTestId('porous-volume-readout');
+
+    // Switch anode to Carbon Felt so 3D porous slab thickness change is visually unmistakable
+    await page.locator('#select-anode-material').selectOption('carbon-felt');
+    await page.waitForTimeout(200);
+
+    // 1. In L1 under hold_surface_gap_constant, thickness is explicitly Geometry-only and keeps power unchanged
+    await expect(modeBadge).toContainText('Geometry-only in L1');
+    const l1PowerBefore = await refPowerVal.innerText();
+    const volBeforeText = await volumeReadout.innerText();
+    await thicknessSlider.fill('20');
+    await thicknessSlider.dispatchEvent('change');
+    await page.waitForTimeout(200);
+    await expect(refPowerVal).toHaveText(l1PowerBefore);
+    const volAfterText = await volumeReadout.innerText();
+    expect(volAfterText).not.toBe(volBeforeText);
+
+    // Verify Analyze tab in L1 never fabricates spatial L2 fields
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('l2-profile-unavailable')).toBeVisible();
+    await expect(page.getByTestId('l2-spatial-profile-chart')).toHaveCount(0);
+
+    // 2. Switch to L2 (1D Porous Anode) -> coupled FVM badge, real thickness response & computed spatial field
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.locator('button[data-fidelity="L2"]').click();
+    await expect(modeBadge).toContainText('Coupled 1D FVM (N=40)');
+    await expect(page.getByTestId('live-reference-strip')).toContainText('L2 1D porous-anode FVM');
+    await expect(refPowerVal).not.toHaveText(l1PowerBefore, { timeout: 10_000 });
+    const l2At20mmText = await refPowerVal.innerText();
+
+    // Compare thin (1.0 mm) vs thick (18.0 mm) carbon felt in L2 -> real physical power change
+    await thicknessSlider.fill('1');
+    await expect(refPowerVal).not.toHaveText(l2At20mmText, { timeout: 10_000 });
+    const l2ThinText = await refPowerVal.innerText();
+    const l2ThinPower = parseFloat(l2ThinText);
+
+    await thicknessSlider.fill('18');
+    await expect(refPowerVal).not.toHaveText(l2ThinText, { timeout: 10_000 });
+    const l2ThickPower = parseFloat(await refPowerVal.innerText());
+    expect(l2ThickPower).toBeGreaterThan(l2ThinPower * 2);
+
+    // Toggle gap convention to Fixed chamber depth -> effective surface gap readout changes (20.0 mm -> 37.0 mm -> 20.0 mm)
+    const gapToggle = page.getByTestId('gap-convention-toggle');
+    await expect(volumeReadout).toContainText('20.0 mm');
+    await gapToggle.locator('button[data-gap-convention="fixed_chamber_depth"]').click();
+    await expect(volumeReadout).toContainText('37.0 mm', { timeout: 10_000 });
+    await gapToggle.locator('button[data-gap-convention="hold_surface_gap_constant"]').click();
+    await expect(volumeReadout).toContainText('20.0 mm', { timeout: 10_000 });
+
+    // Capture EN Light screenshot with L2 controls + thick 18 mm 3D carbon felt anode
+    await thicknessSlider.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await maybeShot(page, 'issue4-l2-controls-en-light.png');
+
+    // 3. Analyze tab in L2: Computed 1D FVM Spatial Profile Chart S(x), O2(x), j_F(x) & residuals
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    const l2Chart = page.getByTestId('l2-spatial-profile-chart');
+    await expect(l2Chart).toBeVisible();
+    await expect(page.getByTestId('l2-computed-badge')).toContainText('Computed 1D FVM field (N=40)');
+    await expect(page.getByTestId('l2-profile-metrics')).toContainText('Δφ_s');
+    await expect(page.getByTestId('l2-profile-metrics')).toContainText('Δφ_l');
+    await expect(page.getByTestId('unmodeled-mechanisms-note')).not.toContainText(
+      '1D porous-anode diffusion'
+    );
+    await page.getByTestId('l2-profile-card').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await maybeShot(page, 'issue4-l2-spatial-profile-en-light.png');
+
+    // 4. Switch to PL Dark Graphite -> verify complete Polish localization & visual contrast
+    await page.getByRole('button', { name: 'Dark Graphite' }).click();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await expect(page.getByTestId('l2-computed-badge')).toContainText('Obliczone pole 1D FVM (N=40)');
+    await expect(page.getByTestId('l2-profile-metrics')).toContainText('Strefa beztlenowa');
+    await page.getByTestId('l2-profile-card').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await maybeShot(page, 'issue4-l2-spatial-profile-pl-dark.png');
+
+    // Mobile (390x844) layout check: zero horizontal overflow in L2
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(250);
+    const hasHorizOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+    );
+    expect(hasHorizOverflow).toBe(false);
+
+    expect(errors, `Issue #4 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
 });

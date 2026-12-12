@@ -1,8 +1,8 @@
 # Air-Cathode MFC: anode-thickness model
 
-> **Status:** scientific/technical design specification; proposed, not implemented or calibrated.  
-> **Date:** 2026-12-11  
-> **Scope:** single-chamber, membraneless air-cathode MFC only. Dual-chamber/H-cell is out of scope.
+> **Status:** Stage 4A (independent porous geometry schema `0.7.0`, strict L0/L1 honesty) & Stage 4B (illustrative L2 1D porous-anode FVM solver `src/simulation/l2PorousAnode.ts`) implemented in Issue #4; uncalibrated against held-out experimental thickness datasets (pending Issue #9).  
+> **Date:** 2026-12-12  
+> **Scope:** primary design focus is single-chamber, membraneless air-cathode MFC (also executes cleanly with Dual-Chamber H-Cell submerged cathode boundary).
 
 ## 1. Decision summary
 

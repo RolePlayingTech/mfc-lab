@@ -1,6 +1,8 @@
 import {
+  getAnodeMaterial,
   getCathodeMaterial,
   getDefaultGdlForTopology,
+  hasAnodeMaterial,
   hasCathodeMaterial,
   hasGdl,
 } from '../data/catalogs/materials.ts';
@@ -65,11 +67,13 @@ export interface ManifestImportResult {
 }
 
 /**
- * Migrates a partial or legacy v0.2.0 / v0.3.0 / v0.4.0 / v0.5.0 SimulationConfig to current schema v0.6.0:
+ * Migrates a partial or legacy v0.2.0–v0.6.0 SimulationConfig to current schema v0.7.0:
  * - Maps legacy shared `electrodeAreaM2` -> independent `anodeAreaM2` and `cathodeAreaM2`
  * - Populates topology-appropriate `gdlId`, `catalystLoadingMgPerCm2`, `airSideRelativeHumidity`,
- *   `airSideOxygenMoleFraction`, `conductivityBasis`, `catholytePh`, and microbe-appropriate
- *   `substrateType` without fabricating missing values or leaking active session overrides.
+ *   `airSideOxygenMoleFraction`, `conductivityBasis`, `catholytePh`, microbe-appropriate
+ *   `substrateType`, and explicit porous-anode geometry fields (`anodeThicknessM`,
+ *   `anodeThicknessState`, `anodeActiveFaces`, `anodeCollectorGeometry`, `gapConvention`)
+ *   without fabricating missing values or leaking active session overrides.
  */
 export function migrateSimulationConfig(
   incomingCfg: Partial<SimulationConfig>,
@@ -81,7 +85,8 @@ export function migrateSimulationConfig(
     incomingCfg.schemaVersion === '0.3.0' ||
     incomingCfg.schemaVersion === '0.4.0' ||
     incomingCfg.schemaVersion === '0.5.0' ||
-    incomingCfg.schemaVersion === '0.6.0'
+    incomingCfg.schemaVersion === '0.6.0' ||
+    incomingCfg.schemaVersion === '0.7.0'
       ? CURRENT_SCHEMA_VERSION
       : fallbackConfig.schemaVersion;
 
@@ -142,6 +147,38 @@ export function migrateSimulationConfig(
         ? getDefaultSubstrateForMicrobe(resolvedMicrobeId)
         : fallbackConfig.substrateType;
 
+  // Material-appropriate defaults for v0.7.0 porous anode geometry (never leaking session thickness/conventions)
+  const resolvedAnodeId = incomingCfg.anodeMaterialId ?? fallbackConfig.anodeMaterialId;
+  const anodeRec = hasAnodeMaterial(resolvedAnodeId) ? getAnodeMaterial(resolvedAnodeId) : null;
+  const defaultThicknessM =
+    anodeRec?.structureClass === 'brush' ||
+    anodeRec?.structureClass === 'felt' ||
+    anodeRec?.structureClass === 'foam' ||
+    anodeRec?.structureClass === 'granular'
+      ? 0.0064
+      : anodeRec?.structureClass === 'paper'
+        ? 0.0004
+        : 0.0012;
+  const defaultCollector: SimulationConfig['anodeCollectorGeometry'] =
+    anodeRec?.structureClass === 'brush' ? 'titanium_core_spine' : 'back_plate';
+
+  const anodeThicknessM =
+    incomingCfg.anodeThicknessM !== undefined ? incomingCfg.anodeThicknessM : defaultThicknessM;
+  const anodeThicknessState =
+    incomingCfg.anodeThicknessState !== undefined
+      ? incomingCfg.anodeThicknessState
+      : 'wet_uncompressed';
+  const anodeActiveFaces =
+    incomingCfg.anodeActiveFaces !== undefined ? incomingCfg.anodeActiveFaces : 1;
+  const anodeCollectorGeometry =
+    incomingCfg.anodeCollectorGeometry !== undefined
+      ? incomingCfg.anodeCollectorGeometry
+      : defaultCollector;
+  const gapConvention =
+    incomingCfg.gapConvention !== undefined
+      ? incomingCfg.gapConvention
+      : 'hold_surface_gap_constant';
+
   // Strip deprecated `electrodeAreaM2` after clean migration into independent anode/cathode areas
   const restIncoming = { ...incomingCfg };
   delete restIncoming.electrodeAreaM2;
@@ -152,6 +189,11 @@ export function migrateSimulationConfig(
     schemaVersion: migratedSchema,
     anodeAreaM2,
     cathodeAreaM2,
+    anodeThicknessM,
+    anodeThicknessState,
+    anodeActiveFaces,
+    anodeCollectorGeometry,
+    gapConvention,
     gdlId: hasGdl(gdlId) ? gdlId : gdlId,
     catalystLoadingMgPerCm2,
     conductivityBasis,
