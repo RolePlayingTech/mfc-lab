@@ -1725,7 +1725,7 @@ export function ResearchPanel({
                     aria-label={t.parameters.overrideCathodeContactR}
                     data-testid="override-contact-r-slider"
                     min={0}
-                    max={100}
+                    max={200}
                     step={1}
                     disabled={isL0}
                     value={activeContactR}

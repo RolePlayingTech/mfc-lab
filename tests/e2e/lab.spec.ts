@@ -1164,7 +1164,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await benchSelect.selectOption('cheng2006_ptfe_dl');
     const pubTable = page.getByTestId('published-benchmark-table');
     await expect(pubTable).toBeVisible();
-    await expect(pubTable).toContainText('10.1016/j.elecom.2005.12.019');
+    await expect(pubTable).toContainText('10.1016/j.elecom.2006.01.010');
     await expect(page.getByTestId('dataset-provenance-strip')).toContainText(
       'Published Literature Table (DOI)'
     );
