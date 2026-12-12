@@ -343,7 +343,8 @@ export function ElectricalTrajectoryChart({
 }
 
 /**
- * Chart 2: Substrate & Biology — Bulk COD (mg/L), Active Biomass (mg/L) / Biofilm coverage (%)
+ * Chart 2: Substrate & Biology — Bulk COD (mg/L), Physical Biofilm Thickness δ_b (µm),
+ * Active/EPS breakdown & Acclimation (%).
  */
 export function SubstrateBiologyTrajectoryChart({
   history,
@@ -366,13 +367,15 @@ export function SubstrateBiologyTrajectoryChart({
   const allPts = compareHistory && compareHistory.length > 1 ? [...history, ...compareHistory] : history;
   const maxTimeS = getAxisMaxTimeS(history, compareHistory);
   const maxCod = Math.max(100, ...allPts.map((p) => p.codKgPerM3 * 1000)) * 1.05;
-  const maxBioPct = 100;
+  const maxThicknessUm = Math.max(80, ...allPts.map((p) => p.biofilmThicknessUm ?? p.biofilmCoverage * 100)) * 1.08;
 
   const toX = (timeS: number) => PAD_L + (timeS / maxTimeS) * PLOT_W;
   const toYCod = (codMgL: number) => PAD_T + PLOT_H - (codMgL / maxCod) * PLOT_H;
-  const toYBio = (bioPct: number) => PAD_T + PLOT_H - (bioPct / maxBioPct) * PLOT_H;
+  const toYBio = (um: number) => PAD_T + PLOT_H - (um / maxThicknessUm) * PLOT_H;
 
   const latest = history[history.length - 1];
+  const latestUm = latest.biofilmThicknessUm ?? latest.biofilmCoverage * 100;
+  const latestAcclimPct = (latest.acclimationFraction ?? 1) * 100;
 
   return (
     <div className="exp-chart-card" data-testid="chart-substrate-biology">
@@ -383,8 +386,12 @@ export function SubstrateBiologyTrajectoryChart({
           {t.units.mgPerL}
         </span>
         <span className="legend-item">
-          <i className="dot dot-emerald" /> X: {(latest.biomassKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL} (
-          {(latest.biofilmCoverage * 100).toFixed(0)}%)
+          <i className="dot dot-emerald" />{' '}
+          <span>
+            δ<sub>b</sub>: {latestUm.toFixed(1)} {t.units.micrometers} (
+            {latest.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2} ·{' '}
+            {latestAcclimPct.toFixed(0)}%)
+          </span>
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
           <span className="legend-item">
@@ -405,9 +412,9 @@ export function SubstrateBiologyTrajectoryChart({
           leftMid={(maxCod * 0.5).toFixed(0)}
           leftUnit={t.units.mgPerL}
           leftColor="var(--chart-orange)"
-          rightTop="100"
-          rightMid="50"
-          rightUnit="%"
+          rightTop={maxThicknessUm.toFixed(0)}
+          rightMid={(maxThicknessUm * 0.5).toFixed(0)}
+          rightUnit={t.units.micrometers}
           rightColor="var(--chart-emerald)"
           dayUnit={t.experiment.controls.dayShort}
         />
@@ -424,7 +431,9 @@ export function SubstrateBiologyTrajectoryChart({
               strokeOpacity="0.65"
             />
             <path
-              d={buildPath(compareHistory, toX, (p) => toYBio(p.biofilmCoverage * 100))}
+              d={buildPath(compareHistory, toX, (p) =>
+                toYBio(p.biofilmThicknessUm ?? p.biofilmCoverage * 100)
+              )}
               fill="none"
               stroke="var(--chart-emerald)"
               strokeWidth="1.8"
@@ -441,7 +450,9 @@ export function SubstrateBiologyTrajectoryChart({
           strokeWidth="2.2"
         />
         <path
-          d={buildPath(history, toX, (p) => toYBio(p.biofilmCoverage * 100))}
+          d={buildPath(history, toX, (p) =>
+            toYBio(p.biofilmThicknessUm ?? p.biofilmCoverage * 100)
+          )}
           fill="none"
           stroke="var(--chart-emerald)"
           strokeWidth="2.2"

@@ -22,6 +22,7 @@ import {
   computeOhmicBreakdown,
   createDevelopedReferenceState,
   createInitialState,
+  evaluateCircuit,
   stepSimulation,
   validateConfig,
 } from '../../src/simulation/engine.ts';
@@ -364,13 +365,24 @@ describe('Issue #6 — Imposed pH Separation (Single-Chamber Air-Cathode vs Dual
       neutralCat.biologicalPhActivityFactor,
       12
     );
-    expect(acidicCat.outputs.codUptakeRateKgPerM3S).toBeCloseTo(
-      neutralCat.outputs.codUptakeRateKgPerM3S,
-      15
+    // Coupled Faradaic COD uptake scales strictly with I via Faraday's law, while intrinsic anodic
+    // biological supply capacity at OCV is 100% invariant to catholytePh!
+    const ocvAcidic = evaluateCircuit(createDevelopedReferenceState(baseH), {
+      ...baseH,
+      catholytePh: 5.5,
+      externalResistanceOhm: Number.POSITIVE_INFINITY,
+    });
+    const ocvAlkaline = evaluateCircuit(createDevelopedReferenceState(baseH), {
+      ...baseH,
+      catholytePh: 8.5,
+      externalResistanceOhm: Number.POSITIVE_INFINITY,
+    });
+    expect(ocvAcidic.electronSupplyBoundA).toBeCloseTo(ocvAlkaline.electronSupplyBoundA, 15);
+    expect(acidicCat.outputs.codFluxFaradaicKgPerS).toBeGreaterThan(
+      neutralCat.outputs.codFluxFaradaicKgPerS
     );
-    expect(alkalineCat.outputs.codUptakeRateKgPerM3S).toBeCloseTo(
-      neutralCat.outputs.codUptakeRateKgPerM3S,
-      15
+    expect(neutralCat.outputs.codFluxFaradaicKgPerS).toBeGreaterThan(
+      alkalineCat.outputs.codFluxFaradaicKgPerS
     );
 
     // Power responds physically to transmembrane pH gradient: acidic catholyte > neutral > alkaline
@@ -523,7 +535,7 @@ describe('Issue #6 — Conservation, L0 Strict Independence, Legacy Migration & 
     const raw = serializeSimulationJson(manifest, 2);
     const reimported = parseImportedManifestConfig(raw, AIR_CATHODE_MFC_PRESET);
     expect(reimported.ok).toBe(true);
-    expect(reimported.config?.schemaVersion).toBe('0.5.0');
+    expect(reimported.config?.schemaVersion).toBe('0.6.0');
     expect(reimported.config?.externalResistanceOhm).toBe(Number.POSITIVE_INFINITY);
     expect(reimported.config?.catholytePh).toBeCloseTo(5.5, 10);
     expect(reimported.config?.conductivityBasis).toBe('measured_at_operating_T');

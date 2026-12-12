@@ -49,6 +49,17 @@ export const PHYSICAL_CONSTANTS = {
   NERNST_SUBSTRATE_REF_COD_KG_PER_M3: 1.0,
   /** Numerical positivity floor for substrate concentration inside ln(max(S, S_floor)/S_ref) [kg/m³]. */
   NERNST_SUBSTRATE_FLOOR_KG_PER_M3: 1e-6,
+  /**
+   * Dry biofilm COD density ρ_bio [kg COD/m³] for physical thickness δ_b = (X_bio,act + X_bio,inact) / ρ_bio.
+   * Literature range 30–50 kg COD/m³ (Marcus et al. 2007, Biotechnol Bioeng 98:1171-1182).
+   */
+  BIOFILM_DENSITY_KG_PER_M3: 40.0,
+  /** Aerobic heterotrophic biomass yield Y_aer [kg biomass COD / kg substrate COD] (illustrative). */
+  AEROBIC_HETEROTROPH_YIELD: 0.35,
+  /** Competing anaerobic non-EET (fermentation/methanogenesis) yield Y_nonEET [kg bio COD / kg COD] (illustrative). */
+  COMPETING_ANAEROBIC_YIELD: 0.1,
+  /** Fraction of decayed active biofilm retained as inactive EPS / inert biofilm layer [-] (illustrative). */
+  BIOFILM_INERT_DECAY_FRACTION: 0.35,
 } as const;
 
 /**
@@ -83,6 +94,12 @@ export const ELECTROCHEMISTRY_PROVENANCE = {
   halfCellNernst: {
     status: 'literature_range' as const,
     source: 'Logan et al., ES&T 2006, 40(17):5181-5192; Popat et al., ChemSusChem 2012, 5:1071-1079; NIST standard entropies',
+  },
+  biofilmDensity: {
+    valueKgPerM3: PHYSICAL_CONSTANTS.BIOFILM_DENSITY_KG_PER_M3,
+    rangeKgPerM3: [30, 50] as const,
+    status: 'literature_range' as const,
+    source: 'Marcus et al., Biotechnol Bioeng 2007, 98:1171-1182 (anodic electrogenic biofilm density)',
   },
 } as const;
 
@@ -195,7 +212,8 @@ export const Kinetics = {
     currentDensityApm2: number,
     exchangeCurrentDensityApm2: number,
     alpha: number,
-    temperatureK: number
+    temperatureK: number,
+    initialEtaGuess?: number
   ): number => {
     if (currentDensityApm2 <= 0) return 0;
     const i0 = Math.max(1e-12, exchangeCurrentDensityApm2);
@@ -207,23 +225,39 @@ export const Kinetics = {
       return (2 / f) * Math.asinh(0.5 * y);
     }
 
-    let eta = y < 0.2 ? y / f : Math.log(0.5 * y + Math.sqrt(0.25 * y * y + 1)) / (a * f);
     let lo = 0;
-    let hi = Math.max(eta * 2, (Math.log(y + 2) + 1) / (a * f));
-    while (Math.exp(a * f * hi) - Math.exp(-(1 - a) * f * hi) < y && hi < 5.0) {
-      hi *= 1.5;
-    }
+    let hi = Number.POSITIVE_INFINITY;
+    let eta =
+      initialEtaGuess !== undefined && Number.isFinite(initialEtaGuess) && initialEtaGuess > 0 && initialEtaGuess < 5.0
+        ? initialEtaGuess
+        : y < 0.2
+          ? y / f
+          : Math.log(0.5 * y + Math.sqrt(0.25 * y * y + 1)) / (a * f);
 
+    const ensureBracket = () => {
+      if (Number.isFinite(hi)) return;
+      hi = Math.max(lo * 1.5, 0.1, (Math.log(y + 2) + 1) / (a * f));
+      while (Math.exp(a * f * hi) - Math.exp(-(1 - a) * f * hi) < y && hi < 5.0) {
+        hi *= 1.5;
+      }
+    };
+
+    const tol = 1e-13 * Math.max(1, y);
     for (let iter = 0; iter < 30; iter++) {
       const ePos = Math.exp(a * f * eta);
       const eNeg = Math.exp(-(1 - a) * f * eta);
       const g = ePos - eNeg - y;
-      if (Math.abs(g) <= 1e-13 * Math.max(1, y)) break;
+      if (Math.abs(g) <= tol) break;
       if (g < 0) lo = eta;
       else hi = eta;
       const dg = f * (a * ePos + (1 - a) * eNeg);
       const next = eta - g / dg;
-      eta = next > lo && next < hi ? next : 0.5 * (lo + hi);
+      if (next > lo && next < hi && next < 5.0) {
+        eta = next;
+      } else {
+        ensureBracket();
+        eta = next > lo && next < hi ? next : 0.5 * (lo + hi);
+      }
     }
     return eta;
   },
@@ -240,7 +274,8 @@ export const Kinetics = {
     i0CatalystRefApm2: number,
     alphaCatalyst: number,
     loadingFactor: number,
-    temperatureK: number
+    temperatureK: number,
+    initialEtaGuess?: number
   ): number => {
     if (currentDensityApm2 <= 0) return 0;
     const i0Sup = Math.max(1e-12, i0SupportApm2);
@@ -250,7 +285,8 @@ export const Kinetics = {
         currentDensityApm2,
         i0Sup,
         alphaSupport,
-        temperatureK
+        temperatureK,
+        initialEtaGuess
       );
     }
 
@@ -260,26 +296,36 @@ export const Kinetics = {
     const aMin = aS < aC ? aS : aC;
     const i0Max = i0Sup > i0CatEff ? i0Sup : i0CatEff;
 
-    // Closed-form O(1) bracket and initial guess (zero nested loops)
     let lo = 0;
-    let hi = Math.max(0.1, (Math.log(currentDensityApm2 / i0Max + 2) + 1) / (aMin * f));
-    while (
-      i0Sup * (Math.exp(aS * f * hi) - Math.exp(-(1 - aS) * f * hi)) +
-        i0CatEff * (Math.exp(aC * f * hi) - Math.exp(-(1 - aC) * f * hi)) <
-        currentDensityApm2 &&
-      hi < 5.0
+    let hi = Number.POSITIVE_INFINITY;
+    let eta: number;
+    if (
+      initialEtaGuess !== undefined &&
+      Number.isFinite(initialEtaGuess) &&
+      initialEtaGuess > 0 &&
+      initialEtaGuess < 5.0
     ) {
-      hi *= 1.5;
+      eta = initialEtaGuess;
+    } else {
+      const yGuess = currentDensityApm2 / (i0Sup + i0CatEff);
+      eta =
+        yGuess < 0.2
+          ? yGuess / f
+          : Math.log(0.5 * yGuess + Math.sqrt(0.25 * yGuess * yGuess + 1)) / (aC * f);
     }
 
-    const yGuess = currentDensityApm2 / (i0Sup + i0CatEff);
-    let eta =
-      yGuess < 0.2
-        ? yGuess / f
-        : Math.log(0.5 * yGuess + Math.sqrt(0.25 * yGuess * yGuess + 1)) / (aC * f);
-    if (!(eta > lo && eta < hi)) {
-      eta = 0.5 * (lo + hi);
-    }
+    const ensureBracket = () => {
+      if (Number.isFinite(hi)) return;
+      hi = Math.max(lo * 1.5, 0.1, (Math.log(currentDensityApm2 / i0Max + 2) + 1) / (aMin * f));
+      while (
+        i0Sup * (Math.exp(aS * f * hi) - Math.exp(-(1 - aS) * f * hi)) +
+          i0CatEff * (Math.exp(aC * f * hi) - Math.exp(-(1 - aC) * f * hi)) <
+          currentDensityApm2 &&
+        hi < 5.0
+      ) {
+        hi *= 1.5;
+      }
+    };
 
     const tol = 1e-13 * Math.max(1e-6, currentDensityApm2);
     for (let iter = 0; iter < 24; iter++) {
@@ -295,7 +341,12 @@ export const Kinetics = {
         f *
         (i0Sup * (aS * ePosS + (1 - aS) * eNegS) + i0CatEff * (aC * ePosC + (1 - aC) * eNegC));
       const next = eta - g / dg;
-      eta = next > lo && next < hi ? next : 0.5 * (lo + hi);
+      if (next > lo && next < hi && next < 5.0) {
+        eta = next;
+      } else {
+        ensureBracket();
+        eta = next > lo && next < hi ? next : 0.5 * (lo + hi);
+      }
     }
     return eta;
   },

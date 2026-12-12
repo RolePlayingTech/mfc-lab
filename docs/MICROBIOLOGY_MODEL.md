@@ -14,27 +14,22 @@ The model must distinguish three different questions:
 
 These quantities are related, but they are not interchangeable. High COD removal does not automatically mean high current. A strong EET classification does not, by itself, specify a growth rate, current density or coulombic efficiency.
 
-## 2. Current implementation (L1) — important limitations
+## 2. Current implementation (L1, schema `0.6.0` / Issue #7) — capabilities and boundaries
 
-The current code already connects microorganism selection to the L1 simulation:
+The L1 engine (`src/simulation/engine.ts`) and versioned microorganism catalogue (`src/data/catalogs/microbes.ts`) now implement a reduced-order 4-state biofilm startup and 3-pathway COD closure model:
 
-- `microbeId` selects an entry in `src/data/catalogs/microbes.ts`; the Research panel exposes this catalogue.
-- Organism-specific optimum temperature and pH are used to calculate simplified activity factors. Out-of-range temperature and pH produce warnings.
-- `activityMultiplier` scales the modelled COD uptake rate.
-- `ceBonus` scales the effective coulombic-efficiency ceiling and therefore the electron-supply bound.
-- The resulting COD uptake and electron-supply bound can affect simulated current and power in L1.
+- **Catalogue-first inoculum & substrate selection:** `microbeId` selects one of 16 documented entries (`pure_culture` vs `mixed_consortium`, with documented `strict_anaerobe`, `facultative_anaerobe`, or `mixed_aerobic_anaerobic` oxygen physiology); `substrateType` selects `'acetate' | 'lactate' | 'glucose' | 'wastewater'`. Organism–substrate compatibility (`0..1`) is checked explicitly — incompatible pairs (such as *Geobacter sulfurreducens* on `glucose`) emit `substrate_microbe_incompatible` and yield zero electrogenic current and biofilm growth.
+- **Explicit 4-state SI biofilm dynamics:** `SimulationState` tracks suspended planktonic biomass `suspendedBiomassKgPerM3`, attached active biofilm `attachedActiveBiofilmKgPerM2`, attached inactive/EPS layer `attachedInactiveBiofilmKgPerM2`, and physiological startup `acclimationFraction` (`[0, 1]`), deriving physical biofilm thickness $\delta_b = (X_{\text{bio,act}} + X_{\text{bio,inact}})/\rho_{\text{bio}}$ ($\rho_{\text{bio}} = 40\text{ kg COD/m}^3$, distinct from anode electrode thickness $L_a$). Startup profiles cover `fresh` ($\approx 2.5\,\mu\text{m}$), `partial` ($\approx 28\,\mu\text{m}$), and `mature` / developed reference ($\approx 65\,\mu\text{m}$), coupled to anode `bioAccessibleAreaFactor` and surface treatment biocompatibility (never BET).
+- **Coupled 3-pathway stoichiometrically closed COD balance:** (1) Electrogenic EET strictly coupled to external current $I$ ($\dot{m}_{\text{far}} = M_{\text{O}_2}I/(4F)$, strictly `0` at OCV; net biofilm growth + maintenance bounded so $\text{CE}_{\text{inst}} + Y_{\text{inst}} \le 1.0$ algebraically); (2) aerobic $\text{O}_2$-crossover scavenging for facultative/mixed consortia vs explicit dissolved-$\text{O}_2$ inhibition $K_I/(K_I + C_{\text{O}_2,\text{an}})$ for strict anaerobes; (3) competing anaerobic non-EET sinks (fermentation/methanogenesis) active in mixed consortia and fermenters, eliminating the Issue #1 batch-energy inversion.
 
-However, this is a reduced-order illustrative mapping, not a calibrated organism-specific model:
+**Important L1 scientific boundaries (remain uncalibrated / deferred):**
 
-- `activityMultiplier` and `ceBonus` are explicitly marked illustrative in the catalogue.
-- Growth yield, decay and carrying-capacity parameters are currently global simulation-config parameters, not a complete organism-specific kinetic profile.
-- EET labels such as `eetMechanism` and `electrogenStrength` are catalogue descriptors; the engine does not yet resolve distinct direct, mediated or conductive-appendage transfer kinetics from them.
-- Biofilm formation, attachment, thickness, internal gradients, species competition and syntrophic interactions are not mechanistically resolved.
-- L0 is an electrical equivalent-circuit benchmark and does not model microorganism effects.
+- Colonization, detachment, acclimation lag, competing non-EET rates, oxygen inhibition constants, `activityMultiplier`, and `ceBonus` are explicitly tagged `illustrative` in the catalogue and MUST NOT be interpreted as calibrated strain rankings.
+- Unmeasured strain-specific kinetic constants (`maxSpecificGrowthRatePerS`, `halfSaturationCodKgPerM3`) remain explicitly `unknown` (`value: null`) until calibrated against substrate-matched datasets (Issue #9).
+- EET labels (`eetMechanism`, `electrogenStrength`) remain descriptive; distinct direct vs mediated vs nanowire kinetics, 1D porous-electrode spatial biofilm stratification, local biofilm pH gradients, and dynamic multi-guild community succession remain deferred to L2 (Issue #4) and L4.
+- L0 remains a strictly electrical equivalent-circuit benchmark 100% independent of microorganism and substrate selection.
 
-Therefore, changing the selected microorganism can change L1 results today, but the magnitude and ranking must not be interpreted as a scientifically calibrated comparison between strains. The UI must communicate the model fidelity and parameter provenance.
-
-Relevant implementation: [microbe catalogue](../src/data/catalogs/microbes.ts), [simulation engine](../src/simulation/engine.ts), [Research panel](../src/features/research/ResearchPanel.tsx).
+Relevant implementation: [microbe catalogue](../src/data/catalogs/microbes.ts), [simulation engine](../src/simulation/engine.ts), [Research panel](../src/features/research/ResearchPanel.tsx), [Dynamic Experiment section](../src/features/experiment/DynamicExperimentSection.tsx).
 
 ## 3. Two inoculum modes
 

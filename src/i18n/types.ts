@@ -149,6 +149,24 @@ export interface TranslationDictionary {
     cathodeTreatmentDeferredNote: string;
     membraneType: string;
     microbeSpecies: string;
+    substrateType: string;
+    substrates: {
+      acetate: string;
+      lactate: string;
+      glucose: string;
+      wastewater: string;
+    };
+    substrateCompatibilityLabel: string;
+    substrateIncompatibleShort: string;
+    substrateLowCompatShort: string;
+    substrateCompatibleShort: string;
+    cultureTypeLabel: string;
+    oxygenToleranceLabel: string;
+    oxygenTolerances: {
+      strict_anaerobe: string;
+      facultative_anaerobe: string;
+      mixed_aerobic_anaerobic: string;
+    };
     operationMode: string;
     batchMode: string;
     continuousMode: string;
@@ -184,6 +202,17 @@ export interface TranslationDictionary {
     cumulativeCharge: string;
     biomass: string;
     biofilmProxy: string;
+    biofilmThickness: string;
+    activeBiofilm: string;
+    inactiveBiofilm: string;
+    suspendedBiomass: string;
+    acclimation: string;
+    codPathwaysTitle: string;
+    pathwayEet: string;
+    pathwayAerobic: string;
+    pathwayNonEet: string;
+    electronYieldClosure: string;
+    oxygenInhibition: string;
     openCircuitVoltage: string;
     thermodynamicEmf: string;
     anodeEqPotential: string;
@@ -371,6 +400,7 @@ export interface TranslationDictionary {
       structureLabel: string;
       scopeLabel: string;
       inoculumTypeLabel: string;
+      oxygenToleranceLabel: string;
       strainLabel: string;
       speciesLevelOnly: string;
       defaultGdlLabel: string;
@@ -405,6 +435,8 @@ export interface TranslationDictionary {
         economic_estimate: string;
         organism_window: string;
         redox_potential: string;
+        substrate_compatibility: string;
+        biofilm_kinetics: string;
       };
       inoculumTypes: {
         consortium: string;
@@ -465,6 +497,13 @@ export interface TranslationDictionary {
         tempWindow: string;
         phWindow: string;
         midpointPotential: string;
+        substrateCompat: string;
+        attachmentVelocity: string;
+        detachmentCoeff: string;
+        acclimationLag: string;
+        competingNonEet: string;
+        aerobicFraction: string;
+        oxygenInhibitionKi: string;
         l1UptakeFactor: string;
         l1CeFactor: string;
         muMax: string;
@@ -635,6 +674,8 @@ export interface TranslationDictionary {
     outOfRange: string;
     temperatureOutOfRange: string;
     phOutOfRange: string;
+    substrateMicrobeIncompatible: string;
+    substrateMicrobeLowCompatibility: string;
     tightSpacingOxygenCrossover: string;
     catalystLoadingOutOfRange: string;
     gdlFloodingRisk: string;
@@ -662,6 +703,8 @@ export interface TranslationDictionary {
     ohms: string;
     kgCodPerM3: string;
     mgPerL: string;
+    micrometers: string;
+    gPerM2: string;
     celsius: string;
     kelvin: string;
     wattHours: string;

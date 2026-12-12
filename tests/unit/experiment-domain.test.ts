@@ -34,19 +34,19 @@ import type {
 } from '../../src/simulation/types.ts';
 
 describe('Issue #2 — Developed-biofilm live reference vs independent experiment domain', () => {
-  it('constructs developed-biofilm reference (65% X_max, feed COD) independent of experiment clock on both reactors', () => {
+  it('constructs developed-biofilm reference (65 µm / 65% coverage, feed COD) independent of experiment clock on both reactors', () => {
     for (const preset of [AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET]) {
       const refState = createDevelopedReferenceState(preset);
       expect(refState.timeS).toBe(0);
       expect(refState.codKgPerM3).toBeCloseTo(preset.initialCodKgPerM3, 12);
-      expect(refState.biomassKgPerM3).toBeCloseTo(
-        DEVELOPED_REFERENCE_BIOMASS_FRACTION * preset.maxBiomassKgPerM3,
-        12
-      );
+      expect(refState.attachedActiveBiofilmKgPerM2).toBeCloseTo(1.85e-3, 12);
+      expect(refState.attachedInactiveBiofilmKgPerM2).toBeCloseTo(7.5e-4, 12);
+      expect(refState.acclimationFraction).toBe(1);
 
       const refSnap = buildSnapshot(refState, preset, 'reference');
       expect(refSnap.snapshotKind).toBe('reference');
-      expect(refSnap.biofilmCoverage).toBeCloseTo(0.65, 10);
+      expect(refSnap.biofilmCoverage).toBeCloseTo(DEVELOPED_REFERENCE_BIOMASS_FRACTION, 10);
+      expect(refSnap.biofilmThicknessUm).toBeCloseTo(65, 6);
       expect(refSnap.outputs.solverStatus).toBe('ok');
       expect(refSnap.outputs.powerDensityWpm2).toBeGreaterThan(0);
       expect(refSnap.outputs.instantaneousCe).toBeGreaterThan(0);
@@ -64,24 +64,25 @@ describe('Issue #2 — Developed-biofilm live reference vs independent experimen
     }
   });
 
-  it('supports fresh (4%), partial (30%), and mature (65%) initial conditions without assuming fresh OCV = 0', () => {
+  it('supports fresh (~2.5 µm), partial (~28 µm), and mature (~65 µm) initial conditions without assuming fresh OCV = 0', () => {
     for (const preset of [AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET]) {
       const freshState = createExperimentInitialState(preset, 'fresh');
       const partialState = createExperimentInitialState(preset, 'partial');
       const matureState = createExperimentInitialState(preset, 'mature');
 
-      expect(freshState.biomassKgPerM3).toBeCloseTo(
-        INOCULUM_BIOMASS_FRACTIONS.fresh * preset.maxBiomassKgPerM3,
-        12
-      );
-      expect(partialState.biomassKgPerM3).toBeCloseTo(
-        INOCULUM_BIOMASS_FRACTIONS.partial * preset.maxBiomassKgPerM3,
-        12
-      );
-      expect(matureState.biomassKgPerM3).toBeCloseTo(
-        INOCULUM_BIOMASS_FRACTIONS.mature * preset.maxBiomassKgPerM3,
-        12
-      );
+      const freshSnap0 = buildSnapshot(freshState, preset, 'experiment');
+      const partialSnap0 = buildSnapshot(partialState, preset, 'experiment');
+      const matureSnap0 = buildSnapshot(matureState, preset, 'experiment');
+
+      expect(freshSnap0.biofilmCoverage).toBeCloseTo(INOCULUM_BIOMASS_FRACTIONS.fresh, 10);
+      expect(partialSnap0.biofilmCoverage).toBeCloseTo(INOCULUM_BIOMASS_FRACTIONS.partial, 10);
+      expect(matureSnap0.biofilmCoverage).toBeCloseTo(INOCULUM_BIOMASS_FRACTIONS.mature, 10);
+      expect(freshSnap0.biofilmThicknessUm).toBeCloseTo(2.5, 6);
+      expect(partialSnap0.biofilmThicknessUm).toBeCloseTo(28.0, 6);
+      expect(matureSnap0.biofilmThicknessUm).toBeCloseTo(65.0, 6);
+      expect(freshState.acclimationFraction).toBeCloseTo(0.15, 10);
+      expect(partialState.acclimationFraction).toBeCloseTo(0.65, 10);
+      expect(matureState.acclimationFraction).toBe(1);
 
       // Fresh inoculation under open circuit MUST retain positive thermodynamic Nernst OCV
       const ocvCfg = { ...cloneConfig(preset), externalResistanceOhm: Number.POSITIVE_INFINITY };
@@ -89,17 +90,19 @@ describe('Issue #2 — Developed-biofilm live reference vs independent experimen
       expect(freshOcvOut.solverStatus).toBe('open_circuit');
       expect(freshOcvOut.voltageV).toBeGreaterThan(0.7);
       expect(freshOcvOut.currentA).toBe(0);
+      expect(freshOcvOut.codFluxElectrogenicKgPerS).toBe(0);
 
-      // Fresh inoculation under load starts weaker than mature, then grows over 10 days
-      const freshLoaded0 = buildSnapshot(freshState, preset, 'experiment');
-      const matureLoaded0 = buildSnapshot(matureState, preset, 'experiment');
-      expect(freshLoaded0.outputs.powerDensityWpm2).toBeLessThan(matureLoaded0.outputs.powerDensityWpm2);
+      // Fresh inoculation under load starts weaker than mature, then colonizes and grows over 10 days
+      expect(freshSnap0.outputs.powerDensityWpm2).toBeLessThan(matureSnap0.outputs.powerDensityWpm2);
 
       const freshDay10 = stepSimulation(freshState, preset, 10 * 86400);
       const freshLoaded10 = buildSnapshot(freshDay10, preset, 'experiment');
-      expect(freshLoaded10.state.biomassKgPerM3).toBeGreaterThan(freshState.biomassKgPerM3 * 2);
+      expect(freshLoaded10.state.attachedActiveBiofilmKgPerM2).toBeGreaterThan(
+        freshState.attachedActiveBiofilmKgPerM2 * 10
+      );
+      expect(freshLoaded10.biofilmThicknessUm).toBeGreaterThan(30);
       expect(freshLoaded10.outputs.powerDensityWpm2).toBeGreaterThan(
-        freshLoaded0.outputs.powerDensityWpm2
+        freshSnap0.outputs.powerDensityWpm2
       );
       expect(Math.abs(freshLoaded10.massBalanceResidualKg)).toBeLessThan(1e-12);
     }

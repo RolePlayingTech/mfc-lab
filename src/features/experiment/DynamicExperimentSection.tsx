@@ -73,6 +73,8 @@ function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
       return t.parameters.membraneType;
     case 'microbeId':
       return t.parameters.microbeSpecies;
+    case 'substrateType':
+      return t.parameters.substrateType;
     case 'gdlId':
       return t.parameters.gdlSelector;
     case 'catalystLoadingMgPerCm2':
@@ -121,6 +123,12 @@ function formatDiffValue(
       return val === 'measured_at_operating_T'
         ? t.parameters.conductivityBasisOperatingT
         : t.parameters.conductivityBasisRef25;
+    }
+    if (
+      key === 'substrateType' &&
+      (val === 'acetate' || val === 'lactate' || val === 'glucose' || val === 'wastewater')
+    ) {
+      return t.parameters.substrates[val];
     }
     return val;
   }
@@ -233,11 +241,11 @@ export function DynamicExperimentSection({
 
   const handleExportCsv = () => {
     const header =
-      'time_s,day,voltage_V,current_A,current_density_A_m2,power_W,power_density_W_m2,cod_kg_m3,cod_removal_fraction,biomass_kg_m3,biofilm_coverage,cumulative_ce,instantaneous_ce,cumulative_charge_C,cumulative_energy_J\n';
+      'time_s,day,voltage_V,current_A,current_density_A_m2,power_W,power_density_W_m2,cod_kg_m3,cod_removal_fraction,biomass_kg_m3,biofilm_coverage,biofilm_thickness_um,suspended_biomass_mg_L,attached_active_g_m2,attached_inactive_g_m2,acclimation_fraction,substrate_compat,cod_flux_eet_kg_s,cod_flux_aer_kg_s,cod_flux_noneet_kg_s,instantaneous_yield_fraction,cumulative_ce,instantaneous_ce,cumulative_charge_C,cumulative_energy_J\n';
     const rows = history
       .map(
         (h) =>
-          `${h.timeS.toFixed(1)},${(h.timeS / 86400).toFixed(4)},${h.voltageV.toExponential(5)},${h.currentA.toExponential(5)},${h.currentDensityApm2.toExponential(5)},${h.powerW.toExponential(5)},${h.powerDensityWpm2.toExponential(5)},${h.codKgPerM3.toExponential(5)},${h.codRemovalFraction.toFixed(5)},${h.biomassKgPerM3.toExponential(5)},${h.biofilmCoverage.toFixed(5)},${h.coulombicEfficiency.toFixed(5)},${h.instantaneousCe.toFixed(5)},${h.cumulativeChargeC.toExponential(5)},${h.cumulativeEnergyJ.toExponential(5)}`
+          `${h.timeS.toFixed(1)},${(h.timeS / 86400).toFixed(4)},${h.voltageV.toExponential(5)},${h.currentA.toExponential(5)},${h.currentDensityApm2.toExponential(5)},${h.powerW.toExponential(5)},${h.powerDensityWpm2.toExponential(5)},${h.codKgPerM3.toExponential(5)},${h.codRemovalFraction.toFixed(5)},${h.biomassKgPerM3.toExponential(5)},${h.biofilmCoverage.toFixed(5)},${h.biofilmThicknessUm.toFixed(3)},${h.suspendedBiomassMgPerL.toFixed(3)},${h.attachedActiveBiofilmGPerM2.toFixed(4)},${h.attachedInactiveBiofilmGPerM2.toFixed(4)},${h.acclimationFraction.toFixed(4)},${h.substrateCompatibilityFactor.toFixed(3)},${h.codFluxElectrogenicKgPerS.toExponential(5)},${h.codFluxAerobicCrossoverKgPerS.toExponential(5)},${h.codFluxCompetingAnaerobicKgPerS.toExponential(5)},${h.instantaneousYieldFraction.toFixed(5)},${h.coulombicEfficiency.toFixed(5)},${h.instantaneousCe.toFixed(5)},${h.cumulativeChargeC.toExponential(5)},${h.cumulativeEnergyJ.toExponential(5)}`
       )
       .join('\n');
     downloadBlob(`mfc-lab-${expCfg.topology}-experiment-${durationDays}d.csv`, header + rows, 'text/csv');
@@ -391,7 +399,7 @@ export function DynamicExperimentSection({
             {expCfg.topology === 'dual-chamber-hcell'
               ? `pH_a ${expCfg.ph.toFixed(1)} / pH_c ${expCfg.catholytePh.toFixed(1)}`
               : `pH ${expCfg.ph.toFixed(1)}`}{' '}
-            · {expCodMgL.toFixed(0)} {t.units.mgPerL}
+            · {expCodMgL.toFixed(0)} {t.units.mgPerL} ({t.parameters.substrates[expCfg.substrateType]})
           </span>
         </div>
       </div>
@@ -610,12 +618,13 @@ export function DynamicExperimentSection({
           </small>
         </div>
         <div className="exp-kpi-card">
-          <span className="exp-kpi-label">{t.metrics.biomass}</span>
-          <strong>
-            {(expSnap.state.biomassKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL}
+          <span className="exp-kpi-label">{t.metrics.biofilmThickness}</span>
+          <strong data-testid="exp-biofilm-thickness">
+            {expSnap.biofilmThicknessUm.toFixed(1)} {t.units.micrometers}
           </strong>
           <small>
-            {t.metrics.biofilmProxy}: {(expSnap.biofilmCoverage * 100).toFixed(0)} {t.units.percent}
+            {expSnap.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2} · {t.metrics.acclimation}{' '}
+            {(expSnap.acclimationFraction * 100).toFixed(0)}%
           </small>
         </div>
         <div className="exp-kpi-card">
@@ -646,6 +655,91 @@ export function DynamicExperimentSection({
           </small>
         </div>
       </div>
+
+      {/* 4-State Biofilm & 3-Pathway COD Allocation Strip (L1) */}
+      {expCfg.fidelity === 'L1' &&
+        (() => {
+          const fEet = expSnap.codFluxElectrogenicKgPerS;
+          const fAer = expSnap.codFluxAerobicCrossoverKgPerS;
+          const fNonEet = expSnap.codFluxCompetingAnaerobicKgPerS;
+          const fTot = fEet + fAer + fNonEet;
+          const pctEet = fTot > 1e-18 ? (fEet / fTot) * 100 : 0;
+          const pctAer = fTot > 1e-18 ? (fAer / fTot) * 100 : 0;
+          const pctNonEet = fTot > 1e-18 ? (fNonEet / fTot) * 100 : 0;
+          const closurePct =
+            (expSnap.outputs.instantaneousCe + expSnap.instantaneousYieldFraction) * 100;
+          return (
+            <div className="exp-bio-pathway-strip" data-testid="exp-bio-pathway-strip">
+              <div className="exp-bio-states-row">
+                <div className="exp-bio-stat">
+                  <span>{t.metrics.activeBiofilm}</span>
+                  <strong>
+                    {expSnap.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2}
+                  </strong>
+                </div>
+                <div className="exp-bio-stat">
+                  <span>{t.metrics.inactiveBiofilm}</span>
+                  <strong>
+                    {expSnap.attachedInactiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2}
+                  </strong>
+                </div>
+                <div className="exp-bio-stat">
+                  <span>{t.metrics.suspendedBiomass}</span>
+                  <strong>
+                    {expSnap.suspendedBiomassMgPerL.toFixed(1)} {t.units.mgPerL}
+                  </strong>
+                </div>
+                <div className="exp-bio-stat">
+                  <span>{t.metrics.acclimation}</span>
+                  <strong>{(expSnap.acclimationFraction * 100).toFixed(0)}%</strong>
+                </div>
+                <div className="exp-bio-stat">
+                  <span>{t.metrics.electronYieldClosure}</span>
+                  <strong>{closurePct.toFixed(1)}% ≤ 100%</strong>
+                </div>
+              </div>
+
+              <div className="exp-cod-pathway-box" data-testid="exp-cod-pathways">
+                <div className="cod-pathway-head">
+                  <span className="exp-group-label">{t.metrics.codPathwaysTitle}</span>
+                  <span className="muted">
+                    {t.parameters.substrates[expCfg.substrateType]} (
+                    {Math.round(expSnap.substrateCompatibilityFactor * 100)}%)
+                  </span>
+                </div>
+                <div
+                  className="cod-pathway-bar"
+                  role="img"
+                  aria-label={`${t.metrics.codPathwaysTitle}: ${t.metrics.pathwayEet} ${pctEet.toFixed(1)}%, ${t.metrics.pathwayAerobic} ${pctAer.toFixed(1)}%, ${t.metrics.pathwayNonEet} ${pctNonEet.toFixed(1)}%`}
+                >
+                  {pctEet > 0.2 && (
+                    <div className="cod-seg cod-seg-eet" style={{ width: `${pctEet}%` }} />
+                  )}
+                  {pctAer > 0.2 && (
+                    <div className="cod-seg cod-seg-aer" style={{ width: `${pctAer}%` }} />
+                  )}
+                  {pctNonEet > 0.2 && (
+                    <div className="cod-seg cod-seg-noneet" style={{ width: `${pctNonEet}%` }} />
+                  )}
+                </div>
+                <div className="cod-pathway-legend">
+                  <span className="legend-item">
+                    <i className="dot dot-teal" /> {t.metrics.pathwayEet}:{' '}
+                    <strong>{pctEet.toFixed(1)}%</strong>
+                  </span>
+                  <span className="legend-item">
+                    <i className="dot dot-amber" /> {t.metrics.pathwayAerobic}:{' '}
+                    <strong>{pctAer.toFixed(1)}%</strong>
+                  </span>
+                  <span className="legend-item">
+                    <i className="dot dot-purple" /> {t.metrics.pathwayNonEet}:{' '}
+                    <strong>{pctNonEet.toFixed(1)}%</strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Trajectory Overlay Selector */}
       <div className="exp-overlay-bar">

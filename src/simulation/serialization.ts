@@ -4,6 +4,7 @@ import {
   hasCathodeMaterial,
   hasGdl,
 } from '../data/catalogs/materials.ts';
+import { getDefaultSubstrateForMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
 import {
   type ExperimentParameterOverride,
   validateExperimentParameterOverride,
@@ -64,11 +65,11 @@ export interface ManifestImportResult {
 }
 
 /**
- * Migrates a partial or legacy v0.2.0 / v0.3.0 / v0.4.0 SimulationConfig to current schema v0.5.0:
+ * Migrates a partial or legacy v0.2.0 / v0.3.0 / v0.4.0 / v0.5.0 SimulationConfig to current schema v0.6.0:
  * - Maps legacy shared `electrodeAreaM2` -> independent `anodeAreaM2` and `cathodeAreaM2`
  * - Populates topology-appropriate `gdlId`, `catalystLoadingMgPerCm2`, `airSideRelativeHumidity`,
- *   `airSideOxygenMoleFraction`, `conductivityBasis`, and `catholytePh` without fabricating
- *   missing values for monolithic electrodes.
+ *   `airSideOxygenMoleFraction`, `conductivityBasis`, `catholytePh`, and microbe-appropriate
+ *   `substrateType` without fabricating missing values or leaking active session overrides.
  */
 export function migrateSimulationConfig(
   incomingCfg: Partial<SimulationConfig>,
@@ -79,7 +80,8 @@ export function migrateSimulationConfig(
     incomingCfg.schemaVersion === '0.2.0' ||
     incomingCfg.schemaVersion === '0.3.0' ||
     incomingCfg.schemaVersion === '0.4.0' ||
-    incomingCfg.schemaVersion === '0.5.0'
+    incomingCfg.schemaVersion === '0.5.0' ||
+    incomingCfg.schemaVersion === '0.6.0'
       ? CURRENT_SCHEMA_VERSION
       : fallbackConfig.schemaVersion;
 
@@ -132,6 +134,14 @@ export function migrateSimulationConfig(
       ? incomingCfg.conductivityBasis
       : 'reference_25C';
 
+  const resolvedMicrobeId = incomingCfg.microbeId ?? fallbackConfig.microbeId;
+  const substrateType =
+    incomingCfg.substrateType !== undefined
+      ? incomingCfg.substrateType
+      : hasMicrobe(resolvedMicrobeId)
+        ? getDefaultSubstrateForMicrobe(resolvedMicrobeId)
+        : fallbackConfig.substrateType;
+
   // Strip deprecated `electrodeAreaM2` after clean migration into independent anode/cathode areas
   const restIncoming = { ...incomingCfg };
   delete restIncoming.electrodeAreaM2;
@@ -145,6 +155,7 @@ export function migrateSimulationConfig(
     gdlId: hasGdl(gdlId) ? gdlId : gdlId,
     catalystLoadingMgPerCm2,
     conductivityBasis,
+    substrateType,
     ph: resolvedPh,
     catholytePh,
     airSideRelativeHumidity:

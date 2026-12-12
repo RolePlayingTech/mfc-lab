@@ -567,7 +567,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
       catalogProvenance?: { gdl?: { id?: string } };
       parameterOverrides?: Array<{ parameterPath?: string; overrideValue?: number }>;
     };
-    expect(v04Manifest.schemaVersion).toBe('0.5.0');
+    expect(v04Manifest.schemaVersion).toBe('0.6.0');
     expect(v04Manifest.catalogProvenance?.gdl?.id).toBe('ptfe-4dl');
     expect(v04Manifest.parameterOverrides?.some((o) => o.parameterPath === 'gdl.waterSaturation')).toBe(true);
 
@@ -915,5 +915,116 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await maybeShot(page, 'issue8-halfcell-tafel-pl-dark.png');
 
     expect(errors, `Issue #8 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('verifies Issue #7 substrate selector, Geobacter+Glucose incompatibility warning, Band 2 fresh biofilm startup (µm) & 3-pathway COD allocation in EN Light & PL Dark', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      errors.push(err.message);
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('canvas', { timeout: 15_000 });
+    await page.waitForTimeout(900);
+
+    // 1. EN Light: Verify Substrate segmented selector & traits on Air-Cathode (Geobacter + Acetate)
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+    const substrateSelector = page.getByTestId('substrate-selector');
+    await substrateSelector.scrollIntoViewIfNeeded();
+    await expect(substrateSelector).toBeVisible();
+    await expect(page.getByTestId('microbe-traits-row')).toContainText('Strict anaerobe');
+    await expect(substrateSelector.locator('button[data-substrate="acetate"]')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByTestId('substrate-compatibility-readout')).toContainText('100%');
+    await expect(page.getByTestId('substrate-incompatibility-warning')).toHaveCount(0);
+
+    const refPowerVal = page.locator('.live-prediction-bar .prediction-card').nth(2).locator('.prediction-value');
+    const acetPowerNum = parseFloat(await refPowerVal.innerText());
+    expect(acetPowerNum).toBeGreaterThan(200);
+
+    // 2. Switch substrate to Glucose on Geobacter -> explicit incompatibility warning & 0 mW/m²!
+    await substrateSelector.locator('button[data-substrate="glucose"]').click();
+    await expect(substrateSelector.locator('button[data-substrate="glucose"]')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByTestId('substrate-compatibility-readout')).toContainText('0%');
+    await expect(page.getByTestId('substrate-incompatibility-warning')).toBeVisible();
+    await expect(page.locator('[data-warning-code="substrate_microbe_incompatible"]')).toBeVisible();
+    await expect(refPowerVal).toContainText('0.0 mW/m²');
+    await substrateSelector.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue7-substrate-incompatible-en-light.png');
+
+    // 3. Switch to Mixed Wastewater Consortium on Wastewater -> compatible, active power & 3-pathway COD!
+    await page.locator('#select-microbe-species').selectOption('mixed-wastewater-consortium');
+    await substrateSelector.locator('button[data-substrate="wastewater"]').click();
+    await expect(page.getByTestId('substrate-incompatibility-warning')).toHaveCount(0);
+    await expect(page.getByTestId('microbe-traits-row')).toContainText('Mixed aerobic + anaerobic');
+    await expect(page.getByTestId('substrate-compatibility-readout')).toContainText('100%');
+    const mixPowerNum = parseFloat(await refPowerVal.innerText());
+    expect(mixPowerNum).toBeGreaterThan(100);
+
+    // Verify L0 disables substrate buttons cleanly
+    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await expect(substrateSelector.locator('button[data-substrate="acetate"]')).toBeDisabled();
+    await expect(substrateSelector.locator('button[data-substrate="glucose"]')).toBeDisabled();
+    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await expect(substrateSelector.locator('button[data-substrate="wastewater"]')).toBeEnabled();
+
+    // 4. Band 2 Time-Dependent Experiment: Fresh startup biofilm thickening (µm) & 3-pathway COD breakdown (EN Light)
+    const expSection = page.locator('#dynamic-experiment');
+    await expSection.scrollIntoViewIfNeeded();
+    await expect(expSection.locator('button[data-inoculum="fresh"]')).toHaveAttribute('aria-pressed', 'true');
+    const thicknessEl = page.getByTestId('exp-biofilm-thickness');
+    await expect(thicknessEl).toContainText('2.5 µm');
+
+    // Seek to Day 14 -> biofilm thickens strongly (> 30 µm) and all 3 COD pathways are shown for mixed consortium
+    await expSection.locator('button[data-exp-milestone="14"]').click();
+    await expect(page.getByTestId('exp-clock')).toContainText('14d');
+    const day14Um = parseFloat(await thicknessEl.innerText());
+    expect(day14Um).toBeGreaterThan(30);
+    const pathwayBox = page.getByTestId('exp-cod-pathways');
+    await expect(pathwayBox).toBeVisible();
+    await expect(pathwayBox).toContainText('Electrogenic (EET)');
+    await expect(pathwayBox).toContainText('O₂ crossover');
+    await expect(pathwayBox).toContainText('Competing non-EET');
+    await expect(page.getByTestId('exp-bio-pathway-strip')).toContainText('Closure CE + Y');
+    await expect(page.getByTestId('chart-substrate-biology')).toContainText('µm');
+
+    await expSection.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue7-experiment-biofilm-startup-en-light.png');
+
+    // 5. Switch to PL Dark Graphite -> verify complete Polish localization & capture visual evidence
+    await page.getByRole('button', { name: 'Dark Graphite' }).click();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await expect(pathwayBox).toContainText('Elektrogeniczna (EET)');
+    await expect(pathwayBox).toContainText('Przenikanie O₂');
+    await expect(pathwayBox).toContainText('Konkurencyjna bez-EET');
+    await expect(page.getByTestId('exp-bio-pathway-strip')).toContainText('Domknięcie CE + Y');
+    await expSection.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue7-experiment-biofilm-startup-pl-dark.png');
+
+    // Also verify no horizontal overflow on mobile (390x844) in Biology & Band 2
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(250);
+    const hasHorizOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+    );
+    expect(hasHorizOverflow).toBe(false);
+
+    expect(errors, `Issue #7 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
 });

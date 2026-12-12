@@ -52,6 +52,7 @@ import {
   type MatchedMaterialCompareResult,
   type ModelFidelity,
   type SavedRun,
+  SUBSTRATE_TYPES,
 } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
@@ -1756,6 +1757,87 @@ export function ResearchPanel({
                   </option>
                 ))}
               </select>
+              <div className="microbe-traits-row" data-testid="microbe-traits-row">
+                <span className="prov-chip">
+                  {t.parameters.cultureTypeLabel}:{' '}
+                  {t.research.provenanceInspector.inoculumTypes[microbe.inoculumType]}
+                </span>
+                <span className="prov-chip">
+                  {t.parameters.oxygenToleranceLabel}:{' '}
+                  {t.parameters.oxygenTolerances[microbe.oxygenTolerance]}
+                </span>
+              </div>
+
+              <div className="substrate-field">
+                <span className="field-sub-label">{t.parameters.substrateType}</span>
+                <div
+                  className="segmented substrate-grid"
+                  role="group"
+                  aria-label={t.parameters.substrateType}
+                  data-testid="substrate-selector"
+                >
+                  {SUBSTRATE_TYPES.map((sub) => (
+                    <button
+                      key={sub}
+                      type="button"
+                      disabled={isL0}
+                      data-substrate={sub}
+                      className={config.substrateType === sub ? 'active' : ''}
+                      aria-pressed={config.substrateType === sub}
+                      onClick={() => sim.updateLiveConfig({ substrateType: sub })}
+                    >
+                      {t.parameters.substrates[sub]}
+                    </button>
+                  ))}
+                </div>
+                {(() => {
+                  const subCompat = microbe.substrateCompatibility[config.substrateType] ?? 0;
+                  const compatPct = Math.round(subCompat * 100);
+                  const compatTier =
+                    subCompat <= 0.05 ? 'incompatible' : subCompat < 0.45 ? 'low' : 'ok';
+                  const compatLabel =
+                    compatTier === 'incompatible'
+                      ? t.parameters.substrateIncompatibleShort
+                      : compatTier === 'low'
+                        ? t.parameters.substrateLowCompatShort
+                        : t.parameters.substrateCompatibleShort;
+                  return (
+                    <>
+                      <div
+                        className="substrate-compat-row"
+                        data-testid="substrate-compatibility-readout"
+                      >
+                        <span className="corpus-hint-text">
+                          {t.parameters.substrateCompatibilityLabel}:{' '}
+                          <strong>{compatPct}%</strong>
+                        </span>
+                        <span className={`compat-pill compat-pill-${compatTier}`}>
+                          {compatLabel}
+                        </span>
+                      </div>
+                      {!isL0 && compatTier === 'incompatible' && (
+                        <div
+                          className="inline-warn"
+                          role="alert"
+                          data-testid="substrate-incompatibility-warning"
+                        >
+                          {t.warnings.substrateMicrobeIncompatible}
+                        </div>
+                      )}
+                      {!isL0 && compatTier === 'low' && (
+                        <div
+                          className="inline-warn"
+                          role="note"
+                          data-testid="substrate-low-compat-warning"
+                        >
+                          {t.warnings.substrateMicrobeLowCompatibility}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
               <small className="catalog-note">
                 {microbe.eetMechanism} · T: {microbe.tempMinC}–{microbe.tempMaxC} °C (opt{' '}
                 {microbe.tempOptC} °C) · pH: {microbe.phMin}–{microbe.phMax} (opt {microbe.phOpt})
@@ -1770,6 +1852,10 @@ export function ResearchPanel({
                     value: t.research.provenanceInspector.inoculumTypes[microbe.inoculumType],
                   },
                   {
+                    label: t.research.provenanceInspector.oxygenToleranceLabel,
+                    value: t.parameters.oxygenTolerances[microbe.oxygenTolerance],
+                  },
+                  {
                     label: t.research.provenanceInspector.strainLabel,
                     value:
                       microbe.strainIdentifier ??
@@ -1777,6 +1863,11 @@ export function ResearchPanel({
                   },
                 ]}
                 rows={[
+                  {
+                    key: 'substrateCompatibility',
+                    label: `${t.research.provenanceInspector.fields.substrateCompat} (${t.parameters.substrates[config.substrateType]})`,
+                    quantity: microbe.substrateCompatibilityProvenance[config.substrateType],
+                  },
                   {
                     key: 'temperatureWindowC',
                     label: t.research.provenanceInspector.fields.tempWindow,
@@ -1791,6 +1882,36 @@ export function ResearchPanel({
                     key: 'midpointPotentialSheV',
                     label: t.research.provenanceInspector.fields.midpointPotential,
                     quantity: microbe.midpointPotentialSheV,
+                  },
+                  {
+                    key: 'attachmentVelocityMPerS',
+                    label: t.research.provenanceInspector.fields.attachmentVelocity,
+                    quantity: microbe.attachmentVelocityMPerS,
+                  },
+                  {
+                    key: 'detachmentCoeffPerM2S',
+                    label: t.research.provenanceInspector.fields.detachmentCoeff,
+                    quantity: microbe.detachmentCoeffPerM2S,
+                  },
+                  {
+                    key: 'acclimationLagS',
+                    label: t.research.provenanceInspector.fields.acclimationLag,
+                    quantity: microbe.acclimationLagS,
+                  },
+                  {
+                    key: 'competingNonEetRatePerS',
+                    label: t.research.provenanceInspector.fields.competingNonEet,
+                    quantity: microbe.competingNonEetRatePerS,
+                  },
+                  {
+                    key: 'aerobicHeterotrophFraction',
+                    label: t.research.provenanceInspector.fields.aerobicFraction,
+                    quantity: microbe.aerobicHeterotrophFraction,
+                  },
+                  {
+                    key: 'oxygenInhibitionKiMolPerM3',
+                    label: t.research.provenanceInspector.fields.oxygenInhibitionKi,
+                    quantity: microbe.oxygenInhibitionKiMolPerM3,
                   },
                   {
                     key: 'activityMultiplier',
@@ -2308,18 +2429,27 @@ export function ResearchPanel({
                 </strong>
               </div>
               <div>
-                <span>{t.metrics.biomass}</span>
+                <span>{t.metrics.biofilmThickness}</span>
                 <strong>
-                  {(snapshot.state.biomassKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL} (
+                  {snapshot.biofilmThicknessUm.toFixed(1)} {t.units.micrometers} (
                   {(snapshot.biofilmCoverage * 100).toFixed(0)}%)
                 </strong>
               </div>
               <div>
                 <span>{t.metrics.instantaneousCe}</span>
                 <strong>
-                  {(snapshot.outputs.instantaneousCe * 100).toFixed(1)} {t.units.percent}
+                  {(snapshot.outputs.instantaneousCe * 100).toFixed(1)} {t.units.percent} (CE+Y{' '}
+                  {((snapshot.outputs.instantaneousCe + snapshot.instantaneousYieldFraction) * 100).toFixed(1)}%)
                 </strong>
               </div>
+              {!isL0 && (
+                <div>
+                  <span>{t.metrics.oxygenInhibition}</span>
+                  <strong>
+                    {(snapshot.outputs.oxygenInhibitionFactor * 100).toFixed(1)} {t.units.percent}
+                  </strong>
+                </div>
+              )}
               <div>
                 <span>{t.metrics.cathodePowerDensity}</span>
                 <strong>

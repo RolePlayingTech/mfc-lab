@@ -41,6 +41,7 @@ export const DUAL_CHAMBER_HCELL_PRESET: SimulationConfig = {
   surfaceTreatmentId: 'none',
   membraneMaterialId: 'nafion-117',
   microbeId: 'mixed-wastewater-consortium',
+  substrateType: 'wastewater',
 
   cathodeAssemblyPresetId: 'hcell-ptc-submerged',
   catalystLoadingMgPerCm2: 0.5, // mg Pt/cm² projected cathode area
@@ -95,6 +96,7 @@ export const AIR_CATHODE_MFC_PRESET: SimulationConfig = {
   surfaceTreatmentId: 'heat-450',
   membraneMaterialId: 'membraneless',
   microbeId: 'geobacter_sulfurreducens_pca',
+  substrateType: 'acetate',
 
   cathodeAssemblyPresetId: 'air-ptc-05-4dl',
   catalystLoadingMgPerCm2: 0.5, // mg Pt/cm² projected cathode area (Cheng & Logan 2006)

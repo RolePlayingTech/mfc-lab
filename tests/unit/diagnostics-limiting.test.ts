@@ -308,7 +308,12 @@ describe('Issue #8 — Authoritative Half-Cell Polarization, Cathode ORR Tafel &
         externalResistanceOhm: 40,
         initialCodKgPerM3: 0.4,
       };
-      const { diagnosis } = runDiagnosis(cfg, { codKgPerM3: 0.4, biomassKgPerM3: 0.12 });
+      const { diagnosis } = runDiagnosis(cfg, {
+        codKgPerM3: 0.4,
+        biomassKgPerM3: 0.06,
+        attachedActiveBiofilmKgPerM2: 0.00025,
+        acclimationFraction: 0.5,
+      });
 
       expect(diagnosis.primaryMechanism).toBe('bio_or_cod_supply_limited');
       expect(diagnosis.solverStatus).toBe('supply_limited');
@@ -320,10 +325,10 @@ describe('Issue #8 — Authoritative Half-Cell Polarization, Cathode ORR Tafel &
         diagnosis.insensitivityFactors.some((f) => f.id === 'bio_supply_cap_masking_electrodes')
       ).toBe(true);
 
-      // Severe starvation (crossover exceeds biological uptake -> I = 0) still classifies honestly without NaN
+      // Severe starvation (S = 0 or incompatible donor -> I = 0) still classifies honestly without NaN
       const starved = runDiagnosis(
-        { ...cloneConfig(AIR_CATHODE_MFC_PRESET), externalResistanceOhm: 80, initialCodKgPerM3: 0.05 },
-        { codKgPerM3: 0.05, biomassKgPerM3: 0.02 }
+        { ...cloneConfig(AIR_CATHODE_MFC_PRESET), externalResistanceOhm: 80, initialCodKgPerM3: 0 },
+        { codKgPerM3: 0, biomassKgPerM3: 0.02, attachedActiveBiofilmKgPerM2: 0.00002 }
       ).diagnosis;
       expect(starved.primaryMechanism).toBe('bio_or_cod_supply_limited');
       expect(starved.sensitivities.bioSupplyRelief10PctDeltaPct).toBeNull();

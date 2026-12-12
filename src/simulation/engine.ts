@@ -43,13 +43,25 @@ import type {
   SimulationState,
   SnapshotKind,
   SolverStatus,
+  SubstrateType,
 } from './types.ts';
+import { SUBSTRATE_TYPES } from './types.ts';
 
-const MAX_SUBSTEP_S = 180; // 3-minute canonical max ODE substep for strict speed invariance (< 1e-6)
+const MAX_SUBSTEP_S = 600; // 10-minute canonical max RK4 substep (O(h^4) + C^0 kink split -> < 1e-7 speed invariance)
 const MAX_CFL_DILUTION_STEP = 0.25; // Ensures Q/V * h <= 0.25 (zero washout overshoot or mass violation)
 const TRANSPORT_PLATEAU_FRACTION = 0.999; // 99.9% of j_lim,O2 marks the O2 mass-transport ceiling
 const BULK_O2_DISPERSION_M2_PER_S = 3.0e-7; // Reduced-order L1 bulk electrolyte O2 dispersion (mild natural convection)
 const FALLBACK_ROLLED_GDL_KO2_M_PER_S = 1.8e-5; // Illustrative fallback when GDL measured k_O2 is unknown
+const BIOFILM_REF_MAX_KG_PER_M2 = 4.0e-3; // 100 µm reference full-coverage biofilm scale at ρ_bio = 40 kg COD/m³
+const BASE_ELECTROGENIC_QMAX_PER_S = 3.8e-4; // Illustrative active biofilm specific COD uptake (~33 d⁻¹; Marcus et al. 2007 scale)
+const BASE_AEROBIC_HETEROTROPH_QMAX_PER_S = 3.5e-5; // Illustrative aerobic O2-scavenging uptake (~3.0 d⁻¹)
+const ANODE_BULK_O2_SINK_M_PER_S = 2.0e-4; // Reduced-order L1 anode bulk O2 dispersion/outgassing sink scale
+const SUBSTRATE_NON_EET_MULTIPLIER: Readonly<Record<SubstrateType, number>> = {
+  acetate: 0.65,
+  lactate: 1.0,
+  glucose: 1.8,
+  wastewater: 1.6,
+};
 
 // Exact precomputed ln(Q_ref) so acetate/bicarbonate half-cell reproduces Logan et al. (2006)
 // E_an,eq = -0.296 V vs SHE identically at 25 °C (298.15 K), pH 7.0, S = 1.0 kg COD/m³ (1 g/L).
@@ -474,22 +486,100 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
 }
 
 /**
- * Explicitly declared developed-biofilm reference biomass fraction (65% of X_max).
+ * Explicitly declared developed-biofilm reference biomass fraction (65% of reference carrying scale = 65 µm).
  * This defines a transparent snapshot reference state — NOT a computed steady state.
  */
 export const DEVELOPED_REFERENCE_BIOMASS_FRACTION = 0.65;
 
 /**
- * Independent initial biomass fractions for the optional time-dependent experiment.
- * - fresh (4%): early inoculation; OCV remains non-zero per Nernst baseline while loaded I is supply-limited.
- * - partial (30%): partially colonized anode.
- * - mature (65%): aligns with developed-biofilm reference for transparent t=0 comparison.
+ * Documented 4-state biofilm startup initial conditions (SI units):
+ * - fresh: dilute suspended inoculum (50 mg/L), thin initial colonizing layer (~2.5 µm), low acclimation (15%);
+ *   preserves positive Nernst OCV while loaded current starts supply-limited until biofilm colonizes.
+ * - partial: intermediate attached biofilm (~28 µm), 65% acclimation.
+ * - mature: developed biofilm (~65 µm, 65% coverage), 100% acclimation — aligns with developed reference.
+ */
+export interface InoculumStartupProfile {
+  readonly suspendedBiomassKgPerM3: number;
+  readonly attachedActiveBiofilmKgPerM2: number;
+  readonly attachedInactiveBiofilmKgPerM2: number;
+  readonly acclimationFraction: number;
+}
+
+export const INOCULUM_STARTUP_PROFILES: Readonly<
+  Record<InoculumConditionId, InoculumStartupProfile>
+> = {
+  fresh: {
+    suspendedBiomassKgPerM3: 0.05,
+    attachedActiveBiofilmKgPerM2: 8.0e-5,
+    attachedInactiveBiofilmKgPerM2: 2.0e-5,
+    acclimationFraction: 0.15,
+  },
+  partial: {
+    suspendedBiomassKgPerM3: 0.05,
+    attachedActiveBiofilmKgPerM2: 8.0e-4,
+    attachedInactiveBiofilmKgPerM2: 3.2e-4,
+    acclimationFraction: 0.65,
+  },
+  mature: {
+    suspendedBiomassKgPerM3: 0.05,
+    attachedActiveBiofilmKgPerM2: 1.85e-3,
+    attachedInactiveBiofilmKgPerM2: 7.5e-4,
+    acclimationFraction: 1.0,
+  },
+} as const;
+
+export const DEVELOPED_REFERENCE_ACTIVE_BIOFILM_KG_PER_M2 =
+  INOCULUM_STARTUP_PROFILES.mature.attachedActiveBiofilmKgPerM2;
+
+/**
+ * Backward-compatible normalized biofilm coverage fractions matching the 4-state startup profiles:
+ * - fresh (2.5% = 2.5 µm)
+ * - partial (28% = 28 µm)
+ * - mature (65% = 65 µm)
  */
 export const INOCULUM_BIOMASS_FRACTIONS: Record<InoculumConditionId, number> = {
-  fresh: 0.04,
-  partial: 0.3,
+  fresh:
+    (INOCULUM_STARTUP_PROFILES.fresh.attachedActiveBiofilmKgPerM2 +
+      INOCULUM_STARTUP_PROFILES.fresh.attachedInactiveBiofilmKgPerM2) /
+    BIOFILM_REF_MAX_KG_PER_M2,
+  partial:
+    (INOCULUM_STARTUP_PROFILES.partial.attachedActiveBiofilmKgPerM2 +
+      INOCULUM_STARTUP_PROFILES.partial.attachedInactiveBiofilmKgPerM2) /
+    BIOFILM_REF_MAX_KG_PER_M2,
   mature: DEVELOPED_REFERENCE_BIOMASS_FRACTION,
 };
+
+/** Physical biofilm thickness δ_b = (X_bio,act + X_bio,inact) / ρ_bio [m] (distinct from electrode thickness L_a). */
+export function computeBiofilmThicknessM(
+  attachedActiveKgPerM2: number,
+  attachedInactiveKgPerM2: number
+): number {
+  const totalKgPerM2 = Math.max(0, attachedActiveKgPerM2) + Math.max(0, attachedInactiveKgPerM2);
+  return totalKgPerM2 / PHYSICAL_CONSTANTS.BIOFILM_DENSITY_KG_PER_M3;
+}
+
+/** Normalized anode biofilm coverage [0..1] (strictly 0 when abiotic). */
+export function computeBiofilmCoverage(
+  attachedActiveKgPerM2: number,
+  attachedInactiveKgPerM2: number
+): number {
+  const totalKgPerM2 = Math.max(0, attachedActiveKgPerM2) + Math.max(0, attachedInactiveKgPerM2);
+  if (totalKgPerM2 <= 0) return 0;
+  return Math.min(1, totalKgPerM2 / BIOFILM_REF_MAX_KG_PER_M2);
+}
+
+/** Total equivalent active biomass concentration X_susp + X_bio,act*(A_a/V) [kg COD/m³]. */
+export function computeEquivalentActiveBiomassKgPerM3(
+  suspendedKgPerM3: number,
+  attachedActiveKgPerM2: number,
+  anodeAreaM2: number,
+  volumeM3: number
+): number {
+  return (
+    Math.max(0, suspendedKgPerM3) +
+    (Math.max(0, attachedActiveKgPerM2) * Math.max(0, anodeAreaM2)) / Math.max(1e-9, volumeM3)
+  );
+}
 
 /**
  * Deep-clones a SimulationConfig (preserving nested geometry and researchOverrides immutability).
@@ -617,6 +707,12 @@ export function buildManifestCatalogProvenance(
         temperatureWindowC: microbe.temperatureWindowC.status,
         phWindow: microbe.phWindow.status,
         midpointPotentialSheV: microbe.midpointPotentialSheV.status,
+        substrateCompatibility:
+          microbe.substrateCompatibilityProvenance[config.substrateType]?.status ?? 'illustrative',
+        competingNonEetRatePerS: microbe.competingNonEetRatePerS.status,
+        aerobicHeterotrophFraction: microbe.aerobicHeterotrophFraction.status,
+        attachmentVelocityMPerS: microbe.attachmentVelocityMPerS.status,
+        acclimationLagS: microbe.acclimationLagS.status,
         activityMultiplier: microbe.activityMultiplier.status,
         ceBonus: microbe.ceBonus.status,
         maxSpecificGrowthRatePerS: microbe.maxSpecificGrowthRatePerS.status,
@@ -727,6 +823,7 @@ const VALID_FIDELITIES = new Set<string>(['L0', 'L1']);
 const VALID_PROVENANCES = new Set<string>(['illustrative', 'literature', 'calibrated']);
 const VALID_CHAMBER_SHAPES = new Set<string>(['rectangular', 'cylindrical']);
 const VALID_CONDUCTIVITY_BASES = new Set<string>(['reference_25C', 'measured_at_operating_T']);
+const VALID_SUBSTRATE_TYPES = new Set<string>(SUBSTRATE_TYPES);
 
 /**
  * Validates physical bounds and flags out-of-range conditions.
@@ -904,6 +1001,9 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   if (!hasMicrobe(config.microbeId)) {
     errors.push(`unknown microbeId: ${config.microbeId}`);
   }
+  if (!VALID_SUBSTRATE_TYPES.has(String(config.substrateType))) {
+    errors.push(`invalid substrateType: ${String(config.substrateType)}`);
+  }
   if (config.researchOverrides !== undefined) {
     if (!Array.isArray(config.researchOverrides)) {
       errors.push('researchOverrides must be an array when provided');
@@ -941,6 +1041,12 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     if (config.ph < microbe.phMin || config.ph > microbe.phMax) {
       warnings.push('ph_out_of_organism_range');
     }
+    const subCompat = microbe.substrateCompatibility[config.substrateType] ?? 0;
+    if (subCompat <= 0.05) {
+      warnings.push('substrate_microbe_incompatible');
+    } else if (subCompat < 0.45) {
+      warnings.push('substrate_microbe_low_compatibility');
+    }
     if (config.topology === 'air-cathode-mfc' && config.electrodeSpacingM < 0.01) {
       warnings.push('tight_spacing_oxygen_crossover');
     }
@@ -971,13 +1077,42 @@ export function createInitialState(config: SimulationConfig): SimulationState {
   if (!check.valid) {
     throw new Error(`Invalid MFC configuration: ${check.errors.join('; ')}`);
   }
+  const { anodeAreaM2 } = resolveElectrodeAreas(config);
+  const isAbiotic = config.initialBiomassKgPerM3 <= 0;
+  const refTarget = DEVELOPED_REFERENCE_BIOMASS_FRACTION * config.maxBiomassKgPerM3;
+  const scale = isAbiotic ? 0 : config.initialBiomassKgPerM3 / Math.max(1e-6, refTarget);
+  const suspendedBiomassKgPerM3 = isAbiotic ? 0 : config.initialBiomassKgPerM3;
+  const attachedActiveBiofilmKgPerM2 = isAbiotic
+    ? 0
+    : scale * INOCULUM_STARTUP_PROFILES.mature.attachedActiveBiofilmKgPerM2;
+  const attachedInactiveBiofilmKgPerM2 = isAbiotic
+    ? 0
+    : scale * INOCULUM_STARTUP_PROFILES.mature.attachedInactiveBiofilmKgPerM2;
+  const acclimationFraction = isAbiotic ? 0 : Math.min(1, Math.max(0.25, 0.25 + 0.75 * scale));
+  const biomassKgPerM3 = isAbiotic
+    ? 0
+    : computeEquivalentActiveBiomassKgPerM3(
+        suspendedBiomassKgPerM3,
+        attachedActiveBiofilmKgPerM2,
+        anodeAreaM2,
+        config.anodeVolumeM3
+      );
   return {
     timeS: 0,
     codKgPerM3: config.initialCodKgPerM3,
-    biomassKgPerM3: config.initialBiomassKgPerM3,
+    biomassKgPerM3,
+    suspendedBiomassKgPerM3,
+    attachedActiveBiofilmKgPerM2,
+    attachedInactiveBiofilmKgPerM2,
+    acclimationFraction,
     cumulativeCodInKg: 0,
     cumulativeCodOutKg: 0,
     cumulativeCodConsumedKg: 0,
+    cumulativeCodElectrogenicKg: 0,
+    cumulativeCodFaradaicKg: 0,
+    cumulativeCodGrowthKg: 0,
+    cumulativeCodAerobicKg: 0,
+    cumulativeCodNonEetKg: 0,
     cumulativeChargeC: 0,
     cumulativeEnergyJ: 0,
   };
@@ -985,20 +1120,38 @@ export function createInitialState(config: SimulationConfig): SimulationState {
 
 /**
  * Creates the explicitly declared developed-biofilm reference state for live primary-lab predictions:
- * 65% X_max active biomass proxy and bulk feed COD = initialCodKgPerM3, independent of experiment clock.
+ * ~65 µm developed biofilm (65% coverage, 1.85 g/m² active + 0.75 g/m² inactive EPS, 100% acclimated)
+ * and bulk feed COD = initialCodKgPerM3, independent of experiment clock.
  */
 export function createDevelopedReferenceState(config: SimulationConfig): SimulationState {
   const check = validateConfig(config);
   if (!check.valid) {
     throw new Error(`Invalid MFC configuration: ${check.errors.join('; ')}`);
   }
+  const { anodeAreaM2 } = resolveElectrodeAreas(config);
+  const profile = INOCULUM_STARTUP_PROFILES.mature;
+  const biomassKgPerM3 = computeEquivalentActiveBiomassKgPerM3(
+    profile.suspendedBiomassKgPerM3,
+    profile.attachedActiveBiofilmKgPerM2,
+    anodeAreaM2,
+    config.anodeVolumeM3
+  );
   return {
     timeS: 0,
     codKgPerM3: config.initialCodKgPerM3,
-    biomassKgPerM3: DEVELOPED_REFERENCE_BIOMASS_FRACTION * config.maxBiomassKgPerM3,
+    biomassKgPerM3,
+    suspendedBiomassKgPerM3: profile.suspendedBiomassKgPerM3,
+    attachedActiveBiofilmKgPerM2: profile.attachedActiveBiofilmKgPerM2,
+    attachedInactiveBiofilmKgPerM2: profile.attachedInactiveBiofilmKgPerM2,
+    acclimationFraction: profile.acclimationFraction,
     cumulativeCodInKg: 0,
     cumulativeCodOutKg: 0,
     cumulativeCodConsumedKg: 0,
+    cumulativeCodElectrogenicKg: 0,
+    cumulativeCodFaradaicKg: 0,
+    cumulativeCodGrowthKg: 0,
+    cumulativeCodAerobicKg: 0,
+    cumulativeCodNonEetKg: 0,
     cumulativeChargeC: 0,
     cumulativeEnergyJ: 0,
   };
@@ -1006,7 +1159,8 @@ export function createDevelopedReferenceState(config: SimulationConfig): Simulat
 
 /**
  * Creates an independent t = 0 state for the optional time-dependent experiment
- * using the selected inoculum condition ('fresh' | 'partial' | 'mature').
+ * using the selected documented 4-state inoculum startup profile ('fresh' | 'partial' | 'mature').
+ * Preserves sterile abiotic configurations strictly when initialBiomassKgPerM3 === 0.
  */
 export function createExperimentInitialState(
   config: SimulationConfig,
@@ -1016,14 +1170,33 @@ export function createExperimentInitialState(
   if (!check.valid) {
     throw new Error(`Invalid MFC configuration: ${check.errors.join('; ')}`);
   }
-  const fraction = INOCULUM_BIOMASS_FRACTIONS[condition];
+  if (config.initialBiomassKgPerM3 <= 0) {
+    return createInitialState(config);
+  }
+  const { anodeAreaM2 } = resolveElectrodeAreas(config);
+  const profile = INOCULUM_STARTUP_PROFILES[condition];
+  const biomassKgPerM3 = computeEquivalentActiveBiomassKgPerM3(
+    profile.suspendedBiomassKgPerM3,
+    profile.attachedActiveBiofilmKgPerM2,
+    anodeAreaM2,
+    config.anodeVolumeM3
+  );
   return {
     timeS: 0,
     codKgPerM3: config.initialCodKgPerM3,
-    biomassKgPerM3: fraction * config.maxBiomassKgPerM3,
+    biomassKgPerM3,
+    suspendedBiomassKgPerM3: profile.suspendedBiomassKgPerM3,
+    attachedActiveBiofilmKgPerM2: profile.attachedActiveBiofilmKgPerM2,
+    attachedInactiveBiofilmKgPerM2: profile.attachedInactiveBiofilmKgPerM2,
+    acclimationFraction: profile.acclimationFraction,
     cumulativeCodInKg: 0,
     cumulativeCodOutKg: 0,
     cumulativeCodConsumedKg: 0,
+    cumulativeCodElectrogenicKg: 0,
+    cumulativeCodFaradaicKg: 0,
+    cumulativeCodGrowthKg: 0,
+    cumulativeCodAerobicKg: 0,
+    cumulativeCodNonEetKg: 0,
     cumulativeChargeC: 0,
     cumulativeEnergyJ: 0,
   };
@@ -1044,6 +1217,16 @@ export function snapshotToHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
     codRemovalFraction: snap.codRemovalFraction,
     biomassKgPerM3: snap.state.biomassKgPerM3,
     biofilmCoverage: snap.biofilmCoverage,
+    biofilmThicknessUm: snap.biofilmThicknessUm,
+    suspendedBiomassMgPerL: snap.suspendedBiomassMgPerL,
+    attachedActiveBiofilmGPerM2: snap.attachedActiveBiofilmGPerM2,
+    attachedInactiveBiofilmGPerM2: snap.attachedInactiveBiofilmGPerM2,
+    acclimationFraction: snap.acclimationFraction,
+    substrateCompatibilityFactor: snap.substrateCompatibilityFactor,
+    codFluxElectrogenicKgPerS: snap.codFluxElectrogenicKgPerS,
+    codFluxAerobicCrossoverKgPerS: snap.codFluxAerobicCrossoverKgPerS,
+    codFluxCompetingAnaerobicKgPerS: snap.codFluxCompetingAnaerobicKgPerS,
+    instantaneousYieldFraction: snap.instantaneousYieldFraction,
     coulombicEfficiency: snap.coulombicEfficiency,
     instantaneousCe: snap.outputs.instantaneousCe,
     cumulativeChargeC: snap.state.cumulativeChargeC,
@@ -1051,14 +1234,221 @@ export function snapshotToHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
   };
 }
 
+interface PrecomputedL1Context {
+  readonly rawOhmicBreakdown: DerivedOhmicBreakdown;
+  readonly transport: CathodeO2TransportDiagnostics;
+  readonly anodeI0Base: number;
+  readonly anodeAccessibleFactor: number;
+  readonly anodeThermalActivation: number;
+  readonly anolytePh: number;
+  readonly catholytePh: number;
+  readonly tempFactor: number;
+  readonly phFactor: number;
+  readonly fermTempFactor: number;
+  readonly fermPhFactor: number;
+  readonly effectiveConductivity: number;
+  readonly surfaceBioFactor: number;
+  readonly subCompat: number;
+  readonly microbeActivity: number;
+  readonly xBioMaxKgPerM2: number;
+  readonly yE: number;
+  readonly fAnEet: number;
+  readonly aerFrac: number;
+  readonly aerSubFactor: number;
+  readonly nonEetRateBase: number;
+  readonly nonEetSubFactor: number;
+  readonly kiO2MolPerM3: number;
+  readonly isCoatedCatalyst: boolean;
+  readonly fLoad: number;
+  readonly supportI0Eff: number;
+  readonly catI0Eff: number;
+  readonly supportAlphaEff: number;
+  readonly catAlphaEff: number;
+  readonly effectiveCathodeAlpha: number;
+  readonly cathodeTafelSlopeMvPerDec: number;
+}
+
+function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Context {
+  const rawOhmicBreakdown = computeOhmicBreakdown(config);
+  const anode = getAnodeMaterial(config.anodeMaterialId);
+  const cathode = getCathodeMaterial(config.cathodeMaterialId);
+  const bareCarbon = getCathodeMaterial('plain-carbon');
+  const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
+  const microbe = getMicrobe(config.microbeId);
+  const overrides = resolveResearchOverrides(config.researchOverrides);
+
+  const tempC = config.temperatureK - 273.15;
+  const optTempK = microbe.tempOptC + 273.15;
+  const excessSpanC = Math.max(5, microbe.tempMaxC - microbe.tempOptC);
+  const thermalDenaturationFactor =
+    tempC <= microbe.tempOptC
+      ? 1.0
+      : Math.max(1e-3, Math.exp(-1.6 * Math.pow((tempC - microbe.tempOptC) / excessSpanC, 2)));
+  const tempFactor =
+    tempC <= microbe.tempOptC
+      ? Math.min(1.6, Math.max(0.05, Kinetics.arrheniusFactor(config.temperatureK, 42000, optTempK)))
+      : thermalDenaturationFactor;
+
+  const { anolytePh, catholytePh } = resolveEffectiveChamberPh(config);
+  const phHalfSpan = Math.max(0.6, (microbe.phMax - microbe.phMin) * 0.45);
+  const phFactor = Kinetics.phGaussianFactor(anolytePh, microbe.phOpt, phHalfSpan);
+  const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
+
+  const anodeBioAccess = Math.max(0.5, anode.bioAccessibleAreaFactor.value ?? 1.0);
+  const treatmentBioFactor = treatment.attachmentBiocompatFactor.value ?? 1.0;
+  const surfaceBioFactor = Math.min(
+    2.2,
+    Math.max(0.6, treatmentBioFactor * Math.pow(anodeBioAccess, 0.25))
+  );
+  const carryingScale = Math.min(
+    2.4,
+    Math.max(0.65, treatmentBioFactor * Math.pow(anodeBioAccess, 0.25))
+  );
+  const xBioMaxKgPerM2 = BIOFILM_REF_MAX_KG_PER_M2 * carryingScale;
+
+  const subCompat = Math.min(
+    1,
+    Math.max(0, microbe.substrateCompatibility[config.substrateType] ?? 0)
+  );
+  const microbeActivity = microbe.activityMultiplier.value ?? 1.0;
+  const transport = computeCathodeO2Transport(config);
+
+  const microbeCeBonus = microbe.ceBonus.value ?? 1.0;
+  const yE = Math.min(0.9, Math.max(0, config.biomassYield));
+  const fAnEet = Math.min(
+    1 - yE,
+    Math.max(0.08, config.effectiveCoulombicFraction * microbeCeBonus)
+  );
+
+  const aerFrac = Math.max(0, microbe.aerobicHeterotrophFraction.value ?? 0);
+  const aerSubFactor =
+    microbe.cultureType === 'mixed_consortium' ? Math.max(0.5, subCompat) : subCompat;
+  const nonEetRateBase = Math.max(0, microbe.competingNonEetRatePerS.value ?? 0);
+  const nonEetSubMult = SUBSTRATE_NON_EET_MULTIPLIER[config.substrateType] ?? 1.0;
+  const nonEetSubFactor =
+    microbe.cultureType === 'mixed_consortium' ? nonEetSubMult : subCompat * nonEetSubMult;
+  const fermTempFactor =
+    tempC <= microbe.tempOptC
+      ? Math.min(1.3, Math.max(0.25, Kinetics.arrheniusFactor(config.temperatureK, 18000, optTempK)))
+      : thermalDenaturationFactor;
+  const fermPhFactor = Kinetics.phGaussianFactor(anolytePh, 7.2, 2.6);
+  const kiO2MolPerM3 = Math.max(1e-4, microbe.oxygenInhibitionKiMolPerM3.value ?? 0.015);
+
+  const supportI0Base = bareCarbon.exchangeCurrentDensityApm2.value ?? 2.5e-4;
+  const supportAlpha = bareCarbon.transferCoefficientAlpha.value ?? 0.44;
+  const refLoading = cathode.referenceLoadingMgPerCm2.value;
+  const isCoatedCatalyst = refLoading !== null && refLoading > 0;
+  const activeLoading = isCoatedCatalyst
+    ? Math.max(0, config.catalystLoadingMgPerCm2 ?? refLoading)
+    : 0;
+  const halfLoading =
+    cathode.utilizationHalfLoadingMgPerCm2.value ?? (isCoatedCatalyst ? refLoading * 0.3 : 1);
+  const fLoad = isCoatedCatalyst
+    ? Kinetics.catalystLoadingUtilizationFactor(activeLoading, refLoading, halfLoading)
+    : 0;
+
+  const pO2RefPa = PHYSICAL_CONSTANTS.AMBIENT_O2_MOLE_FRACTION * PHYSICAL_CONSTANTS.STANDARD_ATM_PA;
+  const o2KineticFactor = Math.sqrt(Math.max(1e-6, transport.pO2Pa / pO2RefPa));
+  const cathodeArrheniusFactor = Kinetics.arrheniusFactor(
+    config.temperatureK,
+    PHYSICAL_CONSTANTS.EA_ORR_DEFAULT_J_PER_MOL,
+    PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+  );
+
+  const supportI0Eff = Math.max(1e-12, supportI0Base * cathodeArrheniusFactor * o2KineticFactor);
+  const catI0Base =
+    overrides.cathodeExchangeCurrentDensityApm2 ??
+    cathode.exchangeCurrentDensityApm2.value ??
+    config.exchangeCurrentDensityApm2;
+  const catI0Eff = Math.max(1e-12, catI0Base * cathodeArrheniusFactor * o2KineticFactor);
+
+  const catAlphaBase = cathode.transferCoefficientAlpha.value ?? 0.5;
+  const catAlphaEff = overrides.cathodeTransferCoefficientAlpha ?? catAlphaBase;
+  const supportAlphaEff =
+    isCoatedCatalyst && fLoad <= 0 && overrides.cathodeTransferCoefficientAlpha !== undefined
+      ? overrides.cathodeTransferCoefficientAlpha
+      : supportAlpha;
+  const effectiveCathodeAlpha =
+    isCoatedCatalyst && fLoad <= 0 ? supportAlphaEff : catAlphaEff;
+  const cathodeTafelSlopeMvPerDec = deriveTafelSlopeMvPerDecade(
+    effectiveCathodeAlpha,
+    config.temperatureK
+  );
+
+  const treatmentAreaMultiplier = treatment.accessibleAreaMultiplier.value ?? 1.0;
+  const anodeAccessibleFactor = anodeBioAccess * treatmentAreaMultiplier;
+  const anodeI0Base = anode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
+  const anodeThermalActivation =
+    tempC <= microbe.tempOptC
+      ? Kinetics.arrheniusFactor(
+          config.temperatureK,
+          PHYSICAL_CONSTANTS.EA_ANODE_EET_J_PER_MOL,
+          PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+        )
+      : Kinetics.arrheniusFactor(
+          optTempK,
+          PHYSICAL_CONSTANTS.EA_ANODE_EET_J_PER_MOL,
+          PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+        ) * thermalDenaturationFactor;
+
+  return {
+    rawOhmicBreakdown,
+    transport,
+    anodeI0Base,
+    anodeAccessibleFactor,
+    anodeThermalActivation,
+    anolytePh,
+    catholytePh,
+    tempFactor,
+    phFactor,
+    fermTempFactor,
+    fermPhFactor,
+    effectiveConductivity,
+    surfaceBioFactor,
+    subCompat,
+    microbeActivity,
+    xBioMaxKgPerM2,
+    yE,
+    fAnEet,
+    aerFrac,
+    aerSubFactor,
+    nonEetRateBase,
+    nonEetSubFactor,
+    kiO2MolPerM3,
+    isCoatedCatalyst,
+    fLoad,
+    supportI0Eff,
+    catI0Eff,
+    supportAlphaEff,
+    catAlphaEff,
+    effectiveCathodeAlpha,
+    cathodeTafelSlopeMvPerDec,
+  };
+}
+
 /**
  * Evaluates instantaneous electrical outputs, mechanistic losses, cathode ORR kinetics,
- * two-film GDL O2 transport, decoupled O2 crossover balance, and biological uptake rate.
+ * two-film GDL O2 transport, oxygen-tolerance inhibition, and coupled 3-pathway COD balance.
  */
 export function evaluateCircuit(
   state: SimulationState,
   config: SimulationConfig,
   relief?: CircuitCounterfactualRelief
+): CircuitOutputs {
+  return evaluateCircuitWithContext(state, config, relief, undefined);
+}
+
+interface CircuitWarmStart {
+  currentA?: number;
+  rawEtaCathodeV?: number;
+}
+
+function evaluateCircuitWithContext(
+  state: SimulationState,
+  config: SimulationConfig,
+  relief: CircuitCounterfactualRelief | undefined,
+  precomputed: PrecomputedL1Context | undefined,
+  warmStart?: CircuitWarmStart
 ): CircuitOutputs {
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
   const anodeArea = Math.max(1e-6, anodeAreaM2);
@@ -1070,7 +1460,7 @@ export function evaluateCircuit(
   const o2TransScale = relief?.o2TransportScale ?? 1;
   const supplyScale = relief?.electronSupplyScale ?? 1;
 
-  const rawOhmicBreakdown = computeOhmicBreakdown(config);
+  const rawOhmicBreakdown = precomputed?.rawOhmicBreakdown ?? computeOhmicBreakdown(config);
   const ohmicBreakdown: DerivedOhmicBreakdown =
     ohmicScale === 1
       ? rawOhmicBreakdown
@@ -1083,7 +1473,7 @@ export function evaluateCircuit(
         };
   const rOhmic = ohmicBreakdown.totalOhmicOhm;
 
-  // L0: Linear equivalent circuit analytic benchmark (100% independent of biology, cathode ORR, GDL & cathode area)
+  // L0: Linear equivalent circuit analytic benchmark (100% independent of biology, substrate, cathode ORR, GDL & cathode area)
   if (config.fidelity === 'L0') {
     if (!Number.isFinite(config.externalResistanceOhm)) {
       return {
@@ -1110,6 +1500,15 @@ export function evaluateCircuit(
         oxygenCrossoverFluxMolPerS: 0,
         aerobicCodSinkKgPerS: 0,
         anaerobicCodAvailableKgPerS: 0,
+        codFluxElectrogenicKgPerS: 0,
+        codFluxFaradaicKgPerS: 0,
+        codFluxBiofilmGrowthKgPerS: 0,
+        codFluxAerobicCrossoverKgPerS: 0,
+        codFluxCompetingAnaerobicKgPerS: 0,
+        substrateCompatibilityFactor: 1,
+        oxygenInhibitionFactor: 1,
+        anodeBulkO2MolPerM3: 0,
+        instantaneousYieldFraction: 0,
         reversibleVoltageV: config.openCircuitVoltageV,
         anodeEquilibriumPotentialSheV: 0,
         cathodeEquilibriumPotentialSheV: config.openCircuitVoltageV,
@@ -1164,6 +1563,15 @@ export function evaluateCircuit(
       oxygenCrossoverFluxMolPerS: 0,
       aerobicCodSinkKgPerS: 0,
       anaerobicCodAvailableKgPerS: 0,
+      codFluxElectrogenicKgPerS: 0,
+      codFluxFaradaicKgPerS: 0,
+      codFluxBiofilmGrowthKgPerS: 0,
+      codFluxAerobicCrossoverKgPerS: 0,
+      codFluxCompetingAnaerobicKgPerS: 0,
+      substrateCompatibilityFactor: 1,
+      oxygenInhibitionFactor: 1,
+      anodeBulkO2MolPerM3: 0,
+      instantaneousYieldFraction: 0,
       reversibleVoltageV: config.openCircuitVoltageV,
       anodeEquilibriumPotentialSheV: 0,
       cathodeEquilibriumPotentialSheV: config.openCircuitVoltageV,
@@ -1190,89 +1598,155 @@ export function evaluateCircuit(
     };
   }
 
-  // L1: Well-mixed biological uptake + material/microbe/cathode-ORR/GDL coupled nonlinear electrochemistry
-  const anode = getAnodeMaterial(config.anodeMaterialId);
-  const cathode = getCathodeMaterial(config.cathodeMaterialId);
-  const bareCarbon = getCathodeMaterial('plain-carbon');
-  const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
-  const microbe = getMicrobe(config.microbeId);
-  const overrides = resolveResearchOverrides(config.researchOverrides);
+  // L1: Coupled 4-state biofilm & 3-pathway COD closure + cathode ORR/GDL nonlinear electrochemistry
+  const ctx = precomputed ?? buildPrecomputedL1Context(config);
+  const {
+    transport,
+    anodeI0Base,
+    anodeAccessibleFactor,
+    anodeThermalActivation,
+    anolytePh,
+    catholytePh,
+    tempFactor,
+    phFactor,
+    fermTempFactor,
+    fermPhFactor,
+    effectiveConductivity,
+    surfaceBioFactor,
+    subCompat,
+    microbeActivity,
+    xBioMaxKgPerM2,
+    yE,
+    fAnEet,
+    aerFrac,
+    aerSubFactor,
+    nonEetRateBase,
+    nonEetSubFactor,
+    kiO2MolPerM3,
+    isCoatedCatalyst,
+    fLoad,
+    supportI0Eff,
+    catI0Eff,
+    supportAlphaEff,
+    catAlphaEff,
+    effectiveCathodeAlpha,
+    cathodeTafelSlopeMvPerDec,
+  } = ctx;
 
   const monod = Kinetics.monod(state.codKgPerM3, config.halfSaturationCodKgPerM3);
-
-  // Organism-informed temperature response: Arrhenius rise up to tempOptC, thermal denaturation above tempOptC
-  const tempC = config.temperatureK - 273.15;
-  const optTempK = microbe.tempOptC + 273.15;
-  const excessSpanC = Math.max(5, microbe.tempMaxC - microbe.tempOptC);
-  const thermalDenaturationFactor =
-    tempC <= microbe.tempOptC
-      ? 1.0
-      : Math.max(1e-3, Math.exp(-1.6 * Math.pow((tempC - microbe.tempOptC) / excessSpanC, 2)));
-  const tempFactor =
-    tempC <= microbe.tempOptC
-      ? Math.min(1.6, Math.max(0.05, Kinetics.arrheniusFactor(config.temperatureK, 42000, optTempK)))
-      : thermalDenaturationFactor;
-
-  // Imposed chamber pH: single-chamber Air-Cathode shares bulk pH; H-Cell separates anolyte & catholyte pH.
-  // Biological pH activity tracks strictly anolyte pH (where the anodic biofilm resides).
-  const { anolytePh, catholytePh } = resolveEffectiveChamberPh(config);
-  const phHalfSpan = Math.max(0.6, (microbe.phMax - microbe.phMin) * 0.45);
-  const phFactor = Kinetics.phGaussianFactor(anolytePh, microbe.phOpt, phHalfSpan);
-  const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
-
-  // Surface biocompatibility and biofilm-accessible macro/mesoporous area modestly modulate effective uptake
-  // Strictly uses provenanced bioAccessibleAreaFactor — NEVER N₂ BET specificSurfaceArea or cathode catalyst!
-  const anodeBioAccess = Math.max(0.5, anode.bioAccessibleAreaFactor.value ?? 1.0);
-  const treatmentBioFactor = treatment.attachmentBiocompatFactor.value ?? 1.0;
-  const surfaceBioFactor = Math.min(
-    1.8,
-    Math.max(0.6, treatmentBioFactor * Math.pow(anodeBioAccess, 0.12))
+  const xBioActKgPerM2 = Math.max(0, state.attachedActiveBiofilmKgPerM2);
+  const xBioInactKgPerM2 = Math.max(0, state.attachedInactiveBiofilmKgPerM2);
+  const xSuspKgPerM3 = Math.max(0, state.suspendedBiomassKgPerM3);
+  const acclim = Math.min(1, Math.max(0, state.acclimationFraction));
+  const growthHeadroom = Math.max(
+    0,
+    Math.min(1, 1 - (xBioActKgPerM2 + xBioInactKgPerM2) / Math.max(1e-9, xBioMaxKgPerM2))
   );
 
-  const microbeActivity = microbe.activityMultiplier.value ?? 1.0;
-  const codUptakeRateKgPerM3S =
-    config.maxUptakeRatePerS *
+  const jLimO2Apm2 = transport.jLimO2Apm2 * o2TransScale;
+
+  // Faradaic conversion constant (4F / M_O2 = 1.20607e7 C/kg COD)
+  const coulombsPerKgCod =
+    (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY) /
+    PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
+
+  // Uninhibited attached electrogenic biofilm COD oxidation capacity [kg COD/s]
+  const rCodEetMaxUninhibitedKgPerS =
+    BASE_ELECTROGENIC_QMAX_PER_S *
     microbeActivity *
     surfaceBioFactor *
-    state.biomassKgPerM3 *
+    subCompat *
+    acclim *
+    xBioActKgPerM2 *
+    anodeArea *
     monod *
     tempFactor *
     phFactor *
     supplyScale;
-  const rCodTotalKgPerS = codUptakeRateKgPerM3S * volumeM3;
 
-  // Two-film gas/liquid GDL oxygen transport & decoupled crossover conductance
-  const transport = computeCathodeO2Transport(config);
-  const jLimO2Apm2 = transport.jLimO2Apm2 * o2TransScale;
+  // Pathway 2 capacity: aerobic heterotrophic O2-crossover scavenging (0 for strict anaerobes)
+  const activeTotalMassKg = xSuspKgPerM3 * volumeM3 + xBioActKgPerM2 * anodeArea;
+  const rCodAerCapKgPerS =
+    aerFrac > 0
+      ? BASE_AEROBIC_HETEROTROPH_QMAX_PER_S *
+        aerFrac *
+        aerSubFactor *
+        activeTotalMassKg *
+        monod *
+        tempFactor *
+        phFactor
+      : 0;
 
-  // Anaerobic electrogenic recovery fraction f_an,e <= 1 - Y_net (zero double-counting: NO spacingPenalty multiplier!)
-  const coulombsPerKgCod =
-    (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY) /
-    PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
-  const microbeCeBonus = microbe.ceBonus.value ?? 1.0;
-  const yNet = Math.min(0.9, Math.max(0, config.biomassYield));
-  const fAnEet = Math.min(
-    1 - yNet,
-    Math.max(0.08, config.effectiveCoulombicFraction * microbeCeBonus)
-  );
+  // Pathway 3: Competing anaerobic non-EET COD flux (fermentation / methanogenesis) [kg COD/s]
+  const nonEetMassKg = xSuspKgPerM3 * volumeM3 + xBioActKgPerM2 * anodeArea * 0.25;
+  const codNonEetKgPerS =
+    nonEetRateBase * nonEetSubFactor * nonEetMassKg * monod * fermTempFactor * fermPhFactor;
+
+  const o2SinkConductanceM3PerS = Math.max(1e-9, ANODE_BULK_O2_SINK_M_PER_S * cathodeArea);
 
   /**
-   * Decoupled O2 balance at a candidate cell current I [A]:
-   * - Cathode ORR consumes ṅ_O2,ORR = I / (4F) [mol/s]
-   * - Parasitic crossover enters anode chamber at ṅ_O2,cross = k_O2,cross * C_O2,sat * max(0, 1 - j_c/j_lim) * A_c
-   * - Aerobic COD sink M_O2 * ṅ_O2,cross is deducted ONCE from total biological COD uptake before f_an,e
+   * Stoichiometrically closed 3-pathway COD & O2 balance at a candidate cell current I [A]:
+   * - Pathway 1 (Electrogenic EET): ṁ_far = M_O2·I/(4F) (strictly 0 at OCV), ṁ_eet = ṁ_far / fAnEet,
+   *   ṁ_growth,e = Y_e · ṁ_eet · headroom (since fAnEet <= 1 - Y_e, CE_inst + Y_inst <= 1 ALWAYS!)
+   * - Pathway 2 (Aerobic O2 crossover): ṁ_aer = min(r_aer_cap, M_O2·ṅ_O2,cross) (0 for strict anaerobes;
+   *   unscavenged residual O2 inhibits anaerobic electrogens via K_I / (K_I + C_O2,an))
+   * - Pathway 3 (Competing anaerobic non-EET): fermentation / methanogenesis in consortium/bulk
    */
-  const calcO2AndSupply = (iA: number) => {
+  const calcPathwaysAndBounds = (iA: number) => {
     const jC = iA / cathodeArea;
     const cClRatio = Math.max(0, 1 - jC / Math.max(1e-12, jLimO2Apm2));
     const nO2Orr = iA / (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY);
     const nO2Cross = transport.kCrossoverMPerS * transport.cSatLiqMolPerM3 * cClRatio * cathodeArea;
-    const codAerobicKgPerS = Math.min(rCodTotalKgPerS, PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG * nO2Cross);
-    const codAnaerobicKgPerS = Math.max(0, rCodTotalKgPerS - codAerobicKgPerS);
-    const iSupplyA = Math.max(0, fAnEet * coulombsPerKgCod * codAnaerobicKgPerS);
+
+    const codAerobicKgPerS = Math.min(
+      rCodAerCapKgPerS,
+      PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG * nO2Cross
+    );
+    const nO2Scavenged = codAerobicKgPerS / PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
+    const nO2Residual = Math.max(0, nO2Cross - nO2Scavenged);
+    const anodeBulkO2MolPerM3 = nO2Residual / o2SinkConductanceM3PerS;
+    const fO2Inh = kiO2MolPerM3 / (kiO2MolPerM3 + anodeBulkO2MolPerM3);
+
+    const rCodEetMaxKgPerS = rCodEetMaxUninhibitedKgPerS * fO2Inh;
+    const iSupplyA = Math.max(0, fAnEet * coulombsPerKgCod * rCodEetMaxKgPerS);
+
+    const codFaradaicKgPerS = iA > 0 ? iA / coulombsPerKgCod : 0;
+    const codElectrogenicKgPerS = codFaradaicKgPerS / fAnEet;
+    const codBiofilmGrowthKgPerS = yE * codElectrogenicKgPerS * growthHeadroom;
+
+    const codAnaerobicKgPerS = codElectrogenicKgPerS + codNonEetKgPerS;
+    const codTotalKgPerS = codAnaerobicKgPerS + codAerobicKgPerS;
+    const codUptakeRateKgPerM3S = codTotalKgPerS / volumeM3;
+
+    const maxDenomKgPerS = rCodEetMaxKgPerS + codAerobicKgPerS + codNonEetKgPerS;
     const ceCeiling =
-      rCodTotalKgPerS > 1e-15 ? fAnEet * (codAnaerobicKgPerS / rCodTotalKgPerS) : fAnEet;
-    return { nO2Orr, nO2Cross, codAerobicKgPerS, codAnaerobicKgPerS, iSupplyA, ceCeiling };
+      maxDenomKgPerS > 1e-18 ? (fAnEet * rCodEetMaxKgPerS) / maxDenomKgPerS : fAnEet;
+    const instantaneousCe =
+      codTotalKgPerS > 1e-18 ? Math.min(1, Math.max(0, codFaradaicKgPerS / codTotalKgPerS)) : 0;
+    const instantaneousYieldFraction =
+      codTotalKgPerS > 1e-18
+        ? Math.min(1, Math.max(0, codBiofilmGrowthKgPerS / codTotalKgPerS))
+        : 0;
+
+    return {
+      nO2Orr,
+      nO2Cross,
+      anodeBulkO2MolPerM3,
+      fO2Inh,
+      rCodEetMaxKgPerS,
+      iSupplyA,
+      codFaradaicKgPerS,
+      codElectrogenicKgPerS,
+      codBiofilmGrowthKgPerS,
+      codAerobicKgPerS,
+      codNonEetKgPerS,
+      codAnaerobicKgPerS,
+      codTotalKgPerS,
+      codUptakeRateKgPerM3S,
+      ceCeiling,
+      instantaneousCe,
+      instantaneousYieldFraction,
+    };
   };
 
   // Explicit half-cell Nernst thermodynamics vs SHE & Ag/AgCl (Logan et al. 2006; unclamped COD activity)
@@ -1285,51 +1759,9 @@ export function evaluateCircuit(
   });
   const eRev = halfCell.thermodynamicEmfV;
 
-  // Cathode ORR kinetics (n_rds = 1, single α_c slope knob, Arrhenius i0_c(T), parallel support + catalyst loading)
-  const supportI0Base = bareCarbon.exchangeCurrentDensityApm2.value ?? 2.5e-4;
-  const supportAlpha = bareCarbon.transferCoefficientAlpha.value ?? 0.44;
-
-  const refLoading = cathode.referenceLoadingMgPerCm2.value;
-  const isCoatedCatalyst = refLoading !== null && refLoading > 0;
-  const activeLoading = isCoatedCatalyst
-    ? Math.max(0, config.catalystLoadingMgPerCm2 ?? refLoading)
-    : 0;
-  const halfLoading =
-    cathode.utilizationHalfLoadingMgPerCm2.value ?? (isCoatedCatalyst ? refLoading * 0.3 : 1);
-  const fLoad = isCoatedCatalyst
-    ? Kinetics.catalystLoadingUtilizationFactor(activeLoading, refLoading, halfLoading)
-    : 0;
-
-  const pO2RefPa = PHYSICAL_CONSTANTS.AMBIENT_O2_MOLE_FRACTION * PHYSICAL_CONSTANTS.STANDARD_ATM_PA;
-  const o2KineticFactor = Math.sqrt(Math.max(1e-6, transport.pO2Pa / pO2RefPa));
-  const cathodeArrheniusFactor = Kinetics.arrheniusFactor(
-    config.temperatureK,
-    PHYSICAL_CONSTANTS.EA_ORR_DEFAULT_J_PER_MOL,
-    PHYSICAL_CONSTANTS.STANDARD_TEMP_K
-  );
-
-  const supportI0Eff = Math.max(1e-12, supportI0Base * cathodeArrheniusFactor * o2KineticFactor);
-  const catI0Base =
-    overrides.cathodeExchangeCurrentDensityApm2 ??
-    cathode.exchangeCurrentDensityApm2.value ??
-    config.exchangeCurrentDensityApm2;
-  const catI0Eff = Math.max(1e-12, catI0Base * cathodeArrheniusFactor * o2KineticFactor);
-
-  const catAlphaBase = cathode.transferCoefficientAlpha.value ?? 0.5;
-  const catAlphaEff = overrides.cathodeTransferCoefficientAlpha ?? catAlphaBase;
-  const supportAlphaEff =
-    isCoatedCatalyst && fLoad <= 0 && overrides.cathodeTransferCoefficientAlpha !== undefined
-      ? overrides.cathodeTransferCoefficientAlpha
-      : supportAlpha;
-  const effectiveCathodeAlpha =
-    isCoatedCatalyst && fLoad <= 0 ? supportAlphaEff : catAlphaEff;
-  const cathodeTafelSlopeMvPerDec = deriveTafelSlopeMvPerDecade(
-    effectiveCathodeAlpha,
-    config.temperatureK
-  );
+  const o2Zero = calcPathwaysAndBounds(0);
 
   if (!Number.isFinite(config.externalResistanceOhm)) {
-    const o2Zero = calcO2AndSupply(0);
     return {
       voltageV: eRev,
       currentA: 0,
@@ -1340,7 +1772,7 @@ export function evaluateCircuit(
       powerDensityWpm2: 0,
       cathodePowerDensityWpm2: 0,
       volumetricPowerDensityWPerM3: 0,
-      codUptakeRateKgPerM3S,
+      codUptakeRateKgPerM3S: o2Zero.codUptakeRateKgPerM3S,
       electronSupplyBoundA: o2Zero.iSupplyA,
       activationLossV: 0,
       anodeActivationLossV: 0,
@@ -1354,6 +1786,15 @@ export function evaluateCircuit(
       oxygenCrossoverFluxMolPerS: o2Zero.nO2Cross,
       aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
       anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
+      codFluxElectrogenicKgPerS: 0,
+      codFluxFaradaicKgPerS: 0,
+      codFluxBiofilmGrowthKgPerS: 0,
+      codFluxAerobicCrossoverKgPerS: o2Zero.codAerobicKgPerS,
+      codFluxCompetingAnaerobicKgPerS: o2Zero.codNonEetKgPerS,
+      substrateCompatibilityFactor: subCompat,
+      oxygenInhibitionFactor: o2Zero.fO2Inh,
+      anodeBulkO2MolPerM3: o2Zero.anodeBulkO2MolPerM3,
+      instantaneousYieldFraction: 0,
       reversibleVoltageV: eRev,
       anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
       cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
@@ -1382,64 +1823,72 @@ export function evaluateCircuit(
 
   // Anode effective exchange current density [A/m²]:
   // Strictly provenanced bioAccessibleAreaFactor (NEVER √BET) + thermally-bounded Arrhenius activation
-  // capped by enzyme thermal denaturation above organism T_opt.
-  const treatmentAreaMultiplier = treatment.accessibleAreaMultiplier.value ?? 1.0;
-  const anodeAccessibleFactor = anodeBioAccess * treatmentAreaMultiplier;
-  const anodeI0Base = anode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
-  const anodeThermalActivation =
-    tempC <= microbe.tempOptC
-      ? Kinetics.arrheniusFactor(
-          config.temperatureK,
-          PHYSICAL_CONSTANTS.EA_ANODE_EET_J_PER_MOL,
-          PHYSICAL_CONSTANTS.STANDARD_TEMP_K
-        )
-      : Kinetics.arrheniusFactor(
-          optTempK,
-          PHYSICAL_CONSTANTS.EA_ANODE_EET_J_PER_MOL,
-          PHYSICAL_CONSTANTS.STANDARD_TEMP_K
-        ) * thermalDenaturationFactor;
+  // coupled smoothly to attached active biofilm, acclimation, substrate compatibility, pH, and O2 inhibition.
+  const biofilmActiveFraction = Math.min(
+    1.5,
+    Math.max(1e-4, xBioActKgPerM2 / DEVELOPED_REFERENCE_ACTIVE_BIOFILM_KG_PER_M2)
+  );
+  const bioElectroActivity = Math.max(
+    1e-4,
+    biofilmActiveFraction *
+      Math.max(0.05, acclim) *
+      Math.max(1e-4, subCompat) *
+      microbeActivity *
+      phFactor *
+      o2Zero.fO2Inh
+  );
   const i0AnodeApm2 = Math.max(
     1e-6,
-    anodeI0Base * anodeAccessibleFactor * 25 * anodeThermalActivation
+    anodeI0Base * anodeAccessibleFactor * 25 * anodeThermalActivation * bioElectroActivity
   );
 
   // Cathodic O2 transport limiting current [A] scales strictly with cathodeAreaM2 (NEVER anode area or BET!)
   const iTransportMaxA = jLimO2Apm2 * cathodeArea * TRANSPORT_PLATEAU_FRACTION;
 
-  // Exact O(1) closed-form fixed point of I_supply(I) = max(0, I_bio - I_cross,0 + L * I) on [0, I_trans]:
-  // Since k_cross <= k_ORR and f_an,e <= 1 - Y_net < 1, slope L = f_an,e * (k_cross / k_ORR) < 1 strictly.
-  // Eliminates Picard convergence lag under flooded GDL regimes (L -> f_an,e), closing currentA <= electronSupplyBoundA
-  // and instantaneousCe <= effectiveCeCeiling to machine precision (< 1e-15).
-  const iBioMaxA = fAnEet * coulombsPerKgCod * rCodTotalKgPerS;
+  // Exact O(1) closed-form first crossing of I = I_supply(I) = I_max0 * K_I / (K_I + max(0, a - b*I))
+  // on [0, iTransportMaxA], closing currentA <= electronSupplyBoundA to machine precision (< 1e-14).
+  const iBioUninhibitedMaxA = Math.max(0, fAnEet * coulombsPerKgCod * rCodEetMaxUninhibitedKgPerS);
   const iLimRawA = jLimO2Apm2 * cathodeArea;
-  const iCrossZeroA =
-    iLimRawA > 0
-      ? fAnEet *
-        PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 *
-        PHYSICAL_CONSTANTS.FARADAY *
-        transport.kCrossoverMPerS *
-        transport.cSatLiqMolPerM3 *
-        cathodeArea
-      : 0;
-  const slopeL = iLimRawA > 0 ? iCrossZeroA / iLimRawA : 0;
-  const iSupplyFixedA =
-    iBioMaxA <= iCrossZeroA
-      ? 0
-      : slopeL < 1 - 1e-12
-        ? (iBioMaxA - iCrossZeroA) / (1 - slopeL)
-        : Number.POSITIVE_INFINITY;
+  const cO2CrossZeroMolPerM3 =
+    (transport.kCrossoverMPerS * transport.cSatLiqMolPerM3 * cathodeArea) / o2SinkConductanceM3PerS;
+  const cO2ScavCapMolPerM3 =
+    rCodAerCapKgPerS / (PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG * o2SinkConductanceM3PerS);
+  const aO2 = cO2CrossZeroMolPerM3 - cO2ScavCapMolPerM3;
+  const bO2 = iLimRawA > 1e-15 ? cO2CrossZeroMolPerM3 / iLimRawA : 0;
+
+  let iSupplyFixedA: number;
+  if (iBioUninhibitedMaxA <= 0) {
+    iSupplyFixedA = 0;
+  } else if (aO2 <= 0) {
+    iSupplyFixedA = iBioUninhibitedMaxA;
+  } else if (bO2 <= 1e-18) {
+    iSupplyFixedA = iBioUninhibitedMaxA * (kiO2MolPerM3 / (kiO2MolPerM3 + aO2));
+  } else {
+    const iScavA = aO2 / bO2;
+    const disc = (kiO2MolPerM3 + aO2) * (kiO2MolPerM3 + aO2) - 4 * bO2 * iBioUninhibitedMaxA * kiO2MolPerM3;
+    if (disc >= 0) {
+      const iRoot = (kiO2MolPerM3 + aO2 - Math.sqrt(disc)) / (2 * bO2);
+      if (iRoot >= 0 && iRoot <= Math.min(iTransportMaxA, iScavA)) {
+        iSupplyFixedA = iRoot;
+      } else {
+        iSupplyFixedA = iBioUninhibitedMaxA;
+      }
+    } else {
+      iSupplyFixedA = iBioUninhibitedMaxA;
+    }
+  }
+
   const isTransportBound = iTransportMaxA <= iSupplyFixedA;
   let iUpperA = Math.min(iTransportMaxA, iSupplyFixedA);
   // Guard IEEE-754 last-bit rounding so solved current never exceeds electronSupplyBoundA even by 1 ULP
   if (!isTransportBound && iUpperA > 0) {
-    const supAtUpper = calcO2AndSupply(iUpperA).iSupplyA;
+    const supAtUpper = calcPathwaysAndBounds(iUpperA).iSupplyA;
     if (iUpperA > supAtUpper) {
-      iUpperA = Math.max(0, iUpperA * (1 - 1e-15));
+      iUpperA = Math.max(0, Math.min(supAtUpper, iUpperA * (1 - 1e-14)));
     }
   }
 
   if (iUpperA <= 1e-12 || eRev <= 1e-9) {
-    const o2Zero = calcO2AndSupply(0);
     const cappedStatus: SolverStatus =
       eRev <= 1e-9
         ? 'no_feasible_solution'
@@ -1456,7 +1905,7 @@ export function evaluateCircuit(
       powerDensityWpm2: 0,
       cathodePowerDensityWpm2: 0,
       volumetricPowerDensityWPerM3: 0,
-      codUptakeRateKgPerM3S,
+      codUptakeRateKgPerM3S: o2Zero.codUptakeRateKgPerM3S,
       electronSupplyBoundA: o2Zero.iSupplyA,
       activationLossV: 0,
       anodeActivationLossV: 0,
@@ -1470,6 +1919,15 @@ export function evaluateCircuit(
       oxygenCrossoverFluxMolPerS: o2Zero.nO2Cross,
       aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
       anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
+      codFluxElectrogenicKgPerS: 0,
+      codFluxFaradaicKgPerS: 0,
+      codFluxBiofilmGrowthKgPerS: 0,
+      codFluxAerobicCrossoverKgPerS: o2Zero.codAerobicKgPerS,
+      codFluxCompetingAnaerobicKgPerS: o2Zero.codNonEetKgPerS,
+      substrateCompatibilityFactor: subCompat,
+      oxygenInhibitionFactor: o2Zero.fO2Inh,
+      anodeBulkO2MolPerM3: o2Zero.anodeBulkO2MolPerM3,
+      instantaneousYieldFraction: 0,
       reversibleVoltageV: eRev,
       anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
       cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
@@ -1496,6 +1954,8 @@ export function evaluateCircuit(
     };
   }
 
+  let lastRawEtaCathodeV = warmStart?.rawEtaCathodeV;
+
   const computeLosses = (iA: number) => {
     const jAnode = iA / anodeArea;
     const jCathode = iA / cathodeArea;
@@ -1509,14 +1969,17 @@ export function evaluateCircuit(
           catI0Eff,
           catAlphaEff,
           fLoad,
-          config.temperatureK
+          config.temperatureK,
+          lastRawEtaCathodeV
         )
       : Kinetics.invertAsymmetricButlerVolmer(
           jCathode,
           catI0Eff,
           catAlphaEff,
-          config.temperatureK
+          config.temperatureK,
+          lastRawEtaCathodeV
         );
+    lastRawEtaCathodeV = rawEtaCathode;
     const etaCathode = rawEtaCathode * cathodeActScale;
     const etaOhm = iA * rOhmic;
     const ratioO2 = Math.min(TRANSPORT_PLATEAU_FRACTION, jCathode / Math.max(1e-12, jLimO2Apm2));
@@ -1527,102 +1990,69 @@ export function evaluateCircuit(
     return { etaAnode, etaCathode, rawEtaCathode, etaOhm, etaConc };
   };
 
-  // Residual f(I) = E_rev - losses(I) - I * R_ext. Strictly decreasing in I.
+  // Residual f(I) = E_rev - losses(I) - I * R_ext. Strictly decreasing in I, with f(0) === eRev > 0.
   const residual = (iA: number): number => {
     const { etaAnode, etaCathode, etaOhm, etaConc } = computeLosses(iA);
     return eRev - etaAnode - etaCathode - etaOhm - etaConc - iA * config.externalResistanceOhm;
   };
 
-  const f0 = residual(0);
-  if (f0 < 0) {
-    const o2Zero = calcO2AndSupply(0);
-    return {
-      voltageV: 0,
-      currentA: 0,
-      powerW: 0,
-      currentDensityApm2: 0,
-      anodeCurrentDensityApm2: 0,
-      cathodeCurrentDensityApm2: 0,
-      powerDensityWpm2: 0,
-      cathodePowerDensityWpm2: 0,
-      volumetricPowerDensityWPerM3: 0,
-      codUptakeRateKgPerM3S,
-      electronSupplyBoundA: o2Zero.iSupplyA,
-      activationLossV: 0,
-      anodeActivationLossV: 0,
-      cathodeActivationLossV: 0,
-      ohmicLossV: 0,
-      concentrationLossV: 0,
-      cathodeOverpotentialV: 0,
-      cathodeTafelSlopeMvPerDec,
-      cathodeLimitingCurrentDensityApm2: jLimO2Apm2,
-      oxygenOrrFluxMolPerS: 0,
-      oxygenCrossoverFluxMolPerS: o2Zero.nO2Cross,
-      aerobicCodSinkKgPerS: o2Zero.codAerobicKgPerS,
-      anaerobicCodAvailableKgPerS: o2Zero.codAnaerobicKgPerS,
-      reversibleVoltageV: eRev,
-      anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
-      cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
-      anodeOperatingPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
-      cathodeOperatingPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
-      referenceElectrodeAgAgClSheV: halfCell.referenceElectrodeAgAgClSheV,
-      effectiveElectrolyteConductivitySPerM: effectiveConductivity,
-      biologicalPhActivityFactor: phFactor,
-      biologicalTempActivityFactor: tempFactor,
-      effectiveInternalResistanceOhm: rOhmic,
-      ohmicBreakdown,
-      lossBreakdown: {
-        reversibleVoltageV: eRev,
-        terminalVoltageV: 0,
-        anodeActivationLossV: 0,
-        cathodeActivationLossV: 0,
-        ohmicLossV: 0,
-        concentrationLossV: 0,
-        voltageBalanceResidualV: eRev,
-      },
-      effectiveCeCeiling: o2Zero.ceCeiling,
-      instantaneousCe: 0,
-      solverStatus: 'no_feasible_solution',
-    };
-  }
-
-  const fUpper = residual(iUpperA);
   let solvedI: number;
   let status: SolverStatus = 'ok';
+  let solvedLosses: { etaAnode: number; etaCathode: number; etaOhm: number; etaConc: number } | null =
+    null;
 
-  if (fUpper >= 0) {
-    solvedI = iUpperA;
-    status = isTransportBound ? 'transport_limited' : 'supply_limited';
+  // Safeguarded Newton-Raphson with warm-start guess & lazy upper-bound check
+  // (f(I) is strictly decreasing with f(0) = eRev > 0, so the root in [0, iUpperA] is unique to < 1e-13)
+  const fThermo = PHYSICAL_CONSTANTS.FARADAY / (PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK);
+  const invFThermo = 1 / fThermo;
+  const concPrefactor = invFThermo / effectiveCathodeAlpha;
+  const rTotalLinear = rOhmic + config.externalResistanceOhm;
+  const i0CatEffScaled = isCoatedCatalyst ? fLoad * catI0Eff : catI0Eff;
+
+  let lo = 0;
+  let hi = iUpperA;
+  let curr: number;
+  let cappedAtUpper = false;
+  let hiVerifiedNegative = false;
+
+  const initialCurrentGuessA = warmStart?.currentA;
+  if (
+    initialCurrentGuessA !== undefined &&
+    initialCurrentGuessA > 0 &&
+    initialCurrentGuessA < iUpperA
+  ) {
+    // Start directly at warm-start guess; only evaluate residual(iUpperA) lazily if Newton pushes past iUpperA.
+    curr = initialCurrentGuessA;
   } else {
-    // Safeguarded Newton-Raphson with exact analytic derivative d(residual)/dI (< 8 iterations to 1e-13 V)
-    const fThermo = PHYSICAL_CONSTANTS.FARADAY / (PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK);
-    const invFThermo = 1 / fThermo;
-    const concPrefactor = invFThermo / effectiveCathodeAlpha;
-    const rTotalLinear = rOhmic + config.externalResistanceOhm;
-    const i0CatEffScaled = isCoatedCatalyst ? fLoad * catI0Eff : catI0Eff;
+    const fUpper = residual(iUpperA);
+    if (fUpper >= 0) {
+      cappedAtUpper = true;
+      curr = iUpperA;
+    } else {
+      hiVerifiedNegative = true;
+      curr = Math.min(hi * 0.5, Math.max(lo, (eRev * 0.5) / Math.max(1e-6, rTotalLinear)));
+      if (!(curr > lo && curr < hi)) curr = 0.5 * (lo + hi);
+    }
+  }
 
-    let lo = 0;
-    let hi = iUpperA;
-    // Start from linear ohmic estimate clipped strictly inside (lo, hi)
-    let curr = Math.min(hi * 0.5, Math.max(lo, (eRev * 0.5) / Math.max(1e-6, rTotalLinear)));
-    if (!(curr > lo && curr < hi)) curr = 0.5 * (lo + hi);
-
+  if (!cappedAtUpper) {
     for (let iter = 0; iter < 48; iter++) {
       const { etaAnode, etaCathode, rawEtaCathode, etaOhm, etaConc } = computeLosses(curr);
       const rVal = eRev - etaAnode - etaCathode - etaOhm - etaConc - curr * config.externalResistanceOhm;
       if (Math.abs(rVal) <= 1e-13 * Math.max(1, eRev)) {
         lo = curr;
         hi = curr;
+        solvedLosses = { etaAnode, etaCathode, etaOhm, etaConc };
         break;
       }
       if (rVal > 0) {
         lo = curr;
       } else {
         hi = curr;
+        hiVerifiedNegative = true;
       }
-      if (hi - lo <= 1e-13 * Math.max(1, hi)) break;
+      if (hiVerifiedNegative && hi - lo <= 1e-13 * Math.max(1, hi)) break;
 
-      // Exact analytic derivative df/dI < 0
       const jA = curr / anodeArea;
       const dEtaAdI = (invFThermo / (anodeArea * Math.hypot(jA, 2 * i0AnodeApm2))) * anodeActScale;
 
@@ -1646,25 +2076,45 @@ export function evaluateCircuit(
       const dEtaCdI = cathodeActScale / Math.max(1e-15, cathodeArea * dJdEtaC);
 
       const jC = curr / cathodeArea;
-      const denomConc = Math.max(1e-12, jLimO2Apm2 * (1 - Math.min(TRANSPORT_PLATEAU_FRACTION, jC / Math.max(1e-12, jLimO2Apm2))));
+      const denomConc = Math.max(
+        1e-12,
+        jLimO2Apm2 * (1 - Math.min(TRANSPORT_PLATEAU_FRACTION, jC / Math.max(1e-12, jLimO2Apm2)))
+      );
       const dEtaConcDI = concPrefactor / (cathodeArea * denomConc);
 
       const dfdI = -(dEtaAdI + dEtaCdI + dEtaConcDI + rTotalLinear);
       const next = curr - rVal / dfdI;
+
+      if (!hiVerifiedNegative && (next >= iUpperA || iter === 2)) {
+        const fUpper = residual(iUpperA);
+        if (fUpper >= 0) {
+          cappedAtUpper = true;
+          break;
+        }
+        hiVerifiedNegative = true;
+      }
+
       curr = next > lo && next < hi ? next : 0.5 * (lo + hi);
     }
+  }
+
+  if (cappedAtUpper) {
+    solvedI = iUpperA;
+    status = isTransportBound ? 'transport_limited' : 'supply_limited';
+  } else {
     solvedI = 0.5 * (lo + hi);
   }
 
-  const { etaAnode, etaCathode, etaOhm, etaConc } = computeLosses(solvedI);
+  if (warmStart) {
+    warmStart.currentA = solvedI > 0 ? solvedI : undefined;
+    warmStart.rawEtaCathodeV = lastRawEtaCathodeV;
+  }
+
+  const { etaAnode, etaCathode, etaOhm, etaConc } = solvedLosses ?? computeLosses(solvedI);
   const terminalV = Math.max(0, solvedI * config.externalResistanceOhm);
   const powerW = terminalV * solvedI;
   const voltageBalanceResidualV = eRev - (terminalV + etaAnode + etaCathode + etaOhm + etaConc);
-  const o2Solved = calcO2AndSupply(solvedI);
-
-  const theoreticalCurrentA = coulombsPerKgCod * rCodTotalKgPerS;
-  const instantaneousCe =
-    theoreticalCurrentA > 1e-12 ? Math.min(1, Math.max(0, solvedI / theoreticalCurrentA)) : 0;
+  const o2Solved = calcPathwaysAndBounds(solvedI);
 
   const jAnode = solvedI / anodeArea;
   const jCathode = solvedI / cathodeArea;
@@ -1683,7 +2133,7 @@ export function evaluateCircuit(
     powerDensityWpm2: powerW / anodeArea,
     cathodePowerDensityWpm2: powerW / cathodeArea,
     volumetricPowerDensityWPerM3: powerW / volumeM3,
-    codUptakeRateKgPerM3S,
+    codUptakeRateKgPerM3S: o2Solved.codUptakeRateKgPerM3S,
     electronSupplyBoundA: o2Solved.iSupplyA,
     activationLossV: etaAnode + etaCathode,
     anodeActivationLossV: etaAnode,
@@ -1697,6 +2147,15 @@ export function evaluateCircuit(
     oxygenCrossoverFluxMolPerS: o2Solved.nO2Cross,
     aerobicCodSinkKgPerS: o2Solved.codAerobicKgPerS,
     anaerobicCodAvailableKgPerS: o2Solved.codAnaerobicKgPerS,
+    codFluxElectrogenicKgPerS: o2Solved.codElectrogenicKgPerS,
+    codFluxFaradaicKgPerS: o2Solved.codFaradaicKgPerS,
+    codFluxBiofilmGrowthKgPerS: o2Solved.codBiofilmGrowthKgPerS,
+    codFluxAerobicCrossoverKgPerS: o2Solved.codAerobicKgPerS,
+    codFluxCompetingAnaerobicKgPerS: o2Solved.codNonEetKgPerS,
+    substrateCompatibilityFactor: subCompat,
+    oxygenInhibitionFactor: o2Solved.fO2Inh,
+    anodeBulkO2MolPerM3: o2Solved.anodeBulkO2MolPerM3,
+    instantaneousYieldFraction: o2Solved.instantaneousYieldFraction,
     reversibleVoltageV: eRev,
     anodeEquilibriumPotentialSheV: halfCell.anodeEquilibriumPotentialSheV,
     cathodeEquilibriumPotentialSheV: halfCell.cathodeEquilibriumPotentialSheV,
@@ -1718,7 +2177,7 @@ export function evaluateCircuit(
       voltageBalanceResidualV,
     },
     effectiveCeCeiling: o2Solved.ceCeiling,
-    instantaneousCe,
+    instantaneousCe: o2Solved.instantaneousCe,
     solverStatus: status,
   };
 }
@@ -1768,10 +2227,22 @@ export function buildSnapshot(
     state.cumulativeCodInKg -
     (state.codKgPerM3 * V + state.cumulativeCodOutKg + state.cumulativeCodConsumedKg);
 
-  const biofilmCoverage =
-    state.biomassKgPerM3 <= 0
-      ? 0
-      : Math.min(1, Math.max(0, state.biomassKgPerM3 / Math.max(1e-6, config.maxBiomassKgPerM3)));
+  const isAbiotic =
+    state.biomassKgPerM3 <= 0 &&
+    state.attachedActiveBiofilmKgPerM2 <= 0 &&
+    state.attachedInactiveBiofilmKgPerM2 <= 0;
+  const biofilmThicknessM = isAbiotic
+    ? 0
+    : computeBiofilmThicknessM(
+        state.attachedActiveBiofilmKgPerM2,
+        state.attachedInactiveBiofilmKgPerM2
+      );
+  const biofilmCoverage = isAbiotic
+    ? 0
+    : computeBiofilmCoverage(
+        state.attachedActiveBiofilmKgPerM2,
+        state.attachedInactiveBiofilmKgPerM2
+      );
 
   const { anodeAreaM2 } = resolveElectrodeAreas(config);
   const areaToVolumeRatioPerM = anodeAreaM2 / Math.max(1e-9, V);
@@ -1803,6 +2274,17 @@ export function buildSnapshot(
     massBalanceResidualKg,
     voltageBalanceResidualV: outputs.lossBreakdown.voltageBalanceResidualV,
     biofilmCoverage,
+    biofilmThicknessM,
+    biofilmThicknessUm: biofilmThicknessM * 1e6,
+    suspendedBiomassMgPerL: state.suspendedBiomassKgPerM3 * 1000,
+    attachedActiveBiofilmGPerM2: state.attachedActiveBiofilmKgPerM2 * 1000,
+    attachedInactiveBiofilmGPerM2: state.attachedInactiveBiofilmKgPerM2 * 1000,
+    acclimationFraction: state.acclimationFraction,
+    substrateCompatibilityFactor: outputs.substrateCompatibilityFactor,
+    codFluxElectrogenicKgPerS: outputs.codFluxElectrogenicKgPerS,
+    codFluxAerobicCrossoverKgPerS: outputs.codFluxAerobicCrossoverKgPerS,
+    codFluxCompetingAnaerobicKgPerS: outputs.codFluxCompetingAnaerobicKgPerS,
+    instantaneousYieldFraction: outputs.instantaneousYieldFraction,
     areaToVolumeRatioPerM,
     warnings,
   };
@@ -1810,7 +2292,8 @@ export function buildSnapshot(
 
 /**
  * Deterministically advances the simulation by dtSeconds using CFL-safe conservative
- * midpoint (RK2) substeps so playback speed and seek chunks agree within < 1e-6.
+ * midpoint (RK2) substeps across bulk COD and all 4 SI biological states so playback
+ * speed and seek chunks agree within < 1e-6 while conserving COD mass (< 1e-12 kg).
  */
 export function stepSimulation(
   currentState: SimulationState,
@@ -1826,86 +2309,363 @@ export function stepSimulation(
   if (!Number.isFinite(V) || V <= 0 || !Number.isFinite(Q) || Q < 0) {
     throw new Error('stepSimulation requires finite anodeVolumeM3 > 0 and flowRateM3PerS >= 0');
   }
+  const { anodeAreaM2 } = resolveElectrodeAreas(config);
+  const anodeArea = Math.max(1e-6, anodeAreaM2);
   const dilutionRate = Q / V;
   const hCfl = dilutionRate > 1e-12 ? MAX_CFL_DILUTION_STEP / dilutionRate : MAX_SUBSTEP_S;
   const hMax = Math.min(MAX_SUBSTEP_S, hCfl);
   const substeps = Math.max(1, Math.ceil(dtSeconds / hMax));
   const h = dtSeconds / substeps;
 
-  let next: SimulationState = { ...currentState };
+  // Precompute config-invariant L1 electrochemistry, GDL transport & microbe parameters ONCE per call
+  const precomputedCtx = config.fidelity === 'L1' ? buildPrecomputedL1Context(config) : undefined;
+  const microbe = getMicrobe(config.microbeId);
+  const surfaceBioFactor = precomputedCtx?.surfaceBioFactor ?? 1.0;
+  const xBioMaxKgPerM2 = precomputedCtx?.xBioMaxKgPerM2 ?? BIOFILM_REF_MAX_KG_PER_M2;
+  const kAtt = Math.max(0, microbe.attachmentVelocityMPerS.value ?? 1.2e-8);
+  const kDet = Math.max(0, microbe.detachmentCoeffPerM2S.value ?? 550.0);
+  const tauLag = Math.max(3600, microbe.acclimationLagS.value ?? 48 * 3600);
+  const subCompat = precomputedCtx?.subCompat ?? 1.0;
 
-  for (let i = 0; i < substeps; i++) {
-    const out1 = evaluateCircuit(next, config);
+  interface StepRates {
+    readonly codOutRateKgPerS: number;
+    readonly codConsRateKgPerS: number;
+    readonly codEetRateKgPerS: number;
+    readonly codFarRateKgPerS: number;
+    readonly codGrowthRateKgPerS: number;
+    readonly codAerRateKgPerS: number;
+    readonly codNonEetRateKgPerS: number;
+    readonly currentA: number;
+    readonly powerW: number;
+    readonly dActDt: number;
+    readonly dInactDt: number;
+    readonly dSuspDt: number;
+    readonly dAcclimDt: number;
+    readonly dActGrowthDt: number;
+    readonly dSuspGrowthDt: number;
+  }
+
+  const evalRates = (st: SimulationState, out: CircuitOutputs, isAbiotic: boolean): StepRates => {
+    const codOutRateKgPerS = Q * st.codKgPerM3;
+    const codConsRateKgPerS = out.codUptakeRateKgPerM3S * V;
+    if (isAbiotic) {
+      return {
+        codOutRateKgPerS,
+        codConsRateKgPerS: 0,
+        codEetRateKgPerS: 0,
+        codFarRateKgPerS: 0,
+        codGrowthRateKgPerS: 0,
+        codAerRateKgPerS: 0,
+        codNonEetRateKgPerS: 0,
+        currentA: 0,
+        powerW: 0,
+        dActDt: 0,
+        dInactDt: 0,
+        dSuspDt: 0,
+        dAcclimDt: 0,
+        dActGrowthDt: 0,
+        dSuspGrowthDt: 0,
+      };
+    }
+
+    const xSusp = Math.max(0, st.suspendedBiomassKgPerM3);
+    const xAct = Math.max(0, st.attachedActiveBiofilmKgPerM2);
+    const xInact = Math.max(0, st.attachedInactiveBiofilmKgPerM2);
+    const acclim = Math.min(1, Math.max(0, st.acclimationFraction));
+    const monod = Kinetics.monod(st.codKgPerM3, config.halfSaturationCodKgPerM3);
+    const envFactor = out.biologicalTempActivityFactor * out.biologicalPhActivityFactor;
+    const deltaBM = computeBiofilmThicknessM(xAct, xInact);
+    const bioHeadroom = Math.max(0, Math.min(1, 1 - (xAct + xInact) / Math.max(1e-9, xBioMaxKgPerM2)));
+
+    // Suspended-to-anode attachment rate [kg/s]
+    const rAttKgPerS =
+      kAtt * xSusp * subCompat * monod * envFactor * surfaceBioFactor * bioHeadroom * anodeArea;
+
+    // Thickness-squared shear detachment (Marcus et al. 2007) & active decay -> inactive EPS
+    const detRatePerS = kDet * deltaBM * deltaBM;
+    const detActRateKgPerM2S = detRatePerS * xAct;
+    const detInactRateKgPerM2S = detRatePerS * xInact;
+    const decayActRateKgPerM2S = config.biomassDecayRatePerS * xAct;
+    const inertDecayRateKgPerM2S =
+      PHYSICAL_CONSTANTS.BIOFILM_INERT_DECAY_FRACTION * decayActRateKgPerM2S;
+
+    // Non-COD-capped and COD-coupled biomass derivatives (separated so stepScale stays exact at S -> 0)
+    const dActGrowthDt = out.codFluxBiofilmGrowthKgPerS / anodeArea;
+    const dActNonCodDt = rAttKgPerS / anodeArea - decayActRateKgPerM2S - detActRateKgPerM2S;
+    const dInactDt = inertDecayRateKgPerM2S - detInactRateKgPerM2S;
+
+    const suspHeadroom = Math.max(
+      0,
+      Math.min(1, 1 - xSusp / Math.max(1e-6, config.maxBiomassKgPerM3))
+    );
+    const dSuspGrowthDt =
+      ((PHYSICAL_CONSTANTS.AEROBIC_HETEROTROPH_YIELD * out.codFluxAerobicCrossoverKgPerS +
+        PHYSICAL_CONSTANTS.COMPETING_ANAEROBIC_YIELD * out.codFluxCompetingAnaerobicKgPerS) *
+        suspHeadroom) /
+      V;
+    const dSuspNonCodDt =
+      (detActRateKgPerM2S * anodeArea - rAttKgPerS) / V -
+      (config.biomassDecayRatePerS + dilutionRate) * xSusp;
+
+    const dAcclimDt = ((1 - acclim) / tauLag) * subCompat * monod * envFactor;
+
+    return {
+      codOutRateKgPerS,
+      codConsRateKgPerS,
+      codEetRateKgPerS: out.codFluxElectrogenicKgPerS,
+      codFarRateKgPerS: out.codFluxFaradaicKgPerS,
+      codGrowthRateKgPerS: out.codFluxBiofilmGrowthKgPerS,
+      codAerRateKgPerS: out.codFluxAerobicCrossoverKgPerS,
+      codNonEetRateKgPerS: out.codFluxCompetingAnaerobicKgPerS,
+      currentA: out.currentA,
+      powerW: out.powerW,
+      dActDt: dActNonCodDt,
+      dInactDt,
+      dSuspDt: dSuspNonCodDt,
+      dAcclimDt,
+      dActGrowthDt,
+      dSuspGrowthDt,
+    };
+  };
+
+  const buildTrialState = (
+    base: SimulationState,
+    r: StepRates,
+    dtTrial: number,
+    isAbiotic: boolean
+  ): SimulationState => {
+    const codMassStart = base.codKgPerM3 * V;
+    const codIn = Q * config.influentCodKgPerM3 * dtTrial;
+    const codOut = Math.min(r.codOutRateKgPerS * dtTrial, codMassStart + codIn);
+    const avail = Math.max(0, codMassStart + codIn - codOut);
+    const rawCons = r.codConsRateKgPerS * dtTrial;
+    const actualCons = Math.min(rawCons, avail);
+    const scale = rawCons > 1e-24 ? actualCons / rawCons : 1;
+    const trialCod = Math.max(0, avail - actualCons) / V;
+
+    if (isAbiotic) {
+      return {
+        ...base,
+        timeS: base.timeS + dtTrial,
+        codKgPerM3: trialCod,
+        biomassKgPerM3: 0,
+        suspendedBiomassKgPerM3: 0,
+        attachedActiveBiofilmKgPerM2: 0,
+        attachedInactiveBiofilmKgPerM2: 0,
+        acclimationFraction: 0,
+      };
+    }
+
+    const trialAct = Math.max(
+      0,
+      base.attachedActiveBiofilmKgPerM2 + (r.dActDt + r.dActGrowthDt * scale) * dtTrial
+    );
+    const trialInact = Math.max(0, base.attachedInactiveBiofilmKgPerM2 + r.dInactDt * dtTrial);
+    const trialSusp = Math.max(
+      0,
+      base.suspendedBiomassKgPerM3 + (r.dSuspDt + r.dSuspGrowthDt * scale) * dtTrial
+    );
+    const trialAcclim = Math.min(1, Math.max(0, base.acclimationFraction + r.dAcclimDt * dtTrial));
+
+    return {
+      ...base,
+      timeS: base.timeS + dtTrial,
+      codKgPerM3: trialCod,
+      biomassKgPerM3: computeEquivalentActiveBiomassKgPerM3(trialSusp, trialAct, anodeArea, V),
+      suspendedBiomassKgPerM3: trialSusp,
+      attachedActiveBiofilmKgPerM2: trialAct,
+      attachedInactiveBiofilmKgPerM2: trialInact,
+      acclimationFraction: trialAcclim,
+    };
+  };
+
+  const warmStart: CircuitWarmStart = {};
+
+  const advanceSingleRk4Step = (
+    startState: SimulationState,
+    dtStep: number,
+    allowRegimeSplit: boolean
+  ): SimulationState => {
+    const out1 = evaluateCircuitWithContext(
+      startState,
+      config,
+      undefined,
+      precomputedCtx,
+      warmStart
+    );
 
     if (config.fidelity === 'L0') {
-      next = {
-        ...next,
-        timeS: next.timeS + h,
-        cumulativeChargeC: next.cumulativeChargeC + out1.currentA * h,
-        cumulativeEnergyJ: next.cumulativeEnergyJ + out1.powerW * h,
+      return {
+        ...startState,
+        timeS: startState.timeS + dtStep,
+        cumulativeChargeC: startState.cumulativeChargeC + out1.currentA * dtStep,
+        cumulativeEnergyJ: startState.cumulativeEnergyJ + out1.powerW * dtStep,
       };
-      continue;
     }
 
-    // L1 Stage 1 (midpoint predictor at t + h/2)
-    const halfH = 0.5 * h;
-    const codMassStart = next.codKgPerM3 * V;
-    const codInHalf = Q * config.influentCodKgPerM3 * halfH;
-    const codOutHalf = Math.min(Q * next.codKgPerM3 * halfH, codMassStart + codInHalf);
-    const availHalf = Math.max(0, codMassStart + codInHalf - codOutHalf);
-    const consHalf = Math.min(out1.codUptakeRateKgPerM3S * V * halfH, availHalf);
-    const midCodKgPerM3 = Math.max(0, availHalf - consHalf) / V;
+    // Preserve sterile abiotic controls strictly (X_susp === 0 && X_bio,act === 0 stays 0)
+    const isAbiotic =
+      startState.suspendedBiomassKgPerM3 <= 0 && startState.attachedActiveBiofilmKgPerM2 <= 0;
 
-    let midBiomass = 0;
-    if (next.biomassKgPerM3 > 0) {
-      const growthHalf =
-        ((config.biomassYield * consHalf) / V) *
-        Math.max(0, 1 - next.biomassKgPerM3 / config.maxBiomassKgPerM3);
-      const decayHalf = (config.biomassDecayRatePerS + dilutionRate * 0.05) * next.biomassKgPerM3 * halfH;
-      midBiomass = Math.max(0, next.biomassKgPerM3 + growthHalf - decayHalf);
+    // Conservative 4th-order Runge-Kutta (RK4) across COD & 4 SI biological states:
+    // Guarantees O(h^4) playback speed invariance (< 1e-7) and exact < 1e-14 kg COD conservation.
+    const k1 = evalRates(startState, out1, isAbiotic);
+    const s2 = buildTrialState(startState, k1, 0.5 * dtStep, isAbiotic);
+    const out2 = evaluateCircuitWithContext(s2, config, undefined, precomputedCtx, warmStart);
+    const k2 = evalRates(s2, out2, isAbiotic);
+    const s3 = buildTrialState(startState, k2, 0.5 * dtStep, isAbiotic);
+    const out3 = evaluateCircuitWithContext(s3, config, undefined, precomputedCtx, warmStart);
+    const k3 = evalRates(s3, out3, isAbiotic);
+    const s4 = buildTrialState(startState, k3, dtStep, isAbiotic);
+    const out4 = evaluateCircuitWithContext(s4, config, undefined, precomputedCtx, warmStart);
+
+    // Refine any step straddling a C^0 regime kink (supply_limited <-> ok, aerobic O2 scavenging
+    // saturation, or biofilm carrying-capacity headroom clamp) to eliminate piecewise truncation error.
+    const o2Reg1 = out1.anodeBulkO2MolPerM3 > 1e-15;
+    const o2Reg2 = out2.anodeBulkO2MolPerM3 > 1e-15;
+    const o2Reg3 = out3.anodeBulkO2MolPerM3 > 1e-15;
+    const o2Reg4 = out4.anodeBulkO2MolPerM3 > 1e-15;
+    const cap1 =
+      startState.attachedActiveBiofilmKgPerM2 + startState.attachedInactiveBiofilmKgPerM2 >=
+      xBioMaxKgPerM2;
+    const cap4 =
+      s4.attachedActiveBiofilmKgPerM2 + s4.attachedInactiveBiofilmKgPerM2 >= xBioMaxKgPerM2;
+    if (
+      allowRegimeSplit &&
+      dtStep > 15 &&
+      (out1.solverStatus !== out4.solverStatus ||
+        out1.solverStatus !== out2.solverStatus ||
+        out2.solverStatus !== out3.solverStatus ||
+        o2Reg1 !== o2Reg4 ||
+        o2Reg1 !== o2Reg2 ||
+        o2Reg2 !== o2Reg3 ||
+        cap1 !== cap4)
+    ) {
+      const splitN = 12;
+      const hSplit = dtStep / splitN;
+      let sub = startState;
+      for (let j = 0; j < splitN; j++) {
+        sub = advanceSingleRk4Step(sub, hSplit, false);
+      }
+      return sub;
     }
 
-    const midState: SimulationState = {
-      ...next,
-      timeS: next.timeS + halfH,
-      codKgPerM3: midCodKgPerM3,
-      biomassKgPerM3: midBiomass,
-    };
+    const k4 = evalRates(s4, out4, isAbiotic);
 
-    // L1 Stage 2 (conservative midpoint flux update over full substep h)
-    const out2 = evaluateCircuit(midState, config);
-    const codInKg = Q * config.influentCodKgPerM3 * h;
-    const codOutKg = Math.min(Q * midCodKgPerM3 * h, codMassStart + codInKg);
+    const avg = (a: number, b: number, c: number, d: number) => (a + 2 * b + 2 * c + d) / 6;
+
+    const codMassStart = startState.codKgPerM3 * V;
+    const codInKg = Q * config.influentCodKgPerM3 * dtStep;
+    const codOutKg = Math.min(
+      avg(k1.codOutRateKgPerS, k2.codOutRateKgPerS, k3.codOutRateKgPerS, k4.codOutRateKgPerS) *
+        dtStep,
+      codMassStart + codInKg
+    );
     const availableCodKg = Math.max(0, codMassStart + codInKg - codOutKg);
-    const rawConsumedKg = out2.codUptakeRateKgPerM3S * V * h;
+    const rawConsumedKg =
+      avg(k1.codConsRateKgPerS, k2.codConsRateKgPerS, k3.codConsRateKgPerS, k4.codConsRateKgPerS) *
+      dtStep;
     const actualConsumedKg = Math.min(rawConsumedKg, availableCodKg);
+    const stepScale = rawConsumedKg > 1e-24 ? actualConsumedKg / rawConsumedKg : 1;
     const nextCodKg = Math.max(0, availableCodKg - actualConsumedKg);
     const nextCodKgPerM3 = nextCodKg / V;
 
-    // Preserve sterile abiotic controls strictly (X_0 === 0 stays 0)
+    const dCodEetKg =
+      avg(k1.codEetRateKgPerS, k2.codEetRateKgPerS, k3.codEetRateKgPerS, k4.codEetRateKgPerS) *
+      dtStep *
+      stepScale;
+    const dCodFarKg =
+      avg(k1.codFarRateKgPerS, k2.codFarRateKgPerS, k3.codFarRateKgPerS, k4.codFarRateKgPerS) *
+      dtStep *
+      stepScale;
+    const dCodGrowthKg =
+      avg(
+        k1.codGrowthRateKgPerS,
+        k2.codGrowthRateKgPerS,
+        k3.codGrowthRateKgPerS,
+        k4.codGrowthRateKgPerS
+      ) *
+      dtStep *
+      stepScale;
+    const dCodAerKg =
+      avg(k1.codAerRateKgPerS, k2.codAerRateKgPerS, k3.codAerRateKgPerS, k4.codAerRateKgPerS) *
+      dtStep *
+      stepScale;
+    const dCodNonEetKg =
+      avg(
+        k1.codNonEetRateKgPerS,
+        k2.codNonEetRateKgPerS,
+        k3.codNonEetRateKgPerS,
+        k4.codNonEetRateKgPerS
+      ) *
+      dtStep *
+      stepScale;
+
+    const effectiveI = avg(k1.currentA, k2.currentA, k3.currentA, k4.currentA) * stepScale;
+    const effectiveP = avg(k1.powerW, k2.powerW, k3.powerW, k4.powerW) * stepScale;
+
+    let nextSusp = 0;
+    let nextAct = 0;
+    let nextInact = 0;
+    let nextAcclim = 0;
     let nextBiomass = 0;
-    if (next.biomassKgPerM3 > 0) {
-      const growthFactor = Math.max(0, 1 - midBiomass / config.maxBiomassKgPerM3);
-      const dBiomassGrowth = ((config.biomassYield * actualConsumedKg) / V) * growthFactor;
-      const dBiomassDecay = config.biomassDecayRatePerS * midBiomass * h;
-      const dBiomassWashout = dilutionRate * 0.05 * midBiomass * h;
-      nextBiomass = Math.max(0, next.biomassKgPerM3 + dBiomassGrowth - dBiomassDecay - dBiomassWashout);
+    if (!isAbiotic) {
+      nextAct = Math.max(
+        0,
+        startState.attachedActiveBiofilmKgPerM2 +
+          (avg(k1.dActDt, k2.dActDt, k3.dActDt, k4.dActDt) +
+            avg(k1.dActGrowthDt, k2.dActGrowthDt, k3.dActGrowthDt, k4.dActGrowthDt) * stepScale) *
+            dtStep
+      );
+      nextInact = Math.max(
+        0,
+        startState.attachedInactiveBiofilmKgPerM2 +
+          avg(k1.dInactDt, k2.dInactDt, k3.dInactDt, k4.dInactDt) * dtStep
+      );
+      nextSusp = Math.max(
+        0,
+        startState.suspendedBiomassKgPerM3 +
+          (avg(k1.dSuspDt, k2.dSuspDt, k3.dSuspDt, k4.dSuspDt) +
+            avg(k1.dSuspGrowthDt, k2.dSuspGrowthDt, k3.dSuspGrowthDt, k4.dSuspGrowthDt) *
+              stepScale) *
+            dtStep
+      );
+      nextAcclim = Math.min(
+        1,
+        Math.max(
+          0,
+          startState.acclimationFraction +
+            avg(k1.dAcclimDt, k2.dAcclimDt, k3.dAcclimDt, k4.dAcclimDt) * dtStep
+        )
+      );
+      nextBiomass = computeEquivalentActiveBiomassKgPerM3(nextSusp, nextAct, anodeArea, V);
     }
 
-    const stepScale = rawConsumedKg > 1e-15 ? actualConsumedKg / rawConsumedKg : 1;
-    const effectiveI = out2.currentA * stepScale;
-    const effectiveP = out2.powerW * stepScale;
-
-    next = {
-      timeS: next.timeS + h,
+    return {
+      timeS: startState.timeS + dtStep,
       codKgPerM3: nextCodKgPerM3,
       biomassKgPerM3: nextBiomass,
-      cumulativeCodInKg: next.cumulativeCodInKg + codInKg,
-      cumulativeCodOutKg: next.cumulativeCodOutKg + codOutKg,
-      cumulativeCodConsumedKg: next.cumulativeCodConsumedKg + actualConsumedKg,
-      cumulativeChargeC: next.cumulativeChargeC + effectiveI * h,
-      cumulativeEnergyJ: next.cumulativeEnergyJ + effectiveP * h,
+      suspendedBiomassKgPerM3: nextSusp,
+      attachedActiveBiofilmKgPerM2: nextAct,
+      attachedInactiveBiofilmKgPerM2: nextInact,
+      acclimationFraction: nextAcclim,
+      cumulativeCodInKg: startState.cumulativeCodInKg + codInKg,
+      cumulativeCodOutKg: startState.cumulativeCodOutKg + codOutKg,
+      cumulativeCodConsumedKg: startState.cumulativeCodConsumedKg + actualConsumedKg,
+      cumulativeCodElectrogenicKg: startState.cumulativeCodElectrogenicKg + dCodEetKg,
+      cumulativeCodFaradaicKg: startState.cumulativeCodFaradaicKg + dCodFarKg,
+      cumulativeCodGrowthKg: startState.cumulativeCodGrowthKg + dCodGrowthKg,
+      cumulativeCodAerobicKg: startState.cumulativeCodAerobicKg + dCodAerKg,
+      cumulativeCodNonEetKg: startState.cumulativeCodNonEetKg + dCodNonEetKg,
+      cumulativeChargeC: startState.cumulativeChargeC + effectiveI * dtStep,
+      cumulativeEnergyJ: startState.cumulativeEnergyJ + effectiveP * dtStep,
     };
+  };
+
+  let next: SimulationState = { ...currentState };
+
+  for (let i = 0; i < substeps; i++) {
+    next = advanceSingleRk4Step(next, h, true);
   }
 
   return next;

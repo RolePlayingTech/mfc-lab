@@ -209,12 +209,25 @@ describe('Issue #5 — n_rds = 1 Asymmetric & Parallel Cathode ORR Kinetics', ()
     const marginalHigh = (s20.powerDensityMWPerM2 - s05.powerDensityMWPerM2) / (2.0 - 0.5);
     expect(marginalHigh).toBeLessThan(marginalLow * 0.25);
 
-    // Changing cathode catalyst or loading NEVER alters biological COD uptake rate r_COD
-    expect(s0.outputs.codUptakeRateKgPerM3S).toBeCloseTo(s05.outputs.codUptakeRateKgPerM3S, 15);
-    expect(bareSnap.outputs.codUptakeRateKgPerM3S).toBeCloseTo(
-      s20.outputs.codUptakeRateKgPerM3S,
-      15
-    );
+    // Coupled 3-pathway COD balance: Faradaic COD oxidation tracks current strictly via Faraday's law,
+    // while intrinsic anodic biological capacity at OCV is 100% invariant to cathode catalyst & loading
+    const cPerKg =
+      (PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY) /
+      PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
+    for (const sn of [s0, s05, s20, bareSnap]) {
+      expect(sn.outputs.codFluxFaradaicKgPerS).toBeCloseTo(sn.outputs.currentA / cPerKg, 16);
+    }
+    const ocv0 = evaluateCircuit(createDevelopedReferenceState(base), {
+      ...base,
+      catalystLoadingMgPerCm2: 0,
+      externalResistanceOhm: Number.POSITIVE_INFINITY,
+    });
+    const ocv20 = evaluateCircuit(createDevelopedReferenceState(base), {
+      ...base,
+      catalystLoadingMgPerCm2: 2.0,
+      externalResistanceOhm: Number.POSITIVE_INFINITY,
+    });
+    expect(ocv0.electronSupplyBoundA).toBeCloseTo(ocv20.electronSupplyBoundA, 15);
   });
 });
 
@@ -714,14 +727,26 @@ describe('Issue #5 — Schema v0.4.0 Migration, OCV Infinity, L0 Independence & 
       }
     }
 
-    // Crossover-dominated regime (I_bio <= I_cross,0): exact fixed point is strictly I = 0
-    const zeroNetCfg: SimulationConfig = {
+    // Severely O2-inhibited low-biomass/low-COD regime closes exact supply fixed point without violating ceiling,
+    // and truly zero supply (depleted COD or incompatible glucose donor) yields exact I = 0
+    const lowBioCfg: SimulationConfig = {
       ...cloneConfig(AIR_CATHODE_MFC_PRESET),
       initialCodKgPerM3: 0.01,
       influentCodKgPerM3: 0.01,
       initialBiomassKgPerM3: 0.005,
       externalResistanceOhm: 10,
       gdlId: 'ptfe-0dl',
+    };
+    const lowBioSnap = buildSnapshot(createInitialState(lowBioCfg), lowBioCfg, 'reference');
+    expect(lowBioSnap.outputs.solverStatus).toBe('supply_limited');
+    expect(lowBioSnap.outputs.currentA).toBeLessThanOrEqual(
+      lowBioSnap.outputs.electronSupplyBoundA + 1e-15
+    );
+    expect(lowBioSnap.outputs.oxygenInhibitionFactor).toBeLessThan(0.65);
+
+    const zeroNetCfg: SimulationConfig = {
+      ...lowBioCfg,
+      substrateType: 'glucose', // Geobacter has 0% direct glucose compatibility -> exact 0 supply
     };
     const zeroSnap = buildSnapshot(createInitialState(zeroNetCfg), zeroNetCfg, 'reference');
     expect(zeroSnap.outputs.currentA).toBe(0);

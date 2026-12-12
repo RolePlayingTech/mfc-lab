@@ -191,6 +191,7 @@ export function runPhysicsSanityChecks(
   const voltageBalanceOk = isClosedBranch && Math.abs(vResidual) <= 1e-5;
   const isReference = snapshot.snapshotKind === 'reference';
   const ceValue = isReference ? outputs.instantaneousCe : snapshot.coulombicEfficiency;
+  const cePlusYield = outputs.instantaneousCe + outputs.instantaneousYieldFraction;
 
   const checks: PhysicsCheckItem[] = [
     {
@@ -200,8 +201,8 @@ export function runPhysicsSanityChecks(
     },
     {
       id: 'ce_bound',
-      passed: ceValue >= 0 && ceValue <= 1 + 1e-9,
-      detail: `${isReference ? 'CE_inst' : 'CE'} = ${(ceValue * 100).toFixed(1)}% ≤ 100%`,
+      passed: ceValue >= 0 && ceValue <= 1 + 1e-9 && cePlusYield <= 1 + 1e-9,
+      detail: `${isReference ? 'CE_inst' : 'CE'} = ${(ceValue * 100).toFixed(1)}% (CE+Y = ${(cePlusYield * 100).toFixed(1)}% ≤ 100%)`,
     },
     {
       id: 'voltage_ceiling',
@@ -515,6 +516,7 @@ const STRUCTURAL_CONFIG_KEYS = [
   'surfaceTreatmentId',
   'membraneMaterialId',
   'microbeId',
+  'substrateType',
   'gdlId',
   'anodeVolumeM3',
   'anodeAreaM2',

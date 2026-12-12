@@ -8,9 +8,18 @@ export type ModelFidelity = 'L0' | 'L1';
 
 export type ReferenceElectrodeScale = 'SHE' | 'AgAgCl_satKCl';
 
-export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0' | '0.5.0';
+export type SchemaVersion = '0.2.0' | '0.3.0' | '0.4.0' | '0.5.0' | '0.6.0';
 
-export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.5.0';
+export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.6.0';
+
+export type SubstrateType = 'acetate' | 'lactate' | 'glucose' | 'wastewater';
+
+export const SUBSTRATE_TYPES: readonly SubstrateType[] = [
+  'acetate',
+  'lactate',
+  'glucose',
+  'wastewater',
+] as const;
 
 export type ConductivityBasis = 'reference_25C' | 'measured_at_operating_T';
 
@@ -120,6 +129,8 @@ export interface SimulationConfig {
   surfaceTreatmentId: string;
   membraneMaterialId: string;
   microbeId: string;
+  /** Feed / electron-donor substrate chemistry (checked against organism compatibility in L1) */
+  substrateType: SubstrateType;
 
   /** Catalogue-first cathode assembly preset (optional; null when customized) */
   cathodeAssemblyPresetId?: string | null;
@@ -206,14 +217,32 @@ export interface SimulationState {
   timeS: number;
   /** Current biodegradable COD concentration S [kg O2-eq/m³] */
   codKgPerM3: number;
-  /** Current active biomass concentration X [kg COD-eq/m³] */
+  /** Total equivalent active biomass concentration X_susp + X_bio,act*(A_a/V) [kg COD-eq/m³] */
   biomassKgPerM3: number;
+  /** Planktonic / suspended biomass concentration X_susp [kg COD-eq/m³] */
+  suspendedBiomassKgPerM3: number;
+  /** Attached electrogenically active anode biofilm X_bio,act [kg COD-eq/m² projected anode] */
+  attachedActiveBiofilmKgPerM2: number;
+  /** Attached inactive / dead / EPS biofilm layer X_bio,inact [kg COD-eq/m² projected anode] */
+  attachedInactiveBiofilmKgPerM2: number;
+  /** Biofilm physiological adaptation / acclimation factor [0..1] */
+  acclimationFraction: number;
   /** Cumulative biodegradable COD introduced via influent [kg O2-eq] */
   cumulativeCodInKg: number;
   /** Cumulative biodegradable COD leaving via effluent [kg O2-eq] */
   cumulativeCodOutKg: number;
-  /** Cumulative COD oxidized/consumed by microbes [kg O2-eq] */
+  /** Cumulative COD oxidized/consumed across all 3 pathways [kg O2-eq] */
   cumulativeCodConsumedKg: number;
+  /** Cumulative COD consumed by electrogenic pathway (faradaic + biofilm growth/maint) [kg O2-eq] */
+  cumulativeCodElectrogenicKg: number;
+  /** Cumulative COD directly converted to external faradaic current [kg O2-eq] */
+  cumulativeCodFaradaicKg: number;
+  /** Cumulative COD assimilated into attached electrogenic biofilm biomass [kg O2-eq] */
+  cumulativeCodGrowthKg: number;
+  /** Cumulative COD consumed aerobically by O2 crossover heterotrophs [kg O2-eq] */
+  cumulativeCodAerobicKg: number;
+  /** Cumulative COD consumed by competing anaerobic non-EET pathways (ferm./meth.) [kg O2-eq] */
+  cumulativeCodNonEetKg: number;
   /** Cumulative electric charge transferred through external circuit [C] */
   cumulativeChargeC: number;
   /** Cumulative gross electrical energy delivered to external load [J] */
@@ -279,10 +308,28 @@ export interface CircuitOutputs {
   oxygenOrrFluxMolPerS: number;
   /** Parasitic oxygen crossover flux entering anode chamber [mol O₂/s] */
   oxygenCrossoverFluxMolPerS: number;
-  /** Aerobic COD sink consumed by crossover oxygen min(r_COD·V, M_O2·ṅ_O2,cross) [kg COD/s] */
+  /** Aerobic COD sink consumed by crossover oxygen min(r_aer_cap, M_O2·ṅ_O2,cross) [kg COD/s] */
   aerobicCodSinkKgPerS: number;
-  /** Anaerobic COD available after deducting crossover oxygen sink [kg COD/s] */
+  /** Anaerobic COD consumed across electrogenic + competing non-EET pathways [kg COD/s] */
   anaerobicCodAvailableKgPerS: number;
+  /** Pathway 1: Total electrogenic COD demand (faradaic + growth + maintenance; strictly 0 at OCV) [kg COD/s] */
+  codFluxElectrogenicKgPerS: number;
+  /** Pathway 1a: Faradaic COD oxidized directly to external current M_O2·I/(4F) [kg COD/s] */
+  codFluxFaradaicKgPerS: number;
+  /** Pathway 1b: Net electrogenic biofilm assimilation flux [kg COD/s] */
+  codFluxBiofilmGrowthKgPerS: number;
+  /** Pathway 2: Aerobic O2-crossover heterotrophic COD flux [kg COD/s] */
+  codFluxAerobicCrossoverKgPerS: number;
+  /** Pathway 3: Competing anaerobic non-EET (fermentation/methanogenesis) COD flux [kg COD/s] */
+  codFluxCompetingAnaerobicKgPerS: number;
+  /** Dimensionless organism-substrate compatibility factor [0..1] */
+  substrateCompatibilityFactor: number;
+  /** Dimensionless anaerobic oxygen-inhibition factor K_I/(K_I + C_O2,an) in (0, 1] */
+  oxygenInhibitionFactor: number;
+  /** Reduced-order quasi-steady dissolved O2 in anode bulk [mol O2/m³] */
+  anodeBulkO2MolPerM3: number;
+  /** Instantaneous biofilm biomass yield share ṁ_growth,e / ṁ_COD,total [0..1] (CE_inst + Y_inst <= 1) */
+  instantaneousYieldFraction: number;
   reversibleVoltageV: number;
   /** Anode half-cell Nernst equilibrium potential vs SHE [V vs SHE] (acetate/bicarbonate ref, Logan 2006) */
   anodeEquilibriumPotentialSheV: number;
@@ -358,8 +405,30 @@ export interface SimulationSnapshot {
   massBalanceResidualKg: number;
   /** Voltage balance residual [V]: E_rev - (V_term + all losses), non-zero when constrained/capped */
   voltageBalanceResidualV: number;
-  /** Normalized biofilm thickness proxy [0..1] for deterministic visual mapping */
+  /** Normalized biofilm coverage [0..1] (0 when abiotic X = 0) */
   biofilmCoverage: number;
+  /** Derived physical biofilm thickness (X_bio,act + X_bio,inact) / rho_bio [m] (strictly distinct from electrode thickness L_a) */
+  biofilmThicknessM: number;
+  /** Derived physical biofilm thickness [µm] */
+  biofilmThicknessUm: number;
+  /** Suspended / planktonic biomass [mg COD/L] */
+  suspendedBiomassMgPerL: number;
+  /** Attached electrogenically active biofilm loading [g COD/m² projected anode] */
+  attachedActiveBiofilmGPerM2: number;
+  /** Attached inactive / EPS biofilm loading [g COD/m² projected anode] */
+  attachedInactiveBiofilmGPerM2: number;
+  /** Biofilm physiological acclimation factor [0..1] */
+  acclimationFraction: number;
+  /** Dimensionless organism-substrate compatibility factor [0..1] */
+  substrateCompatibilityFactor: number;
+  /** Pathway 1: Electrogenic COD flux [kg COD/s] (strictly 0 at OCV) */
+  codFluxElectrogenicKgPerS: number;
+  /** Pathway 2: Aerobic O2-crossover COD flux [kg COD/s] */
+  codFluxAerobicCrossoverKgPerS: number;
+  /** Pathway 3: Competing anaerobic non-EET COD flux [kg COD/s] */
+  codFluxCompetingAnaerobicKgPerS: number;
+  /** Instantaneous electrogenic biofilm yield fraction [0..1] (CE_inst + Y_inst <= 1) */
+  instantaneousYieldFraction: number;
   /** Area-to-volume ratio A_a/V [m²/m³] */
   areaToVolumeRatioPerM: number;
   warnings: string[];
@@ -607,6 +676,16 @@ export interface HistoryPoint {
   codRemovalFraction: number;
   biomassKgPerM3: number;
   biofilmCoverage: number;
+  biofilmThicknessUm: number;
+  suspendedBiomassMgPerL: number;
+  attachedActiveBiofilmGPerM2: number;
+  attachedInactiveBiofilmGPerM2: number;
+  acclimationFraction: number;
+  substrateCompatibilityFactor: number;
+  codFluxElectrogenicKgPerS: number;
+  codFluxAerobicCrossoverKgPerS: number;
+  codFluxCompetingAnaerobicKgPerS: number;
+  instantaneousYieldFraction: number;
   coulombicEfficiency: number;
   instantaneousCe: number;
   cumulativeChargeC: number;

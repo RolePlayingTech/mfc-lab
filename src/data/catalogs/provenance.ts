@@ -77,7 +77,9 @@ export type QuantityPhysicalBasis =
   | 'membrane_ionic'
   | 'economic_estimate'
   | 'organism_window'
-  | 'redox_potential';
+  | 'redox_potential'
+  | 'substrate_compatibility'
+  | 'biofilm_kinetics';
 
 export interface ProvenancedQuantity<TUnit extends string = string> {
   /** Numeric value in canonical SI/declared unit, or `null` strictly when `status === 'unknown'`. */
