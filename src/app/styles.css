@@ -2281,19 +2281,19 @@ button:hover:not(:disabled) {
   border: 1px solid rgba(185, 28, 28, 0.4);
 }
 
-[data-theme='dark'] .compat-pill-ok {
+.theme-dark .compat-pill-ok {
   background: rgba(20, 184, 166, 0.18);
   color: #5eead4;
   border-color: rgba(94, 234, 212, 0.35);
 }
 
-[data-theme='dark'] .compat-pill-low {
+.theme-dark .compat-pill-low {
   background: rgba(245, 158, 11, 0.18);
   color: #fcd34d;
   border-color: rgba(252, 211, 77, 0.35);
 }
 
-[data-theme='dark'] .compat-pill-incompatible {
+.theme-dark .compat-pill-incompatible {
   background: rgba(239, 68, 68, 0.22);
   color: #fca5a5;
   border-color: rgba(252, 165, 165, 0.42);
@@ -2387,7 +2387,7 @@ button:hover:not(:disabled) {
   background: #7c3aed;
 }
 
-[data-theme='dark'] .cod-seg-noneet {
+.theme-dark .cod-seg-noneet {
   background: #a78bfa;
 }
 
@@ -2395,7 +2395,7 @@ button:hover:not(:disabled) {
   background: #7c3aed;
 }
 
-[data-theme='dark'] .dot-purple {
+.theme-dark .dot-purple {
   background: #a78bfa;
 }
 

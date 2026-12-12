@@ -1867,7 +1867,8 @@ function evaluateCircuitWithContext(
     const iScavA = aO2 / bO2;
     const disc = (kiO2MolPerM3 + aO2) * (kiO2MolPerM3 + aO2) - 4 * bO2 * iBioUninhibitedMaxA * kiO2MolPerM3;
     if (disc >= 0) {
-      const iRoot = (kiO2MolPerM3 + aO2 - Math.sqrt(disc)) / (2 * bO2);
+      // Citardauq form avoids catastrophic cancellation as bO2 -> 0
+      const iRoot = (2 * iBioUninhibitedMaxA * kiO2MolPerM3) / (kiO2MolPerM3 + aO2 + Math.sqrt(disc));
       if (iRoot >= 0 && iRoot <= Math.min(iTransportMaxA, iScavA)) {
         iSupplyFixedA = iRoot;
       } else {

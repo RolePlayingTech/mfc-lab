@@ -225,14 +225,12 @@ export const Kinetics = {
       return (2 / f) * Math.asinh(0.5 * y);
     }
 
+    const closedFormEta = () =>
+      y < 0.2 ? y / f : Math.log(0.5 * y + Math.sqrt(0.25 * y * y + 1)) / (a * f);
+
     let lo = 0;
     let hi = Number.POSITIVE_INFINITY;
-    let eta =
-      initialEtaGuess !== undefined && Number.isFinite(initialEtaGuess) && initialEtaGuess > 0 && initialEtaGuess < 5.0
-        ? initialEtaGuess
-        : y < 0.2
-          ? y / f
-          : Math.log(0.5 * y + Math.sqrt(0.25 * y * y + 1)) / (a * f);
+    const tol = 1e-13 * Math.max(1, y);
 
     const ensureBracket = () => {
       if (Number.isFinite(hi)) return;
@@ -242,17 +240,58 @@ export const Kinetics = {
       }
     };
 
-    const tol = 1e-13 * Math.max(1, y);
-    for (let iter = 0; iter < 30; iter++) {
+    let eta: number;
+    if (
+      initialEtaGuess !== undefined &&
+      Number.isFinite(initialEtaGuess) &&
+      initialEtaGuess > 0 &&
+      initialEtaGuess < 5.0
+    ) {
+      // Single guarded trial step: preserves 1-2 iter fast path when warm-start is close,
+      // and discards distant/stale guesses immediately to prevent exponential Newton overshoot.
+      const ePos = Math.exp(a * f * initialEtaGuess);
+      const eNeg = Math.exp(-(1 - a) * f * initialEtaGuess);
+      const g = ePos - eNeg - y;
+      if (Math.abs(g) <= tol) return initialEtaGuess;
+      if (g < 0) lo = initialEtaGuess;
+      else hi = initialEtaGuess;
+      const dg = f * (a * ePos + (1 - a) * eNeg);
+      const next = initialEtaGuess - g / dg;
+      if (
+        g <= 4 * Math.max(1e-6, y) &&
+        Math.abs(next - initialEtaGuess) <= 0.15 &&
+        next > lo &&
+        next < hi &&
+        next < 5.0
+      ) {
+        eta = next;
+      } else {
+        lo = 0;
+        hi = Number.POSITIVE_INFINITY;
+        eta = closedFormEta();
+        ensureBracket();
+        if (!(eta > lo && eta < hi)) eta = 0.5 * (lo + hi);
+      }
+    } else {
+      eta = closedFormEta();
+    }
+
+    for (let iter = 0; iter < 40; iter++) {
       const ePos = Math.exp(a * f * eta);
       const eNeg = Math.exp(-(1 - a) * f * eta);
       const g = ePos - eNeg - y;
       if (Math.abs(g) <= tol) break;
       if (g < 0) lo = eta;
       else hi = eta;
+      if (Number.isFinite(hi) && hi - lo <= 1e-14 * Math.max(1, hi)) break;
       const dg = f * (a * ePos + (1 - a) * eNeg);
       const next = eta - g / dg;
-      if (next > lo && next < hi && next < 5.0) {
+      if (
+        next > lo &&
+        next < hi &&
+        next < 5.0 &&
+        (Number.isFinite(hi) || next <= eta + 0.25)
+      ) {
         eta = next;
       } else {
         ensureBracket();
@@ -296,23 +335,19 @@ export const Kinetics = {
     const aMin = aS < aC ? aS : aC;
     const i0Max = i0Sup > i0CatEff ? i0Sup : i0CatEff;
 
+    const closedFormEta = () => {
+      const yTot = currentDensityApm2 / (i0Sup + i0CatEff);
+      if (yTot < 0.2) return yTot / f;
+      const yS = currentDensityApm2 / i0Sup;
+      const yC = currentDensityApm2 / i0CatEff;
+      const etaS = Math.log(0.5 * yS + Math.sqrt(0.25 * yS * yS + 1)) / (aS * f);
+      const etaC = Math.log(0.5 * yC + Math.sqrt(0.25 * yC * yC + 1)) / (aC * f);
+      return etaS < etaC ? etaS : etaC;
+    };
+
     let lo = 0;
     let hi = Number.POSITIVE_INFINITY;
-    let eta: number;
-    if (
-      initialEtaGuess !== undefined &&
-      Number.isFinite(initialEtaGuess) &&
-      initialEtaGuess > 0 &&
-      initialEtaGuess < 5.0
-    ) {
-      eta = initialEtaGuess;
-    } else {
-      const yGuess = currentDensityApm2 / (i0Sup + i0CatEff);
-      eta =
-        yGuess < 0.2
-          ? yGuess / f
-          : Math.log(0.5 * yGuess + Math.sqrt(0.25 * yGuess * yGuess + 1)) / (aC * f);
-    }
+    const tol = 1e-13 * Math.max(1e-6, currentDensityApm2);
 
     const ensureBracket = () => {
       if (Number.isFinite(hi)) return;
@@ -327,8 +362,47 @@ export const Kinetics = {
       }
     };
 
-    const tol = 1e-13 * Math.max(1e-6, currentDensityApm2);
-    for (let iter = 0; iter < 24; iter++) {
+    let eta: number;
+    if (
+      initialEtaGuess !== undefined &&
+      Number.isFinite(initialEtaGuess) &&
+      initialEtaGuess > 0 &&
+      initialEtaGuess < 5.0
+    ) {
+      // Single guarded trial step: keeps 1-2 iter fast path on close warm starts,
+      // and discards distant guesses immediately to prevent exponential overshoot.
+      const ePosS = Math.exp(aS * f * initialEtaGuess);
+      const eNegS = Math.exp(-(1 - aS) * f * initialEtaGuess);
+      const ePosC = Math.exp(aC * f * initialEtaGuess);
+      const eNegC = Math.exp(-(1 - aC) * f * initialEtaGuess);
+      const g = i0Sup * (ePosS - eNegS) + i0CatEff * (ePosC - eNegC) - currentDensityApm2;
+      if (Math.abs(g) <= tol) return initialEtaGuess;
+      if (g < 0) lo = initialEtaGuess;
+      else hi = initialEtaGuess;
+      const dg =
+        f *
+        (i0Sup * (aS * ePosS + (1 - aS) * eNegS) + i0CatEff * (aC * ePosC + (1 - aC) * eNegC));
+      const next = initialEtaGuess - g / dg;
+      if (
+        g <= 4 * Math.max(1e-6, currentDensityApm2) &&
+        Math.abs(next - initialEtaGuess) <= 0.15 &&
+        next > lo &&
+        next < hi &&
+        next < 5.0
+      ) {
+        eta = next;
+      } else {
+        lo = 0;
+        hi = Number.POSITIVE_INFINITY;
+        eta = closedFormEta();
+        ensureBracket();
+        if (!(eta > lo && eta < hi)) eta = 0.5 * (lo + hi);
+      }
+    } else {
+      eta = closedFormEta();
+    }
+
+    for (let iter = 0; iter < 40; iter++) {
       const ePosS = Math.exp(aS * f * eta);
       const eNegS = Math.exp(-(1 - aS) * f * eta);
       const ePosC = Math.exp(aC * f * eta);
@@ -337,11 +411,17 @@ export const Kinetics = {
       if (Math.abs(g) <= tol) break;
       if (g < 0) lo = eta;
       else hi = eta;
+      if (Number.isFinite(hi) && hi - lo <= 1e-14 * Math.max(1, hi)) break;
       const dg =
         f *
         (i0Sup * (aS * ePosS + (1 - aS) * eNegS) + i0CatEff * (aC * ePosC + (1 - aC) * eNegC));
       const next = eta - g / dg;
-      if (next > lo && next < hi && next < 5.0) {
+      if (
+        next > lo &&
+        next < hi &&
+        next < 5.0 &&
+        (Number.isFinite(hi) || next <= eta + 0.25)
+      ) {
         eta = next;
       } else {
         ensureBracket();

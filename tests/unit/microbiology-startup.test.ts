@@ -8,7 +8,7 @@ import {
   diffExperimentConfig,
   runPhysicsSanityChecks,
 } from '../../src/simulation/analytics.ts';
-import { PHYSICAL_CONSTANTS } from '../../src/simulation/constants.ts';
+import { Kinetics, PHYSICAL_CONSTANTS } from '../../src/simulation/constants.ts';
 import {
   buildManifestCatalogProvenance,
   buildSnapshot,
@@ -485,6 +485,46 @@ describe('Issue #7 — 5. Schema 0.6.0 migration, structural diff, OCV Infinity 
         expect(snap.codFluxElectrogenicKgPerS).toBe(0);
         expect(snap.warnings).not.toContain('substrate_microbe_incompatible');
         expect(snap.warnings).not.toContain('substrate_microbe_low_compatibility');
+      }
+    }
+  });
+
+  it('matches cold-start Butler-Volmer inversion to < 1e-11 across arbitrary warm-start guesses, alpha, and current densities', () => {
+    const alphas = [0.2, 0.3, 0.4, 0.5, 0.6, 0.75];
+    const currents = [1e-6, 1e-3, 0.1, 5, 10, 20, 200];
+    const guesses = [1e-4, 0.05, 0.15, 0.25, 0.8, 1.5, 4.5];
+    const T = 298.15;
+
+    for (const alpha of alphas) {
+      for (const j of currents) {
+        const coldAsym = Kinetics.invertAsymmetricButlerVolmer(j, 0.025, alpha, T);
+        const coldPar = Kinetics.invertParallelCathodeButlerVolmer(
+          j,
+          2.5e-4,
+          0.44,
+          0.025,
+          alpha,
+          1.0,
+          T
+        );
+        for (const guess of guesses) {
+          const warmAsym = Kinetics.invertAsymmetricButlerVolmer(j, 0.025, alpha, T, guess);
+          const relAsym = Math.abs(warmAsym - coldAsym) / Math.max(1e-12, Math.abs(coldAsym));
+          expect(relAsym).toBeLessThan(1e-11);
+
+          const warmPar = Kinetics.invertParallelCathodeButlerVolmer(
+            j,
+            2.5e-4,
+            0.44,
+            0.025,
+            alpha,
+            1.0,
+            T,
+            guess
+          );
+          const relPar = Math.abs(warmPar - coldPar) / Math.max(1e-12, Math.abs(coldPar));
+          expect(relPar).toBeLessThan(1e-11);
+        }
       }
     }
   });
