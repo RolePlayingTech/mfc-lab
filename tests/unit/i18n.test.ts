@@ -38,8 +38,12 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
   it('localizes every anode and cathode material in Polish', () => {
     const anodeLabels = dictionaries.pl.research.materialLabels.anodes;
     const cathodeLabels = dictionaries.pl.research.materialLabels.cathodes;
-    expect(Object.keys(anodeLabels).sort()).toEqual(ANODE_MATERIALS.map((material) => material.id).sort());
-    expect(Object.keys(cathodeLabels).sort()).toEqual(CATHODE_MATERIALS.map((material) => material.id).sort());
+    expect(Object.keys(anodeLabels).sort()).toEqual(
+      ANODE_MATERIALS.map((material) => material.id).sort()
+    );
+    expect(Object.keys(cathodeLabels).sort()).toEqual(
+      CATHODE_MATERIALS.map((material) => material.id).sort()
+    );
     expect(anodeLabels['carbon-cloth'].name).toBe('Tkanina węglowa');
     expect(anodeLabels['carbon-felt'].description).toContain('porowatość');
     expect(cathodeLabels['pt-c'].name).toContain('Platyna');
