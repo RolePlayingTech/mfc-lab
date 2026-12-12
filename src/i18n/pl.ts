@@ -181,7 +181,32 @@ export const pl: TranslationDictionary = {
     cathodeTreatmentDeferredNote:
       'Formulacja katalizatora katody, obciążenie i warstwy PTFE GDL są konfigurowane osobno poniżej.',
     membraneType: 'Separator / membrana',
-    microbeSpecies: 'Dominujący elektrogen (16)',
+    microbeSpecies: 'Dominujący mikroorganizm elektrogenny (16)',
+    electrogenStrengths: {
+      strong: 'wysoka',
+      moderate: 'umiarkowana',
+      weak: 'niska',
+    },
+    eetMechanisms: {
+      syntrophicConsortium:
+        'Konsorcjum syntroficzne: bakterie fermentacyjne rozkładają związki organiczne do prostszych substratów, bakterie elektrogenne (m.in. Geobacteraceae) przekazują elektrony na anodę, a bakterie tlenowe zużywają przenikający tlen.',
+      directCytochromesNanowires:
+        'Bezpośredni transfer elektronów z komórki na anodę za pośrednictwem cytochromów błony zewnętrznej i przewodzących struktur zwanych nanodrutami.',
+      extracellularElectronTransfer:
+        'Pozakomórkowy transfer elektronów (EET) do elektrody; katalog nie określa dokładniej mechanizmu właściwego dla tego mikroorganizmu.',
+      flavinMediated:
+        'Transfer elektronów wspomagany przez flawiny – związki redoks przenoszące elektrony między komórką a elektrodą.',
+      phenazineMediated:
+        'Transfer elektronów za pośrednictwem fenazyn – związków aktywnych redoks, które mogą działać jako ruchome mediatory między komórką a elektrodą.',
+      directCytochromesFlavinNanowires:
+        'Bezpośredni transfer przez cytochromy błony zewnętrznej, wspomagany przez flawiny i nanodruty.',
+      lightDependent:
+        'Transfer elektronów zależny od światła, powiązany z aktywnością fotosyntetyczną komórki.',
+    },
+    mechanismLabel: 'Mechanizm EET',
+    temperatureLabel: 'Temperatura',
+    optimumLabel: 'optimum',
+    phLabel: 'pH',
     substrateType: 'Substrat / donor elektronów',
     substrates: {
       acetate: 'Octan',
