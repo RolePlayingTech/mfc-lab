@@ -1,19 +1,20 @@
 # Product vision and implementation roadmap
 
-## Current delivery plan (2026-12-11)
-The [GitHub Issues backlog](https://github.com/RolePlayingTech/mfc-lab/issues) is the actionable plan. [AGENTS.md](../AGENTS.md) is mandatory for every iteration. The older milestone sequence below is historical design context, not a current completion checklist. The existing v0.2 Studio is illustrative, not calibrated; prioritize Air-Cathode MFC while preserving the H-Cell.
+## Current delivery plan & status (updated 2026-12-12)
+The [GitHub Issues backlog](https://github.com/RolePlayingTech/mfc-lab/issues) is the actionable plan. [AGENTS.md](../AGENTS.md) is mandatory for every iteration. The older milestone sequence below is historical design context, not a current completion checklist. Built-in demonstration presets remain **illustrative** until calibrated and validated on held-out experimental data; Air-Cathode MFC is prioritized while preserving full Dual-Chamber H-Cell regression coverage.
 
-The main lab must immediately compute predictions for an explicitly declared developed-biofilm reference state as controls change. Below it, an independent optional dynamic experiment reuses the selected configuration and supports fresh, partial and mature initial conditions. Do not equate reference predictions with a proven steady state. No Play requirement for reference results.
+All **3 P0 issues** (`#1`, `#2`, `#15`) and **8 P1 issues** (`#3`, `#4`, `#5`, `#6`, `#7`, `#8`, `#9`, `#13`) are implemented, independently verified on local `main` (`85b6f60`: `118/118` unit tests, `14/14` Playwright E2E tests, `0` `npm audit` vulnerabilities, `60 FPS` Hardware GPU `AMD Radeon 760M D3D11` with `-50.7%` draw calls and `0` WebGL leaks), and closed. Untested environments (**Firefox**, **Safari/WebKit**, **physical mobile devices**, and **remote TLS/HTTPS staging**) remain explicit release caveats.
 
-| Order | Issue | Delivery focus |
-|---|---|---|
-| 1 | [#1](https://github.com/RolePlayingTech/mfc-lab/issues/1), [#13](https://github.com/RolePlayingTech/mfc-lab/issues/13) | Audit control-to-solver causality, sensitivity, numerical consistency and quality baseline |
-| 2 | [#2](https://github.com/RolePlayingTech/mfc-lab/issues/2) | Separate instant reference predictions and dynamic experiment |
-| 3 | [#3](https://github.com/RolePlayingTech/mfc-lab/issues/3) | Catalogue provenance and units |
-| 4 | [#4](https://github.com/RolePlayingTech/mfc-lab/issues/4), [#5](https://github.com/RolePlayingTech/mfc-lab/issues/5), [#6](https://github.com/RolePlayingTech/mfc-lab/issues/6), [#7](https://github.com/RolePlayingTech/mfc-lab/issues/7) | Coupled geometry, porous anode, cathode/ORR/GDL, pH/temperature and biology; stage mechanisms with evidence |
-| 5 | [#8](https://github.com/RolePlayingTech/mfc-lab/issues/8), [#9](https://github.com/RolePlayingTech/mfc-lab/issues/9) | Diagnostics, curves, measured data, calibration and independent validation (start data collection early) |
-| 6 | [#10](https://github.com/RolePlayingTech/mfc-lab/issues/10), [#11](https://github.com/RolePlayingTech/mfc-lab/issues/11), [#12](https://github.com/RolePlayingTech/mfc-lab/issues/12) | Comparative research, reproducibility, and scientific/educational visualization; maintain visual quality at every stage |
-| Deferred | [#14](https://github.com/RolePlayingTech/mfc-lab/issues/14) | Later extensions only after core validation and quality gates |
+| Order | Issue | Delivery focus | Status |
+|---|---|---|---|
+| 0 | [#15](https://github.com/RolePlayingTech/mfc-lab/issues/15) | Production architecture review, Vite 7 / Vitest 5 / ESLint 10 hardening & static hosting ([ADR-0001](adr/0001-production-architecture-and-hosting.md)) | **Completed (Closed)** |
+| 1 | [#1](https://github.com/RolePlayingTech/mfc-lab/issues/1), [#13](https://github.com/RolePlayingTech/mfc-lab/issues/13) | Control-to-solver sensitivity audit ([Issue #1 audit](audits/ISSUE_1_SENSITIVITY_AND_SOLVER_AUDIT.md)), numerical consistency & quality/perf baseline ([Baseline report](QUALITY_AND_PERFORMANCE_BASELINE.md)) | **Completed (Closed)** |
+| 2 | [#2](https://github.com/RolePlayingTech/mfc-lab/issues/2) | Separate instant developed-biofilm live reference (Band 1) and optional time-dependent experiment (Band 2) | **Completed (Closed)** |
+| 3 | [#3](https://github.com/RolePlayingTech/mfc-lab/issues/3) | Versioned typed SI material/catalyst/microbe catalogue & provenance (`catalogSchemaVersion 1.0.0`, BET `sqrt(SSA)` removed) | **Completed (Closed)** |
+| 4 | [#4](https://github.com/RolePlayingTech/mfc-lab/issues/4), [#5](https://github.com/RolePlayingTech/mfc-lab/issues/5), [#6](https://github.com/RolePlayingTech/mfc-lab/issues/6), [#7](https://github.com/RolePlayingTech/mfc-lab/issues/7) | Independent porous anode geometry & L2 1D FVM solver (`N=40`), `n_rds=1` ORR/GDL transport, Arrhenius `σ(T)`/`i₀(T)` & half-cell SHE/Ag-AgCl Nernst, coupled 3-pathway COD closure & 4-state biofilm startup | **Completed (Closed)** |
+| 5 | [#8](https://github.com/RolePlayingTech/mfc-lab/issues/8), [#9](https://github.com/RolePlayingTech/mfc-lab/issues/9) | Half-cell polarization, Tafel & limiting-mechanism diagnostics; local CSV import, DOI benchmarks, bounded LM calibration, Fisher `κ_F` & held-out validation | **Completed (Closed)** |
+| 6 | [#10](https://github.com/RolePlayingTech/mfc-lab/issues/10), [#11](https://github.com/RolePlayingTech/mfc-lab/issues/11), [#12](https://github.com/RolePlayingTech/mfc-lab/issues/12) | **Open P2:** Comparative research sweeps/uncertainty, reproducible experiment protocols/replay/exports, and premium 3D visualization & educational experience | **Open (Next)** |
+| Deferred | [#14](https://github.com/RolePlayingTech/mfc-lab/issues/14) | **Open P3:** Later extensions only after core validation and quality gates | **Open (Deferred)** |
 
 Issue bodies map the 45 discussion identifiers (MFC-01–45) into 14 work packages; IDs are discussion references, not GitHub issue numbers. Dependencies are not a demand to complete entire large issues before useful smaller vertical slices. Update issues with evidence and remaining work; do not close merely on documentation. Quality gates apply continuously, not only to #13.
 
