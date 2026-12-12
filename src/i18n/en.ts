@@ -6,7 +6,7 @@ const materialLabels: TranslationDictionary['research']['materialLabels'] = {
     ANODE_MATERIALS.map((material) => [
       material.id,
       { name: material.name, description: material.notes, warnings: material.warnings },
-    ])
+    ] as const)
   ),
   cathodes: Object.fromEntries(
     CATHODE_MATERIALS.map((material) => [
@@ -19,7 +19,7 @@ const materialLabels: TranslationDictionary['research']['materialLabels'] = {
         supportMaterial: material.supportMaterial,
         preparationMethod: material.preparationMethod,
       },
-    ])
+    ] as const)
   ),
 };
 
