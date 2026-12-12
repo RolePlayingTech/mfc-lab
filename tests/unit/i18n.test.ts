@@ -51,9 +51,9 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
   });
 
   it('localizes microorganism electrogenic strength and electron-transfer mechanisms in Polish', () => {
-    expect(dictionaries.pl.parameters.electrogenStrengths.strong).toBe('wysoka');
+    expect(dictionaries.pl.parameters.electrogenStrengths.strong).toBe('silna');
     expect(dictionaries.pl.parameters.electrogenStrengths.moderate).toBe('umiarkowana');
-    expect(dictionaries.pl.parameters.electrogenStrengths.weak).toBe('niska');
+    expect(dictionaries.pl.parameters.electrogenStrengths.weak).toBe('słaba');
     expect(dictionaries.pl.parameters.eetMechanisms.directCytochromesNanowires).toContain(
       'cytochromy błony zewnętrznej'
     );
