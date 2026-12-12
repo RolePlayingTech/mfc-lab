@@ -734,7 +734,8 @@ export function HalfCellPolarizationChart({
           {(maxJ * 0.5).toFixed(2)}
         </text>
         <text x={width - padRight} y={height - 6} textAnchor="end" fill="var(--muted)" fontSize="9">
-          j<sub>a</sub>: {maxJ.toFixed(2)} {t.units.amperesPerM2}
+          j<tspan baselineShift="sub" fontSize="6.5">a</tspan>: {maxJ.toFixed(2)}{' '}
+          {t.units.amperesPerM2}
         </text>
       </svg>
 

@@ -6,6 +6,7 @@ import {
   analyzePolarizationCurve,
   computeMatchedMaterialComparison,
   diagnoseLimitingMechanism,
+  formatPolarizationCsv,
 } from '../../src/simulation/analytics.ts';
 import { agAgClPotentialVsSheV, sheToAgAgClV } from '../../src/simulation/constants.ts';
 import {
@@ -194,6 +195,50 @@ describe('Issue #8 — Authoritative Half-Cell Polarization, Cathode ORR Tafel &
       expect(analysis.cathodeTafel.operatingPoint).toBeNull();
       expect(analysis.cathodeTafel.points).toEqual([]);
       expect(analysis.cathodeTafel.asymptoteLine).toBeNull();
+    });
+
+    it('exports explicit SHE / Ag-AgCl half-cell columns in L1 CSV and N/A (never fabricated potentials) in L0 CSV', () => {
+      const l1Cfg = cloneConfig(AIR_CATHODE_MFC_PRESET);
+      const l1Curve = computePolarizationCurve(createDevelopedReferenceState(l1Cfg), l1Cfg);
+      const csvShe = formatPolarizationCsv(l1Curve, l1Cfg, 'SHE');
+      const csvAg = formatPolarizationCsv(l1Curve, l1Cfg, 'AgAgCl');
+
+      expect(csvShe.split('\n')[0]).toContain('anode_operating_potential_V_vs_SHE');
+      expect(csvShe.split('\n')[0]).toContain('cathode_operating_potential_V_vs_SHE');
+      expect(csvAg.split('\n')[0]).toContain('anode_operating_potential_V_vs_AgAgCl_satKCl');
+      expect(csvAg.split('\n')[0]).toContain('cathode_operating_potential_V_vs_AgAgCl_satKCl');
+      const sheCols = csvShe.split('\n')[1].split(',');
+      const agCols = csvAg.split('\n')[1].split(',');
+      expect(Number(sheCols[7]) - Number(agCols[7])).toBeCloseTo(
+        agAgClPotentialVsSheV(l1Cfg.temperatureK),
+        4
+      );
+
+      // L0 MUST emit empty cells for L1-only half-cell, activation & concentration columns and stay strictly T-independent
+      const l0Cold: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        fidelity: 'L0',
+        temperatureK: 288.15,
+      };
+      const l0Hot: SimulationConfig = { ...l0Cold, temperatureK: 313.15 };
+      const l0CurveCold = computePolarizationCurve(createDevelopedReferenceState(l0Cold), l0Cold);
+      const l0CurveHot = computePolarizationCurve(createDevelopedReferenceState(l0Hot), l0Hot);
+      for (const scale of ['SHE', 'AgAgCl'] as const) {
+        const csvCold = formatPolarizationCsv(l0CurveCold, l0Cold, scale);
+        const csvHot = formatPolarizationCsv(l0CurveHot, l0Hot, scale);
+        expect(csvCold).toBe(csvHot);
+        const l0Lines = csvCold.split('\n');
+        expect(l0Lines.length).toBe(50); // header + 49 sweep points
+        for (let i = 1; i < l0Lines.length; i++) {
+          const cols = l0Lines[i].split(',');
+          expect(cols[7]).toBe('');
+          expect(cols[8]).toBe('');
+          expect(cols[9]).toBe('');
+          expect(cols[10]).toBe('');
+          expect(cols[12]).toBe('');
+          expect(cols[11]).not.toBe(''); // ohmic_loss_V remains populated in L0
+        }
+      }
     });
   });
 

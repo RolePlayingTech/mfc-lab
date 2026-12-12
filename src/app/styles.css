@@ -1818,7 +1818,7 @@ button:hover:not(:disabled) {
 }
 
 .delta-pos {
-  color: #059669;
+  color: var(--success-text);
   font-weight: 600;
 }
 

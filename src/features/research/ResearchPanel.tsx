@@ -25,6 +25,7 @@ import {
 } from '../../data/catalogs/provenance.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
+import { formatPolarizationCsv } from '../../simulation/analytics.ts';
 import {
   Kinetics,
   PHYSICAL_CONSTANTS,
@@ -268,7 +269,7 @@ export function ResearchPanel({
   onLoadRun,
   onDeleteRun,
 }: ResearchPanelProps) {
-  const { liveConfig: config, reference } = sim;
+  const { liveConfig: config, reference, runMatchedMaterialCompare } = sim;
   const {
     snapshot,
     polarization,
@@ -285,6 +286,7 @@ export function ResearchPanel({
   const [compareMaterialId, setCompareMaterialId] = useState<string>('plain-carbon');
   const [matchedCompareResult, setMatchedCompareResult] =
     useState<MatchedMaterialCompareResult | null>(null);
+  const [matchedCompareError, setMatchedCompareError] = useState<string | null>(null);
   const latestCompareReqRef = useRef(0);
   const [lastFiniteResistanceOhm, setLastFiniteResistanceOhm] = useState<number>(() =>
     Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 150
@@ -297,6 +299,7 @@ export function ResearchPanel({
 
   const handleCompareAxisChange = (nextAxis: MatchedOverlayAxis) => {
     setCompareAxis(nextAxis);
+    setMatchedCompareError(null);
     if (nextAxis === 'anode') {
       const defaultAlt =
         ANODE_MATERIALS.find((m) => m.id !== config.anodeMaterialId)?.id ??
@@ -308,18 +311,37 @@ export function ResearchPanel({
     }
   };
 
+  const handleCompareMaterialChange = (nextId: string) => {
+    setMatchedCompareError(null);
+    setCompareMaterialId(nextId);
+  };
+
   useEffect(() => {
-    if (compareAxis === 'none' || isL0) return;
-    const reqId = sim.runMatchedMaterialCompare(
+    if (compareAxis === 'none' || isL0) {
+      latestCompareReqRef.current += 1;
+      return;
+    }
+    let cancelled = false;
+    const reqId = runMatchedMaterialCompare(
       { kind: compareAxis, compareMaterialId },
       (res) => {
-        if (reqId === latestCompareReqRef.current) {
+        if (!cancelled && reqId === latestCompareReqRef.current) {
+          setMatchedCompareError(null);
           setMatchedCompareResult(res);
+        }
+      },
+      (errMsg) => {
+        if (!cancelled && reqId === latestCompareReqRef.current) {
+          setMatchedCompareError(errMsg);
         }
       }
     );
     latestCompareReqRef.current = reqId;
-  }, [compareAxis, compareMaterialId, isL0, reference.generation, sim]);
+    return () => {
+      cancelled = true;
+      latestCompareReqRef.current += 1;
+    };
+  }, [compareAxis, compareMaterialId, isL0, reference.generation, runMatchedMaterialCompare]);
 
   const activeMatchedCompare =
     compareAxis !== 'none' &&
@@ -332,6 +354,7 @@ export function ResearchPanel({
   const matchedCompareLoading =
     compareAxis !== 'none' &&
     !isL0 &&
+    matchedCompareError === null &&
     (activeMatchedCompare === null || activeMatchedCompare.baseGeneration !== reference.generation);
   const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
   const nernstSlopeMvPerPh =
@@ -488,18 +511,11 @@ export function ResearchPanel({
   };
 
   const handleExportPolarizationCsv = () => {
-    const refTag = refScale === 'SHE' ? 'V_vs_SHE' : 'V_vs_AgAgCl_satKCl';
-    const toRefPotential = (eSheV: number) =>
-      refScale === 'SHE' ? eSheV : sheToAgAgClV(eSheV, config.temperatureK);
-    const header =
-      `external_resistance_ohm,current_A,anode_current_density_A_m2,cathode_current_density_A_m2,voltage_V,power_W,power_density_W_m2,anode_operating_potential_${refTag},cathode_operating_potential_${refTag},anode_activation_loss_V,cathode_activation_loss_V,ohmic_loss_V,concentration_loss_V,solver_status\n`;
-    const rows = polarization
-      .map(
-        (p) =>
-          `${Number.isFinite(p.externalResistanceOhm) ? p.externalResistanceOhm.toFixed(2) : 'Infinity'},${p.currentA.toExponential(5)},${p.anodeCurrentDensityApm2.toExponential(5)},${p.cathodeCurrentDensityApm2.toExponential(5)},${p.voltageV.toExponential(5)},${p.powerW.toExponential(5)},${p.powerDensityWpm2.toExponential(5)},${toRefPotential(p.anodeOperatingPotentialSheV).toFixed(5)},${toRefPotential(p.cathodeOperatingPotentialSheV).toFixed(5)},${p.anodeActivationLossV.toExponential(5)},${p.cathodeActivationLossV.toExponential(5)},${p.ohmicLossV.toExponential(5)},${p.concentrationLossV.toExponential(5)},${p.solverStatus}`
-      )
-      .join('\n');
-    downloadBlob(`mfc-lab-${config.topology}-polarization.csv`, header + rows, 'text/csv');
+    downloadBlob(
+      `mfc-lab-${config.topology}-polarization.csv`,
+      formatPolarizationCsv(polarization, config, refScale),
+      'text/csv'
+    );
   };
 
   const handleImportManifest = async (file: File | undefined) => {
@@ -2017,8 +2033,9 @@ export function ResearchPanel({
             compareMaterialId={compareMaterialId}
             result={activeMatchedCompare}
             loading={matchedCompareLoading}
+            error={matchedCompareError}
             onAxisChange={handleCompareAxisChange}
-            onCompareMaterialChange={setCompareMaterialId}
+            onCompareMaterialChange={handleCompareMaterialChange}
             t={t}
           />
 

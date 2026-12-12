@@ -5,6 +5,7 @@ import {
   hasCathodeMaterial,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe } from '../data/catalogs/microbes.ts';
+import { sheToAgAgClV } from './constants.ts';
 import {
   buildSnapshot,
   circuitOutputToPolarizationPoint,
@@ -1312,4 +1313,36 @@ export function computeMatchedMaterialComparison(
       (sideB.snapshot.outputs.voltageV - sideA.snapshot.outputs.voltageV) * 1000,
     deltaOptimalResistanceOhm: rOptA !== null && rOptB !== null ? rOptB - rOptA : null,
   };
+}
+
+/**
+ * Formats a polarization sweep as CSV with explicit reference electrode columns.
+ * In L0 circuit mode, L1-only half-cell electrode potential, activation, and concentration
+ * columns emit empty cells (`""`) — strictly temperature-independent and never fabricating
+ * placeholder `0` / `E_oc` or Ag/AgCl-shifted values.
+ */
+export function formatPolarizationCsv(
+  polarization: readonly PolarizationPoint[],
+  config: SimulationConfig,
+  refScale: 'SHE' | 'AgAgCl' = 'SHE'
+): string {
+  const isL0 = config.fidelity === 'L0';
+  const refTag = refScale === 'SHE' ? 'V_vs_SHE' : 'V_vs_AgAgCl_satKCl';
+  const toRefPotential = (eSheV: number) =>
+    refScale === 'SHE' ? eSheV : sheToAgAgClV(eSheV, config.temperatureK);
+  const header = `external_resistance_ohm,current_A,anode_current_density_A_m2,cathode_current_density_A_m2,voltage_V,power_W,power_density_W_m2,anode_operating_potential_${refTag},cathode_operating_potential_${refTag},anode_activation_loss_V,cathode_activation_loss_V,ohmic_loss_V,concentration_loss_V,solver_status\n`;
+  const rows = polarization
+    .map((p) => {
+      const rStr = Number.isFinite(p.externalResistanceOhm)
+        ? p.externalResistanceOhm.toFixed(2)
+        : 'Infinity';
+      const eAnStr = isL0 ? '' : toRefPotential(p.anodeOperatingPotentialSheV).toFixed(5);
+      const eCatStr = isL0 ? '' : toRefPotential(p.cathodeOperatingPotentialSheV).toFixed(5);
+      const etaAnStr = isL0 ? '' : p.anodeActivationLossV.toExponential(5);
+      const etaCatStr = isL0 ? '' : p.cathodeActivationLossV.toExponential(5);
+      const etaConcStr = isL0 ? '' : p.concentrationLossV.toExponential(5);
+      return `${rStr},${p.currentA.toExponential(5)},${p.anodeCurrentDensityApm2.toExponential(5)},${p.cathodeCurrentDensityApm2.toExponential(5)},${p.voltageV.toExponential(5)},${p.powerW.toExponential(5)},${p.powerDensityWpm2.toExponential(5)},${eAnStr},${eCatStr},${etaAnStr},${etaCatStr},${p.ohmicLossV.toExponential(5)},${etaConcStr},${p.solverStatus}`;
+    })
+    .join('\n');
+  return header + rows;
 }

@@ -14,6 +14,7 @@ interface MatchedMaterialOverlayCardProps {
   compareMaterialId: string;
   result: MatchedMaterialCompareResult | null;
   loading: boolean;
+  error?: string | null;
   onAxisChange: (nextAxis: MatchedOverlayAxis) => void;
   onCompareMaterialChange: (nextId: string) => void;
   t: TranslationDictionary;
@@ -51,6 +52,7 @@ export function MatchedMaterialOverlayCard({
   compareMaterialId,
   result,
   loading,
+  error,
   onAxisChange,
   onCompareMaterialChange,
   t,
@@ -117,7 +119,12 @@ export function MatchedMaterialOverlayCard({
             </select>
           </div>
 
-          {loading && <div className="catalog-note">{mc.computingNote}</div>}
+          {loading && !error && <div className="catalog-note">{mc.computingNote}</div>}
+          {error && (
+            <div className="inline-warn" role="alert">
+              {error}
+            </div>
+          )}
 
           {result && (
             <>

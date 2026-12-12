@@ -139,7 +139,8 @@ export interface SimulationController {
       compareMaterialId: string;
       baseMaterialId?: string;
     },
-    onResult: (result: MatchedMaterialCompareResult) => void
+    onResult: (result: MatchedMaterialCompareResult) => void,
+    onError?: (message: string) => void
   ) => number;
 }
 
@@ -154,7 +155,13 @@ export function useSimulationWorker(
     new Map()
   );
   const matchedCompareCallbacksRef = useRef<
-    Map<number, (result: MatchedMaterialCompareResult) => void>
+    Map<
+      number,
+      {
+        onResult: (result: MatchedMaterialCompareResult) => void;
+        onError?: (message: string) => void;
+      }
+    >
   >(new Map());
 
   const [liveConfig, setLiveConfigState] = useState<SimulationConfig>(() =>
@@ -204,14 +211,18 @@ export function useSimulationWorker(
           cb(msg.result);
         }
       } else if (msg.type === 'matchedMaterialCompareResult') {
-        const cb = matchedCallbacksMap.get(msg.requestId);
-        if (cb) {
+        const entry = matchedCallbacksMap.get(msg.requestId);
+        if (entry) {
           matchedCallbacksMap.delete(msg.requestId);
-          cb(msg.result);
+          entry.onResult(msg.result);
         }
       } else if (msg.type === 'error') {
         callbacksMap.delete(msg.requestId);
-        matchedCallbacksMap.delete(msg.requestId);
+        const matchedEntry = matchedCallbacksMap.get(msg.requestId);
+        if (matchedEntry) {
+          matchedCallbacksMap.delete(msg.requestId);
+          matchedEntry.onError?.(msg.message);
+        }
         setError(msg.message);
       }
     };
@@ -365,7 +376,8 @@ export function useSimulationWorker(
         compareMaterialId: string;
         baseMaterialId?: string;
       },
-      onResult: (result: MatchedMaterialCompareResult) => void
+      onResult: (result: MatchedMaterialCompareResult) => void,
+      onError?: (message: string) => void
     ): number => {
       const reqId = post({
         type: 'runMatchedMaterialCompare',
@@ -373,7 +385,7 @@ export function useSimulationWorker(
         compareMaterialId: options.compareMaterialId,
         baseMaterialId: options.baseMaterialId,
       });
-      matchedCompareCallbacksRef.current.set(reqId, onResult);
+      matchedCompareCallbacksRef.current.set(reqId, { onResult, onError });
       return reqId;
     },
     [post]
@@ -384,25 +396,48 @@ export function useSimulationWorker(
     [liveConfig, experiment.config]
   );
 
-  return {
-    liveConfig,
-    reference,
-    experiment,
-    configDiff,
-    error,
-    updateLiveConfig,
-    setLiveConfig,
-    refreshReferenceAnalytics,
-    expPlay,
-    expPause,
-    expStep,
-    expSeek,
-    expSetSpeed,
-    expSetInitialCondition,
-    expSetDuration,
-    expReset,
-    expApplyIntervention,
-    runQuickPairCompare,
-    runMatchedMaterialCompare,
-  };
+  return useMemo(
+    () => ({
+      liveConfig,
+      reference,
+      experiment,
+      configDiff,
+      error,
+      updateLiveConfig,
+      setLiveConfig,
+      refreshReferenceAnalytics,
+      expPlay,
+      expPause,
+      expStep,
+      expSeek,
+      expSetSpeed,
+      expSetInitialCondition,
+      expSetDuration,
+      expReset,
+      expApplyIntervention,
+      runQuickPairCompare,
+      runMatchedMaterialCompare,
+    }),
+    [
+      liveConfig,
+      reference,
+      experiment,
+      configDiff,
+      error,
+      updateLiveConfig,
+      setLiveConfig,
+      refreshReferenceAnalytics,
+      expPlay,
+      expPause,
+      expStep,
+      expSeek,
+      expSetSpeed,
+      expSetInitialCondition,
+      expSetDuration,
+      expReset,
+      expApplyIntervention,
+      runQuickPairCompare,
+      runMatchedMaterialCompare,
+    ]
+  );
 }
