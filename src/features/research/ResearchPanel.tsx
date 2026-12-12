@@ -82,6 +82,19 @@ import {
 
 export type ResearchTabId = 'parameters' | 'analyze' | 'validate' | 'runs';
 
+const EET_MECHANISM_TRANSLATION_KEYS: Partial<
+  Record<string, keyof TranslationDictionary['parameters']['eetMechanisms']>
+> = {
+  'Syntrophic fermenters + Geobacteraceae electrogens + aerobic scavengers': 'syntrophicConsortium',
+  'Direct outer-membrane cytochromes / nanowires': 'directCytochromesNanowires',
+  'Extracellular electron transfer': 'extracellularElectronTransfer',
+  'Flavin-based extracellular electron transfer': 'flavinMediated',
+  'Phenazine-mediated extracellular electron transfer': 'phenazineMediated',
+  'Direct outer-membrane cytochromes / flavin-assisted nanowires':
+    'directCytochromesFlavinNanowires',
+  'Light-dependent extracellular electron transfer': 'lightDependent',
+};
+
 interface ResearchPanelProps {
   sim: SimulationController;
   t: TranslationDictionary;
@@ -100,6 +113,12 @@ interface ResearchPanelProps {
   onAssignB: (id: string) => void;
   onLoadRun: (run: SavedRun) => void;
   onDeleteRun: (id: string) => void;
+}
+
+function formatMicrobeNumber(value: number, locale: Locale): string {
+  return new Intl.NumberFormat(locale === 'pl' ? 'pl-PL' : 'en-US', {
+    maximumFractionDigits: 2,
+  }).format(value);
 }
 
 function downloadBlob(filename: string, content: string, mime: string): void {
@@ -421,6 +440,10 @@ export function ResearchPanel({
   const treatment = getAnodeSurfaceTreatment(config.surfaceTreatmentId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
   const microbe = getMicrobe(config.microbeId);
+  const eetMechanismKey = EET_MECHANISM_TRANSLATION_KEYS[microbe.eetMechanism];
+  const eetMechanismLabel = eetMechanismKey
+    ? t.parameters.eetMechanisms[eetMechanismKey]
+    : microbe.eetMechanism;
   const activeGdl = hasGdl(config.gdlId)
     ? getGdl(config.gdlId)
     : getDefaultGdlForTopology(config.topology);
@@ -1809,7 +1832,11 @@ export function ResearchPanel({
               >
                 {MICROBE_CATALOG.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.scientificName} ({m.electrogenStrength})
+                    {m.scientificName} (
+                    {t.parameters.electrogenStrengths[
+                      m.electrogenStrength as keyof typeof t.parameters.electrogenStrengths
+                    ] ?? m.electrogenStrength}
+                    )
                   </option>
                 ))}
               </select>
@@ -1895,8 +1922,13 @@ export function ResearchPanel({
               </div>
 
               <small className="catalog-note">
-                {microbe.eetMechanism} · T: {microbe.tempMinC}–{microbe.tempMaxC} °C (opt{' '}
-                {microbe.tempOptC} °C) · pH: {microbe.phMin}–{microbe.phMax} (opt {microbe.phOpt})
+                {t.parameters.mechanismLabel}: {eetMechanismLabel} · {t.parameters.temperatureLabel}:{' '}
+                {formatMicrobeNumber(microbe.tempMinC, locale)}–
+                {formatMicrobeNumber(microbe.tempMaxC, locale)} °C ({t.parameters.optimumLabel}:{' '}
+                {formatMicrobeNumber(microbe.tempOptC, locale)} °C) · {t.parameters.phLabel}:{' '}
+                {formatMicrobeNumber(microbe.phMin, locale)}–
+                {formatMicrobeNumber(microbe.phMax, locale)} ({t.parameters.optimumLabel}:{' '}
+                {formatMicrobeNumber(microbe.phOpt, locale)})
               </small>
               <ProvenanceDrawer
                 testId="provenance-drawer-microbe"
