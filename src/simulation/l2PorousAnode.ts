@@ -1124,7 +1124,11 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
         }
       }
 
-      // Positivity-preserving + Armijo backtracking line search
+      // Positivity-preserving + Armijo backtracking line search.
+      // Restrict global stepMax cap to macroscopically significant concentrations (> 5% of bulk/face scale)
+      // so trace depleted/anoxic deep cells do not trigger a Zeno step freeze (projection handles trace -> 0).
+      const sMacroFloor = 0.05 * Math.max(sBulk, 1e-3);
+      const oMacroFloor = 0.05 * Math.max(cO2Face, 1e-3);
       let stepMax = 1.0;
       for (let i = 0; i < N; i++) {
         const idx = 4 * i;
@@ -1133,11 +1137,11 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
           stepMax = Math.min(stepMax, 0.35 / dPhi);
         }
         const dS = du[idx + 0];
-        if (dS < 0 && u[idx + 0] > 1e-12 && u[idx + 0] + stepMax * dS < 0) {
+        if (dS < 0 && u[idx + 0] > sMacroFloor && u[idx + 0] + stepMax * dS < 0) {
           stepMax = Math.min(stepMax, 0.92 * (u[idx + 0] / -dS));
         }
         const dO2 = du[idx + 1];
-        if (dO2 < 0 && u[idx + 1] > 1e-12 && u[idx + 1] + stepMax * dO2 < 0) {
+        if (dO2 < 0 && u[idx + 1] > oMacroFloor && u[idx + 1] + stepMax * dO2 < 0) {
           stepMax = Math.min(stepMax, 0.92 * (u[idx + 1] / -dO2));
         }
       }
@@ -1395,8 +1399,24 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     initGuess(0.5 * (philLo + philHi), o2Zero.cO2Face);
   }
 
+  // Warm-start inner solve with clean cold-init retry on non-convergence so stale iterates never poison outer brackets
+  const solveInnerSafe = (
+    philL: number,
+    cO2Face: number,
+    kmO2: number,
+    maxIter: number,
+    innerTol: number
+  ) => {
+    let inner = solveInnerGivenBoundary(philL, cO2Face, kmO2, true, maxIter, innerTol);
+    if (!inner.converged) {
+      initGuess(philL, cO2Face);
+      inner = solveInnerGivenBoundary(philL, cO2Face, kmO2, true, Math.max(32, maxIter), innerTol);
+    }
+    return inner;
+  };
+
   const evalAtFixedO2 = (philL: number, cO2Face: number, kmO2: number, innerTol: number) => {
-    const inner = solveInnerGivenBoundary(philL, cO2Face, kmO2, true, 26, innerTol);
+    const inner = solveInnerSafe(philL, cO2Face, kmO2, 28, innerTol);
     const cappedTransport = inner.iAnodeInt > iTransportMaxA * (1 - 1e-6);
     const I = Math.min(iTransportMaxA, Math.max(0, inner.iAnodeInt));
     const { etaC, etaConcC } = evalCathodeOverpotentials(I);
@@ -1415,7 +1435,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
 
   // For any fixed (cO2Face, kmO2), g(philL) is strictly monotonically increasing on [philLo, philHi],
   // guaranteeing a unique root. Strictly-progressing secant + bisection guarantees fast warm convergence
-  // AND cliff-proof closure (< 1e-11 V) even right against the cathode O2 transport asymptote.
+  // AND cliff-proof closure (< 1e-11 V) while never updating [lo, hi] from unconverged trials.
   const solvePhilGivenO2 = (
     cO2Face: number,
     kmO2: number,
@@ -1428,8 +1448,10 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     let hi = philHi;
     let xPrev = Math.max(lo + 1e-4, Math.min(hi - 1e-4, xInit));
     let best = evalAtFixedO2(xPrev, cO2Face, kmO2, innerTol);
-    if (best.g > 0) hi = xPrev;
-    else lo = xPrev;
+    if (best.inner.converged) {
+      if (best.g > 0) hi = xPrev;
+      else lo = xPrev;
+    }
 
     let gPrev = best.g;
     let xOld = xPrev;
@@ -1438,17 +1460,18 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     let secantStreak = 0;
 
     for (let it = 0; it < 64; it++) {
-      if (Math.abs(best.g) <= gTol || hi - lo <= 1e-13) break;
+      if (best.inner.converged && (Math.abs(best.g) <= gTol || hi - lo <= 1e-13)) break;
 
       let candidate: number;
       const dg = gPrev - gOld;
-      if (!hasPrevSecant && isWarmGuess) {
+      if (!hasPrevSecant && isWarmGuess && best.inner.converged) {
         // Local probe near warm guess keeps FVM state warm and yields immediate secant slope
         const probeStep = Math.min(0.015, 0.25 * (hi - lo)) * (gPrev > 0 ? -1 : 1);
         const probe = xPrev + probeStep;
         candidate = probe > lo && probe < hi ? probe : 0.5 * (lo + hi);
       } else if (
         hasPrevSecant &&
+        best.inner.converged &&
         secantStreak < 3 &&
         Math.abs(dg) > 1e-14 &&
         (secantStreak === 0 || Math.abs(gPrev) < 0.65 * Math.abs(gOld))
@@ -1467,15 +1490,23 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
         secantStreak = 0;
       }
 
-      xOld = xPrev;
-      gOld = gPrev;
-      best = evalAtFixedO2(candidate, cO2Face, kmO2, innerTol);
-      xPrev = candidate;
-      gPrev = best.g;
-      hasPrevSecant = true;
-
-      if (best.g > 0) hi = candidate;
-      else lo = candidate;
+      const trial = evalAtFixedO2(candidate, cO2Face, kmO2, innerTol);
+      if (trial.inner.converged) {
+        xOld = xPrev;
+        gOld = gPrev;
+        best = trial;
+        xPrev = candidate;
+        gPrev = best.g;
+        hasPrevSecant = true;
+        if (best.g > 0) hi = candidate;
+        else lo = candidate;
+      } else {
+        // Never poison [lo, hi] with an unconverged trial; force bisection with fresh cold state
+        best = trial;
+        hasPrevSecant = false;
+        secantStreak = 0;
+        if (hi - lo <= 1e-13) break;
+      }
     }
     return best;
   };
@@ -1530,15 +1561,17 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const solvePhilForTargetCurrent = (targetI: number, xGuess: number) => {
       let lo = philLo;
       let hi = philHi;
-      if (!best.inner.converged) {
+      if (!best.inner.converged || Math.abs(best.philL - xGuess) > 0.1) {
         initGuess(xGuess, o2Cap.cO2Face);
       }
       let xPrev = Math.max(lo + 1e-4, Math.min(hi - 1e-4, xGuess));
-      let innerCurr = solveInnerGivenBoundary(xPrev, o2Cap.cO2Face, o2Cap.kmO2, true, 28, 1e-11);
+      let innerCurr = solveInnerSafe(xPrev, o2Cap.cO2Face, o2Cap.kmO2, 30, 1e-11);
       // h(philL) = iAnodeInt(philL) - targetI is strictly DECREASING in philL
       let hPrev = innerCurr.iAnodeInt - targetI;
-      if (hPrev > 0) lo = xPrev;
-      else hi = xPrev;
+      if (innerCurr.converged) {
+        if (hPrev > 0) lo = xPrev;
+        else hi = xPrev;
+      }
 
       let xOld = xPrev;
       let hOld = hPrev;
@@ -1556,6 +1589,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
         const dh = hPrev - hOld;
         if (
           hasSec &&
+          innerCurr.converged &&
           secStreak < 3 &&
           Math.abs(dh) > 1e-18 &&
           (secStreak === 0 || Math.abs(hPrev) < 0.65 * Math.abs(hOld))
@@ -1574,14 +1608,22 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
           secStreak = 0;
         }
 
-        xOld = xPrev;
-        hOld = hPrev;
-        innerCurr = solveInnerGivenBoundary(cand, o2Cap.cO2Face, o2Cap.kmO2, true, 28, 1e-11);
-        xPrev = cand;
-        hPrev = innerCurr.iAnodeInt - targetI;
-        hasSec = true;
-        if (hPrev > 0) lo = cand;
-        else hi = cand;
+        const trialInner = solveInnerSafe(cand, o2Cap.cO2Face, o2Cap.kmO2, 30, 1e-11);
+        if (trialInner.converged) {
+          xOld = xPrev;
+          hOld = hPrev;
+          innerCurr = trialInner;
+          xPrev = cand;
+          hPrev = innerCurr.iAnodeInt - targetI;
+          hasSec = true;
+          if (hPrev > 0) lo = cand;
+          else hi = cand;
+        } else {
+          innerCurr = trialInner;
+          hasSec = false;
+          secStreak = 0;
+          if (hi - lo <= 1e-13) break;
+        }
       }
 
       const solvedCapI = Math.min(iTransportMaxA, Math.max(0, innerCurr.iAnodeInt));
@@ -1637,13 +1679,24 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const voltageBalanceResidualV =
     eRev - (terminalVoltageV + anodeTotalOverpotentialV + etaC + externalOhmicLossV + etaConcC);
 
-  const solverStatus: SolverStatus = !finalInner.converged
+  // Verify outer circuit / KCL closure honestly — never silently claim converged:true if outer loop failed to close
+  const outerClosed = isTransportLimited
+    ? Math.abs(finalInner.iAnodeInt - solvedI) <= 1e-5 * Math.max(1e-9, solvedI) &&
+      voltageBalanceResidualV >= -1e-6
+    : Math.abs(voltageBalanceResidualV) <= 1e-6;
+  const finalConverged = finalInner.converged && outerClosed;
+  ws.hasWarmSolution = finalConverged;
+
+  const solverStatus: SolverStatus = !finalConverged
     ? 'no_feasible_solution'
     : isTransportLimited
       ? 'transport_limited'
       : 'ok';
 
-  const profile = buildProfile(best.philL, anodeOperatingPotentialSheV, true, finalInner);
+  const profile = buildProfile(best.philL, anodeOperatingPotentialSheV, true, {
+    ...finalInner,
+    converged: finalConverged,
+  });
 
   return {
     currentA: solvedI,

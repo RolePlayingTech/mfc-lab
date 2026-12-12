@@ -446,4 +446,48 @@ describe('Issue #4 Stage 4B — L2 1D porous anode FVM convergence, balances & 5
     expect(imported.config?.schemaVersion).toBe('0.7.0');
     expect(imported.config?.fidelity).toBe('L1');
   });
+
+  it('converges cleanly without Zeno step-freeze across thick unflooded (12–30 mm, 500–1500 Ω) and thick flooded (18–30 mm, s_w=0.85, 50–200 Ω) anodes', () => {
+    const integrateProfileCurrentA = (out: ReturnType<typeof evaluateCircuit>, areaM2: number) => {
+      const p = out.l2Profile!;
+      const dx = p.anodeThicknessM / p.meshNodes;
+      return p.localFaradaicCurrentDensityApm3.reduce((sum, iv) => sum + iv * dx * areaM2, 0);
+    };
+
+    // Unflooded thick carbon felt across high-load tail resistances (incl. default R_ext = 1000 Ω)
+    for (const LaMm of [12, 15, 17, 19, 20, 25, 30]) {
+      for (const rExt of [500, 1000, 1500]) {
+        const cfg = makeL2FeltConfig({
+          anodeThicknessM: LaMm / 1000,
+          externalResistanceOhm: rExt,
+        });
+        const out = evaluateCircuit(createDevelopedReferenceState(cfg), cfg);
+        expect(out.solverStatus).toBe('ok');
+        expect(out.l2Profile?.converged).toBe(true);
+        expect(out.currentA).toBeGreaterThan(0.0005);
+        expect(Math.abs(out.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-6);
+        expect(out.l2Profile!.chargeBalanceResidualA).toBeLessThan(1e-8);
+        const profI = integrateProfileCurrentA(out, cfg.anodeAreaM2);
+        expect(Math.abs(profI - out.currentA) / out.currentA).toBeLessThan(1e-6);
+      }
+    }
+
+    // Thick flooded anodes (s_w = 0.85) across 18–30 mm and R_ext = 50, 200 Ω
+    for (const LaMm of [18, 20, 22, 25, 30]) {
+      for (const rExt of [50, 200]) {
+        const cfg = makeL2FeltConfig({
+          anodeThicknessM: LaMm / 1000,
+          externalResistanceOhm: rExt,
+          researchOverrides: [makeAnodeOverride('gdl.waterSaturation', 0.85, '1')],
+        });
+        const out = evaluateCircuit(createDevelopedReferenceState(cfg), cfg);
+        expect(out.solverStatus).toBe('transport_limited');
+        expect(out.l2Profile?.converged).toBe(true);
+        expect(out.lossBreakdown.voltageBalanceResidualV).toBeGreaterThan(0);
+        expect(out.l2Profile!.chargeBalanceResidualA).toBeLessThan(1e-8);
+        const profI = integrateProfileCurrentA(out, cfg.anodeAreaM2);
+        expect(Math.abs(profI - out.currentA) / out.currentA).toBeLessThan(1e-6);
+      }
+    }
+  });
 });
