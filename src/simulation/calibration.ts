@@ -19,7 +19,13 @@
  */
 
 import type { PublishedLiteratureBenchmark } from '../data/benchmarks/publishedBenchmarks.ts';
-import { getAnodeMaterial, getCathodeMaterial } from '../data/catalogs/materials.ts';
+import {
+  getAnodeMaterial,
+  getCathodeMaterial,
+  getDefaultGdlForTopology,
+  getGdl,
+  hasGdl,
+} from '../data/catalogs/materials.ts';
 import type { ExperimentParameterOverride } from '../data/catalogs/provenance.ts';
 import { analyzePolarizationCurve } from './analytics.ts';
 import {
@@ -48,6 +54,7 @@ import {
   type ModelFidelity,
   type ReactorTopology,
   type SimulationConfig,
+  type SimulationState,
 } from './types.ts';
 
 export type CalibrationTier = 'tier_1a_whole_cell' | 'tier_1b_half_cell';
@@ -546,6 +553,8 @@ function buildOverridesFromTheta(
 /**
  * Adapts a SimulationConfig to match an imported dataset's physical geometry and a specific
  * replicate group's experimental operating covariates without mutating the base config.
+ * Safely reconciles topology-coupled GDL and membrane records when dataset topology differs
+ * from the active session topology so evaluation never crashes on cross-topology imports.
  */
 export function buildGroupEvaluationConfig(
   baseConfig: SimulationConfig,
@@ -553,7 +562,25 @@ export function buildGroupEvaluationConfig(
   group?: ReplicateGroup
 ): SimulationConfig {
   const cfg = cloneConfig(baseConfig);
+  const topologyChanged = cfg.topology !== metadata.topology;
   cfg.topology = metadata.topology;
+
+  // Reconcile topology-coupled GDL, membrane, and cathode assembly preset invariants
+  const gdlRecord = hasGdl(cfg.gdlId) ? getGdl(cfg.gdlId) : null;
+  const gdlIncompatible =
+    !gdlRecord ||
+    (cfg.topology === 'dual-chamber-hcell' && gdlRecord.architecture !== 'submerged-aqueous') ||
+    (cfg.topology === 'air-cathode-mfc' && gdlRecord.architecture === 'submerged-aqueous');
+  if (topologyChanged || gdlIncompatible) {
+    cfg.gdlId = getDefaultGdlForTopology(cfg.topology).id;
+    cfg.cathodeAssemblyPresetId = null;
+  }
+  if (cfg.topology === 'air-cathode-mfc') {
+    cfg.membraneMaterialId = 'membraneless';
+  } else if (cfg.membraneMaterialId === 'membraneless') {
+    cfg.membraneMaterialId = 'nafion-117';
+  }
+
   cfg.anodeAreaM2 = metadata.anodeAreaM2;
   cfg.cathodeAreaM2 = metadata.cathodeAreaM2;
   cfg.anodeVolumeM3 = metadata.volumeM3;
@@ -594,6 +621,35 @@ export function buildGroupEvaluationConfig(
   }
 
   return cfg;
+}
+
+interface PrecomputedGroupEval {
+  readonly group: ReplicateGroup;
+  readonly baseEvalCfg: SimulationConfig;
+  readonly refState: SimulationState;
+  readonly wV: number;
+  readonly wAn: number;
+  readonly wCat: number;
+}
+
+function precomputeGroupEvals(
+  groups: readonly ReplicateGroup[],
+  metadata: ObservationMetadata,
+  baseConfig: SimulationConfig
+): PrecomputedGroupEval[] {
+  return groups.map((g) => {
+    const baseEvalCfg = buildGroupEvaluationConfig(baseConfig, metadata, g);
+    const refState = createDevelopedReferenceState(baseEvalCfg);
+    const seV = g.n >= 2 ? g.voltageSdV / Math.sqrt(g.n) : 0;
+    const wV = g.n >= 2 ? 1 / (seV * seV + 4e-6) : 1;
+    const seAn =
+      g.n >= 2 && g.anodePotentialSdSheV ? g.anodePotentialSdSheV / Math.sqrt(g.n) : 0;
+    const seCat =
+      g.n >= 2 && g.cathodePotentialSdSheV ? g.cathodePotentialSdSheV / Math.sqrt(g.n) : 0;
+    const wAn = g.n >= 2 ? 1 / (seAn * seAn + 4e-6) : 1;
+    const wCat = g.n >= 2 ? 1 / (seCat * seCat + 4e-6) : 1;
+    return { group: g, baseEvalCfg, refState, wV, wAn, wCat };
+  });
 }
 
 function predictGroupOutput(
@@ -1248,58 +1304,105 @@ export function runBoundedCalibration(
   const paramDefs = paramIds.map((id) => CALIBRATION_PARAM_DEFS[id]);
   const bounds = paramDefs.map((d) => d.bounds);
   const initBaselineTheta = paramDefs.map((d) => d.fromConfig(baseConfig));
+  const isCrossTopology = dataset.metadata.topology !== baseConfig.topology;
+  if (isCrossTopology) {
+    warnings.push(
+      `Dataset topology (${dataset.metadata.topology}) differs from active session topology (${baseConfig.topology}); evaluated under matched ${dataset.metadata.topology} defaults and blocked from applying overrides to the active ${baseConfig.topology} session.`
+    );
+  }
 
   const baselineEval = evaluateDatasetAgainstConfig(splitGroups, dataset.metadata, baseConfig);
 
   const clampTheta = (th: readonly number[]): number[] =>
     th.map((v, k) => Math.min(bounds[k][1], Math.max(bounds[k][0], v)));
 
-  // Residual vector and exact WLS weights on calibration points
+  // Precompute group configs & developed-reference states ONCE outside the LM loop
+  const precomputedCal = precomputeGroupEvals(calGroups, dataset.metadata, baseConfig);
+  const replacedPaths = new Set<string>(paramDefs.map((d) => d.overridePath));
+  const baseKeptOverrides = (baseConfig.researchOverrides ?? []).filter((ov) => {
+    const canon = resolveCanonicalOverridePath(ov.parameterPath) ?? ov.parameterPath;
+    return !replacedPaths.has(canon);
+  });
+
+  // Residual vector and exact WLS weights on precomputed calibration points (zero redundant clone/validate!)
   const evalCalResiduals = (th: readonly number[]): { r: number[]; w: number[]; sse: number } => {
     const ov = buildOverridesFromTheta(paramDefs, th, 'Local calibration trial');
-    const trialCfg = mergeOverridesIntoConfig(baseConfig, ov);
+    const mergedOverrides = [...baseKeptOverrides, ...ov];
     const r: number[] = [];
     const w: number[] = [];
     let sse = 0;
-    for (let i = 0; i < calGroups.length; i++) {
-      const g = calGroups[i];
-      const out = predictGroupOutput(trialCfg, dataset.metadata, g);
-      const seV = g.n >= 2 ? g.voltageSdV / Math.sqrt(g.n) : 0;
-      const wV = g.n >= 2 ? 1 / (seV * seV + 4e-6) : 1;
+    for (let i = 0; i < precomputedCal.length; i++) {
+      const pre = precomputedCal[i];
+      const g = pre.group;
+      const out = evaluateCircuit(pre.refState, {
+        ...pre.baseEvalCfg,
+        researchOverrides: mergedOverrides,
+      });
       const rv = out.voltageV - g.voltageMeanV;
       r.push(rv);
-      w.push(wV);
-      sse += wV * rv * rv;
+      w.push(pre.wV);
+      sse += pre.wV * rv * rv;
 
       if (
         includeHalfCellResiduals &&
         g.anodePotentialMeanSheV !== undefined &&
         g.cathodePotentialMeanSheV !== undefined
       ) {
-        const seAn =
-          g.n >= 2 && g.anodePotentialSdSheV ? g.anodePotentialSdSheV / Math.sqrt(g.n) : 0;
-        const seCat =
-          g.n >= 2 && g.cathodePotentialSdSheV ? g.cathodePotentialSdSheV / Math.sqrt(g.n) : 0;
-        const wAn = g.n >= 2 ? 1 / (seAn * seAn + 4e-6) : 1;
-        const wCat = g.n >= 2 ? 1 / (seCat * seCat + 4e-6) : 1;
         const rAn = out.anodeOperatingPotentialSheV - g.anodePotentialMeanSheV;
         const rCat = out.cathodeOperatingPotentialSheV - g.cathodePotentialMeanSheV;
         r.push(rAn, rCat);
-        w.push(wAn, wCat);
-        sse += wAn * rAn * rAn + wCat * rCat * rCat;
+        w.push(pre.wAn, pre.wCat);
+        sse += pre.wAn * rAn * rAn + pre.wCat * rCat * rCat;
       }
     }
     return { r, w, sse };
   };
 
-  // Deterministic 3-start initial points (baseline + 2 interior Latin corners)
+  // For L2 1D porous-anode FVM, warm-start from a fast L1 pre-fit (~25 ms) so L2 LM converges
+  // in ~3-6 iterations (< 3 s) without freezing the worker, while still running a 2nd start to check multimodality.
+  const isL2 = baseConfig.fidelity === 'L2';
+  const effectiveMaxIter = isL2 ? Math.min(maxIterations, 18) : maxIterations;
   const startFracsA = [0.28, 0.22, 0.25, 0.3];
   const startFracsB = [0.72, 0.55, 0.68, 0.72];
-  const startPoints: number[][] = [
-    clampTheta(initBaselineTheta),
-    bounds.map(([lo, hi], k) => lo + startFracsA[k % startFracsA.length] * (hi - lo)),
-    bounds.map(([lo, hi], k) => lo + startFracsB[k % startFracsB.length] * (hi - lo)),
-  ];
+  let startPoints: number[][];
+  if (isL2) {
+    const l1WarmReport = runBoundedCalibration(
+      dataset,
+      { ...cloneConfig(baseConfig), fidelity: 'L1' },
+      {
+        tier,
+        splitStrategy,
+        autoDropJLimO2,
+        maxIterations: 35,
+        shouldAbort,
+      }
+    );
+    const l1Theta =
+      l1WarmReport.ok && l1WarmReport.fittedParameters.length === paramDefs.length
+        ? clampTheta(
+            paramDefs.map(
+              (def, idx) =>
+                l1WarmReport.fittedParameters.find((fp) => fp.id === def.id)?.fittedValue ??
+                initBaselineTheta[idx]
+            )
+          )
+        : clampTheta(initBaselineTheta);
+    startPoints = [
+      l1Theta,
+      clampTheta(
+        l1Theta.map((v, k) => {
+          const span = bounds[k][1] - bounds[k][0];
+          return v + (k % 2 === 0 ? 0.12 : -0.12) * span;
+        })
+      ),
+    ];
+  } else {
+    startPoints = [
+      clampTheta(initBaselineTheta),
+      bounds.map(([lo, hi], k) => lo + startFracsA[k % startFracsA.length] * (hi - lo)),
+      bounds.map(([lo, hi], k) => lo + startFracsB[k % startFracsB.length] * (hi - lo)),
+    ];
+  }
 
   interface SingleStartOutcome {
     theta: number[];
@@ -1333,11 +1436,11 @@ export function runBoundedCalibration(
       startIndex: sIdx + 1,
       totalStarts,
       iteration: 0,
-      maxIterations,
+      maxIterations: effectiveMaxIter,
       bestRmseMv: Math.sqrt(cur.sse / Math.max(1, cur.w.reduce((a, b) => a + b, 0))) * 1000,
     });
 
-    for (let iter = 0; iter < maxIterations; iter++) {
+    for (let iter = 0; iter < effectiveMaxIter; iter++) {
       if (shouldAbort?.()) {
         return makeFailedReport(
           dataset,
@@ -1351,18 +1454,21 @@ export function runBoundedCalibration(
       const nObs = cur.r.length;
       const J: number[][] = Array.from({ length: nObs }, () => new Array<number>(m).fill(0));
 
+      // Forward-difference Jacobian during LM iterations (1 + m evals instead of 1 + 2m;
+      // exact central-difference Jacobian is still computed at the optimum for Fisher κ_F & Student-t CIs!)
       for (let k = 0; k < m; k++) {
         const span = bounds[k][1] - bounds[k][0];
         const eps = 1e-4 * Math.max(1e-3, span);
-        const tP = [...theta];
-        tP[k] = Math.min(bounds[k][1], theta[k] + eps);
-        const tM = [...theta];
-        tM[k] = Math.max(bounds[k][0], theta[k] - eps);
-        const denom = Math.max(1e-14, tP[k] - tM[k]);
-        const rP = evalCalResiduals(tP).r;
-        const rM = evalCalResiduals(tM).r;
+        const stepForward = theta[k] + eps <= bounds[k][1];
+        const tStep = [...theta];
+        tStep[k] = stepForward
+          ? Math.min(bounds[k][1], theta[k] + eps)
+          : Math.max(bounds[k][0], theta[k] - eps);
+        const delta = tStep[k] - theta[k];
+        if (Math.abs(delta) < 1e-14) continue;
+        const rStep = evalCalResiduals(tStep).r;
         for (let i = 0; i < nObs; i++) {
-          J[i][k] = (rP[i] - rM[i]) / denom;
+          J[i][k] = (rStep[i] - cur.r[i]) / delta;
         }
       }
 
@@ -1399,7 +1505,7 @@ export function runBoundedCalibration(
           cur = candEval;
           lambda = Math.max(1e-7, lambda * 0.3);
           acceptedStep = true;
-          if (relDrop < 1e-10 || maxScaledStep < 1e-6) {
+          if (relDrop < (isL2 ? 1e-7 : 1e-10) || maxScaledStep < (isL2 ? 1e-4 : 1e-6)) {
             converged = true;
           }
           break;
@@ -1413,7 +1519,7 @@ export function runBoundedCalibration(
           startIndex: sIdx + 1,
           totalStarts,
           iteration: itersUsed,
-          maxIterations,
+          maxIterations: effectiveMaxIter,
           bestRmseMv: Math.sqrt(cur.sse / Math.max(1, cur.w.reduce((a, b) => a + b, 0))) * 1000,
         });
       }
@@ -1563,7 +1669,8 @@ export function runBoundedCalibration(
     maxAbsCorrelation: ident.maxAbsCorrelation,
     collinearPairs: ident.collinearPairs,
     identifiabilityVerdict: ident.verdict,
-    canApplyOverrides: ident.verdict !== 'ill_conditioned_or_non_identifiable',
+    canApplyOverrides:
+      ident.verdict !== 'ill_conditioned_or_non_identifiable' && !isCrossTopology,
     fittedParameters,
     lockedParameters,
     recommendedOverrides,
@@ -1633,7 +1740,8 @@ export function evaluatePublishedLiteratureBenchmark(
         ...baseConfig.geometry,
         ...(cond.configPatch.geometry ?? {}),
       },
-      researchOverrides: baseConfig.researchOverrides,
+      // Published literature baseline benchmarks remain strictly independent of session-local overrides
+      researchOverrides: undefined,
     };
 
     const refState = createDevelopedReferenceState(condCfg);

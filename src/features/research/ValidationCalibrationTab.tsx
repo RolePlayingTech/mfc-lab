@@ -1661,7 +1661,12 @@ export function ValidationCalibrationTab({
                     </span>
                   )}
                   {!calibrationReport.canApplyOverrides && (
-                    <div className="inline-warn">{tv.blockedApplyHint}</div>
+                    <div className="inline-warn">
+                      {calibrationReport.identifiabilityVerdict ===
+                      'ill_conditioned_or_non_identifiable'
+                        ? tv.blockedApplyHint
+                        : (calibrationReport.warnings[0] ?? tv.blockedApplyHint)}
+                    </div>
                   )}
 
                   <label className="checkbox-row">

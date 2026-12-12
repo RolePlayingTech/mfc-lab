@@ -4,7 +4,7 @@ import {
   getPublishedBenchmarkById,
   PUBLISHED_LITERATURE_BENCHMARKS,
 } from '../../src/data/benchmarks/publishedBenchmarks.ts';
-import { AIR_CATHODE_MFC_PRESET } from '../../src/data/presets.ts';
+import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
 import {
   buildCalibrationExportManifest,
   checkConfigInApplicabilityDomain,
@@ -213,7 +213,7 @@ describe('Issue #9: Experimental CSV Importer, Unit/Area Normalization & Validat
     expect(negFlipped.canonicalPoints[0].polarityFlipped).toBe(true);
     expect(negFlipped.issues.some((i) => i.code === 'POLARITY_FLIPPED')).toBe(true);
 
-    // 6. Conflicting duplicate rows without replicate ID
+    // 6. Conflicting duplicate rows without replicate ID AND identical duplicate replicateId rows
     const conflictDup = parseObservationCsv(
       'R_ohm,V_V,I_A,P_W\n100,0.50,0.005,0.0025\n100,0.42,0.0042,0.001764',
       baseMap,
@@ -221,6 +221,14 @@ describe('Issue #9: Experimental CSV Importer, Unit/Area Normalization & Validat
     );
     expect(conflictDup.accepted).toBe(false);
     expect(conflictDup.issues.some((i) => i.code === 'CONFLICTING_DUPLICATE_ROW')).toBe(true);
+
+    const dupSameReplicateId = parseObservationCsv(
+      'replicate,R_ohm,V_V,I_A,P_W\nR1,100,0.50,0.005,0.0025\nR1,100,0.50,0.005,0.0025',
+      { ...baseMap, replicateColumn: 'replicate' },
+      makeBaseMetadata()
+    );
+    expect(dupSameReplicateId.accepted).toBe(false);
+    expect(dupSameReplicateId.issues.some((i) => i.code === 'CONFLICTING_DUPLICATE_ROW')).toBe(true);
 
     // 7. >25% P != V*I error vs 5% warning
     const badPower = parseObservationCsv(
@@ -677,5 +685,100 @@ describe('Issue #9: Bounded LM Calibration, Student-t 95% CIs, Fisher Identifiab
     expect(resultMsg!.report.ok).toBe(true);
     expect(resultMsg!.report.identifiabilityVerdict).toBe('well_conditioned');
     expect(resultMsg!.report.calibratedMetrics.validation.rmseV * 1000).toBeLessThan(6.0);
+  });
+
+  it('reconciles cross-topology calibration safely (blocking cross-topology override apply) and keeps published benchmarks invariant to session topology/overrides', () => {
+    // 1. Published benchmark evaluation must be identical from Air-Cathode vs H-Cell & independent of session overrides
+    const ahn = getPublishedBenchmarkById('ahn2013_anode_thickness')!;
+    const evalFromAir = evaluatePublishedLiteratureBenchmark(ahn, {
+      ...AIR_CATHODE_MFC_PRESET,
+      researchOverrides: [
+        {
+          parameterPath: 'cathode.contactResistanceOhm',
+          overrideValue: 150,
+          unit: 'Ω',
+          status: 'illustrative',
+          source: 'session-test',
+        },
+      ],
+    });
+    const evalFromHcell = evaluatePublishedLiteratureBenchmark(ahn, DUAL_CHAMBER_HCELL_PRESET);
+    expect(evalFromAir.rows.length).toBe(evalFromHcell.rows.length);
+    for (let i = 0; i < evalFromAir.rows.length; i++) {
+      expect(evalFromAir.rows[i].predictedMaxPowerMWPerM2).toBeCloseTo(
+        evalFromHcell.rows[i].predictedMaxPowerMWPerM2,
+        9
+      );
+    }
+
+    // 2. Air-Cathode dataset calibrated while active session is Dual-Chamber H-Cell: no crash, canApplyOverrides=false
+    const airFixture = generateSyntheticPolarizationFixture({
+      seed: 20261212,
+      includeSecondSpacingCondition: false,
+    });
+    const airDs = parseObservationCsv(airFixture.csvText, airFixture.mapping, airFixture.metadata);
+    const crossAirOnHcell = runBoundedCalibration(airDs, DUAL_CHAMBER_HCELL_PRESET, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(crossAirOnHcell.ok).toBe(true);
+    expect(crossAirOnHcell.canApplyOverrides).toBe(false);
+    expect(crossAirOnHcell.warnings.some((w) => w.includes('differs from active session topology'))).toBe(
+      true
+    );
+
+    // 3. H-Cell dataset calibrated while active session is Air-Cathode: no crash, canApplyOverrides=false
+    const hcellFixture = generateSyntheticPolarizationFixture({
+      seed: 20261221,
+      includeSecondSpacingCondition: false,
+      baseConfig: { ...DUAL_CHAMBER_HCELL_PRESET, initialCodKgPerM3: 1.5, influentCodKgPerM3: 1.5 },
+    });
+    const hcellDs = parseObservationCsv(
+      hcellFixture.csvText,
+      hcellFixture.mapping,
+      hcellFixture.metadata
+    );
+    const crossHcellOnAir = runBoundedCalibration(hcellDs, AIR_CATHODE_MFC_PRESET, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(crossHcellOnAir.ok).toBe(true);
+    expect(crossHcellOnAir.canApplyOverrides).toBe(false);
+  });
+
+  it('runs L2 1D porous-anode Tier 1A calibration accurately in < 5 s via L1 warm-start & precomputed states', () => {
+    const l2Base = {
+      ...AIR_CATHODE_MFC_PRESET,
+      fidelity: 'L2' as const,
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.008,
+      anodeCollectorGeometry: 'back_plate' as const,
+      initialCodKgPerM3: 1.5,
+      influentCodKgPerM3: 1.5,
+    };
+    const l2Fixture = generateSyntheticPolarizationFixture({
+      seed: 20261222,
+      noiseMv: 3.5,
+      includeSecondSpacingCondition: false,
+      trueLog10CathodeI0: -2.3,
+      trueCathodeContactOhm: 24.0,
+      trueCathodeJLimO2Apm2: 6.0,
+      baseConfig: l2Base,
+    });
+    const ds = parseObservationCsv(l2Fixture.csvText, l2Fixture.mapping, l2Fixture.metadata);
+    expect(ds.accepted).toBe(true);
+
+    const t0 = performance.now();
+    const report = runBoundedCalibration(ds, l2Base, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    const elapsedMs = performance.now() - t0;
+
+    expect(report.ok).toBe(true);
+    expect(elapsedMs).toBeLessThan(5000);
+    expect(report.identifiabilityVerdict).toBe('well_conditioned');
+    expect(report.fisherConditionNumber).toBeLessThan(100);
+    expect(report.calibratedMetrics.validation.rmseV * 1000).toBeLessThan(6.0);
   });
 });

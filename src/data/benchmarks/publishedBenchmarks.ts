@@ -69,10 +69,17 @@ export interface PublishedLiteratureBenchmark {
 
 const LOGAN_28ML_BASE_PATCH: Partial<SimulationConfig> = {
   topology: 'air-cathode-mfc',
+  membraneMaterialId: 'membraneless',
   anodeVolumeM3: 2.8e-5, // 28 mL cylindrical cube chamber (4 cm length × 7 cm² cross-section)
   anodeAreaM2: 7.0e-4, // 7 cm² projected area
   cathodeAreaM2: 7.0e-4, // 7 cm² projected area
   electrodeSpacingM: 0.04, // 4 cm spacing
+  anodeThicknessM: 0.0012,
+  anodeThicknessState: 'wet_uncompressed',
+  anodeActiveFaces: 1,
+  anodeCollectorGeometry: 'back_plate',
+  gapConvention: 'hold_surface_gap_constant',
+  deriveInternalResistance: true,
   geometry: { shape: 'cylindrical', widthM: 0.03, heightM: 0.04, depthM: 0.03 },
   temperatureK: 303.15, // 30 °C typical Logan cube air-cathode incubator
   ph: 7.0,

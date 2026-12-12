@@ -1708,15 +1708,16 @@ export function parseObservationCsv(
 
       const prev = seenDuplicateKeyToVoltage.get(dupKey);
       if (prev) {
-        if (Math.abs(prev.voltageV - cellVoltageV) > 1e-6 || !isReplicateAllowed) {
-          issues.push({
-            severity: 'error',
-            code: 'CONFLICTING_DUPLICATE_ROW',
-            rowIndex,
-            message: `Row ${rowIndex} conflicts with row ${prev.rowIndex} at identical condition/load/time without distinct replicateId.`,
-          });
-          rowHasError = true;
-        }
+        issues.push({
+          severity: 'error',
+          code: 'CONFLICTING_DUPLICATE_ROW',
+          rowIndex,
+          message:
+            replicateId !== undefined
+              ? `Row ${rowIndex} duplicates replicateId "${replicateId}" from row ${prev.rowIndex} at identical condition/load/time (distinct replicates must carry unique replicateIds).`
+              : `Row ${rowIndex} conflicts with row ${prev.rowIndex} at identical condition/load/time without distinct replicateId.`,
+        });
+        rowHasError = true;
       } else {
         seenDuplicateKeyToVoltage.set(dupKey, { rowIndex, voltageV: cellVoltageV });
       }
