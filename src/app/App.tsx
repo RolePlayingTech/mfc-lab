@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
 import { DynamicExperimentSection } from '../features/experiment/DynamicExperimentSection.tsx';
 import { ExplorePanel } from '../features/explore/ExplorePanel.tsx';
@@ -14,6 +14,7 @@ import type {
   ReactorPartId,
   SceneExportHandle,
   SceneVisualMode,
+  ShowcaseDirectorState,
   StudioTheme,
 } from '../scene/types.ts';
 import { cloneConfig } from '../simulation/engine.ts';
@@ -21,9 +22,24 @@ import { parseSimulationJson, serializeSimulationJson } from '../simulation/seri
 import type { ReactorTopology, SavedRun } from '../simulation/types.ts';
 import { useSimulationWorker } from '../worker/useSimulationWorker.ts';
 
+type WorkspaceMode = AppMode | 'showcase';
+
 const LazyStudioScene = lazy(() =>
   import('../scene/StudioScene.tsx').then((m) => ({ default: m.StudioScene }))
 );
+
+const LazyShowcaseShell = lazy(() =>
+  import('../features/showcase/ShowcaseShell.tsx').then((m) => ({ default: m.ShowcaseShell }))
+);
+
+function detectInitialMode(): WorkspaceMode {
+  if (typeof window === 'undefined') return 'research';
+  const params = new URLSearchParams(window.location.search);
+  const queryMode = params.get('mode')?.toLowerCase();
+  if (queryMode === 'showcase') return 'showcase';
+  if (queryMode === 'explore') return 'explore';
+  return 'research';
+}
 
 function formatWarningMessage(code: string, t: TranslationDictionary): string {
   switch (code) {
@@ -86,7 +102,10 @@ export function App() {
   const [locale, setLocale] = useState<Locale>(() =>
     detectInitialLocale(typeof navigator !== 'undefined' ? navigator.language : 'pl')
   );
-  const [mode, setMode] = useState<AppMode>('research');
+  const [mode, setMode] = useState<WorkspaceMode>(() => detectInitialMode());
+  const lastLabModeRef = useRef<AppMode>('research');
+  const [showcaseDirector, setShowcaseDirector] = useState<ShowcaseDirectorState | null>(null);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [researchTab, setResearchTab] = useState<ResearchTabId>('parameters');
   const [studioTheme, setStudioTheme] = useState<StudioTheme>('light');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('overview');
@@ -96,6 +115,27 @@ export function App() {
   const [webglSupported, setWebglSupported] = useState<boolean>(() => isWebGLAvailable());
   const [use2D, setUse2D] = useState<boolean>(() => !webglSupported);
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
+
+  const isShowcase = mode === 'showcase';
+
+  const handleSelectMode = useCallback((nextMode: WorkspaceMode) => {
+    if (nextMode !== 'showcase') {
+      lastLabModeRef.current = nextMode;
+      setShowcaseDirector(null);
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('mode') === 'showcase') {
+          url.searchParams.delete('mode');
+          window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+        }
+      }
+    }
+    setMode(nextMode);
+  }, []);
+
+  const handleExitShowcase = useCallback(() => {
+    handleSelectMode(lastLabModeRef.current);
+  }, [handleSelectMode]);
 
   const [runs, setRuns] = useState<SavedRun[]>(() => loadStoredRuns());
   const [slotAId, setSlotAId] = useState<string | null>(null);
@@ -243,7 +283,7 @@ export function App() {
       : `${t.experiment.runState[expState.runState]} · ${expDays.toFixed(1)}${t.experiment.controls.dayShort}`;
 
   return (
-    <div className={`lab-shell theme-${studioTheme}`}>
+    <div className={`lab-shell theme-${studioTheme}${isShowcase ? ' is-showcase-mode' : ''}`}>
       {/* Primary Top Bar */}
       <header className="top-bar">
         <div className="brand-group">
@@ -252,7 +292,7 @@ export function App() {
             <span className="subtitle">{t.topologies[liveCfg.topology].name}</span>
           </div>
 
-          <div className="segmented" role="group" aria-label={t.app.topologyLabel}>
+          <div className="segmented top-topo-seg" role="group" aria-label={t.app.topologyLabel}>
             {(['air-cathode-mfc', 'dual-chamber-hcell'] as const).map((topo) => (
               <button
                 key={topo}
@@ -268,12 +308,12 @@ export function App() {
         </div>
 
         <div className="top-controls">
-          <div className="segmented" role="group" aria-label={t.app.modeSwitchLabel}>
+          <div className="segmented top-mode-seg" role="group" aria-label={t.app.modeSwitchLabel}>
             <button
               type="button"
               className={mode === 'explore' ? 'active' : ''}
               aria-pressed={mode === 'explore'}
-              onClick={() => setMode('explore')}
+              onClick={() => handleSelectMode('explore')}
             >
               {t.modes.explore.shortLabel}
             </button>
@@ -281,75 +321,86 @@ export function App() {
               type="button"
               className={mode === 'research' ? 'active' : ''}
               aria-pressed={mode === 'research'}
-              onClick={() => setMode('research')}
+              onClick={() => handleSelectMode('research')}
             >
               {t.modes.research.shortLabel}
             </button>
-          </div>
-
-          <div className="segmented" role="group" aria-label={t.app.themeLabel}>
             <button
               type="button"
-              className={studioTheme === 'light' ? 'active' : ''}
-              aria-pressed={studioTheme === 'light'}
-              aria-label={t.app.themeLight}
-              title={t.app.themeLight}
-              onClick={() => setStudioTheme('light')}
+              className={mode === 'showcase' ? 'active' : ''}
+              aria-pressed={mode === 'showcase'}
+              data-testid="mode-showcase-pill"
+              onClick={() => handleSelectMode('showcase')}
             >
-              ☀
-            </button>
-            <button
-              type="button"
-              className={studioTheme === 'dark' ? 'active' : ''}
-              aria-pressed={studioTheme === 'dark'}
-              aria-label={t.app.themeDark}
-              title={t.app.themeDark}
-              onClick={() => setStudioTheme('dark')}
-            >
-              ☾
+              {locale === 'pl' ? 'Pokaz' : 'Showcase'}
             </button>
           </div>
 
-          <div className="segmented" role="group" aria-label={t.app.languageLabel}>
+          <div className="top-utility-cluster">
+            <div className="segmented" role="group" aria-label={t.app.themeLabel}>
+              <button
+                type="button"
+                className={studioTheme === 'light' ? 'active' : ''}
+                aria-pressed={studioTheme === 'light'}
+                aria-label={t.app.themeLight}
+                title={t.app.themeLight}
+                onClick={() => setStudioTheme('light')}
+              >
+                ☀
+              </button>
+              <button
+                type="button"
+                className={studioTheme === 'dark' ? 'active' : ''}
+                aria-pressed={studioTheme === 'dark'}
+                aria-label={t.app.themeDark}
+                title={t.app.themeDark}
+                onClick={() => setStudioTheme('dark')}
+              >
+                ☾
+              </button>
+            </div>
+
+            <div className="segmented" role="group" aria-label={t.app.languageLabel}>
+              <button
+                type="button"
+                className={locale === 'pl' ? 'active' : ''}
+                aria-pressed={locale === 'pl'}
+                onClick={() => setLocale('pl')}
+              >
+                PL
+              </button>
+              <button
+                type="button"
+                className={locale === 'en' ? 'active' : ''}
+                aria-pressed={locale === 'en'}
+                onClick={() => setLocale('en')}
+              >
+                EN
+              </button>
+            </div>
+
             <button
               type="button"
-              className={locale === 'pl' ? 'active' : ''}
-              aria-pressed={locale === 'pl'}
-              onClick={() => setLocale('pl')}
+              className={use2D && !webglSupported ? 'btn-ghost control-disabled' : 'btn-ghost'}
+              disabled={use2D && !webglSupported}
+              aria-disabled={use2D && !webglSupported ? true : undefined}
+              aria-pressed={use2D}
+              aria-label={use2D ? t.app.switchTo3D : t.app.switchTo2D}
+              title={
+                use2D && !webglSupported
+                  ? t.warnings.webglFallbackActive
+                  : use2D
+                    ? t.app.switchTo3D
+                    : t.app.switchTo2D
+              }
+              onClick={() => {
+                if (use2D && !webglSupported) return;
+                setUse2D((prev) => !prev);
+              }}
             >
-              PL
-            </button>
-            <button
-              type="button"
-              className={locale === 'en' ? 'active' : ''}
-              aria-pressed={locale === 'en'}
-              onClick={() => setLocale('en')}
-            >
-              EN
+              {use2D ? '3D' : '2D'}
             </button>
           </div>
-
-          <button
-            type="button"
-            className={use2D && !webglSupported ? 'btn-ghost control-disabled' : 'btn-ghost'}
-            disabled={use2D && !webglSupported}
-            aria-disabled={use2D && !webglSupported ? true : undefined}
-            aria-pressed={use2D}
-            aria-label={use2D ? t.app.switchTo3D : t.app.switchTo2D}
-            title={
-              use2D && !webglSupported
-                ? t.warnings.webglFallbackActive
-                : use2D
-                  ? t.app.switchTo3D
-                  : t.app.switchTo2D
-            }
-            onClick={() => {
-              if (use2D && !webglSupported) return;
-              setUse2D((prev) => !prev);
-            }}
-          >
-            {use2D ? '3D' : '2D'}
-          </button>
 
           <span className="badge-illustrative">
             {liveCfg.fidelity} ·{' '}
@@ -371,51 +422,9 @@ export function App() {
       {/* Band 1: Primary Live-Reference Laboratory */}
       <main className="workspace" aria-label={t.reference.badge}>
         <section className="viewport-area">
-          {/* Studio Controls Bar */}
-          <div className="viewport-toolbar">
-            <div className="toolbar-left">
-              {!use2D && (
-                <>
-                  <div className="segmented" role="group" aria-label={t.visualModes.groupLabel}>
-                    {(['static', 'biofilm', 'flow'] as const).map((vm) => (
-                      <button
-                        key={vm}
-                        type="button"
-                        className={visualMode === vm ? 'active' : ''}
-                        aria-pressed={visualMode === vm}
-                        onClick={() => setVisualMode(vm)}
-                      >
-                        {t.visualModes[vm]}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="camera-pills">
-                    {(['overview', 'cutaway', 'exploded', 'microscope'] as const).map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        className={cameraPreset === preset ? 'active' : ''}
-                        aria-pressed={cameraPreset === preset}
-                        onClick={() => setCameraPreset(preset)}
-                      >
-                        {t.explore.cameraViews[preset]}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      aria-label={t.visualModes.resetCamera}
-                      title={t.visualModes.resetCamera}
-                      onClick={() => setCameraResetCounter((c) => c + 1)}
-                    >
-                      ⌂
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="toolbar-right">
+          {/* Studio Controls Bar (Desktop full bar; Mobile compact 1-line bar + expandable Tools popover) */}
+          <div className={`viewport-toolbar${mobileToolsOpen ? ' mobile-tools-open' : ''}`}>
+            <div className="toolbar-mobile-primary">
               <div
                 className="segmented"
                 role="group"
@@ -441,27 +450,83 @@ export function App() {
                 </button>
               </div>
 
-              {!use2D && (
-                <>
-                  <button
-                    type="button"
-                    className="btn-small"
-                    onClick={() => sceneRef.current?.exportSTL()}
-                  >
-                    {t.visualModes.exportStl}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-small"
-                    onClick={() => sceneRef.current?.exportOBJ()}
-                  >
-                    {t.visualModes.exportObj}
-                  </button>
-                </>
-              )}
-              <button type="button" className="btn-small" onClick={handleQuickPairCompare}>
-                A/B
+              <button
+                type="button"
+                className={`btn-small mobile-tools-toggle${mobileToolsOpen ? ' active' : ''}`}
+                data-testid="mobile-tools-toggle"
+                aria-expanded={mobileToolsOpen}
+                onClick={() => setMobileToolsOpen((prev) => !prev)}
+              >
+                {locale === 'pl' ? 'Narzędzia' : 'Tools'} {mobileToolsOpen ? '▴' : '▾'}
               </button>
+            </div>
+
+            <div className="toolbar-collapsible">
+              <div className="toolbar-left">
+                {!use2D && (
+                  <>
+                    <div className="segmented" role="group" aria-label={t.visualModes.groupLabel}>
+                      {(['static', 'biofilm', 'flow'] as const).map((vm) => (
+                        <button
+                          key={vm}
+                          type="button"
+                          className={visualMode === vm ? 'active' : ''}
+                          aria-pressed={visualMode === vm}
+                          onClick={() => setVisualMode(vm)}
+                        >
+                          {t.visualModes[vm]}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="camera-pills">
+                      {(['overview', 'cutaway', 'exploded', 'microscope'] as const).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={cameraPreset === preset ? 'active' : ''}
+                          aria-pressed={cameraPreset === preset}
+                          onClick={() => setCameraPreset(preset)}
+                        >
+                          {t.explore.cameraViews[preset]}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        aria-label={t.visualModes.resetCamera}
+                        title={t.visualModes.resetCamera}
+                        onClick={() => setCameraResetCounter((c) => c + 1)}
+                      >
+                        ⌂
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="toolbar-right">
+                {!use2D && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-small"
+                      onClick={() => sceneRef.current?.exportSTL()}
+                    >
+                      {t.visualModes.exportStl}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-small"
+                      onClick={() => sceneRef.current?.exportOBJ()}
+                    >
+                      {t.visualModes.exportObj}
+                    </button>
+                  </>
+                )}
+                <button type="button" className="btn-small" onClick={handleQuickPairCompare}>
+                  A/B
+                </button>
+              </div>
             </div>
           </div>
 
@@ -516,15 +581,37 @@ export function App() {
                     selectedPart={selectedPart}
                     onSelectPart={setSelectedPart}
                     resetCounter={cameraResetCounter}
+                    locale={locale}
+                    showcaseDirector={isShowcase ? showcaseDirector : null}
                   />
                 </Suspense>
-                <ViewportLegend
-                  topology={sceneConfig.topology}
-                  selectedPart={selectedPart}
-                  onSelectPart={setSelectedPart}
-                  t={t}
-                />
+                {!isShowcase && (
+                  <ViewportLegend
+                    topology={sceneConfig.topology}
+                    selectedPart={selectedPart}
+                    onSelectPart={setSelectedPart}
+                    t={t}
+                  />
+                )}
               </WebGLErrorBoundary>
+            )}
+
+            {/* Lazy-Loaded Dedicated Showcase / Presentation Mode Overlay (zero bundle cost outside Showcase) */}
+            {isShowcase && (
+              <Suspense fallback={null}>
+                <LazyShowcaseShell
+                  sim={sim}
+                  locale={locale}
+                  studioTheme={studioTheme}
+                  use2D={use2D}
+                  sceneSource={sceneSource}
+                  onSceneSourceChange={setSceneSource}
+                  onChangeLocale={setLocale}
+                  onChangeTheme={setStudioTheme}
+                  onDirectorChange={setShowcaseDirector}
+                  onExit={handleExitShowcase}
+                />
+              </Suspense>
             )}
           </div>
 

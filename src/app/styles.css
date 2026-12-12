@@ -195,6 +195,12 @@ summary:focus-visible,
   gap: 7px;
 }
 
+.top-utility-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .segmented {
   display: inline-flex;
   background: var(--surface-elevated);
@@ -338,12 +344,78 @@ button:hover:not(:disabled) {
   border-bottom: 1px solid var(--border);
 }
 
-.toolbar-left,
+.toolbar-mobile-primary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  order: 2;
+}
+
+.toolbar-collapsible {
+  display: contents;
+}
+
+.toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  order: 1;
+}
+
 .toolbar-right {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  order: 3;
+}
+
+.mobile-tools-toggle {
+  display: none;
+}
+
+.mobile-tools-toggle.active {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+/* Full-Viewport Dedicated Showcase / Presentation Mode (reuses single StudioScene <Canvas>) */
+.lab-shell.is-showcase-mode {
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
+.lab-shell.is-showcase-mode .top-bar,
+.lab-shell.is-showcase-mode .viewport-toolbar,
+.lab-shell.is-showcase-mode .scene-source-overlay,
+.lab-shell.is-showcase-mode .live-prediction-bar,
+.lab-shell.is-showcase-mode .reference-context-strip,
+.lab-shell.is-showcase-mode .banner-warning,
+.lab-shell.is-showcase-mode .banner-error,
+.lab-shell.is-showcase-mode .side-panel,
+.lab-shell.is-showcase-mode .experiment-band {
+  display: none;
+}
+
+.lab-shell.is-showcase-mode .workspace {
+  grid-template-columns: 1fr;
+  height: 100vh;
+  min-height: 100vh;
+  border-bottom: none;
+}
+
+.lab-shell.is-showcase-mode .viewport-area {
+  border-right: none;
+  border-bottom: none;
+  height: 100vh;
+}
+
+.lab-shell.is-showcase-mode .canvas-frame {
+  height: 100vh;
+  min-height: 100vh;
 }
 
 .camera-pills {
@@ -2709,11 +2781,25 @@ button:hover:not(:disabled) {
   }
 }
 
-@media (max-width: 640px) {
+/* Compact Mobile Chrome (V5 fix): 2-row header + collapsible secondary tools tray */
+@media (max-width: 768px) {
   .top-bar {
     position: static;
-    padding: 6px 10px;
-    gap: 6px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    padding: 5px 8px;
+    gap: 5px 6px;
+  }
+
+  .brand-group {
+    display: contents;
+  }
+
+  .brand {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
   }
 
   .subtitle {
@@ -2721,36 +2807,132 @@ button:hover:not(:disabled) {
   }
 
   .brand strong {
-    font-size: 0.9rem;
+    font-size: 0.86rem;
+    white-space: nowrap;
   }
 
   .top-controls {
+    display: contents;
+  }
+
+  .top-utility-cluster {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    gap: 4px;
+  }
+
+  .top-topo-seg {
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .top-mode-seg {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+  }
+
+  .top-bar .badge-illustrative,
+  .top-bar .anchor-exp-pill {
+    display: none;
+  }
+
+  .top-bar .segmented button {
+    padding: 3px 6px;
+    font-size: 0.67rem;
+    white-space: nowrap;
+  }
+
+  .top-topo-seg button {
+    padding: 3px 5px;
+    font-size: 0.63rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .top-mode-seg button {
+    padding: 3px 5px;
+    font-size: 0.64rem;
+  }
+
+  .top-utility-cluster button {
+    padding: 3px 6px;
+    font-size: 0.68rem;
+  }
+
+  .viewport-toolbar {
+    padding: 4px 8px;
+    gap: 5px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .toolbar-mobile-primary {
+    order: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .toolbar-mobile-primary .segmented button {
+    padding: 3px 7px;
+    font-size: 0.68rem;
+  }
+
+  .mobile-tools-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    font-size: 0.69rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .toolbar-collapsible {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+  }
+
+  .viewport-toolbar.mobile-tools-open .toolbar-collapsible {
+    display: flex;
+  }
+
+  .toolbar-collapsible .toolbar-left,
+  .toolbar-collapsible .toolbar-right {
+    order: unset;
+    width: 100%;
     gap: 5px;
   }
 
+  .lab-shell:not(.is-showcase-mode) .canvas-frame {
+    flex: 0 0 360px;
+    min-height: 360px;
+    height: 360px;
+    max-height: 360px;
+  }
+}
+
+@media (max-width: 640px) {
   .segmented button {
-    padding: 4px 7px;
-    font-size: 0.72rem;
+    padding: 4px 6px;
+    font-size: 0.7rem;
   }
 
   button {
     padding: 4px 8px;
-    font-size: 0.73rem;
+    font-size: 0.72rem;
   }
 
   .badge-illustrative {
     font-size: 0.66rem;
     padding: 2px 6px;
-  }
-
-  .viewport-toolbar {
-    padding: 5px 8px;
-    gap: 5px;
-  }
-
-  .canvas-frame {
-    min-height: 290px;
-    height: 300px;
   }
 
   .reference-context-strip {

@@ -1,0 +1,1029 @@
+/* Dedicated Showcase / Presentation Mode — Museum & Laboratory Instrument Aesthetic */
+
+.sc-hud-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 18px 16px;
+  --sc-glass: rgba(255, 255, 255, 0.86);
+  --sc-glass-strong: rgba(255, 255, 255, 0.93);
+  --sc-border: rgba(148, 163, 184, 0.42);
+  --sc-border-strong: rgba(15, 118, 110, 0.52);
+  --sc-text: #0f172a;
+  --sc-muted: #475569;
+  --sc-accent: #0f766e;
+  --sc-accent-soft: rgba(15, 118, 110, 0.13);
+  --sc-on-accent: #ffffff;
+  --sc-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  --sc-chip-bg: rgba(241, 245, 249, 0.92);
+}
+
+.theme-dark .sc-hud-layer {
+  --sc-glass: rgba(12, 19, 34, 0.78);
+  --sc-glass-strong: rgba(12, 19, 34, 0.89);
+  --sc-border: rgba(148, 163, 184, 0.24);
+  --sc-border-strong: rgba(45, 212, 191, 0.56);
+  --sc-text: #f1f5f9;
+  --sc-muted: #94a3b8;
+  --sc-accent: #2dd4bf;
+  --sc-accent-soft: rgba(45, 212, 191, 0.16);
+  --sc-on-accent: #042f2e;
+  --sc-shadow: 0 16px 40px rgba(2, 6, 23, 0.56);
+  --sc-chip-bg: rgba(30, 41, 59, 0.76);
+}
+
+/* Top Floating Bar */
+.sc-topbar {
+  pointer-events: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.sc-topbar-left,
+.sc-topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.sc-wordmark {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--sc-glass-strong);
+  border: 1px solid var(--sc-border);
+  box-shadow: var(--sc-shadow);
+  backdrop-filter: blur(14px);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sc-accent);
+}
+
+.sc-chapter-counter {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--sc-glass);
+  border: 1px solid var(--sc-border);
+  backdrop-filter: blur(12px);
+  color: var(--sc-text);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-fidelity-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--sc-glass);
+  border: 1px solid var(--sc-border);
+  backdrop-filter: blur(12px);
+  color: var(--sc-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.sc-fidelity-pill.fid-L2 {
+  border-color: rgba(56, 189, 248, 0.52);
+  color: #0284c7;
+}
+
+.theme-dark .sc-fidelity-pill.fid-L2 {
+  color: #7dd3fc;
+}
+
+/* Dedicated Centered Scientific Honesty Slot (sits cleanly below single-row topbar) */
+.sc-honesty-slot {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  pointer-events: auto;
+  max-width: calc(100vw - 36px);
+  display: flex;
+  justify-content: center;
+}
+
+/* Prominent Scientific Honesty Banners (Ch 3 Schematic EET & Ch 5 L2 1D) */
+.sc-honesty-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  backdrop-filter: blur(14px);
+  box-shadow: var(--sc-shadow);
+  max-width: 100%;
+}
+
+.sc-honesty-banner.is-schematic {
+  background: rgba(254, 243, 199, 0.94);
+  border: 1px solid rgba(217, 119, 6, 0.55);
+  color: #92400e;
+}
+
+.theme-dark .sc-honesty-banner.is-schematic {
+  background: rgba(120, 53, 15, 0.86);
+  border: 1px solid rgba(251, 191, 36, 0.58);
+  color: #fef3c7;
+}
+
+.sc-honesty-banner.is-l2 {
+  background: rgba(224, 242, 254, 0.94);
+  border: 1px solid rgba(2, 132, 199, 0.48);
+  color: #075985;
+}
+
+.theme-dark .sc-honesty-banner.is-l2 {
+  background: rgba(12, 74, 110, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  color: #e0f2fe;
+}
+
+.sc-honesty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* Frosted Glass Buttons & Segmented Groups */
+.sc-glass-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--sc-border);
+  background: var(--sc-glass);
+  color: var(--sc-text);
+  font-size: 0.74rem;
+  font-weight: 600;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.sc-glass-btn:hover {
+  border-color: var(--sc-accent);
+}
+
+.sc-glass-btn.is-active {
+  background: var(--sc-accent-soft);
+  border-color: var(--sc-accent);
+  color: var(--sc-accent);
+}
+
+.sc-glass-btn kbd {
+  font-family: inherit;
+  font-size: 0.65rem;
+  font-weight: 700;
+  opacity: 0.72;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--sc-border);
+}
+
+.sc-autoloop-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--sc-accent);
+  transform-origin: left center;
+}
+
+.sc-exit-btn {
+  background: var(--sc-glass-strong);
+  border-color: var(--sc-border-strong);
+}
+
+.sc-seg-group {
+  display: inline-flex;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--sc-border);
+  background: var(--sc-glass);
+  backdrop-filter: blur(14px);
+}
+
+.sc-seg-group button {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sc-muted);
+  padding: 6px 8px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sc-seg-group button.active {
+  background: var(--sc-accent);
+  color: var(--sc-on-accent);
+}
+
+/* Graceful 2D Mode Notice */
+.sc-2d-notice {
+  pointer-events: auto;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--sc-glass-strong);
+  border: 1px solid var(--sc-border-strong);
+  color: var(--sc-text);
+  font-size: 0.74rem;
+  backdrop-filter: blur(12px);
+  box-shadow: var(--sc-shadow);
+  text-align: center;
+}
+
+.sc-2d-notice span {
+  color: var(--sc-muted);
+  font-size: 0.7rem;
+}
+
+/* Left Floating Story & Interactive Control Card */
+.sc-story-card {
+  pointer-events: auto;
+  width: min(362px, calc(100vw - 36px));
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
+  margin: auto 0;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--sc-glass-strong);
+  border: 1px solid var(--sc-border);
+  box-shadow: var(--sc-shadow);
+  backdrop-filter: blur(18px);
+  color: var(--sc-text);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.sc-kicker {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sc-accent);
+}
+
+.sc-title {
+  margin: 0;
+  font-size: 1.24rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  color: var(--sc-text);
+}
+
+.sc-summary {
+  margin: 0;
+  font-size: 0.81rem;
+  line-height: 1.48;
+  color: var(--sc-text);
+}
+
+.sc-insight {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.44;
+  color: var(--sc-muted);
+}
+
+/* Compact 4-Metric Live Solver KPI Strip */
+.sc-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.sc-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--sc-chip-bg);
+  border: 1px solid var(--sc-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-kpi-cell span {
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--sc-muted);
+}
+
+.sc-kpi-cell strong {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--sc-text);
+}
+
+/* Interactive Chapter Controls */
+.sc-chapter-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sc-border);
+}
+
+.sc-chapter-controls input[type='range'] {
+  width: 100%;
+  accent-color: var(--sc-accent);
+  cursor: pointer;
+}
+
+.sc-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sc-pill-switch {
+  display: inline-flex;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--sc-border);
+  background: var(--sc-chip-bg);
+}
+
+.sc-pill-switch button {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sc-muted);
+  padding: 5px 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sc-pill-switch button.active {
+  background: var(--sc-accent);
+  color: var(--sc-on-accent);
+}
+
+.sc-parts-list-box {
+  background: var(--sc-chip-bg);
+  border: 1px solid var(--sc-border);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+
+.sc-mini-label {
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--sc-muted);
+}
+
+.sc-parts-list {
+  margin: 5px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.73rem;
+  color: var(--sc-text);
+}
+
+/* Chapter 3 Microbe Switcher */
+.sc-microbe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sc-microbe-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--sc-border);
+  background: var(--sc-chip-bg);
+  color: var(--sc-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.sc-microbe-chip strong {
+  font-size: 0.73rem;
+}
+
+.sc-microbe-chip span {
+  font-size: 0.65rem;
+  color: var(--sc-muted);
+  line-height: 1.25;
+}
+
+.sc-microbe-chip.active {
+  border-color: var(--sc-accent);
+  background: var(--sc-accent-soft);
+}
+
+.sc-microbe-chip.active strong {
+  color: var(--sc-accent);
+}
+
+.sc-micro-meta-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.7rem;
+  color: var(--sc-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-micro-note {
+  font-size: 0.66rem;
+  color: var(--sc-muted);
+}
+
+/* Chapter 4 Losses Controls */
+.sc-slider-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-slider-header label {
+  color: var(--sc-muted);
+  font-weight: 600;
+}
+
+.sc-action-chip {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--sc-border);
+  background: var(--sc-chip-bg);
+  color: var(--sc-text);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sc-action-chip.is-primary {
+  background: var(--sc-accent);
+  border-color: var(--sc-accent);
+  color: var(--sc-on-accent);
+}
+
+.sc-action-chip.is-active {
+  border-color: var(--sc-accent);
+  background: var(--sc-accent-soft);
+  color: var(--sc-accent);
+}
+
+.sc-loss-bar-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.sc-stacked-bar {
+  display: flex;
+  height: 10px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.sc-stacked-bar .seg-term {
+  background: #14b8a6;
+}
+
+.sc-stacked-bar .seg-anode {
+  background: #f59e0b;
+}
+
+.sc-stacked-bar .seg-ohmic {
+  background: #38bdf8;
+}
+
+.sc-stacked-bar .seg-cathode {
+  background: #a855f7;
+}
+
+.sc-regime-pill {
+  font-size: 0.71rem;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--sc-chip-bg);
+  border: 1px solid var(--sc-border);
+  color: var(--sc-muted);
+}
+
+.sc-regime-pill strong {
+  color: var(--sc-text);
+}
+
+/* Chapter 5 L2 Controls */
+.sc-l2-field-row,
+.sc-mat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sc-field-pill {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--sc-border);
+  background: var(--sc-chip-bg);
+  color: var(--sc-muted);
+  font-size: 0.71rem;
+  font-weight: 600;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-field-pill.active {
+  background: var(--sc-accent);
+  border-color: var(--sc-accent);
+  color: var(--sc-on-accent);
+}
+
+.sc-l2-colorbar-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--sc-chip-bg);
+  border: 1px solid var(--sc-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-l2-bar {
+  height: 8px;
+  width: 100%;
+  border-radius: 4px;
+}
+
+.sc-l2-scale,
+.sc-l2-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.66rem;
+  color: var(--sc-text);
+}
+
+.sc-l2-axis {
+  color: var(--sc-muted);
+  font-size: 0.62rem;
+}
+
+.sc-l2-metrics-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 0.69rem;
+  color: var(--sc-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-l2-metrics-row strong {
+  color: var(--sc-text);
+}
+
+/* Chapter 6 Timelapse & Sparkline */
+.sc-day-badge {
+  margin-left: auto;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--sc-accent-soft);
+  color: var(--sc-accent);
+  font-size: 0.73rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-speed-row {
+  align-items: center;
+}
+
+.sc-sparkline-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--sc-chip-bg);
+  border: 1px solid var(--sc-border);
+}
+
+.sc-sparkline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.65rem;
+  color: var(--sc-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-spark-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sc-spark-item i {
+  display: inline-block;
+  width: 8px;
+  height: 2.5px;
+  border-radius: 2px;
+}
+
+.sc-spark-item.spark-v i {
+  background: #38bdf8;
+}
+
+.sc-spark-item.spark-bio i {
+  background: #10b981;
+}
+
+.sc-spark-item.spark-cod i {
+  background: #f59e0b;
+}
+
+.sc-sparkline-svg {
+  width: 100%;
+  height: 76px;
+  display: block;
+}
+
+.sc-spark-axis {
+  stroke: var(--sc-border);
+  stroke-width: 1;
+}
+
+.sc-spark-grid {
+  stroke: var(--sc-border);
+  stroke-width: 0.7;
+  stroke-dasharray: 3 3;
+}
+
+.sc-spark-path {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sc-spark-path.path-v {
+  stroke: #38bdf8;
+}
+
+.sc-spark-path.path-bio {
+  stroke: #10b981;
+}
+
+.sc-spark-path.path-cod {
+  stroke: #f59e0b;
+  stroke-dasharray: 4 2.5;
+}
+
+/* Bottom Chapter Progress Rail */
+.sc-bottom-rail {
+  pointer-events: auto;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: var(--sc-glass-strong);
+  border: 1px solid var(--sc-border);
+  box-shadow: var(--sc-shadow);
+  backdrop-filter: blur(16px);
+  max-width: 100%;
+}
+
+.sc-rail-nav {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--sc-border);
+  background: var(--sc-chip-bg);
+  color: var(--sc-text);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sc-rail-nav:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sc-chapter-steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sc-chapter-steps::-webkit-scrollbar {
+  display: none;
+}
+
+.sc-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sc-muted);
+  font-size: 0.73rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.sc-step-pill:hover {
+  color: var(--sc-text);
+  background: var(--sc-chip-bg);
+}
+
+.sc-step-pill.active {
+  background: var(--sc-accent);
+  color: var(--sc-on-accent);
+  border-color: var(--sc-accent);
+}
+
+.sc-step-num {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 0.66rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.22);
+}
+
+.sc-step-pill.active .sc-step-num {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.sc-orbit-hint {
+  position: absolute;
+  right: 18px;
+  bottom: 72px;
+  font-size: 0.67rem;
+  color: var(--sc-muted);
+  background: var(--sc-glass);
+  border: 1px solid var(--sc-border);
+  padding: 4px 9px;
+  border-radius: 999px;
+  backdrop-filter: blur(10px);
+}
+
+/* Clean Projection Restore Pill */
+.sc-clean-restore-wrap {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 25;
+}
+
+.sc-restore-btn {
+  opacity: 0.75;
+}
+
+.sc-restore-btn:hover {
+  opacity: 1;
+}
+
+/* 3D Spatial Loss Callout Pins (Chapter 4) */
+.showcase-loss-pin {
+  pointer-events: none;
+  min-width: 146px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  backdrop-filter: blur(12px);
+  font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.showcase-loss-pin.theme-light {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  color: #0f172a;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
+}
+
+.showcase-loss-pin.theme-dark {
+  background: rgba(12, 19, 34, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  color: #f1f5f9;
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.56);
+}
+
+.showcase-loss-pin.is-limiting {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.3), 0 12px 28px rgba(2, 6, 23, 0.42);
+}
+
+.showcase-loss-pin-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.showcase-loss-pin-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.showcase-loss-pin-label {
+  opacity: 0.85;
+}
+
+.showcase-loss-pin-badge {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #0f172a;
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.showcase-loss-pin-val {
+  margin-top: 2px;
+  font-size: 0.96rem;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.showcase-loss-pin-sub {
+  font-size: 0.63rem;
+  opacity: 0.76;
+  margin-top: 1px;
+}
+
+/* 3D Micro-EET Callout Pills (Chapter 3) */
+.showcase-micro-pin {
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+  font-size: 0.67rem;
+  font-weight: 700;
+  white-space: nowrap;
+  backdrop-filter: blur(10px);
+  user-select: none;
+}
+
+.showcase-micro-pin.theme-light {
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  color: #0f172a;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+}
+
+.showcase-micro-pin.theme-dark {
+  background: rgba(12, 19, 34, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  color: #f1f5f9;
+  box-shadow: 0 6px 16px rgba(2, 6, 23, 0.45);
+}
+
+.showcase-micro-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.showcase-micro-dot.dot-eet {
+  background: #38bdf8;
+}
+
+.showcase-micro-dot.dot-eps {
+  background: #10b981;
+}
+
+.showcase-micro-dot.dot-carbon {
+  background: #94a3b8;
+}
+
+/* Responsive Showcase Layout */
+@media (max-width: 960px) {
+  .sc-step-label {
+    display: none;
+  }
+
+  .sc-orbit-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .sc-hud-layer {
+    padding: 8px 10px 10px;
+    gap: 8px;
+  }
+
+  .sc-wordmark {
+    font-size: 0.7rem;
+    padding: 4px 9px;
+  }
+
+  .sc-glass-btn {
+    padding: 4px 7px;
+    font-size: 0.68rem;
+  }
+
+  .sc-glass-btn kbd {
+    display: none;
+  }
+
+  .sc-story-card {
+    width: 100%;
+    margin-top: auto;
+    margin-bottom: 0;
+    max-height: 44vh;
+    padding: 11px 12px;
+    gap: 6px;
+  }
+
+  .sc-title {
+    font-size: 1rem;
+  }
+
+  .sc-summary {
+    font-size: 0.75rem;
+  }
+
+  .sc-insight {
+    display: none;
+  }
+
+  .sc-bottom-rail {
+    width: 100%;
+    justify-content: space-between;
+    padding: 4px 6px;
+  }
+
+  .sc-rail-nav {
+    padding: 4px 8px;
+    font-size: 0.7rem;
+  }
+}
