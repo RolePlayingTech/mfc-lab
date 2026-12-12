@@ -50,6 +50,19 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     expect(cathodeLabels['pt-c'].formulationName).toContain('Nafion');
   });
 
+  it('localizes microorganism electrogenic strength and electron-transfer mechanisms in Polish', () => {
+    expect(dictionaries.pl.parameters.electrogenStrengths.strong).toBe('wysoka');
+    expect(dictionaries.pl.parameters.electrogenStrengths.moderate).toBe('umiarkowana');
+    expect(dictionaries.pl.parameters.electrogenStrengths.weak).toBe('niska');
+    expect(dictionaries.pl.parameters.eetMechanisms.directCytochromesNanowires).toContain(
+      'cytochromy błony zewnętrznej'
+    );
+    expect(dictionaries.pl.parameters.eetMechanisms.directCytochromesNanowires).toContain(
+      'nanodrutami'
+    );
+    expect(dictionaries.pl.parameters.mechanismLabel).toBe('Mechanizm EET');
+  });
+
   it('detects Polish and English browser locales cleanly', () => {
     expect(detectInitialLocale('pl-PL')).toBe('pl');
     expect(detectInitialLocale('pl')).toBe('pl');
