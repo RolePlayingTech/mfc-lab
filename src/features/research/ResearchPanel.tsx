@@ -73,7 +73,7 @@ import {
   PolarizationChart,
   SensitivityTornadoChart,
 } from './MiniCharts.tsx';
-import { RunsCompareTab } from './RunsCompareTab.tsx';
+import { SweepsCompareTab } from './SweepsCompareTab.tsx';
 import {
   INITIAL_VALIDATION_SESSION_STATE,
   ValidationCalibrationTab,
@@ -2961,7 +2961,8 @@ export function ResearchPanel({
       )}
 
       {activeTab === 'runs' && (
-        <RunsCompareTab
+        <SweepsCompareTab
+          liveConfig={config}
           runs={runs}
           slotAId={slotAId}
           slotBId={slotBId}
@@ -2972,6 +2973,7 @@ export function ResearchPanel({
           onLoadRun={onLoadRun}
           onDeleteRun={onDeleteRun}
           t={t}
+          locale={locale}
         />
       )}
     </div>
