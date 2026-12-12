@@ -16,6 +16,7 @@
     "test": "vitest run tests/unit",
     "test:e2e": "playwright test",
     "smoke:static": "node scripts/smoke-static.mjs",
+    "perf:baseline": "node scripts/perf-baseline.mjs",
     "verify": "npm run typecheck && npm run lint && npm run test && npm run build"
   },
   "dependencies": {
