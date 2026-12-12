@@ -25,10 +25,16 @@ This repository includes third-party source code, data snapshots, and derived st
 
 - **Source:** `https://github.com/Messai-io/MESS-Materials` (`data/electrode-catalog.snapshot.json`)
 - **Pinned Commit:** `98c71d689105f2c869d1dd2cbaf95deed54646f9`
-- **Location in repository:** `src/data/catalogs/materials.ts` (19 anodes, 12 cathodes, 10 surface treatments, normalized to SI units)
+- **Location in repository:** `src/data/catalogs/materials.ts` (19 anodes, 12 cathode catalyst formulations, 7 anode surface treatments + 4 separated cathode-layer treatments, typed `catalogSchemaVersion: '1.0.0'` SI provenance records)
 - **SPDX License:** `CC-BY-4.0` (Creative Commons Attribution 4.0 International)
 - **Copyright:** `Copyright (c) 2025 MESSAI Community`
-- **Modifications:** Unit normalization from `A/cm²` to `A/m²` and `Ω·cm²` to `Ω·m²` for canonical internal SI consistency.
+- **Modifications (Issue #3 provenance & SI normalization):**
+  - Converted `exchangeCurrentDensity_A_per_cm2` to `A/m²` (`× 1e4`) and `electrodeAreaSpecificResistance_ohm_cm2` to `Ω·m²` (`× 1e-4`).
+  - Separated upstream `specificSurfaceArea` into informational N₂ BET (`betSpecificAreaM2PerG`, never used as a solver input) vs explicitly illustrative `bioAccessibleAreaFactor` and literature-cited volumetric `volumetricSurfaceAreaM2PerM3` / `ecsaM2PerG`.
+  - Quarantined upstream uncalibrated non-SI `conductivity` index (`effectivePorousConductivitySPerM` set to `unknown`/`null`; dense solid `bulkSolidConductivitySPerM` populated only from standard metal/graphite resistivity references).
+  - Reconciled upstream mutually inconsistent `transferCoefficientAlpha` and `tafelSlopeMvPerDecade` pairs by retaining `transferCoefficientAlpha` with explicit `n_rds = 1` Tafel-slope identity notes.
+  - Tagged upstream `peakPowerDensityMWPerM2` as `reportedPeakPowerContextMWPerM2` (`contextOnly: true`, forbidden as a solver input).
+  - Added typed `GDL_CATALOG` and `CATHODE_ASSEMBLY_PRESETS` referencing Cheng, Liu & Logan (*Electrochem. Commun.* 2006, 8:489-492) and Dong et al. (*Environ. Sci. Technol.* 2012, 46:13009-13015) as catalogue metadata for Issue #5.
 - **Materials Project Attribution (required by upstream `MESS-Materials`):**
   > Jain, A., Ong, S. P., Hautier, G., Chen, W., Richards, W. D., Dacek, S., Cholia, S., Gunter, D., Skinner, D., Ceder, G., & Persson, K. A. (2013). Commentary: The Materials Project: A materials genome approach to accelerating materials innovation. *APL Materials*, 1(1), 011002. https://doi.org/10.1063/1.4812323 (https://materialsproject.org)
 

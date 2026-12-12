@@ -1,6 +1,9 @@
 import {
+  ANODE_SURFACE_TREATMENTS,
+  CATALOG_SCHEMA_VERSION,
   getAnodeMaterial,
   getCathodeMaterial,
+  getDefaultGdlForTopology,
   getMembraneMaterial,
   getSurfaceTreatment,
   hasAnodeMaterial,
@@ -8,9 +11,9 @@ import {
   hasMembraneMaterial,
   hasSurfaceTreatment,
   isAnodeSurfaceTreatment,
-  SURFACE_TREATMENTS,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
+import type { ManifestCatalogProvenance } from '../data/catalogs/provenance.ts';
 import { Kinetics, PHYSICAL_CONSTANTS } from './constants.ts';
 import type {
   ChamberGeometry,
@@ -61,7 +64,96 @@ export function cloneConfig(config: SimulationConfig): SimulationConfig {
 function resolveAnodeTreatment(surfaceTreatmentId: string) {
   const entry = getSurfaceTreatment(surfaceTreatmentId);
   // Defensive guard: cathode-only treatments must never be applied to the anode
-  return entry.scope === 'cathode' ? SURFACE_TREATMENTS[0] : entry;
+  return entry.scope === 'cathode' ? ANODE_SURFACE_TREATMENTS[0] : entry;
+}
+
+/**
+ * Builds reproducible catalog provenance metadata for exported JSON manifests
+ * (Band 1 reference and Band 2 experiment) without mutating simulation state.
+ */
+export function buildManifestCatalogProvenance(
+  config: SimulationConfig
+): ManifestCatalogProvenance {
+  const anode = getAnodeMaterial(config.anodeMaterialId);
+  const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
+  const cathode = getCathodeMaterial(config.cathodeMaterialId);
+  const membrane =
+    config.topology === 'air-cathode-mfc'
+      ? getMembraneMaterial('membraneless')
+      : getMembraneMaterial(config.membraneMaterialId);
+  const microbe = getMicrobe(config.microbeId);
+  const defaultGdl = getDefaultGdlForTopology(config.topology);
+
+  return {
+    catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
+    anodeMaterial: {
+      id: anode.id,
+      name: anode.name,
+      source: anode.reference,
+      license: anode.license,
+      keyStatuses: {
+        betSpecificAreaM2PerG: anode.betSpecificAreaM2PerG.status,
+        bioAccessibleAreaFactor: anode.bioAccessibleAreaFactor.status,
+        volumetricSurfaceAreaM2PerM3: anode.volumetricSurfaceAreaM2PerM3.status,
+        porosity: anode.porosity.status,
+        bulkSolidConductivitySPerM: anode.bulkSolidConductivitySPerM.status,
+        effectivePorousConductivitySPerM: anode.effectivePorousConductivitySPerM.status,
+        areaSpecificResistanceOhmM2: anode.areaSpecificResistanceOhmM2.status,
+        exchangeCurrentDensityApm2: anode.exchangeCurrentDensityApm2.status,
+      },
+    },
+    surfaceTreatment: {
+      id: treatment.id,
+      name: treatment.name,
+      source: treatment.reference,
+      license: treatment.license,
+      keyStatuses: {
+        accessibleAreaMultiplier: treatment.accessibleAreaMultiplier.status,
+        resistanceFactor: treatment.resistanceFactor.status,
+        attachmentBiocompatFactor: treatment.attachmentBiocompatFactor.status,
+      },
+    },
+    cathodeCatalyst: {
+      id: cathode.id,
+      name: cathode.formulationName,
+      source: cathode.reference,
+      license: cathode.license,
+      keyStatuses: {
+        referenceLoadingMgPerCm2: cathode.referenceLoadingMgPerCm2.status,
+        ecsaM2PerG: cathode.ecsaM2PerG.status,
+        betSpecificAreaM2PerG: cathode.betSpecificAreaM2PerG.status,
+        exchangeCurrentDensityApm2: cathode.exchangeCurrentDensityApm2.status,
+        transferCoefficientAlpha: cathode.transferCoefficientAlpha.status,
+        areaSpecificResistanceOhmM2: cathode.areaSpecificResistanceOhmM2.status,
+      },
+    },
+    membraneMaterial: {
+      id: membrane.id,
+      name: membrane.name,
+      source: membrane.reference,
+      license: membrane.license,
+      keyStatuses: {
+        areaSpecificResistanceOhmM2: membrane.areaSpecificResistanceOhmM2.status,
+        oxygenCrossoverFactor: membrane.oxygenCrossoverFactor.status,
+      },
+    },
+    microbe: {
+      id: microbe.id,
+      name: microbe.scientificName,
+      source: microbe.reference,
+      license: microbe.license,
+      keyStatuses: {
+        temperatureWindowC: microbe.temperatureWindowC.status,
+        phWindow: microbe.phWindow.status,
+        midpointPotentialSheV: microbe.midpointPotentialSheV.status,
+        activityMultiplier: microbe.activityMultiplier.status,
+        ceBonus: microbe.ceBonus.status,
+        maxSpecificGrowthRatePerS: microbe.maxSpecificGrowthRatePerS.status,
+        halfSaturationCodKgPerM3: microbe.halfSaturationCodKgPerM3.status,
+      },
+    },
+    gdlCatalogueNote: `Default topology GDL catalogue record "${defaultGdl.id}" (${defaultGdl.name}) is metadata only in current L1; two-film GDL transport activates in Issue #5.`,
+  };
 }
 
 /**
@@ -107,11 +199,14 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
 
   // Membrane/separator ionic resistance (bridge cross-section ~65% of electrode area in H-cell)
   const membraneAreaFactor = config.topology === 'dual-chamber-hcell' ? 0.65 : 1.0;
-  const membraneOhm = membrane.areaSpecificResistanceOhmM2 / (area * membraneAreaFactor);
+  const membraneAsr = membrane.areaSpecificResistanceOhmM2.value ?? 0;
+  const membraneOhm = membraneAsr / (area * membraneAreaFactor);
 
-  // Electrode substrate + catalyst area-specific resistance
-  const anodeAsr = anode.areaSpecificResistanceOhmM2 / Math.max(0.5, treatment.conductivityFactor);
-  const cathodeAsr = cathode.areaSpecificResistanceOhmM2;
+  // Electrode substrate + catalyst projected-area resistance (never uses quarantined upstream conductivity index)
+  const anodeAsrBase = anode.areaSpecificResistanceOhmM2.value ?? 0.0005;
+  const treatmentResistanceFactor = Math.max(0.25, treatment.resistanceFactor.value ?? 1.0);
+  const anodeAsr = anodeAsrBase * treatmentResistanceFactor;
+  const cathodeAsr = cathode.areaSpecificResistanceOhmM2.value ?? 0.0002;
   const electrodesOhm = (anodeAsr + cathodeAsr) / area;
 
   // Wire, terminal clip, and current-collector junction resistance
@@ -456,12 +551,19 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
   const phHalfSpan = Math.max(0.6, (microbe.phMax - microbe.phMin) * 0.45);
   const phFactor = Kinetics.phGaussianFactor(config.ph, microbe.phOpt, phHalfSpan);
 
-  // Surface biocompatibility and porous area accessibility modestly modulate effective uptake
-  const surfaceBioFactor = Math.min(1.8, Math.max(0.6, treatment.biocompatFactor * Math.pow(Math.max(0.5, anode.specificSurfaceArea), 0.12)));
+  // Surface biocompatibility and biofilm-accessible macro/mesoporous area modestly modulate effective uptake
+  // Strictly uses provenanced bioAccessibleAreaFactor — NEVER N₂ BET specificSurfaceArea!
+  const anodeBioAccess = Math.max(0.5, anode.bioAccessibleAreaFactor.value ?? 1.0);
+  const treatmentBioFactor = treatment.attachmentBiocompatFactor.value ?? 1.0;
+  const surfaceBioFactor = Math.min(
+    1.8,
+    Math.max(0.6, treatmentBioFactor * Math.pow(anodeBioAccess, 0.12))
+  );
 
+  const microbeActivity = microbe.activityMultiplier.value ?? 1.0;
   const codUptakeRateKgPerM3S =
     config.maxUptakeRatePerS *
-    microbe.activityMultiplier *
+    microbeActivity *
     surfaceBioFactor *
     state.biomassKgPerM3 *
     monod *
@@ -470,14 +572,16 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
 
   // Oxygen crossover penalty (more significant in membraneless air-cathode at tight spacing)
   const spacingRefM = 0.025;
+  const membraneCrossover = membrane.oxygenCrossoverFactor.value ?? 0.08;
   const spacingPenalty =
     config.topology === 'air-cathode-mfc'
-      ? Math.min(0.42, membrane.oxygenCrossoverFactor * Math.min(2.0, spacingRefM / Math.max(0.005, config.electrodeSpacingM)))
-      : membrane.oxygenCrossoverFactor * Math.min(1.5, spacingRefM / Math.max(0.008, config.electrodeSpacingM));
+      ? Math.min(0.42, membraneCrossover * Math.min(2.0, spacingRefM / Math.max(0.005, config.electrodeSpacingM)))
+      : membraneCrossover * Math.min(1.5, spacingRefM / Math.max(0.008, config.electrodeSpacingM));
 
+  const microbeCeBonus = microbe.ceBonus.value ?? 1.0;
   const effectiveCeCeiling = Math.min(
     0.92,
-    Math.max(0.08, config.effectiveCoulombicFraction * microbe.ceBonus * (1 - spacingPenalty))
+    Math.max(0.08, config.effectiveCoulombicFraction * microbeCeBonus * (1 - spacingPenalty))
   );
 
   // Faradaic electron supply bound: I_supply = CE_eff * (4F / 0.032) * r_COD * V
@@ -537,20 +641,23 @@ export function evaluateCircuit(state: SimulationState, config: SimulationConfig
     };
   }
 
-  // Effective anode & cathode exchange current densities [A/m²] scaled by accessible roughness
-  const anodeRoughness = Math.sqrt(Math.max(0.5, anode.specificSurfaceArea)) * treatment.surfaceAreaFactor;
-  const cathodeRoughness = Math.sqrt(Math.max(0.5, cathode.specificSurfaceArea));
-  // Air-cathode gas diffusion layer improves cathode oxygen kinetics relative to dissolved O2 in wet H-cell
+  // Effective anode & cathode exchange current densities [A/m²]:
+  // - Anode uses ONLY provenanced bioAccessibleAreaFactor × treatment.accessibleAreaMultiplier (NEVER N₂ BET √SSA!).
+  // - Cathode uses ONLY provenanced catalyst exchangeCurrentDensityApm2 (NEVER √BET!).
+  // - Air-cathode GDL boost stays as explicit L1 topology placeholder until two-film GDL transport lands in Issue #5.
+  const treatmentAreaMultiplier = treatment.accessibleAreaMultiplier.value ?? 1.0;
+  const anodeAccessibleFactor = anodeBioAccess * treatmentAreaMultiplier;
   const cathodeGdlBoost = config.topology === 'air-cathode-mfc' ? 1.8 : 1.0;
 
-  const i0AnodeApm2 = Math.max(1e-6, anode.exchangeCurrentDensityApm2 * anodeRoughness * 25);
-  const i0CathodeApm2 = Math.max(1e-6, cathode.exchangeCurrentDensityApm2 * cathodeRoughness * 10 * cathodeGdlBoost);
+  const anodeI0Base = anode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
+  const cathodeI0Base = cathode.exchangeCurrentDensityApm2.value ?? config.exchangeCurrentDensityApm2;
+  const i0AnodeApm2 = Math.max(1e-6, anodeI0Base * anodeAccessibleFactor * 25);
+  const i0CathodeApm2 = Math.max(1e-6, cathodeI0Base * 10 * cathodeGdlBoost);
 
-  // Limiting current density scales with electrode porous surface & air-cathode O2 supply
+  // Limiting current density depends strictly on topology O₂ supply config (NEVER anode N₂ BET!).
+  // Two-film gas/liquid GDL transport replaces this L1 parameter in Issue #5.
   const effectiveLimitingApm2 =
-    config.limitingCurrentDensityApm2 *
-    (config.topology === 'air-cathode-mfc' ? 1.45 : 1.0) *
-    Math.min(2.0, Math.pow(Math.max(0.5, anode.specificSurfaceArea), 0.15));
+    config.limitingCurrentDensityApm2 * (config.topology === 'air-cathode-mfc' ? 1.45 : 1.0);
 
   const iTransportMaxA = effectiveLimitingApm2 * area * 0.9999;
   const isTransportBound = iTransportMaxA < electronSupplyBoundA;

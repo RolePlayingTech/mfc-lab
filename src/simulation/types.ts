@@ -1,3 +1,9 @@
+import type {
+  CatalogSchemaVersion,
+  ExperimentParameterOverride,
+  ManifestCatalogProvenance,
+} from '../data/catalogs/provenance.ts';
+
 export type ModelFidelity = 'L0' | 'L1';
 
 export type SchemaVersion = '0.2.0' | '0.3.0';
@@ -322,9 +328,12 @@ export interface SavedRun {
 
 export interface ExperimentManifest {
   schemaVersion: SchemaVersion;
+  catalogSchemaVersion?: CatalogSchemaVersion;
   exportedAt: string;
   kind: SnapshotKind;
   config: SimulationConfig;
+  catalogProvenance?: ManifestCatalogProvenance;
+  parameterOverrides?: readonly ExperimentParameterOverride[];
   latestSnapshot: SimulationSnapshot;
   polarization?: PolarizationPoint[];
   initialCondition?: InoculumConditionId;

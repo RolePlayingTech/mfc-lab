@@ -68,7 +68,7 @@ describe('Issue #1 — D2: Anode surface treatment scope filtering & engine guar
   it('excludes cathode-only treatments from ANODE_SURFACE_TREATMENTS while preserving catalog entries', () => {
     expect(SURFACE_TREATMENTS.length).toBe(11);
     expect(ANODE_SURFACE_TREATMENTS.length).toBe(7);
-    expect(ANODE_SURFACE_TREATMENTS.every((t) => t.scope !== 'cathode')).toBe(true);
+    expect(ANODE_SURFACE_TREATMENTS.every((t) => t.scope === 'anode' || t.scope === 'both')).toBe(true);
     for (const cathodeId of ['ptfe-binder', 'nafion-binder', 'gdl', 'waterproofing']) {
       expect(ANODE_SURFACE_TREATMENTS.some((t) => t.id === cathodeId)).toBe(false);
     }

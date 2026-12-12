@@ -146,6 +146,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     const matureKpiDay0Power = await expSection.locator('.exp-kpi-card').nth(2).locator('strong').innerText();
     expect(parseFloat(matureKpiDay0Power)).toBeGreaterThan(parseFloat(freshKpiDay0Power));
     await expSection.locator('button[data-inoculum="fresh"]').click();
+    await expect(expSection.locator('button[data-inoculum="fresh"]')).toHaveAttribute('aria-pressed', 'true');
 
     // Benchmark 30-day deterministic Band 2 seek & verify Band 1 Live Reference NEVER changed!
     const seekStart = Date.now();
@@ -236,12 +237,21 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     }
     await expect(page.locator('[data-testid="ref-physics-checks"] li.check-pass')).toHaveCount(6);
 
-    // JSON manifest export
+    // JSON manifest export + Issue #3 catalogSchemaVersion & catalogProvenance check
     const [jsonDownload] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'Export JSON' }).first().click(),
     ]);
     expect(jsonDownload.suggestedFilename()).toContain('-manifest.json');
+    const jsonPath = await jsonDownload.path();
+    expect(jsonPath).toBeTruthy();
+    const exportedManifest = JSON.parse(fs.readFileSync(jsonPath!, 'utf8')) as {
+      catalogSchemaVersion?: string;
+      catalogProvenance?: { anodeMaterial?: { id?: string }; cathodeCatalyst?: { id?: string } };
+    };
+    expect(exportedManifest.catalogSchemaVersion).toBe('1.0.0');
+    expect(exportedManifest.catalogProvenance?.anodeMaterial?.id).toBeTruthy();
+    expect(exportedManifest.catalogProvenance?.cathodeCatalyst?.id).toBeTruthy();
 
     // Quick A/B pair comparison inside Worker + Dark Theme screenshot
     await page.getByRole('button', { name: 'A/B', exact: true }).click();
@@ -293,6 +303,111 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     });
     await page.waitForTimeout(250);
     await maybeShot(page, '07-mobile-390x844-band2.png');
+
+    expect(errors, `Console/page errors detected: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('verifies Issue #3 Provenance & Physical Basis drawers (EN Light & PL Dark), non-BET anode ordering, and catalogSchemaVersion manifest export', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      errors.push(err.message);
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('canvas', { timeout: 15_000 });
+    await page.waitForTimeout(800);
+
+    // 1. EN Light theme — Anode & Cathode Provenance & Physical Basis inspection
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+    const anodeProv = page.getByTestId('provenance-drawer-anode');
+    await anodeProv.locator('summary').click();
+    await expect(anodeProv).toHaveAttribute('open', '');
+    await expect(anodeProv).toContainText('Catalog v1.0.0');
+    await expect(anodeProv).toContainText('Fiber brush');
+    await expect(anodeProv).toContainText('7100 m²/m³');
+    await expect(anodeProv).toContainText('Info only · not in solver');
+    await expect(anodeProv).toContainText('Context only · never in solver');
+    await expect(anodeProv).toContainText('Unknown');
+    await anodeProv.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await maybeShot(page, 'issue3-provenance-en-light.png');
+    await anodeProv.locator('summary').click();
+
+    const cathodeProv = page.getByTestId('provenance-drawer-cathode');
+    await cathodeProv.locator('summary').click();
+    await expect(cathodeProv).toHaveAttribute('open', '');
+    await expect(cathodeProv).toContainText('PGM catalyst');
+    await expect(cathodeProv).toContainText('0.5 mg/cm²');
+    await expect(cathodeProv).toContainText('n_rds=1 implied Tafel');
+    await expect(cathodeProv).toContainText('Catalogue metadata only in L1 (Issue #5)');
+    await cathodeProv.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await maybeShot(page, 'issue3-provenance-cathode-en-light.png');
+    await cathodeProv.locator('summary').click();
+
+    // Verify biochar (high BET 350) does NOT beat graphite-brush (low BET 7) on untreated Air-Cathode
+    await page.locator('.side-panel select').nth(1).selectOption('none');
+    await page.locator('.side-panel select').nth(0).selectOption('graphite-brush');
+    await page.waitForTimeout(150);
+    const brushPower = parseFloat(
+      await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
+    );
+    await page.locator('.side-panel select').nth(0).selectOption('biochar');
+    await page.waitForTimeout(150);
+    const biocharPower = parseFloat(
+      await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
+    );
+    expect(brushPower).toBeGreaterThan(biocharPower);
+    await page.locator('.side-panel select').nth(0).selectOption('graphite-brush');
+    await page.locator('.side-panel select').nth(1).selectOption('heat-450');
+
+    // 2. PL Dark Graphite theme — localized Provenance & Physical Basis drawers
+    await page.getByRole('button', { name: 'Dark Graphite' }).click();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await page.waitForTimeout(300);
+
+    const anodeProvPl = page.getByTestId('provenance-drawer-anode');
+    await anodeProvPl.locator('summary').click();
+    await expect(anodeProvPl).toContainText('Pochodzenie i baza fizyczna');
+    await expect(anodeProvPl).toContainText('Katalog v1.0.0');
+    await expect(anodeProvPl).toContainText('Szczotka włóknista');
+    await expect(anodeProvPl).toContainText('Nieznane');
+    await expect(anodeProvPl).toContainText('Tylko kontekst · poza solwerem');
+    await expect(anodeProvPl).toContainText('Informacyjnie · poza solwerem');
+
+    const microbeProvPl = page.getByTestId('provenance-drawer-microbe');
+    await microbeProvPl.locator('summary').click();
+    await expect(microbeProvPl).toContainText('Czysta kultura');
+    await expect(microbeProvPl).toContainText('Nieznane');
+
+    await anodeProvPl.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await maybeShot(page, 'issue3-provenance-pl-dark.png');
+
+    // 3. Band 2 experiment JSON manifest includes catalogSchemaVersion 1.0.0 + catalogProvenance
+    const [expJsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#dynamic-experiment').getByRole('button', { name: 'Eksport JSON' }).click(),
+    ]);
+    const expJsonPath = await expJsonDownload.path();
+    expect(expJsonPath).toBeTruthy();
+    const expManifest = JSON.parse(fs.readFileSync(expJsonPath!, 'utf8')) as {
+      kind?: string;
+      catalogSchemaVersion?: string;
+      catalogProvenance?: { anodeMaterial?: { id?: string }; microbe?: { id?: string } };
+    };
+    expect(expManifest.kind).toBe('experiment');
+    expect(expManifest.catalogSchemaVersion).toBe('1.0.0');
+    expect(expManifest.catalogProvenance?.anodeMaterial?.id).toBe('graphite-brush');
+    expect(expManifest.catalogProvenance?.microbe?.id).toBe('geobacter_sulfurreducens_pca');
 
     expect(errors, `Console/page errors detected: ${errors.join(' | ')}`).toEqual([]);
   });

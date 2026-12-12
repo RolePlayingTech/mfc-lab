@@ -3,25 +3,33 @@ import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
+  CATALOG_SCHEMA_VERSION,
   CATHODE_MATERIALS,
   getAnodeMaterial,
+  getAnodeSurfaceTreatment,
   getCathodeMaterial,
+  getDefaultGdlForTopology,
   getMembraneMaterial,
-  getSurfaceTreatment,
   MEMBRANE_MATERIALS,
 } from '../../data/catalogs/materials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
+import {
+  deriveTafelSlopeMvPerDecade,
+  type ProvenancedQuantity,
+} from '../../data/catalogs/provenance.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
-import { validateConfig } from '../../simulation/engine.ts';
-import { parseSimulationJson, serializeSimulationJson } from '../../simulation/serialization.ts';
+import { buildManifestCatalogProvenance } from '../../simulation/engine.ts';
+import {
+  parseImportedManifestConfig,
+  serializeSimulationJson,
+} from '../../simulation/serialization.ts';
 import {
   CURRENT_SCHEMA_VERSION,
   type ExperimentManifest,
   type ModelFidelity,
   type SavedRun,
-  type SimulationConfig,
 } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
@@ -63,6 +71,122 @@ function downloadBlob(filename: string, content: string, mime: string): void {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function formatCompactNumber(v: number): string {
+  if (!Number.isFinite(v)) return '—';
+  if (v === 0) return '0';
+  const abs = Math.abs(v);
+  if (abs < 1e-2 || abs >= 1e5) return v.toExponential(2);
+  if (abs >= 100) return v.toFixed(0);
+  if (abs >= 10) return v.toFixed(1);
+  return String(Number(v.toPrecision(3)));
+}
+
+interface ProvenanceRowItem {
+  readonly key: string;
+  readonly label: string;
+  readonly quantity: ProvenancedQuantity;
+  readonly extraNote?: string;
+}
+
+interface ProvenanceDrawerProps {
+  testId: string;
+  t: TranslationDictionary;
+  badgeText?: string;
+  metaItems?: readonly { label: string; value: string }[];
+  rows: readonly ProvenanceRowItem[];
+  footerSource: string;
+  footerLicense: string;
+  footnote?: string;
+}
+
+function ProvenanceDrawer({
+  testId,
+  t,
+  badgeText,
+  metaItems,
+  rows,
+  footerSource,
+  footerLicense,
+  footnote,
+}: ProvenanceDrawerProps) {
+  const pi = t.research.provenanceInspector;
+  return (
+    <details className="provenance-drawer" data-testid={testId}>
+      <summary className="provenance-summary">
+        <span className="provenance-summary-title">{pi.toggleLabel}</span>
+        <span className="provenance-summary-badges">
+          {badgeText && <span className="prov-chip">{badgeText}</span>}
+          <span className="prov-chip">
+            {pi.schemaBadgePrefix} v{CATALOG_SCHEMA_VERSION}
+          </span>
+        </span>
+      </summary>
+      <div className="provenance-body">
+        {metaItems && metaItems.length > 0 && (
+          <div className="provenance-meta-grid">
+            {metaItems.map((item) => (
+              <div className="provenance-meta-item" key={item.label}>
+                <span className="prov-meta-label">{item.label}:</span>{' '}
+                <span className="prov-meta-val">{item.value}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="provenance-rows">
+          {rows.map(({ key, label, quantity, extraNote }) => {
+            const isUnknown = quantity.status === 'unknown' || quantity.value === null;
+            const unitSuffix = quantity.unit === '1' ? '[-]' : quantity.unit;
+            const valueDisplay = isUnknown
+              ? pi.unknownValue
+              : `${formatCompactNumber(quantity.value!)} ${unitSuffix}`;
+            const rangeDisplay =
+              quantity.range !== undefined
+                ? `[${formatCompactNumber(quantity.range[0])}–${formatCompactNumber(quantity.range[1])}]`
+                : null;
+            const isInfoOnly = !quantity.contextOnly && quantity.basis === 'BET_N2';
+            return (
+              <div className="provenance-row" key={key} data-prov-key={key}>
+                <div className="provenance-row-top">
+                  <span className="prov-prop-name">{label}</span>
+                  <span
+                    className={`prov-status-badge prov-status-${quantity.status}`}
+                    data-prov-status={quantity.status}
+                  >
+                    {pi.statuses[quantity.status]}
+                  </span>
+                </div>
+                <div className="provenance-row-val">
+                  <strong className={isUnknown ? 'prov-val-unknown' : 'prov-val-num'}>
+                    {valueDisplay}
+                  </strong>
+                  {rangeDisplay && <span className="prov-range">{rangeDisplay}</span>}
+                  <span className="prov-basis-tag">{pi.bases[quantity.basis]}</span>
+                  {quantity.contextOnly && (
+                    <span className="prov-guard-tag prov-guard-context">{pi.contextOnlyTag}</span>
+                  )}
+                  {isInfoOnly && (
+                    <span className="prov-guard-tag prov-guard-info">{pi.infoOnlyTag}</span>
+                  )}
+                </div>
+                {extraNote && <div className="prov-extra-note">{extraNote}</div>}
+              </div>
+            );
+          })}
+        </div>
+        {footnote && <div className="provenance-footnote">{footnote}</div>}
+        <div className="provenance-footer">
+          <span>
+            <strong>{pi.sourceLabel}:</strong> {footerSource}
+          </span>
+          <span>
+            <strong>{pi.licenseLabel}:</strong> {footerLicense}
+          </span>
+        </div>
+      </div>
+    </details>
+  );
 }
 
 export function ResearchPanel({
@@ -107,9 +231,14 @@ export function ResearchPanel({
 
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
-  const treatment = getSurfaceTreatment(config.surfaceTreatmentId);
+  const treatment = getAnodeSurfaceTreatment(config.surfaceTreatmentId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
   const microbe = getMicrobe(config.microbeId);
+  const defaultGdl = getDefaultGdlForTopology(config.topology);
+  const cathodeImpliedTafelMv =
+    cathodeMat.transferCoefficientAlpha.value !== null
+      ? deriveTafelSlopeMvPerDecade(cathodeMat.transferCoefficientAlpha.value, 298.15)
+      : null;
 
   const handleFidelityChange = (fidelity: ModelFidelity) => {
     sim.updateLiveConfig({ fidelity });
@@ -129,9 +258,11 @@ export function ResearchPanel({
   const handleExportJson = () => {
     const manifest: ExperimentManifest = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
+      catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
       kind: 'reference',
       config,
+      catalogProvenance: buildManifestCatalogProvenance(config),
       latestSnapshot: snapshot,
       polarization,
     };
@@ -157,39 +288,16 @@ export function ResearchPanel({
   const handleImportManifest = async (file: File | undefined) => {
     if (!file) return;
     setImportError(null);
-    try {
-      const parsed = parseSimulationJson<{
-        schemaVersion?: string;
-        config?: Partial<SimulationConfig>;
-      }>(await file.text());
-      const incomingCfg = parsed.config;
-      if (!incomingCfg || typeof incomingCfg !== 'object') {
-        setImportError(t.warnings.invalidManifest);
-        return;
-      }
-      // Backward-compatible migration from v0.2.0 manifests -> v0.3.0
-      const migratedSchema =
-        incomingCfg.schemaVersion === '0.2.0' || incomingCfg.schemaVersion === '0.3.0'
-          ? CURRENT_SCHEMA_VERSION
-          : config.schemaVersion;
-      const candidate: SimulationConfig = {
-        ...config,
-        ...incomingCfg,
-        schemaVersion: migratedSchema,
-        geometry: {
-          ...config.geometry,
-          ...(incomingCfg.geometry ?? {}),
-        },
-      };
-      const check = validateConfig(candidate);
-      if (!check.valid) {
-        setImportError(`${t.warnings.invalidManifest} (${check.errors.join('; ')})`);
-        return;
-      }
-      sim.setLiveConfig(candidate);
-    } catch {
-      setImportError(t.warnings.invalidManifest);
+    const result = parseImportedManifestConfig(await file.text(), config);
+    if (!result.ok || !result.config) {
+      setImportError(
+        result.errors.length > 0
+          ? `${t.warnings.invalidManifest} (${result.errors.join('; ')})`
+          : t.warnings.invalidManifest
+      );
+      return;
     }
+    sim.setLiveConfig(result.config);
   };
 
   return (
@@ -497,16 +605,17 @@ export function ResearchPanel({
           <section className={`card ${isL0 ? 'control-disabled' : ''}`}>
             <h3>{t.research.sections.materials}</h3>
 
-            <label className="select-field">
-              <span>{t.parameters.anodeMaterial}</span>
+            <div className="select-field">
+              <label htmlFor="select-anode-material">{t.parameters.anodeMaterial}</label>
               <select
+                id="select-anode-material"
                 disabled={isL0}
                 value={config.anodeMaterialId}
                 onChange={(e) => sim.updateLiveConfig({ anodeMaterialId: e.target.value })}
               >
                 {ANODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} (${m.costPerSquareMeter}/m²)
+                    {m.name} (${m.costPerSquareMeterUsd.value ?? '—'}/m²)
                   </option>
                 ))}
               </select>
@@ -516,11 +625,87 @@ export function ResearchPanel({
               {anodeMat.warnings.length > 0 && (
                 <div className="inline-warn">{anodeMat.warnings[0]}</div>
               )}
-            </label>
+              <ProvenanceDrawer
+                testId="provenance-drawer-anode"
+                t={t}
+                badgeText={t.research.provenanceInspector.structureClasses[anodeMat.structureClass]}
+                metaItems={[
+                  {
+                    label: t.research.provenanceInspector.structureLabel,
+                    value: t.research.provenanceInspector.structureClasses[anodeMat.structureClass],
+                  },
+                ]}
+                rows={[
+                  {
+                    key: 'bioAccessibleAreaFactor',
+                    label: t.research.provenanceInspector.fields.bioAccessibleArea,
+                    quantity: anodeMat.bioAccessibleAreaFactor,
+                  },
+                  {
+                    key: 'betSpecificAreaM2PerG',
+                    label: t.research.provenanceInspector.fields.betArea,
+                    quantity: anodeMat.betSpecificAreaM2PerG,
+                  },
+                  {
+                    key: 'volumetricSurfaceAreaM2PerM3',
+                    label: t.research.provenanceInspector.fields.volumetricArea,
+                    quantity: anodeMat.volumetricSurfaceAreaM2PerM3,
+                  },
+                  {
+                    key: 'porosity',
+                    label: t.research.provenanceInspector.fields.porosity,
+                    quantity: anodeMat.porosity,
+                  },
+                  {
+                    key: 'bulkSolidConductivitySPerM',
+                    label: t.research.provenanceInspector.fields.bulkConductivity,
+                    quantity: anodeMat.bulkSolidConductivitySPerM,
+                  },
+                  {
+                    key: 'effectivePorousConductivitySPerM',
+                    label: t.research.provenanceInspector.fields.effectivePorousConductivity,
+                    quantity: anodeMat.effectivePorousConductivitySPerM,
+                  },
+                  {
+                    key: 'wettingContactAngleDeg',
+                    label: t.research.provenanceInspector.fields.wettingAngle,
+                    quantity: anodeMat.wettingContactAngleDeg,
+                  },
+                  {
+                    key: 'biocompatibility',
+                    label: t.research.provenanceInspector.fields.biocompatibility,
+                    quantity: anodeMat.biocompatibility,
+                  },
+                  {
+                    key: 'attachmentAffinity',
+                    label: t.research.provenanceInspector.fields.attachmentAffinity,
+                    quantity: anodeMat.attachmentAffinity,
+                  },
+                  {
+                    key: 'areaSpecificResistanceOhmM2',
+                    label: t.research.provenanceInspector.fields.projectedAsr,
+                    quantity: anodeMat.areaSpecificResistanceOhmM2,
+                  },
+                  {
+                    key: 'exchangeCurrentDensityApm2',
+                    label: t.research.provenanceInspector.fields.projectedI0,
+                    quantity: anodeMat.exchangeCurrentDensityApm2,
+                  },
+                  {
+                    key: 'reportedPeakPowerContextMWPerM2',
+                    label: t.research.provenanceInspector.fields.contextPeakPower,
+                    quantity: anodeMat.reportedPeakPowerContextMWPerM2,
+                  },
+                ]}
+                footerSource={anodeMat.reference}
+                footerLicense={`${anodeMat.license} (Materials Project: Jain et al. 2013)`}
+              />
+            </div>
 
-            <label className="select-field">
-              <span>{t.parameters.surfaceTreatment}</span>
+            <div className="select-field">
+              <label htmlFor="select-surface-treatment">{t.parameters.surfaceTreatment}</label>
               <select
+                id="select-surface-treatment"
                 disabled={isL0}
                 value={config.surfaceTreatmentId}
                 onChange={(e) => sim.updateLiveConfig({ surfaceTreatmentId: e.target.value })}
@@ -532,22 +717,54 @@ export function ResearchPanel({
                 ))}
               </select>
               <small className="catalog-note">
-                {treatment.effect} ({t.parameters.treatmentAreaShort} ×{treatment.surfaceAreaFactor},{' '}
-                {t.parameters.treatmentBioShort} ×{treatment.biocompatFactor}).{' '}
+                {treatment.effect} ({t.parameters.treatmentAreaShort} ×
+                {treatment.accessibleAreaMultiplier.value ?? 1}, {t.parameters.treatmentBioShort} ×
+                {treatment.attachmentBiocompatFactor.value ?? 1}).{' '}
                 {t.parameters.cathodeTreatmentDeferredNote}
               </small>
-            </label>
+              <ProvenanceDrawer
+                testId="provenance-drawer-treatment"
+                t={t}
+                badgeText={t.research.provenanceInspector.scopes[treatment.scope]}
+                metaItems={[
+                  {
+                    label: t.research.provenanceInspector.scopeLabel,
+                    value: t.research.provenanceInspector.scopes[treatment.scope],
+                  },
+                ]}
+                rows={[
+                  {
+                    key: 'accessibleAreaMultiplier',
+                    label: t.research.provenanceInspector.fields.treatmentAreaFactor,
+                    quantity: treatment.accessibleAreaMultiplier,
+                  },
+                  {
+                    key: 'resistanceFactor',
+                    label: t.research.provenanceInspector.fields.treatmentResistanceFactor,
+                    quantity: treatment.resistanceFactor,
+                  },
+                  {
+                    key: 'attachmentBiocompatFactor',
+                    label: t.research.provenanceInspector.fields.treatmentBioFactor,
+                    quantity: treatment.attachmentBiocompatFactor,
+                  },
+                ]}
+                footerSource={treatment.reference}
+                footerLicense={treatment.license}
+              />
+            </div>
 
-            <label className="select-field">
-              <span>{t.parameters.cathodeMaterial}</span>
+            <div className="select-field">
+              <label htmlFor="select-cathode-material">{t.parameters.cathodeMaterial}</label>
               <select
+                id="select-cathode-material"
                 disabled={isL0}
                 value={config.cathodeMaterialId}
                 onChange={(e) => sim.updateLiveConfig({ cathodeMaterialId: e.target.value })}
               >
                 {CATHODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} (${m.costPerSquareMeter}/m²)
+                    {m.name} (${m.costPerSquareMeterUsd.value ?? '—'}/m²)
                   </option>
                 ))}
               </select>
@@ -557,12 +774,98 @@ export function ResearchPanel({
               {cathodeMat.warnings.length > 0 && (
                 <div className="inline-warn">{cathodeMat.warnings[0]}</div>
               )}
-            </label>
+              <ProvenanceDrawer
+                testId="provenance-drawer-cathode"
+                t={t}
+                badgeText={t.research.provenanceInspector.chemistryClasses[cathodeMat.chemistryClass]}
+                metaItems={[
+                  {
+                    label: t.research.provenanceInspector.formulationLabel,
+                    value: cathodeMat.formulationName,
+                  },
+                  {
+                    label: t.research.provenanceInspector.supportLabel,
+                    value: cathodeMat.supportMaterial,
+                  },
+                  {
+                    label: t.research.provenanceInspector.preparationLabel,
+                    value: cathodeMat.preparationMethod,
+                  },
+                  {
+                    label: t.research.provenanceInspector.orrPathwayLabel,
+                    value:
+                      cathodeMat.orrElectronPathway === 'mixed_2_4'
+                        ? '2e⁻ / 4e⁻'
+                        : cathodeMat.orrElectronPathway === 'unknown'
+                          ? t.research.provenanceInspector.unknownValue
+                          : `${cathodeMat.orrElectronPathway}e⁻`,
+                  },
+                  {
+                    label: t.research.provenanceInspector.defaultGdlLabel,
+                    value: `${defaultGdl.name} — ${t.research.provenanceInspector.gdlMetadataTag}`,
+                  },
+                ]}
+                rows={[
+                  {
+                    key: 'referenceLoadingMgPerCm2',
+                    label: t.research.provenanceInspector.fields.catalystLoading,
+                    quantity: cathodeMat.referenceLoadingMgPerCm2,
+                  },
+                  {
+                    key: 'ecsaM2PerG',
+                    label: t.research.provenanceInspector.fields.ecsa,
+                    quantity: cathodeMat.ecsaM2PerG,
+                  },
+                  {
+                    key: 'betSpecificAreaM2PerG',
+                    label: t.research.provenanceInspector.fields.betArea,
+                    quantity: cathodeMat.betSpecificAreaM2PerG,
+                  },
+                  {
+                    key: 'exchangeCurrentDensityApm2',
+                    label: t.research.provenanceInspector.fields.projectedI0,
+                    quantity: cathodeMat.exchangeCurrentDensityApm2,
+                  },
+                  {
+                    key: 'transferCoefficientAlpha',
+                    label: t.research.provenanceInspector.fields.alphaCathodic,
+                    quantity: cathodeMat.transferCoefficientAlpha,
+                    extraNote:
+                      cathodeImpliedTafelMv !== null
+                        ? `${t.research.provenanceInspector.tafelImpliedNotePrefix}: ${cathodeImpliedTafelMv.toFixed(1)} mV/dec`
+                        : undefined,
+                  },
+                  {
+                    key: 'areaSpecificResistanceOhmM2',
+                    label: t.research.provenanceInspector.fields.projectedAsr,
+                    quantity: cathodeMat.areaSpecificResistanceOhmM2,
+                  },
+                  {
+                    key: 'bulkSolidConductivitySPerM',
+                    label: t.research.provenanceInspector.fields.bulkConductivity,
+                    quantity: cathodeMat.bulkSolidConductivitySPerM,
+                  },
+                  {
+                    key: 'gdlTransferCoeff',
+                    label: t.research.provenanceInspector.fields.gdlTransferCoeff,
+                    quantity: defaultGdl.measuredOxygenTransferCoeffMPerS,
+                  },
+                  {
+                    key: 'reportedPeakPowerContextMWPerM2',
+                    label: t.research.provenanceInspector.fields.contextPeakPower,
+                    quantity: cathodeMat.reportedPeakPowerContextMWPerM2,
+                  },
+                ]}
+                footerSource={cathodeMat.reference}
+                footerLicense={`${cathodeMat.license} (Materials Project: Jain et al. 2013)`}
+              />
+            </div>
 
             {config.topology === 'dual-chamber-hcell' && (
-              <label className="select-field">
-                <span>{t.parameters.membraneType}</span>
+              <div className="select-field">
+                <label htmlFor="select-membrane-type">{t.parameters.membraneType}</label>
                 <select
+                  id="select-membrane-type"
                   disabled={isL0}
                   value={config.membraneMaterialId}
                   onChange={(e) => sim.updateLiveConfig({ membraneMaterialId: e.target.value })}
@@ -574,19 +877,38 @@ export function ResearchPanel({
                   ))}
                 </select>
                 <small className="catalog-note">
-                  ASR {(membrane.areaSpecificResistanceOhmM2 * 1e4).toFixed(0)} Ω·cm² —{' '}
+                  ASR {((membrane.areaSpecificResistanceOhmM2.value ?? 0) * 1e4).toFixed(0)} Ω·cm² —{' '}
                   <em>{membrane.reference}</em>
                 </small>
-              </label>
+                <ProvenanceDrawer
+                  testId="provenance-drawer-membrane"
+                  t={t}
+                  rows={[
+                    {
+                      key: 'areaSpecificResistanceOhmM2',
+                      label: t.research.provenanceInspector.fields.membraneAsr,
+                      quantity: membrane.areaSpecificResistanceOhmM2,
+                    },
+                    {
+                      key: 'oxygenCrossoverFactor',
+                      label: t.research.provenanceInspector.fields.membraneCrossover,
+                      quantity: membrane.oxygenCrossoverFactor,
+                    },
+                  ]}
+                  footerSource={membrane.reference}
+                  footerLicense={membrane.license}
+                />
+              </div>
             )}
           </section>
 
           {/* Biology catalog (Messai-io/MESS-Microbes MIT) */}
           <section className={`card ${isL0 ? 'control-disabled' : ''}`}>
             <h3>{t.research.sections.biology}</h3>
-            <label className="select-field">
-              <span>{t.parameters.microbeSpecies}</span>
+            <div className="select-field">
+              <label htmlFor="select-microbe-species">{t.parameters.microbeSpecies}</label>
               <select
+                id="select-microbe-species"
                 disabled={isL0}
                 value={config.microbeId}
                 onChange={(e) => sim.updateLiveConfig({ microbeId: e.target.value })}
@@ -598,10 +920,66 @@ export function ResearchPanel({
                 ))}
               </select>
               <small className="catalog-note">
-                {microbe.eetMechanism} · T: {microbe.tempMinC}–{microbe.tempMaxC} °C (opt {microbe.tempOptC} °C) ·
-                pH: {microbe.phMin}–{microbe.phMax} (opt {microbe.phOpt})
+                {microbe.eetMechanism} · T: {microbe.tempMinC}–{microbe.tempMaxC} °C (opt{' '}
+                {microbe.tempOptC} °C) · pH: {microbe.phMin}–{microbe.phMax} (opt {microbe.phOpt})
               </small>
-            </label>
+              <ProvenanceDrawer
+                testId="provenance-drawer-microbe"
+                t={t}
+                badgeText={t.research.provenanceInspector.inoculumTypes[microbe.inoculumType]}
+                metaItems={[
+                  {
+                    label: t.research.provenanceInspector.inoculumTypeLabel,
+                    value: t.research.provenanceInspector.inoculumTypes[microbe.inoculumType],
+                  },
+                  {
+                    label: t.research.provenanceInspector.strainLabel,
+                    value:
+                      microbe.strainIdentifier ??
+                      t.research.provenanceInspector.speciesLevelOnly,
+                  },
+                ]}
+                rows={[
+                  {
+                    key: 'temperatureWindowC',
+                    label: t.research.provenanceInspector.fields.tempWindow,
+                    quantity: microbe.temperatureWindowC,
+                  },
+                  {
+                    key: 'phWindow',
+                    label: t.research.provenanceInspector.fields.phWindow,
+                    quantity: microbe.phWindow,
+                  },
+                  {
+                    key: 'midpointPotentialSheV',
+                    label: t.research.provenanceInspector.fields.midpointPotential,
+                    quantity: microbe.midpointPotentialSheV,
+                  },
+                  {
+                    key: 'activityMultiplier',
+                    label: t.research.provenanceInspector.fields.l1UptakeFactor,
+                    quantity: microbe.activityMultiplier,
+                  },
+                  {
+                    key: 'ceBonus',
+                    label: t.research.provenanceInspector.fields.l1CeFactor,
+                    quantity: microbe.ceBonus,
+                  },
+                  {
+                    key: 'maxSpecificGrowthRatePerS',
+                    label: t.research.provenanceInspector.fields.muMax,
+                    quantity: microbe.maxSpecificGrowthRatePerS,
+                  },
+                  {
+                    key: 'halfSaturationCodKgPerM3',
+                    label: t.research.provenanceInspector.fields.halfSatKs,
+                    quantity: microbe.halfSaturationCodKgPerM3,
+                  },
+                ]}
+                footerSource={microbe.reference}
+                footerLicense={microbe.license}
+              />
+            </div>
           </section>
 
           {/* Chamber + Spacing Parametric Geometry Designer */}

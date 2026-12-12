@@ -1,5 +1,9 @@
 import { useMemo, useState } from 'react';
-import { getAnodeMaterial, getCathodeMaterial } from '../../data/catalogs/materials.ts';
+import {
+  CATALOG_SCHEMA_VERSION,
+  getAnodeMaterial,
+  getCathodeMaterial,
+} from '../../data/catalogs/materials.ts';
 import {
   EXPERIMENT_DURATIONS,
   EXPERIMENT_SPEED_OPTIONS,
@@ -8,6 +12,7 @@ import {
 } from '../../data/presets.ts';
 import type { TranslationDictionary } from '../../i18n/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
+import { buildManifestCatalogProvenance } from '../../simulation/engine.ts';
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
 import type { ConfigDiffField, ExperimentManifest, SavedRun } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
@@ -208,9 +213,11 @@ export function DynamicExperimentSection({
   const handleExportJson = () => {
     const manifest: ExperimentManifest = {
       schemaVersion: expCfg.schemaVersion,
+      catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
       kind: 'experiment',
       config: expCfg,
+      catalogProvenance: buildManifestCatalogProvenance(expCfg),
       latestSnapshot: expSnap,
       initialCondition,
       durationDays,

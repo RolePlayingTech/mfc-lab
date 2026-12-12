@@ -1,878 +1,2579 @@
 /**
- * Open Electrode & Surface Treatment Catalog
+ * Versioned Evidence-Backed Material, Catalyst, Surface Treatment, GDL & Separator Catalog
  *
- * Source: Messai-io/MESS-Materials (data/electrode-catalog.snapshot.json)
- * Pinned Commit: 98c71d689105f2c869d1dd2cbaf95deed54646f9
- * License: CC BY 4.0 (Copyright (c) 2025 MESSAI Community)
- * Materials Project attribution: Jain et al. (2013), APL Materials 1(1), 011002
- * https://materialsproject.org
+ * Catalog Schema Version: 1.0.0 (GitHub Issue #3)
  *
- * Unit normalization applied during ingestion:
- * - exchangeCurrentDensity_A_per_cm2 -> exchangeCurrentDensityApm2 [A/m²] (× 1e4)
- * - electrodeAreaSpecificResistance_ohm_cm2 -> areaSpecificResistanceOhmM2 [Ω·m²] (× 1e-4)
+ * Primary upstream data snapshot:
+ * - Messai-io/MESS-Materials (data/electrode-catalog.snapshot.json)
+ * - Pinned Commit: 98c71d689105f2c869d1dd2cbaf95deed54646f9
+ * - License: CC-BY-4.0 (Copyright (c) 2025 MESSAI Community)
+ * - Materials Project attribution (required upstream):
+ *   Jain et al. (2013), APL Materials 1(1), 011002 (https://doi.org/10.1063/1.4812323)
+ *
+ * Scientific integrity notes (Issue #3 audit):
+ * 1. Upstream `specificSurfaceArea` lacked units and mixed low-roughness solids (0.05–7)
+ *    with N₂ micropore BET (100–1500 m²/g). It is stored exclusively as informational
+ *    `betSpecificAreaM2PerG` (`BET_N2`) and is NEVER coupled into L1 kinetics or limiting current.
+ * 2. Upstream `conductivity` was an uncalibrated non-SI index (e.g. copper = 2000 vs true
+ *    5.96×10⁷ S/m). It is quarantined in notes; `effectivePorousConductivitySPerM` remains
+ *    `unknown` (`null`) until compression- and direction-specified SI measurements are sourced.
+ * 3. Upstream stored mutually inconsistent `transferCoefficientAlpha` and `tafelSlopeMvPerDecade`
+ *    pairs; only `transferCoefficientAlpha` is stored as the kinetic slope knob, with explicit
+ *    reconciliation notes comparing against `b(25°C) = ln(10)RT/(αF)` (`n_rds = 1`).
+ * 4. Upstream `peakPowerDensityMWPerM2` records unlike-cell headline outputs and carries
+ *    `contextOnly: true` — forbidden as a solver input.
  */
 
-export interface ElectrodeMaterialEntry {
+import {
+  CATALOG_SCHEMA_VERSION,
+  deriveTafelSlopeMvPerDecade,
+  type ProvenancedQuantity,
+  unknownQuantity,
+  UPSTREAM_PROVENANCE,
+  type ValueProvenanceStatus,
+} from './provenance.ts';
+
+export { CATALOG_SCHEMA_VERSION };
+
+const MESS_MATERIALS_SRC = `${UPSTREAM_PROVENANCE.messMaterials.repo} @ ${UPSTREAM_PROVENANCE.messMaterials.commit.slice(0, 8)}`;
+const MESS_MATERIALS_LIC = UPSTREAM_PROVENANCE.messMaterials.license;
+
+export type AnodeStructureClass =
+  | 'planar'
+  | 'cloth'
+  | 'felt'
+  | 'paper'
+  | 'brush'
+  | 'granular'
+  | 'foam'
+  | 'coated';
+
+export interface AnodeMaterialRecord {
   readonly id: string;
   readonly name: string;
-  readonly popularity: number;
-  readonly conductivity: number;
-  readonly specificSurfaceArea: number;
-  readonly costPerSquareMeter: number;
-  readonly embodiedCarbon: number;
-  readonly recyclability: number;
+  readonly structureClass: AnodeStructureClass;
+  /** Informational N₂ BET specific surface area [m²/g] — NEVER used in solver! */
+  readonly betSpecificAreaM2PerG: ProvenancedQuantity<'m²/g'>;
+  /** Macro/mesoporous biofilm-accessible surface ratio A_bio_access / A_proj [1] used by L1. */
+  readonly bioAccessibleAreaFactor: ProvenancedQuantity<'1'>;
+  /** Volumetric internal electrode area a_s [m²/m³ electrode] for future L2 porous-anode solver. */
+  readonly volumetricSurfaceAreaM2PerM3: ProvenancedQuantity<'m²/m³'>;
+  /** Open pore volume fraction ε [1]; unknown unless backed by cited measurement/spec. */
+  readonly porosity: ProvenancedQuantity<'1'>;
+  /** Intrinsic bulk solid electronic conductivity σ_solid [S/m]; unknown when unverified. */
+  readonly bulkSolidConductivitySPerM: ProvenancedQuantity<'S/m'>;
+  /** Effective porous electrode electronic conductivity σ_eff [S/m]; unknown pending directional data. */
+  readonly effectivePorousConductivitySPerM: ProvenancedQuantity<'S/m'>;
+  /** Water contact angle [deg] describing surface wetting/hydrophilicity; unknown unless measured. */
+  readonly wettingContactAngleDeg: ProvenancedQuantity<'deg'>;
+  /** Standardized biocompatibility metric [1]; unknown unless quantified by primary study. */
+  readonly biocompatibility: ProvenancedQuantity<'1'>;
+  /** Standardized biofilm attachment affinity [1]; unknown unless quantified by primary study. */
+  readonly attachmentAffinity: ProvenancedQuantity<'1'>;
+  /** Projected-area substrate + contact area-specific resistance ASR [Ω·m²]. */
+  readonly areaSpecificResistanceOhmM2: ProvenancedQuantity<'Ω·m²'>;
+  /** Apparent projected-area anodic exchange current density i_0,a [A/m²] at 25 °C, pH 7. */
+  readonly exchangeCurrentDensityApm2: ProvenancedQuantity<'A/m²'>;
+  /** Apparent anodic transfer coefficient α_a [1] (n_rds = 1 convention; metadata in current L1). */
+  readonly transferCoefficientAlpha: ProvenancedQuantity<'1'>;
+  /** Reference material cost estimate [USD/m²]. */
+  readonly costPerSquareMeterUsd: ProvenancedQuantity<'USD/m²'>;
+  /** Context-only published peak power from unlike cell setups [mW/m²]; FORBIDDEN in solver. */
+  readonly reportedPeakPowerContextMWPerM2: ProvenancedQuantity<'mW/m²'>;
   readonly color: string;
   readonly notes: string;
   readonly reference: string;
+  readonly license: string;
   readonly warnings: readonly string[];
-  readonly exchangeCurrentDensityApm2: number;
-  readonly transferCoefficientAlpha: number;
-  readonly tafelSlopeMvPerDecade: number;
-  readonly areaSpecificResistanceOhmM2: number;
-  readonly peakPowerDensityMWPerM2: number | null;
 }
 
-export interface SurfaceTreatmentEntry {
+export interface AnodeSurfaceTreatmentRecord {
   readonly id: string;
   readonly name: string;
-  readonly scope: 'anode' | 'cathode' | 'both' | string;
+  readonly scope: 'anode' | 'both';
   readonly effect: string;
-  readonly surfaceAreaFactor: number;
-  readonly conductivityFactor: number;
-  readonly biocompatFactor: number;
-  readonly costDelta: number;
+  /** Multiplicative adjustment to biofilm-accessible macro/mesoporous surface area [1]. */
+  readonly accessibleAreaMultiplier: ProvenancedQuantity<'1'>;
+  /** Multiplicative adjustment to anode ASR (<= 1 improves contact/electronic conduction) [1]. */
+  readonly resistanceFactor: ProvenancedQuantity<'1'>;
+  /** Illustrative adjustment to biofilm attachment / biological compatibility [1]. */
+  readonly attachmentBiocompatFactor: ProvenancedQuantity<'1'>;
   readonly reference: string;
+  readonly license: string;
 }
 
-export interface MembraneMaterialEntry {
+export interface CathodeLayerTreatmentRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly scope: 'cathode';
+  readonly effect: string;
+  readonly accessibleAreaMultiplier: ProvenancedQuantity<'1'>;
+  readonly resistanceFactor: ProvenancedQuantity<'1'>;
+  readonly attachmentBiocompatFactor: ProvenancedQuantity<'1'>;
+  readonly reference: string;
+  readonly license: string;
+  readonly deferredNote: string;
+}
+
+export type SurfaceTreatmentRecord = AnodeSurfaceTreatmentRecord | CathodeLayerTreatmentRecord;
+
+export type CathodeChemistryClass =
+  | 'pgm'
+  | 'metal_oxide'
+  | 'm_n_c'
+  | 'carbon'
+  | 'biocathode'
+  | 'bare_metal';
+
+export interface CathodeCatalystFormulationRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly formulationName: string;
+  readonly chemistryClass: CathodeChemistryClass;
+  readonly supportMaterial: string;
+  readonly preparationMethod: string;
+  readonly orrElectronPathway: 2 | 4 | 'mixed_2_4' | 'unknown';
+  /** Reference catalyst loading L_ref [mg/cm²] (`null`/`unknown` for monolithic bare electrodes). */
+  readonly referenceLoadingMgPerCm2: ProvenancedQuantity<'mg/cm²'>;
+  /** Valid loading range [min, max] in mg/cm² where experimental evidence exists (`null` if unavailable). */
+  readonly validLoadingRangeMgPerCm2: readonly [number, number] | null;
+  /** Loading utilization half-saturation L_half [mg/cm²] (Issue #5 loading model; unknown if unmeasured). */
+  readonly utilizationHalfLoadingMgPerCm2: ProvenancedQuantity<'mg/cm²'>;
+  /** Electrochemically active surface area ECSA [m²/g_cat]; NEVER derived from BET! */
+  readonly ecsaM2PerG: ProvenancedQuantity<'m²/g_cat'>;
+  /** Informational N₂ BET surface area [m²/g] — NEVER used in solver! */
+  readonly betSpecificAreaM2PerG: ProvenancedQuantity<'m²/g'>;
+  /** Apparent projected-area ORR exchange current density i_0,c [A/m²] at L_ref, pH 7, 25 °C. */
+  readonly exchangeCurrentDensityApm2: ProvenancedQuantity<'A/m²'>;
+  /** Apparent cathodic transfer coefficient α_c [1] (n_rds = 1); Tafel slope derived via ln(10)RT/(α_c F). */
+  readonly transferCoefficientAlpha: ProvenancedQuantity<'1'>;
+  /** Projected-area catalyst-layer resistance ASR [Ω·m²]. */
+  readonly areaSpecificResistanceOhmM2: ProvenancedQuantity<'Ω·m²'>;
+  /** Intrinsic bulk solid conductivity σ_solid [S/m]; unknown when unverified (upstream index quarantined). */
+  readonly bulkSolidConductivitySPerM: ProvenancedQuantity<'S/m'>;
+  /** Reference catalyst/cathode cost estimate [USD/m²]. */
+  readonly costPerSquareMeterUsd: ProvenancedQuantity<'USD/m²'>;
+  /** Context-only published peak power from unlike cell setups [mW/m²]; FORBIDDEN in solver. */
+  readonly reportedPeakPowerContextMWPerM2: ProvenancedQuantity<'mW/m²'>;
+  readonly color: string;
+  readonly notes: string;
+  readonly reference: string;
+  readonly license: string;
+  readonly warnings: readonly string[];
+}
+
+export type GdlArchitecture =
+  | 'air-breathing-ptfe'
+  | 'rolled-ac-mesh'
+  | 'bare-cloth'
+  | 'submerged-aqueous';
+
+export interface GasDiffusionLayerRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly architecture: GdlArchitecture;
+  readonly ptfeDiffusionLayers: number;
+  /** Catalogue metadata only in current L1; wired into two-film O₂ transport in Issue #5. */
+  readonly catalogueMetadataOnlyInL1: true;
+  readonly thicknessM: ProvenancedQuantity<'m'>;
+  readonly porosity: ProvenancedQuantity<'1'>;
+  readonly tortuosity: ProvenancedQuantity<'1'>;
+  readonly defaultWaterSaturation: ProvenancedQuantity<'1'>;
+  readonly catalystLiquidFilmM: ProvenancedQuantity<'m'>;
+  /** Measured overall GDL oxygen mass-transfer coefficient k_O2 [m/s] (Cheng & Logan 2006). */
+  readonly measuredOxygenTransferCoeffMPerS: ProvenancedQuantity<'m/s'>;
+  readonly contactAsrOhmM2: ProvenancedQuantity<'Ω·m²'>;
+  readonly notes: string;
+  readonly reference: string;
+  readonly license: string;
+}
+
+export interface CathodeAssemblyPreset {
+  readonly id: string;
+  readonly name: string;
+  readonly topology: 'air-cathode-mfc' | 'dual-chamber-hcell';
+  readonly catalystFormulationId: string;
+  readonly catalystLoadingMgPerCm2: number | null;
+  readonly gdlId: string;
+  readonly catalogueMetadataOnlyInL1: true;
+  readonly status: ValueProvenanceStatus;
+  readonly source: string;
+  readonly license: string;
+  readonly notes: string;
+}
+
+export interface MembraneMaterialRecord {
   readonly id: string;
   readonly name: string;
   readonly namePl: string;
-  /** Area-specific ionic resistance [Ω·m²] (illustrative / literature typical in neutral PBS/wastewater) */
-  readonly areaSpecificResistanceOhmM2: number;
-  /** Oxygen crossover factor [0..1] (higher = more O2 leakage reducing effective CE) */
-  readonly oxygenCrossoverFactor: number;
-  readonly costPerSquareMeter: number;
+  readonly areaSpecificResistanceOhmM2: ProvenancedQuantity<'Ω·m²'>;
+  readonly oxygenCrossoverFactor: ProvenancedQuantity<'1'>;
+  readonly costPerSquareMeterUsd: ProvenancedQuantity<'USD/m²'>;
   readonly color: string;
   readonly reference: string;
+  readonly license: string;
 }
 
-export const ANODE_MATERIALS: readonly ElectrodeMaterialEntry[] = [
-  {
-    "id": "carbon-cloth",
-    "name": "Carbon cloth",
-    "popularity": 1,
-    "conductivity": 50,
-    "specificSurfaceArea": 2,
-    "costPerSquareMeter": 50,
-    "embodiedCarbon": 5,
-    "recyclability": 4,
-    "color": "#2a2520",
-    "notes": "Woven carbon fibre fabric — workhorse anode. Flexible, easy to cut, accepts most surface treatments. Default starting point for new MES studies.",
-    "reference": "Logan 2008 (Microbial Fuel Cells)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0008,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 120,
-    "areaSpecificResistanceOhmM2": 0.0005,
-    "peakPowerDensityMWPerM2": 470
-  },
-  {
-    "id": "graphite-brush",
-    "name": "Graphite brush",
-    "popularity": 2,
-    "conductivity": 100,
-    "specificSurfaceArea": 7,
-    "costPerSquareMeter": 200,
-    "embodiedCarbon": 8,
-    "recyclability": 4,
-    "color": "#2d2d2d",
-    "notes": "Graphite fibres twisted around a Ti core. Maximises biofilm-accessible surface in a small footprint. Standard choice for high-power membraneless reactors.",
-    "reference": "Logan et al., ES&T 2007 (10.1021/es062644y)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0012,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 110,
-    "areaSpecificResistanceOhmM2": 0.0004,
-    "peakPowerDensityMWPerM2": 2400
-  },
-  {
-    "id": "carbon-felt",
-    "name": "Carbon felt",
-    "popularity": 3,
-    "conductivity": 30,
-    "specificSurfaceArea": 0.5,
-    "costPerSquareMeter": 30,
-    "embodiedCarbon": 3,
-    "recyclability": 5,
-    "color": "#3a342e",
-    "notes": "Non-woven carbon mat. Higher porosity than cloth, lower conductivity. Common in flow-through reactors where mass transfer matters.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0006,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 130,
-    "areaSpecificResistanceOhmM2": 0.0008,
-    "peakPowerDensityMWPerM2": 600
-  },
-  {
-    "id": "gac",
-    "name": "Granular activated carbon (GAC)",
-    "popularity": 4,
-    "conductivity": 5,
-    "specificSurfaceArea": 1000,
-    "costPerSquareMeter": 20,
-    "embodiedCarbon": 3,
-    "recyclability": 5,
-    "color": "#1a1a1a",
-    "notes": "Packed bed of carbon granules — extreme specific surface area. Ideal for upflow / fluidised-bed reactors.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0015,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 130,
-    "areaSpecificResistanceOhmM2": 0.0012,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "carbon-paper",
-    "name": "Carbon paper (Toray)",
-    "popularity": 5,
-    "conductivity": 80,
-    "specificSurfaceArea": 1,
-    "costPerSquareMeter": 400,
-    "embodiedCarbon": 10,
-    "recyclability": 3,
-    "color": "#2c2c2c",
-    "notes": "Smooth carbon-fibre paper used in fuel-cell GDLs. Lower BET area than cloth but very repeatable for benchmarking.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0007,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 120,
-    "areaSpecificResistanceOhmM2": 0.0004,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "graphite-plate",
-    "name": "Graphite plate",
-    "popularity": 6,
-    "conductivity": 200,
-    "specificSurfaceArea": 0.05,
-    "costPerSquareMeter": 80,
-    "embodiedCarbon": 6,
-    "recyclability": 5,
-    "color": "#4a4a4a",
-    "notes": "Flat graphite block. Lowest area, but excellent for impedance studies and reproducible electrochemistry.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0005,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 130,
-    "areaSpecificResistanceOhmM2": 0.0002,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "stainless-mesh",
-    "name": "Stainless steel mesh",
-    "popularity": 7,
-    "conductivity": 1400,
-    "specificSurfaceArea": 0.1,
-    "costPerSquareMeter": 60,
-    "embodiedCarbon": 15,
-    "recyclability": 5,
-    "color": "#9E9E9E",
-    "notes": "High conductivity, low BET. Useful as a current collector or scaffold; usually coated with carbon-based active layer.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [
-      "Avoid sulfide-rich anolytes — corrosion risk."
-    ],
-    "exchangeCurrentDensityApm2": 0.0004,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 140,
-    "areaSpecificResistanceOhmM2": 0.00005,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "cnt-mat",
-    "name": "Carbon-nanotube mat",
-    "popularity": 8,
-    "conductivity": 500,
-    "specificSurfaceArea": 250,
-    "costPerSquareMeter": 1200,
-    "embodiedCarbon": 80,
-    "recyclability": 2,
-    "color": "#0a0a0a",
-    "notes": "Vertically aligned or random CNT mats. High area + conductivity; best suited to small-volume reactors due to cost.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.002,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 100,
-    "areaSpecificResistanceOhmM2": 0.00015,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "graphene-foam",
-    "name": "Graphene foam",
-    "popularity": 9,
-    "conductivity": 700,
-    "specificSurfaceArea": 850,
-    "costPerSquareMeter": 3000,
-    "embodiedCarbon": 120,
-    "recyclability": 1,
-    "color": "#141210",
-    "notes": "3D porous graphene scaffold. Extreme conductivity + area; predominantly research-stage at lab scale.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0025,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 90,
-    "areaSpecificResistanceOhmM2": 0.0001,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "nickel-silicide-nanowire",
-    "name": "NiSi nanowire on foam",
-    "popularity": 10,
-    "conductivity": 1200,
-    "specificSurfaceArea": 600,
-    "costPerSquareMeter": 2000,
-    "embodiedCarbon": 90,
-    "recyclability": 2,
-    "color": "#7c7c80",
-    "notes": "Vertically aligned nickel-silicide nanowires on Ni foam. Targets ultra-high current densities; basis of the nanowire MFC variant.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.003,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 80,
-    "areaSpecificResistanceOhmM2": 0.00005,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "mxene-tic",
-    "name": "Ti₃C₂Tₓ MXene",
-    "popularity": 11,
-    "conductivity": 6000,
-    "specificSurfaceArea": 100,
-    "costPerSquareMeter": 1500,
-    "embodiedCarbon": 60,
-    "recyclability": 2,
-    "color": "#1c2840",
-    "notes": "2D Ti₃C₂Tₓ MXene flakes. Metallic conductivity + hydrophilic surface terminations — strong adhesion for exoelectrogens. Oxidation-sensitive: store deoxygenated.",
-    "reference": "Naguib et al., Adv Mater 2014 (10.1002/adma.201304138)",
-    "warnings": [
-      "Oxidises in O₂-rich water — keep anolyte deoxygenated for biofilm work."
-    ],
-    "exchangeCurrentDensityApm2": 0.002,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 100,
-    "areaSpecificResistanceOhmM2": 0.00003,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "biochar",
-    "name": "Biochar",
-    "popularity": 12,
-    "conductivity": 2,
-    "specificSurfaceArea": 350,
-    "costPerSquareMeter": 8,
-    "embodiedCarbon": -2,
-    "recyclability": 4,
-    "color": "#221a14",
-    "notes": "Pyrolised biomass — carbon-negative anode option. Lower conductivity than synthetic carbons but cheap and locally producible; ideal for distributed wastewater applications.",
-    "reference": "Huggins et al., Bioresour Technol 2014 (10.1016/j.biortech.2013.12.058)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0004,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 140,
-    "areaSpecificResistanceOhmM2": 0.0025,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "pedot-pss",
-    "name": "PEDOT:PSS",
-    "popularity": 13,
-    "conductivity": 200,
-    "specificSurfaceArea": 3,
-    "costPerSquareMeter": 250,
-    "embodiedCarbon": 25,
-    "recyclability": 2,
-    "color": "#0a1a2e",
-    "notes": "Conductive polymer (PEDOT:PSS) film coated on a carbon-cloth current collector. Soft, biocompatible, tunable redox window; lower BET than carbon scaffolds — pair with a porous substrate.",
-    "reference": "Zhao et al., RSC Adv 2017 (10.1039/C7RA12005B)",
-    "warnings": [
-      "Hydrolysis above 60 °C — stay below for long-term stability."
-    ],
-    "exchangeCurrentDensityApm2": 0.001,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 100,
-    "areaSpecificResistanceOhmM2": 0.0004,
-    "peakPowerDensityMWPerM2": 178
-  },
-  {
-    "id": "pani-cnt-sponge",
-    "name": "PANI@CNT sponge",
-    "popularity": 14,
-    "conductivity": 800,
-    "specificSurfaceArea": 320,
-    "costPerSquareMeter": 900,
-    "embodiedCarbon": 70,
-    "recyclability": 2,
-    "color": "#1c2030",
-    "notes": "Polyaniline shell on a CNT-sponge core via pore-matching core-shell assembly. Highest reported MFC peak power in the carbon-composite class; rapid biofilm enrichment with Geobacter.",
-    "reference": "PANI@CNT sponge (Geobacter), 7549 mW/m² — DOI pending",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0035,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 90,
-    "areaSpecificResistanceOhmM2": 0.00018,
-    "peakPowerDensityMWPerM2": 7549
-  },
-  {
-    "id": "pda-fe3o4-cf",
-    "name": "PDA-Fe₃O₄ / carbon felt",
-    "popularity": 15,
-    "conductivity": 60,
-    "specificSurfaceArea": 35,
-    "costPerSquareMeter": 90,
-    "embodiedCarbon": 12,
-    "recyclability": 3,
-    "color": "#1a1f24",
-    "notes": "Polydopamine coating + Fe₃O₄ nanoparticles on carbon felt. PDA functional groups speed biofilm formation; magnetite reduces charge-transfer resistance. 316 % power gain over bare felt.",
-    "reference": "Zhang et al., Chemosphere 2024 (10.1016/j.chemosphere.2024.141764)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.002,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 110,
-    "areaSpecificResistanceOhmM2": 0.0004,
-    "peakPowerDensityMWPerM2": 608
-  },
-  {
-    "id": "durian-shell-ppy",
-    "name": "Durian-shell PPy / carbon felt",
-    "popularity": 16,
-    "conductivity": 25,
-    "specificSurfaceArea": 480,
-    "costPerSquareMeter": 18,
-    "embodiedCarbon": -1,
-    "recyclability": 4,
-    "color": "#3a2820",
-    "notes": "Pyrolised durian-shell biomass with in-situ pyrrole polymerisation. Macroporous, nitrogen-rich, carbon-negative biomass route. 91 % COD removal alongside power generation.",
-    "reference": "He et al., Bioresour Technol 2025 (10.1016/j.biortech.2025.132984)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0016,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 105,
-    "areaSpecificResistanceOhmM2": 0.0006,
-    "peakPowerDensityMWPerM2": 520
-  },
-  {
-    "id": "nickel-foam",
-    "name": "Nickel foam",
-    "popularity": 11,
-    "conductivity": 1400,
-    "specificSurfaceArea": 0.5,
-    "costPerSquareMeter": 80,
-    "embodiedCarbon": 20,
-    "recyclability": 5,
-    "color": "#9fa2a6",
-    "notes": "Open-cell 3-D metal foam — high conductivity + geometric area, cheap current collector / scaffold; usually carbon- or catalyst-coated. Dual-use (also a common MEC cathode); most corpus use is MFC. Bare-metal BET is low.",
-    "reference": "MESS corpus crossref: 721 papers (MFC-dominant)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0003,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 140,
-    "areaSpecificResistanceOhmM2": 0.00005,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "iron-oxide",
-    "name": "Iron oxide (Fe₃O₄) on carbon",
-    "popularity": 12,
-    "conductivity": 15,
-    "specificSurfaceArea": 100,
-    "costPerSquareMeter": 25,
-    "embodiedCarbon": 5,
-    "recyclability": 3,
-    "color": "#5b3a2e",
-    "notes": "Magnetite/maghemite nanoparticles decorating a carbon anode. Cheap, abundant; reported to enhance extracellular electron transfer. Semiconductor — effective conductivity depends on loading. Also used as a cathode ORR catalyst.",
-    "reference": "MESS corpus crossref: 552 papers (MFC-dominant)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0015,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 115,
-    "areaSpecificResistanceOhmM2": 0.0003,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "graphene-oxide",
-    "name": "Reduced graphene oxide on carbon",
-    "popularity": 13,
-    "conductivity": 200,
-    "specificSurfaceArea": 500,
-    "costPerSquareMeter": 800,
-    "embodiedCarbon": 90,
-    "recyclability": 2,
-    "color": "#2b2b2e",
-    "notes": "rGO coating on a carbon anode — very high surface area for biofilm colonisation; conductivity depends on the degree of reduction (GO itself is insulating). Energy-intensive synthesis; predominantly lab-scale.",
-    "reference": "MESS corpus crossref: 164 papers (MFC-dominant)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.002,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 95,
-    "areaSpecificResistanceOhmM2": 0.00015,
-    "peakPowerDensityMWPerM2": null
-  }
+/** Back-compat type aliases for readability */
+export type ElectrodeMaterialEntry = AnodeMaterialRecord;
+export type SurfaceTreatmentEntry = SurfaceTreatmentRecord;
+export type MembraneMaterialEntry = MembraneMaterialRecord;
+
+interface RawAnodeInput {
+  id: string;
+  name: string;
+  structureClass: AnodeStructureClass;
+  rawBetM2PerG: number;
+  betStatus: 'literature_range' | 'illustrative';
+  betRange?: readonly [number, number];
+  betNote: string;
+  bioAccessFactor: number;
+  bioAccessRange: readonly [number, number];
+  bioAccessNote: string;
+  volumetricArea?: {
+    value: number;
+    range: readonly [number, number];
+    status: 'measured' | 'literature_range';
+    conditions: string;
+    method: string;
+    source: string;
+  };
+  porosity?: {
+    value: number;
+    range?: readonly [number, number];
+    status: 'measured' | 'literature_range';
+    conditions: string;
+    method: string;
+    source: string;
+  };
+  bulkConductivity?: {
+    value: number;
+    range: readonly [number, number];
+    conditions: string;
+    source: string;
+  };
+  rawConductivityIndex: number;
+  wettingNote?: string;
+  biocompatNote?: string;
+  attachmentNote?: string;
+  asrOhmM2: number;
+  i0Apm2: number;
+  alpha: number;
+  rawTafelMvDec: number;
+  costUsdM2: number;
+  peakPowerMWm2: number | null;
+  color: string;
+  notes: string;
+  reference: string;
+  warnings?: readonly string[];
+}
+
+function makeAnodeRecord(r: RawAnodeInput): AnodeMaterialRecord {
+  const srcWithUpstream =
+    r.reference === 'MESS-Materials (CC BY 4.0)'
+      ? MESS_MATERIALS_SRC
+      : `${r.reference}; ingested via ${MESS_MATERIALS_SRC}`;
+  const impliedTafel = deriveTafelSlopeMvPerDecade(r.alpha, 298.15);
+  const tafelNote =
+    Math.abs(impliedTafel - r.rawTafelMvDec) > 3
+      ? `Upstream MESS-Materials stored α=${r.alpha} (n_rds=1 implies ${impliedTafel.toFixed(1)} mV/dec at 25 °C) alongside inconsistent Tafel slope ${r.rawTafelMvDec} mV/dec. Only α is kept as metadata; current L1 uses symmetric BV.`
+      : `n_rds=1 implies ${impliedTafel.toFixed(1)} mV/dec at 25 °C; metadata in current symmetric L1 BV.`;
+
+  return {
+    id: r.id,
+    name: r.name,
+    structureClass: r.structureClass,
+    betSpecificAreaM2PerG: {
+      value: r.rawBetM2PerG,
+      unit: 'm²/g',
+      ...(r.betRange ? { range: r.betRange } : {}),
+      basis: 'BET_N2',
+      conditions: 'Dry solid / powder N₂ adsorption (77 K) or upstream unattributed snapshot figure',
+      method: 'N₂ physisorption BET (upstream MESS-Materials snapshot)',
+      status: r.betStatus,
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note: `${r.betNote} Informational microstructure only — NEVER used by L1 kinetics or limiting current.`,
+    },
+    bioAccessibleAreaFactor: {
+      value: r.bioAccessFactor,
+      unit: '1',
+      range: r.bioAccessRange,
+      basis: 'bio_accessible_ratio',
+      conditions: 'Projected-area normalized macro/mesopore access (> 5 µm) for developed anodic biofilm',
+      method: 'Reduced-order L1 structural estimate (replaces broken √BET coupling; pending L2 Issue #4)',
+      status: 'illustrative',
+      source: `MFC Lab Issue #3 P1 blueprint (Logan et al. 2007; Ahn & Logan 2013 context; ${MESS_MATERIALS_SRC})`,
+      license: 'CC-BY-4.0',
+      note: r.bioAccessNote,
+    },
+    volumetricSurfaceAreaM2PerM3: r.volumetricArea
+      ? {
+          value: r.volumetricArea.value,
+          unit: 'm²/m³',
+          range: r.volumetricArea.range,
+          basis: 'volumetric_electrode',
+          conditions: r.volumetricArea.conditions,
+          method: r.volumetricArea.method,
+          status: r.volumetricArea.status,
+          source: r.volumetricArea.source,
+          license: 'literature',
+          note: 'Bulk electrode volumetric area a_s prepared for L2 1D porous-anode modeling (Issue #4).',
+        }
+      : unknownQuantity({
+          unit: 'm²/m³',
+          basis: 'volumetric_electrode',
+          conditions: 'Uncompressed bulk electrode volume (thickness- and packing-dependent)',
+          method: 'Not reported in upstream MESS-Materials snapshot',
+          source: srcWithUpstream,
+          license: MESS_MATERIALS_LIC,
+          note: 'Unknown until primary volumetric area measurement is sourced (Issue #4 L2).',
+        }),
+    porosity: r.porosity
+      ? {
+          value: r.porosity.value,
+          unit: '1',
+          ...(r.porosity.range ? { range: r.porosity.range } : {}),
+          basis: 'porous_void_fraction',
+          conditions: r.porosity.conditions,
+          method: r.porosity.method,
+          status: r.porosity.status,
+          source: r.porosity.source,
+          license: 'literature',
+        }
+      : unknownQuantity({
+          unit: '1',
+          basis: 'porous_void_fraction',
+          conditions: 'Dry / wet compression-dependent open void fraction',
+          method: 'Not reported in upstream MESS-Materials snapshot',
+          source: srcWithUpstream,
+          license: MESS_MATERIALS_LIC,
+          note: 'Porosity varies with fiber density, synthesis, and compression; left unknown without primary source.',
+        }),
+    bulkSolidConductivitySPerM: r.bulkConductivity
+      ? {
+          value: r.bulkConductivity.value,
+          unit: 'S/m',
+          range: r.bulkConductivity.range,
+          basis: 'bulk_solid',
+          conditions: r.bulkConductivity.conditions,
+          method: 'Standard dense solid electrical resistivity tables',
+          status: 'literature_range',
+          source: r.bulkConductivity.source,
+          license: 'literature',
+          note: `Intrinsic dense solid value (distinct from porous-electrode σ_eff). Upstream MESS-Materials non-SI conductivity index (${r.rawConductivityIndex}) quarantined.`,
+        }
+      : unknownQuantity({
+          unit: 'S/m',
+          basis: 'bulk_solid',
+          conditions: 'Room temperature (298.15 K), dense solid matrix',
+          method: 'Upstream MESS-Materials non-SI index quarantined',
+          source: srcWithUpstream,
+          license: MESS_MATERIALS_LIC,
+          note: `Upstream MESS-Materials stored an uncalibrated non-SI conductivity index (${r.rawConductivityIndex}) without verified S/m units; quarantined as unknown.`,
+        }),
+    effectivePorousConductivitySPerM: unknownQuantity({
+      unit: 'S/m',
+      basis: 'effective_porous_wet',
+      conditions: 'Through-plane / in-plane wet porous matrix under defined compression',
+      method: 'Directional porous conductivity not reported in upstream catalog',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note: 'L1 computes electrode ohmic loss strictly from projected-area ASR; directional σ_eff awaits L2 (Issue #4).',
+    }),
+    wettingContactAngleDeg: unknownQuantity({
+      unit: 'deg',
+      basis: 'surface_wetting',
+      conditions: 'Sessile-drop water contact angle in neutral aqueous electrolyte',
+      method: 'Contact angle not reported in upstream MESS-Materials snapshot',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note:
+        r.wettingNote ??
+        'Quantitative water contact angle not reported; left unknown rather than inferred from material name.',
+    }),
+    biocompatibility: unknownQuantity({
+      unit: '1',
+      basis: 'bio_interface',
+      conditions: 'Standardized anodic biofilm viability assay in neutral wastewater/PBS',
+      method: 'No universal quantitative biocompatibility index available',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note:
+        r.biocompatNote ??
+        'No standardized quantitative metric in upstream snapshot; biocompatibility depends on inoculum and surface chemistry.',
+    }),
+    attachmentAffinity: unknownQuantity({
+      unit: '1',
+      basis: 'bio_interface',
+      conditions: 'Initial electrogen adhesion under defined shear and surface potential',
+      method: 'No universal quantitative attachment affinity available',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note:
+        r.attachmentNote ??
+        'Biofilm colonization depends on inoculum, surface functional groups, and hydrodynamics; left unknown without primary data.',
+    }),
+    areaSpecificResistanceOhmM2: {
+      value: r.asrOhmM2,
+      unit: 'Ω·m²',
+      basis: 'projected_area',
+      conditions: 'Projected-area lumped electrode + collector contact ASR proxy in L1',
+      method: 'SI unit conversion (Ω·cm² × 10⁻⁴) from upstream MESS-Materials snapshot',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+    },
+    exchangeCurrentDensityApm2: {
+      value: r.i0Apm2,
+      unit: 'A/m²',
+      basis: 'projected_area',
+      conditions: 'Apparent bio-anode kinetic proxy at 298.15 K, pH 7 (projected area basis)',
+      method: 'SI unit conversion (A/cm² × 10⁴) from upstream MESS-Materials snapshot',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note: 'Reduced-order L1 proxy — not calibrated against a specific biofilm/wastewater dataset.',
+    },
+    transferCoefficientAlpha: {
+      value: r.alpha,
+      unit: '1',
+      basis: 'kinetic_apparent',
+      conditions: 'Apparent anodic charge-transfer coefficient (n_rds = 1 convention)',
+      method: 'Upstream MESS-Materials snapshot',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note: tafelNote,
+    },
+    costPerSquareMeterUsd: {
+      value: r.costUsdM2,
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'Order-of-magnitude lab/commercial reference cost per projected m²',
+      method: 'Upstream MESS-Materials estimate',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+    },
+    reportedPeakPowerContextMWPerM2:
+      r.peakPowerMWm2 !== null
+        ? {
+            value: r.peakPowerMWm2,
+            unit: 'mW/m²',
+            basis: 'context_only_unlike_cells',
+            conditions: 'Cell-specific literature headline (unlike reactors, cathodes, inocula, and feeds)',
+            method: 'Literature headline report via MESS-Materials',
+            status: 'literature_range',
+            source: srcWithUpstream,
+            license: MESS_MATERIALS_LIC,
+            contextOnly: true,
+            note: 'Context only — published peak power depends on the whole cell (cathode, spacing, feed) and is NEVER an intrinsic anode property or solver input.',
+          }
+        : unknownQuantity({
+            unit: 'mW/m²',
+            basis: 'context_only_unlike_cells',
+            conditions: 'Cell-specific literature headline',
+            method: 'Not listed in upstream MESS-Materials snapshot',
+            source: srcWithUpstream,
+            license: MESS_MATERIALS_LIC,
+            contextOnly: true,
+            note: 'Context-only field (never used as a solver input).',
+          }),
+    color: r.color,
+    notes: r.notes,
+    reference: r.reference,
+    license: MESS_MATERIALS_LIC,
+    warnings: r.warnings ?? [],
+  };
+}
+
+export const ANODE_MATERIALS: readonly AnodeMaterialRecord[] = [
+  makeAnodeRecord({
+    id: 'carbon-cloth',
+    name: 'Carbon cloth',
+    structureClass: 'cloth',
+    rawBetM2PerG: 2,
+    betStatus: 'illustrative',
+    betNote: 'Woven carbon fibers have low dry N₂ BET compared with activated carbons.',
+    bioAccessFactor: 2.0,
+    bioAccessRange: [1.5, 2.8],
+    bioAccessNote: 'Woven yarn bundles provide moderate macro-accessible external fiber area.',
+    rawConductivityIndex: 50,
+    asrOhmM2: 0.0005,
+    i0Apm2: 0.0008,
+    alpha: 0.5,
+    rawTafelMvDec: 120,
+    costUsdM2: 50,
+    peakPowerMWm2: 470,
+    color: '#2a2520',
+    notes:
+      'Woven carbon fibre fabric — workhorse anode. Flexible, easy to cut, accepts most surface treatments. Default starting point for new MES studies.',
+    reference: 'Logan 2008 (Microbial Fuel Cells)',
+  }),
+  makeAnodeRecord({
+    id: 'graphite-brush',
+    name: 'Graphite brush',
+    structureClass: 'brush',
+    rawBetM2PerG: 7,
+    betStatus: 'illustrative',
+    betNote: 'Low dry BET per gram despite very high open macro-fiber area accessible to bacteria.',
+    bioAccessFactor: 6.0,
+    bioAccessRange: [4.0, 8.0],
+    bioAccessNote:
+      'Open 3D twisted fiber geometry maximizes macro-accessible biofilm area without micropore clogging.',
+    volumetricArea: {
+      value: 7100,
+      range: [4200, 9600],
+      status: 'literature_range',
+      conditions: '2.5 cm diameter × 2.5 cm length graphite fiber brush, uncompressed',
+      method: 'Geometric fiber-diameter calculation (~7.2 µm fibers)',
+      source: 'Logan et al., ES&T 2007, 41(9):3341-3346 (10.1021/es062644y)',
+    },
+    porosity: {
+      value: 0.95,
+      range: [0.95, 0.98],
+      status: 'literature_range',
+      conditions: 'Uncompressed graphite fiber brush in cylindrical reactor',
+      method: 'Fiber-volume geometric fraction',
+      source: 'Logan et al., ES&T 2007, 41(9):3341-3346 (10.1021/es062644y)',
+    },
+    rawConductivityIndex: 100,
+    asrOhmM2: 0.0004,
+    i0Apm2: 0.0012,
+    alpha: 0.5,
+    rawTafelMvDec: 110,
+    costUsdM2: 200,
+    peakPowerMWm2: 2400,
+    color: '#2d2d2d',
+    notes:
+      'Graphite fibres twisted around a Ti core. Maximises biofilm-accessible surface in a small footprint. Standard choice for high-power membraneless reactors.',
+    reference: 'Logan et al., ES&T 2007 (10.1021/es062644y)',
+  }),
+  makeAnodeRecord({
+    id: 'carbon-felt',
+    name: 'Carbon felt',
+    structureClass: 'felt',
+    rawBetM2PerG: 0.5,
+    betStatus: 'illustrative',
+    betNote: 'Non-woven carbon fibers exhibit low N₂ BET but large open macropores (~50–200 µm).',
+    bioAccessFactor: 3.0,
+    bioAccessRange: [2.0, 4.5],
+    bioAccessNote: 'Open macroporous fiber mat supports 3D biofilm colonization beyond projected area.',
+    porosity: {
+      value: 0.98,
+      range: [0.95, 0.99],
+      status: 'literature_range',
+      conditions: 'Uncompressed PAN-derived carbon felt (0.32–1.27 cm)',
+      method: 'Gravimetric bulk vs fiber density',
+      source: 'Ahn & Logan, Energy Fuels 2013, 27(1):271-276 (10.1021/ef3015553)',
+    },
+    rawConductivityIndex: 30,
+    asrOhmM2: 0.0008,
+    i0Apm2: 0.0006,
+    alpha: 0.5,
+    rawTafelMvDec: 130,
+    costUsdM2: 30,
+    peakPowerMWm2: 600,
+    color: '#3a342e',
+    notes:
+      'Non-woven carbon mat. Higher porosity than cloth, lower conductivity. Common in flow-through reactors where mass transfer matters.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'gac',
+    name: 'Granular activated carbon (GAC)',
+    structureClass: 'granular',
+    rawBetM2PerG: 1000,
+    betStatus: 'literature_range',
+    betRange: [600, 1400],
+    betNote: 'Dominated by <2 nm N₂ micropores that ~1 µm exoelectrogens cannot enter.',
+    bioAccessFactor: 3.5,
+    bioAccessRange: [2.5, 5.0],
+    bioAccessNote:
+      'Only exterior granule surfaces and macropores are biofilm-accessible; microporous BET is excluded.',
+    rawConductivityIndex: 5,
+    asrOhmM2: 0.0012,
+    i0Apm2: 0.0015,
+    alpha: 0.5,
+    rawTafelMvDec: 130,
+    costUsdM2: 20,
+    peakPowerMWm2: null,
+    color: '#1a1a1a',
+    notes:
+      'Packed bed of carbon granules — extreme N₂ BET micropore area (mostly inaccessible to bacteria) and substantial exterior bed area. Common in upflow / fluidised-bed reactors.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'carbon-paper',
+    name: 'Carbon paper (Toray)',
+    structureClass: 'paper',
+    rawBetM2PerG: 1,
+    betStatus: 'illustrative',
+    betNote: 'Thin, low-BET fuel-cell carbon-fiber sheet.',
+    bioAccessFactor: 1.3,
+    bioAccessRange: [1.1, 1.6],
+    bioAccessNote: 'Thin, relatively smooth fiber sheet with limited internal biofilm depth.',
+    porosity: {
+      value: 0.78,
+      range: [0.75, 0.8],
+      status: 'literature_range',
+      conditions: 'Dry uncompressed Toray TGP-H carbon paper (~190–370 µm)',
+      method: 'Manufacturer porosity specification (Toray TGP-H)',
+      source: 'Toray Carbon Paper TGP-H datasheet (standard MFC benchmark sheet)',
+    },
+    rawConductivityIndex: 80,
+    asrOhmM2: 0.0004,
+    i0Apm2: 0.0007,
+    alpha: 0.5,
+    rawTafelMvDec: 120,
+    costUsdM2: 400,
+    peakPowerMWm2: null,
+    color: '#2c2c2c',
+    notes:
+      'Smooth carbon-fibre paper used in fuel-cell GDLs. Lower BET area than cloth but very repeatable for benchmarking.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'graphite-plate',
+    name: 'Graphite plate',
+    structureClass: 'planar',
+    rawBetM2PerG: 0.05,
+    betStatus: 'illustrative',
+    betNote: 'Dense flat solid with negligible internal porosity.',
+    bioAccessFactor: 1.0,
+    bioAccessRange: [1.0, 1.1],
+    bioAccessNote: 'Planar geometry: biofilm-accessible area equals projected geometric area.',
+    porosity: {
+      value: 0,
+      status: 'measured',
+      conditions: 'Impermeable dense graphite block',
+      method: 'Non-porous planar geometry',
+      source: 'Dense isotropic graphite plate definition',
+    },
+    bulkConductivity: {
+      value: 1e5,
+      range: [5e4, 2e5],
+      conditions: 'Polycrystalline dense graphite at 298 K',
+      source: 'Standard polycrystalline graphite resistivity tables (5–20 µΩ·m)',
+    },
+    rawConductivityIndex: 200,
+    asrOhmM2: 0.0002,
+    i0Apm2: 0.0005,
+    alpha: 0.5,
+    rawTafelMvDec: 130,
+    costUsdM2: 80,
+    peakPowerMWm2: null,
+    color: '#4a4a4a',
+    notes:
+      'Flat graphite block. Lowest area, but excellent for impedance studies and reproducible electrochemistry.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'stainless-mesh',
+    name: 'Stainless steel mesh',
+    structureClass: 'planar',
+    rawBetM2PerG: 0.1,
+    betStatus: 'illustrative',
+    betNote: 'Smooth metallic wires with negligible micropore BET.',
+    bioAccessFactor: 1.0,
+    bioAccessRange: [0.8, 1.3],
+    bioAccessNote: 'Open metallic wire mesh; projected-scale surface without carbon micro-texture.',
+    bulkConductivity: {
+      value: 1.35e6,
+      range: [1.3e6, 1.45e6],
+      conditions: 'AISI 304 / 316L bulk stainless steel at 298 K',
+      source: 'ASM Metals Handbook (AISI 304/316L resistivity ~72–74 µΩ·cm)',
+    },
+    rawConductivityIndex: 1400,
+    asrOhmM2: 0.00005,
+    i0Apm2: 0.0004,
+    alpha: 0.4,
+    rawTafelMvDec: 140,
+    costUsdM2: 60,
+    peakPowerMWm2: null,
+    color: '#9E9E9E',
+    notes:
+      'High conductivity, low BET. Useful as a current collector or scaffold; usually coated with carbon-based active layer.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+    warnings: ['Avoid sulfide-rich anolytes — corrosion risk.'],
+  }),
+  makeAnodeRecord({
+    id: 'cnt-mat',
+    name: 'Carbon-nanotube mat',
+    structureClass: 'coated',
+    rawBetM2PerG: 250,
+    betStatus: 'literature_range',
+    betRange: [150, 400],
+    betNote: 'High nanoscale BET area; inter-tube nanopores are far smaller than ~1 µm bacteria.',
+    bioAccessFactor: 2.5,
+    bioAccessRange: [1.8, 3.5],
+    bioAccessNote: 'Nano-textured fiber surface increases outer contact area, not full N₂ BET.',
+    rawConductivityIndex: 500,
+    asrOhmM2: 0.00015,
+    i0Apm2: 0.002,
+    alpha: 0.5,
+    rawTafelMvDec: 100,
+    costUsdM2: 1200,
+    peakPowerMWm2: null,
+    color: '#0a0a0a',
+    notes:
+      'Vertically aligned or random CNT mats. High area + conductivity; best suited to small-volume reactors due to cost.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'graphene-foam',
+    name: 'Graphene foam',
+    structureClass: 'foam',
+    rawBetM2PerG: 850,
+    betStatus: 'literature_range',
+    betRange: [400, 1200],
+    betNote: 'High sheet-level BET; biofilm accesses only open macroporous foam struts.',
+    bioAccessFactor: 3.2,
+    bioAccessRange: [2.0, 4.8],
+    bioAccessNote: '3D macroporous scaffold gives high biofilm access without equating it to N₂ BET.',
+    rawConductivityIndex: 700,
+    asrOhmM2: 0.0001,
+    i0Apm2: 0.0025,
+    alpha: 0.5,
+    rawTafelMvDec: 90,
+    costUsdM2: 3000,
+    peakPowerMWm2: null,
+    color: '#141210',
+    notes:
+      '3D porous graphene scaffold. Extreme conductivity + area; predominantly research-stage at lab scale.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'nickel-silicide-nanowire',
+    name: 'NiSi nanowire on foam',
+    structureClass: 'foam',
+    rawBetM2PerG: 600,
+    betStatus: 'illustrative',
+    betNote: 'High nanostructure BET; only macroporous foam channels accommodate whole cells.',
+    bioAccessFactor: 3.2,
+    bioAccessRange: [2.0, 4.5],
+    bioAccessNote: 'Open-cell foam backbone with nanowire surface texture.',
+    rawConductivityIndex: 1200,
+    asrOhmM2: 0.00005,
+    i0Apm2: 0.003,
+    alpha: 0.5,
+    rawTafelMvDec: 80,
+    costUsdM2: 2000,
+    peakPowerMWm2: null,
+    color: '#7c7c80',
+    notes:
+      'Vertically aligned nickel-silicide nanowires on Ni foam. Targets ultra-high current densities; basis of the nanowire MFC variant.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'mxene-tic',
+    name: 'Ti₃C₂Tₓ MXene',
+    structureClass: 'coated',
+    rawBetM2PerG: 100,
+    betStatus: 'illustrative',
+    betNote: '2D flake BET depends strongly on delamination and stacking.',
+    bioAccessFactor: 2.2,
+    bioAccessRange: [1.5, 3.0],
+    bioAccessNote: 'Coated conductive layer on macro-support; inter-flake galleries are sub-micron.',
+    rawConductivityIndex: 6000,
+    wettingNote:
+      'Qualitatively hydrophilic due to -O/-OH/-F surface terminations (Naguib et al. 2014); standardized contact angle varies by synthesis and is left unknown.',
+    asrOhmM2: 0.00003,
+    i0Apm2: 0.002,
+    alpha: 0.5,
+    rawTafelMvDec: 100,
+    costUsdM2: 1500,
+    peakPowerMWm2: null,
+    color: '#1c2840',
+    notes:
+      '2D Ti₃C₂Tₓ MXene flakes. Metallic conductivity + hydrophilic surface terminations — strong adhesion for exoelectrogens. Oxidation-sensitive: store deoxygenated.',
+    reference: 'Naguib et al., Adv Mater 2014 (10.1002/adma.201304138)',
+    warnings: ['Oxidises in O₂-rich water — keep anolyte deoxygenated for biofilm work.'],
+  }),
+  makeAnodeRecord({
+    id: 'biochar',
+    name: 'Biochar',
+    structureClass: 'granular',
+    rawBetM2PerG: 350,
+    betStatus: 'literature_range',
+    betRange: [100, 600],
+    betNote:
+      'Pyrolysis creates high micropore N₂ BET that is mostly inaccessible to ~1 µm exoelectrogens.',
+    bioAccessFactor: 1.8,
+    bioAccessRange: [1.2, 2.5],
+    bioAccessNote:
+      'Moderate macro-accessible exterior surface; micropore BET is explicitly excluded so biochar does not artificially invert graphite brush.',
+    rawConductivityIndex: 2,
+    asrOhmM2: 0.0025,
+    i0Apm2: 0.0004,
+    alpha: 0.5,
+    rawTafelMvDec: 140,
+    costUsdM2: 8,
+    peakPowerMWm2: null,
+    color: '#221a14',
+    notes:
+      'Pyrolised biomass — carbon-negative anode option. Lower conductivity than synthetic carbons but cheap and locally producible; ideal for distributed wastewater applications.',
+    reference: 'Huggins et al., Bioresour Technol 2014 (10.1016/j.biortech.2013.12.058)',
+  }),
+  makeAnodeRecord({
+    id: 'pedot-pss',
+    name: 'PEDOT:PSS',
+    structureClass: 'coated',
+    rawBetM2PerG: 3,
+    betStatus: 'illustrative',
+    betNote: 'Smooth conductive polymer film coated on a carbon-cloth collector.',
+    bioAccessFactor: 1.6,
+    bioAccessRange: [1.2, 2.2],
+    bioAccessNote: 'Reflects underlying cloth support geometry.',
+    rawConductivityIndex: 200,
+    asrOhmM2: 0.0004,
+    i0Apm2: 0.001,
+    alpha: 0.5,
+    rawTafelMvDec: 100,
+    costUsdM2: 250,
+    peakPowerMWm2: 178,
+    color: '#0a1a2e',
+    notes:
+      'Conductive polymer (PEDOT:PSS) film coated on a carbon-cloth current collector. Soft, biocompatible, tunable redox window; lower BET than carbon scaffolds — pair with a porous substrate.',
+    reference: 'Zhao et al., RSC Adv 2017 (10.1039/C7RA12005B)',
+    warnings: ['Hydrolysis above 60 °C — stay below for long-term stability.'],
+  }),
+  makeAnodeRecord({
+    id: 'pani-cnt-sponge',
+    name: 'PANI@CNT sponge',
+    structureClass: 'foam',
+    rawBetM2PerG: 320,
+    betStatus: 'illustrative',
+    betNote: 'Core-shell sponge BET includes meso/micropores beyond whole-cell access.',
+    bioAccessFactor: 4.0,
+    bioAccessRange: [2.5, 5.5],
+    bioAccessNote: 'Macroporous sponge architecture supports substantial 3D biofilm colonization.',
+    rawConductivityIndex: 800,
+    asrOhmM2: 0.00018,
+    i0Apm2: 0.0035,
+    alpha: 0.5,
+    rawTafelMvDec: 90,
+    costUsdM2: 900,
+    peakPowerMWm2: 7549,
+    color: '#1c2030',
+    notes:
+      'Polyaniline shell on a CNT-sponge core via pore-matching core-shell assembly. High reported lab-scale peak power with pure Geobacter; upstream DOI pending verification.',
+    reference: 'PANI@CNT sponge (Geobacter), 7549 mW/m² — DOI pending',
+  }),
+  makeAnodeRecord({
+    id: 'pda-fe3o4-cf',
+    name: 'PDA-Fe₃O₄ / carbon felt',
+    structureClass: 'felt',
+    rawBetM2PerG: 35,
+    betStatus: 'illustrative',
+    betNote: 'Surface nanoparticle coating increases BET above bare felt without closing macropores.',
+    bioAccessFactor: 3.2,
+    bioAccessRange: [2.2, 4.5],
+    bioAccessNote: 'Carbon-felt macropore backbone decorated with PDA-Fe₃O₄.',
+    rawConductivityIndex: 60,
+    wettingNote:
+      'Polydopamine coating is reported to increase hydrophilicity (Zhang et al. 2024); exact contact angle left unknown.',
+    asrOhmM2: 0.0004,
+    i0Apm2: 0.002,
+    alpha: 0.5,
+    rawTafelMvDec: 110,
+    costUsdM2: 90,
+    peakPowerMWm2: 608,
+    color: '#1a1f24',
+    notes:
+      'Polydopamine coating + Fe₃O₄ nanoparticles on carbon felt. PDA functional groups aid biofilm formation; magnetite reduces charge-transfer resistance in cited lab study.',
+    reference: 'Zhang et al., Chemosphere 2024 (10.1016/j.chemosphere.2024.141764)',
+  }),
+  makeAnodeRecord({
+    id: 'durian-shell-ppy',
+    name: 'Durian-shell PPy / carbon felt',
+    structureClass: 'felt',
+    rawBetM2PerG: 480,
+    betStatus: 'illustrative',
+    betNote: 'High biomass-pyrolysis BET; only macroporous channels are accessible to bacteria.',
+    bioAccessFactor: 2.4,
+    bioAccessRange: [1.6, 3.2],
+    bioAccessNote: 'Macroporous pyrolyzed biomass + polypyrrole on carbon felt.',
+    rawConductivityIndex: 25,
+    asrOhmM2: 0.0006,
+    i0Apm2: 0.0016,
+    alpha: 0.5,
+    rawTafelMvDec: 105,
+    costUsdM2: 18,
+    peakPowerMWm2: 520,
+    color: '#3a2820',
+    notes:
+      'Pyrolised durian-shell biomass with in-situ pyrrole polymerisation. Macroporous, nitrogen-rich, carbon-negative biomass route.',
+    reference: 'He et al., Bioresour Technol 2025 (10.1016/j.biortech.2025.132984)',
+  }),
+  makeAnodeRecord({
+    id: 'nickel-foam',
+    name: 'Nickel foam',
+    structureClass: 'foam',
+    rawBetM2PerG: 0.5,
+    betStatus: 'illustrative',
+    betNote: 'Smooth metallic struts with very low BET per gram.',
+    bioAccessFactor: 2.2,
+    bioAccessRange: [1.5, 3.0],
+    bioAccessNote: 'Open-cell 3D metal foam provides macro-accessible strut area.',
+    bulkConductivity: {
+      value: 1.43e7,
+      range: [1.4e7, 1.45e7],
+      conditions: 'Pure metallic nickel at 298 K',
+      source: 'CRC Handbook of Chemistry and Physics (pure Ni resistivity 6.99 µΩ·cm)',
+    },
+    rawConductivityIndex: 1400,
+    asrOhmM2: 0.00005,
+    i0Apm2: 0.0003,
+    alpha: 0.5,
+    rawTafelMvDec: 140,
+    costUsdM2: 80,
+    peakPowerMWm2: null,
+    color: '#9fa2a6',
+    notes:
+      'Open-cell 3-D metal foam — high conductivity + geometric area, cheap current collector / scaffold; usually carbon- or catalyst-coated. Bare-metal BET is low.',
+    reference: 'MESS corpus crossref: 721 papers (MFC-dominant)',
+  }),
+  makeAnodeRecord({
+    id: 'iron-oxide',
+    name: 'Iron oxide (Fe₃O₄) on carbon',
+    structureClass: 'coated',
+    rawBetM2PerG: 100,
+    betStatus: 'illustrative',
+    betNote: 'Nanoparticle BET is mostly sub-micron; biofilm colonizes macro-support exterior.',
+    bioAccessFactor: 2.2,
+    bioAccessRange: [1.6, 3.0],
+    bioAccessNote: 'Carbon-support macro surface decorated with magnetite nanoparticles.',
+    rawConductivityIndex: 15,
+    asrOhmM2: 0.0003,
+    i0Apm2: 0.0015,
+    alpha: 0.5,
+    rawTafelMvDec: 115,
+    costUsdM2: 25,
+    peakPowerMWm2: null,
+    color: '#5b3a2e',
+    notes:
+      'Magnetite/maghemite nanoparticles decorating a carbon anode. Cheap, abundant; reported to enhance extracellular electron transfer. Semiconductor — effective conductivity depends on loading.',
+    reference: 'MESS corpus crossref: 552 papers (MFC-dominant)',
+  }),
+  makeAnodeRecord({
+    id: 'graphene-oxide',
+    name: 'Reduced graphene oxide on carbon',
+    structureClass: 'coated',
+    rawBetM2PerG: 500,
+    betStatus: 'illustrative',
+    betNote: 'High sheet BET; inter-sheet spacing is inaccessible to whole bacterial cells.',
+    bioAccessFactor: 2.5,
+    bioAccessRange: [1.8, 3.5],
+    bioAccessNote: 'Wrinkled rGO coating on carbon substrate; excludes sub-micron sheet galleries.',
+    rawConductivityIndex: 200,
+    asrOhmM2: 0.00015,
+    i0Apm2: 0.002,
+    alpha: 0.5,
+    rawTafelMvDec: 95,
+    costUsdM2: 800,
+    peakPowerMWm2: null,
+    color: '#2b2b2e',
+    notes:
+      'rGO coating on a carbon anode — high surface area for biofilm colonisation; conductivity depends on the degree of reduction (GO itself is insulating). Predominantly lab-scale.',
+    reference: 'MESS corpus crossref: 164 papers (MFC-dominant)',
+  }),
 ] as const;
 
-export const CATHODE_MATERIALS: readonly ElectrodeMaterialEntry[] = [
-  {
-    "id": "pt-c",
-    "name": "Pt/C (0.5 mg/cm²)",
-    "popularity": 1,
-    "conductivity": 100,
-    "specificSurfaceArea": 50,
-    "costPerSquareMeter": 5000,
-    "embodiedCarbon": 200,
-    "recyclability": 1,
-    "color": "#c8c8d0",
-    "notes": "Platinum on carbon — gold standard ORR catalyst. Best for benchmarking max-power configurations; cost limits scale-up.",
-    "reference": "Cheng et al., Electrochem Commun 2006",
-    "warnings": [
-      "Pt is poisoned by sulfide / chloride > 0.1 M."
-    ],
-    "exchangeCurrentDensityApm2": 0.005,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 90,
-    "areaSpecificResistanceOhmM2": 0.0001,
-    "peakPowerDensityMWPerM2": 1200
-  },
-  {
-    "id": "mno2",
-    "name": "MnO₂",
-    "popularity": 2,
-    "conductivity": 5,
-    "specificSurfaceArea": 80,
-    "costPerSquareMeter": 40,
-    "embodiedCarbon": 4,
-    "recyclability": 4,
-    "color": "#4a2e0c",
-    "notes": "Earth-abundant ORR catalyst. ~70 % of Pt activity at a fraction of the cost — the practical scale-up choice.",
-    "reference": "Roche et al., Bioelectrochemistry 2010",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0015,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 110,
-    "areaSpecificResistanceOhmM2": 0.0008,
-    "peakPowerDensityMWPerM2": 850
-  },
-  {
-    "id": "activated-carbon",
-    "name": "Activated carbon",
-    "popularity": 3,
-    "conductivity": 5,
-    "specificSurfaceArea": 1500,
-    "costPerSquareMeter": 30,
-    "embodiedCarbon": 3,
-    "recyclability": 5,
-    "color": "#262626",
-    "notes": "Cheap, high-area, modest activity. Often blended with PTFE binder + carbon black. Common in long-duration treatment reactors.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0008,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 130,
-    "areaSpecificResistanceOhmM2": 0.0005,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "fe-n-c",
-    "name": "Fe-N-C",
-    "popularity": 4,
-    "conductivity": 20,
-    "specificSurfaceArea": 600,
-    "costPerSquareMeter": 200,
-    "embodiedCarbon": 12,
-    "recyclability": 3,
-    "color": "#3a1a1a",
-    "notes": "Iron / nitrogen-doped carbon. Approaches Pt activity in alkaline conditions; rapidly maturing literature base.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.004,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 95,
-    "areaSpecificResistanceOhmM2": 0.0003,
-    "peakPowerDensityMWPerM2": 1100
-  },
-  {
-    "id": "cobalt-oxide",
-    "name": "CoOx",
-    "popularity": 5,
-    "conductivity": 10,
-    "specificSurfaceArea": 120,
-    "costPerSquareMeter": 300,
-    "embodiedCarbon": 80,
-    "recyclability": 2,
-    "color": "#0c1a2a",
-    "notes": "Mixed cobalt oxide ORR catalyst. Higher current density than MnO₂ in neutral pH; cobalt sourcing concerns at scale.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.002,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 110,
-    "areaSpecificResistanceOhmM2": 0.001,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "biocathode",
-    "name": "Biocathode (mixed culture)",
-    "popularity": 6,
-    "conductivity": 8,
-    "specificSurfaceArea": 5,
-    "costPerSquareMeter": 20,
-    "embodiedCarbon": 2,
-    "recyclability": 5,
-    "color": "#243028",
-    "notes": "Self-regenerating biological cathode — uses electrotrophic microbes in lieu of an abiotic catalyst. Sustainable but slow to start up.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0005,
-    "transferCoefficientAlpha": 0.3,
-    "tafelSlopeMvPerDecade": 150,
-    "areaSpecificResistanceOhmM2": 0.0006,
-    "peakPowerDensityMWPerM2": 400
-  },
-  {
-    "id": "plain-carbon",
-    "name": "Plain carbon (no catalyst)",
-    "popularity": 7,
-    "conductivity": 80,
-    "specificSurfaceArea": 1,
-    "costPerSquareMeter": 50,
-    "embodiedCarbon": 4,
-    "recyclability": 5,
-    "color": "#2a2520",
-    "notes": "Bare carbon-cloth cathode. Low activity but good baseline for catalyst-vs-no-catalyst comparison studies.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0003,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 130,
-    "areaSpecificResistanceOhmM2": 0.0002,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "stainless-cathode",
-    "name": "Stainless steel mesh",
-    "popularity": 8,
-    "conductivity": 1400,
-    "specificSurfaceArea": 0.1,
-    "costPerSquareMeter": 60,
-    "embodiedCarbon": 15,
-    "recyclability": 5,
-    "color": "#9E9E9E",
-    "notes": "High conductivity scaffold for HER reactors / MEC cathodes. Modest ORR activity on its own.",
-    "reference": "MESS-Materials (CC BY 4.0)",
-    "warnings": [
-      "Limited ORR activity — pair with a catalyst layer for MFC use."
-    ],
-    "exchangeCurrentDensityApm2": 0.0002,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 150,
-    "areaSpecificResistanceOhmM2": 0.00005,
-    "peakPowerDensityMWPerM2": null
-  },
-  {
-    "id": "fepc-black-pearl",
-    "name": "Iron phthalocyanine on Black Pearl",
-    "popularity": 9,
-    "conductivity": 30,
-    "specificSurfaceArea": 700,
-    "costPerSquareMeter": 220,
-    "embodiedCarbon": 14,
-    "recyclability": 3,
-    "color": "#0c0a0a",
-    "notes": "FePc supported on Black Pearl carbon black via pyrolysis-free deposition. Four-electron ORR pathway in neutral pH; sulfide-resistant (97 % activity retention after 16 days with sulfide). 92 % gain over plain activated carbon.",
-    "reference": "Santoro et al., ChemSusChem 2017 (10.1002/cssc.201700851)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0045,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 92,
-    "areaSpecificResistanceOhmM2": 0.0003,
-    "peakPowerDensityMWPerM2": 970
-  },
-  {
-    "id": "fe-mn-aapyr",
-    "name": "Fe-Mn-AAPyr",
-    "popularity": 10,
-    "conductivity": 25,
-    "specificSurfaceArea": 550,
-    "costPerSquareMeter": 280,
-    "embodiedCarbon": 16,
-    "recyclability": 3,
-    "color": "#2a1a14",
-    "notes": "Bimetallic Fe-Mn ORR catalyst from aminoantipyrine precursor. Best-performing bimetallic non-PGM in the 2024 review; synergistic Fe + Mn active sites outperform monometallic counterparts.",
-    "reference": "Kodali et al., J Power Sources 2017 (10.1016/j.jpowsour.2017.08.110)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.004,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 95,
-    "areaSpecificResistanceOhmM2": 0.00035,
-    "peakPowerDensityMWPerM2": 890
-  },
-  {
-    "id": "mn-n-sludge-carbon",
-    "name": "Mn-N / sewage-sludge carbon",
-    "popularity": 11,
-    "conductivity": 12,
-    "specificSurfaceArea": 900,
-    "costPerSquareMeter": 12,
-    "embodiedCarbon": -3,
-    "recyclability": 4,
-    "color": "#2a2018",
-    "notes": "Pyrolysed sewage sludge carbon doped with Mn + N. Trash-to-treasure cathode — performance comparable to Pt/C at < 1 % the cost. Hierarchical porosity with strong ORR active sites.",
-    "reference": "Huang et al., Water Sci Technol 2019 (10.2166/wst.2019.344)",
-    "warnings": [],
-    "exchangeCurrentDensityApm2": 0.0035,
-    "transferCoefficientAlpha": 0.4,
-    "tafelSlopeMvPerDecade": 100,
-    "areaSpecificResistanceOhmM2": 0.0005,
-    "peakPowerDensityMWPerM2": 1120
-  },
-  {
-    "id": "copper-cathode",
-    "name": "Copper",
-    "popularity": 12,
-    "conductivity": 2000,
-    "specificSurfaceArea": 0.1,
-    "costPerSquareMeter": 80,
-    "embodiedCarbon": 20,
-    "recyclability": 5,
-    "color": "#b87333",
-    "notes": "Solid copper cathode — highest metallic conductivity, low BET. Common in metal-recovery MES and as an abiotic cathode current collector. Cu²⁺ leaching is cytotoxic, so keep it off the biotic anode side.",
-    "reference": "MESS corpus crossref: 390 papers (MFC-dominant)",
-    "warnings": [
-      "Cu ion leaching is toxic to biofilms — cathode / abiotic use only"
-    ],
-    "exchangeCurrentDensityApm2": 0.0005,
-    "transferCoefficientAlpha": 0.5,
-    "tafelSlopeMvPerDecade": 130,
-    "areaSpecificResistanceOhmM2": 0.00003,
-    "peakPowerDensityMWPerM2": null
-  }
+interface RawCathodeInput {
+  id: string;
+  name: string;
+  formulationName: string;
+  chemistryClass: CathodeChemistryClass;
+  supportMaterial: string;
+  preparationMethod: string;
+  orrElectronPathway: 2 | 4 | 'mixed_2_4' | 'unknown';
+  referenceLoadingMgPerCm2: number | null;
+  loadingStatus?: 'measured' | 'literature_range' | 'illustrative';
+  loadingSource?: string;
+  validLoadingRangeMgPerCm2: readonly [number, number] | null;
+  utilizationHalfLoadingMgPerCm2?: number;
+  ecsa?: {
+    value: number;
+    range: readonly [number, number];
+    status: 'measured' | 'literature_range';
+    method: string;
+    conditions: string;
+    source: string;
+  };
+  rawBetM2PerG: number;
+  betStatus: 'literature_range' | 'illustrative';
+  betRange?: readonly [number, number];
+  rawConductivityIndex: number;
+  bulkConductivity?: {
+    value: number;
+    range: readonly [number, number];
+    conditions: string;
+    source: string;
+  };
+  i0Apm2: number;
+  alpha: number;
+  rawTafelMvDec: number;
+  asrOhmM2: number;
+  costUsdM2: number;
+  peakPowerMWm2: number | null;
+  color: string;
+  notes: string;
+  reference: string;
+  warnings?: readonly string[];
+}
+
+function makeCathodeRecord(r: RawCathodeInput): CathodeCatalystFormulationRecord {
+  const srcWithUpstream =
+    r.reference === 'MESS-Materials (CC BY 4.0)'
+      ? MESS_MATERIALS_SRC
+      : `${r.reference}; ingested via ${MESS_MATERIALS_SRC}`;
+  const impliedTafel = deriveTafelSlopeMvPerDecade(r.alpha, 298.15);
+  const alphaNote = `n_rds=1 implies b_c(25 °C) = ${impliedTafel.toFixed(1)} mV/dec from α=${r.alpha}; upstream MESS-Materials also listed an independent ${r.rawTafelMvDec} mV/dec that contradicts b=ln(10)RT/(αF). Retained α without inventing values; asymmetric n_rds=1 ORR activates in Issue #5.`;
+
+  return {
+    id: r.id,
+    name: r.name,
+    formulationName: r.formulationName,
+    chemistryClass: r.chemistryClass,
+    supportMaterial: r.supportMaterial,
+    preparationMethod: r.preparationMethod,
+    orrElectronPathway: r.orrElectronPathway,
+    referenceLoadingMgPerCm2:
+      r.referenceLoadingMgPerCm2 !== null
+        ? {
+            value: r.referenceLoadingMgPerCm2,
+            unit: 'mg/cm²',
+            ...(r.validLoadingRangeMgPerCm2 ? { range: r.validLoadingRangeMgPerCm2 } : {}),
+            basis: 'projected_area',
+            conditions: 'Catalyst mass deposited per projected geometric cathode area',
+            method: 'Gravimetric coating loading',
+            status: r.loadingStatus ?? 'literature_range',
+            source: r.loadingSource ?? srcWithUpstream,
+            license: r.loadingSource ? 'literature' : MESS_MATERIALS_LIC,
+            note: 'Reference formulation loading; interactive loading-curve kinetics wire in Issue #5.',
+          }
+        : unknownQuantity({
+            unit: 'mg/cm²',
+            basis: 'projected_area',
+            conditions: 'Monolithic bare electrode or loading not specified in upstream snapshot',
+            method: 'Not applicable (bare electrode) or unreported upstream',
+            source: srcWithUpstream,
+            license: MESS_MATERIALS_LIC,
+            note:
+              r.chemistryClass === 'bare_metal' || r.chemistryClass === 'biocathode' || r.id === 'plain-carbon'
+                ? 'Monolithic / catalyst-free or biological cathode; catalyst loading is not applicable.'
+                : 'Loading was omitted in upstream MESS-Materials snapshot; left unknown rather than assumed.',
+          }),
+    validLoadingRangeMgPerCm2: r.validLoadingRangeMgPerCm2,
+    utilizationHalfLoadingMgPerCm2:
+      r.utilizationHalfLoadingMgPerCm2 !== undefined
+        ? {
+            value: r.utilizationHalfLoadingMgPerCm2,
+            unit: 'mg/cm²',
+            range: [0.05, 0.15],
+            basis: 'kinetic_apparent',
+            conditions: 'Diminishing-utilization loading saturation parameter for air-cathode Pt/C',
+            method: 'Literature trend fit to Cheng et al. (2006) 0.1–2.0 mg/cm² Pt/C MFC series',
+            status: 'illustrative',
+            source: 'Cheng et al., Environ Sci Technol 2006, 40(1):364-369 (10.1021/es0512071)',
+            license: 'literature',
+            note: 'Prepared for Issue #5 diminishing-utilization loading curve; inactive in current L1.',
+          }
+        : unknownQuantity({
+            unit: 'mg/cm²',
+            basis: 'kinetic_apparent',
+            conditions: 'Loading-utilization curve parameter L_half',
+            method: 'No standardized MFC loading-series curve in upstream snapshot',
+            source: srcWithUpstream,
+            license: MESS_MATERIALS_LIC,
+            note: 'Unknown until formulation-specific loading series data are ingested (Issue #5 / #9).',
+          }),
+    ecsaM2PerG: r.ecsa
+      ? {
+          value: r.ecsa.value,
+          unit: 'm²/g_cat',
+          range: r.ecsa.range,
+          basis: 'ECSA_CV',
+          conditions: r.ecsa.conditions,
+          method: r.ecsa.method,
+          status: r.ecsa.status,
+          source: r.ecsa.source,
+          license: 'literature',
+          note: 'Electrochemically active catalyst area (strictly distinct from carbon-support N₂ BET).',
+        }
+      : unknownQuantity({
+          unit: 'm²/g_cat',
+          basis: 'ECSA_CV',
+          conditions: 'Electrochemically active catalyst surface area via CV / CO-stripping / double-layer',
+          method: 'Not reported in upstream MESS-Materials snapshot',
+          source: srcWithUpstream,
+          license: MESS_MATERIALS_LIC,
+          note: 'Unknown — ECSA is NEVER inferred from carbon N₂ BET.',
+        }),
+    betSpecificAreaM2PerG: {
+      value: r.rawBetM2PerG,
+      unit: 'm²/g',
+      ...(r.betRange ? { range: r.betRange } : {}),
+      basis: 'BET_N2',
+      conditions: 'Dry support/catalyst powder N₂ adsorption (77 K) or upstream unattributed figure',
+      method: 'N₂ physisorption BET (upstream MESS-Materials snapshot)',
+      status: r.betStatus,
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note: 'Informational microstructure only — NEVER multiplied via √BET into cathode exchange current.',
+    },
+    exchangeCurrentDensityApm2: {
+      value: r.i0Apm2,
+      unit: 'A/m²',
+      basis: 'projected_area',
+      conditions: 'Apparent projected-area ORR exchange current density proxy at 298.15 K, pH 7',
+      method: 'SI unit conversion (A/cm² × 10⁴) from upstream MESS-Materials snapshot',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note: 'Used directly in L1 without √BET inflation; full n_rds=1 ORR + loading model activates in Issue #5.',
+    },
+    transferCoefficientAlpha: {
+      value: r.alpha,
+      unit: '1',
+      basis: 'kinetic_apparent',
+      conditions: 'Apparent cathodic ORR transfer coefficient (n_rds = 1)',
+      method: 'Upstream MESS-Materials snapshot (reconciled with Tafel identity)',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+      note: alphaNote,
+    },
+    areaSpecificResistanceOhmM2: {
+      value: r.asrOhmM2,
+      unit: 'Ω·m²',
+      basis: 'projected_area',
+      conditions: 'Projected-area catalyst layer + backing ohmic resistance proxy',
+      method: 'SI unit conversion (Ω·cm² × 10⁻⁴) from upstream MESS-Materials snapshot',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+    },
+    bulkSolidConductivitySPerM: r.bulkConductivity
+      ? {
+          value: r.bulkConductivity.value,
+          unit: 'S/m',
+          range: r.bulkConductivity.range,
+          basis: 'bulk_solid',
+          conditions: r.bulkConductivity.conditions,
+          method: 'Standard dense metal electrical resistivity tables',
+          status: 'literature_range',
+          source: r.bulkConductivity.source,
+          license: 'literature',
+          note: `True dense metal bulk conductivity. Upstream MESS-Materials non-SI index (${r.rawConductivityIndex}) quarantined.`,
+        }
+      : unknownQuantity({
+          unit: 'S/m',
+          basis: 'bulk_solid',
+          conditions: 'Catalyst-layer electronic conductivity depends on binder, carbon black, and compression',
+          method: 'Upstream MESS-Materials non-SI index quarantined',
+          source: srcWithUpstream,
+          license: MESS_MATERIALS_LIC,
+          note: `Upstream MESS-Materials non-SI conductivity index (${r.rawConductivityIndex}) quarantined as unknown.`,
+        }),
+    costPerSquareMeterUsd: {
+      value: r.costUsdM2,
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'Order-of-magnitude reference catalyst + support cost per projected m²',
+      method: 'Upstream MESS-Materials estimate',
+      status: 'illustrative',
+      source: srcWithUpstream,
+      license: MESS_MATERIALS_LIC,
+    },
+    reportedPeakPowerContextMWPerM2:
+      r.peakPowerMWm2 !== null
+        ? {
+            value: r.peakPowerMWm2,
+            unit: 'mW/m²',
+            basis: 'context_only_unlike_cells',
+            conditions: 'Published whole-cell headline from unlike reactor/anode/wastewater setup',
+            method: 'Literature headline report via MESS-Materials',
+            status: 'literature_range',
+            source: srcWithUpstream,
+            license: MESS_MATERIALS_LIC,
+            contextOnly: true,
+            note: 'Context only — published peak power from unlike cells is NEVER an intrinsic catalyst metric or solver input.',
+          }
+        : unknownQuantity({
+            unit: 'mW/m²',
+            basis: 'context_only_unlike_cells',
+            conditions: 'Published whole-cell headline',
+            method: 'Not listed in upstream MESS-Materials snapshot',
+            source: srcWithUpstream,
+            license: MESS_MATERIALS_LIC,
+            contextOnly: true,
+            note: 'Context-only field (never used as a solver input).',
+          }),
+    color: r.color,
+    notes: r.notes,
+    reference: r.reference,
+    license: MESS_MATERIALS_LIC,
+    warnings: r.warnings ?? [],
+  };
+}
+
+export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationRecord[] = [
+  makeCathodeRecord({
+    id: 'pt-c',
+    name: 'Pt/C (0.5 mg/cm²)',
+    formulationName: 'Pt/C (10 wt% Pt on Vulcan XC-72, Nafion binder, 0.5 mg Pt/cm²)',
+    chemistryClass: 'pgm',
+    supportMaterial: 'Carbon cloth (30 wt% wet-proofed)',
+    preparationMethod: 'Nafion-bonded brush/spray catalyst ink',
+    orrElectronPathway: 4,
+    referenceLoadingMgPerCm2: 0.5,
+    loadingStatus: 'measured',
+    loadingSource: 'Cheng et al., Electrochem Commun 2006, 8(3):489-492 (10.1016/j.elecom.2005.12.020)',
+    validLoadingRangeMgPerCm2: [0.1, 2.0],
+    utilizationHalfLoadingMgPerCm2: 0.08,
+    ecsa: {
+      value: 60,
+      range: [40, 85],
+      status: 'literature_range',
+      method: 'Cyclic voltammetry (H_upd / CO stripping on commercial Pt/Vulcan XC-72)',
+      conditions: '10–20 wt% Pt/C catalyst powder; effective MFC utilization depends on binder coverage',
+      source: 'Gasteiger et al., Appl Catal B 2005 (commercial Pt/C ECSA benchmark range)',
+    },
+    rawBetM2PerG: 50,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 100,
+    i0Apm2: 0.005,
+    alpha: 0.5,
+    rawTafelMvDec: 90,
+    asrOhmM2: 0.0001,
+    costUsdM2: 5000,
+    peakPowerMWm2: 1200,
+    color: '#c8c8d0',
+    notes:
+      'Platinum on carbon — reference 4e⁻ ORR catalyst formulation. Widely used for laboratory benchmarking; precious-metal cost and sulfide poisoning limit wastewater scale-up.',
+    reference: 'Cheng et al., Electrochem Commun 2006',
+    warnings: ['Pt is poisoned by sulfide / chloride > 0.1 M.'],
+  }),
+  makeCathodeRecord({
+    id: 'mno2',
+    name: 'MnO₂',
+    formulationName: 'MnO₂ / carbon black (binder-coated air-cathode layer)',
+    chemistryClass: 'metal_oxide',
+    supportMaterial: 'Carbon cloth / Vulcan carbon black',
+    preparationMethod: 'Binder-bonded slurry coating (PTFE / Nafion)',
+    orrElectronPathway: 'mixed_2_4',
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 80,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 5,
+    i0Apm2: 0.0015,
+    alpha: 0.4,
+    rawTafelMvDec: 110,
+    asrOhmM2: 0.0008,
+    costUsdM2: 40,
+    peakPowerMWm2: 850,
+    color: '#4a2e0c',
+    notes:
+      'Earth-abundant manganese-oxide ORR catalyst. Activity depends strongly on crystallographic phase (α/β/γ-MnO₂) and conductive carbon additive.',
+    reference: 'Roche et al., Bioelectrochemistry 2010',
+  }),
+  makeCathodeRecord({
+    id: 'activated-carbon',
+    name: 'Activated carbon',
+    formulationName: 'Activated carbon + PTFE binder (rolled/pressed catalyst layer)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Stainless-steel mesh / carbon cloth current collector',
+    preparationMethod: 'Rolled PTFE-bonded AC powder layer',
+    orrElectronPathway: 'mixed_2_4',
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 1500,
+    betStatus: 'literature_range',
+    betRange: [800, 1800],
+    rawConductivityIndex: 5,
+    i0Apm2: 0.0008,
+    alpha: 0.4,
+    rawTafelMvDec: 130,
+    asrOhmM2: 0.0005,
+    costUsdM2: 30,
+    peakPowerMWm2: null,
+    color: '#262626',
+    notes:
+      'Low-cost, high-BET carbon ORR layer blended with PTFE binder. High N₂ BET does NOT equate to ECSA or Pt-like intrinsic kinetics; widely used for durable wastewater reactors.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeCathodeRecord({
+    id: 'fe-n-c',
+    name: 'Fe-N-C',
+    formulationName: 'Pyrolyzed Fe–N–C non-PGM catalyst on carbon support',
+    chemistryClass: 'm_n_c',
+    supportMaterial: 'Carbon cloth / carbon black',
+    preparationMethod: 'High-temperature pyrolysis + binder coat',
+    orrElectronPathway: 4,
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 600,
+    betStatus: 'literature_range',
+    betRange: [300, 900],
+    rawConductivityIndex: 20,
+    i0Apm2: 0.004,
+    alpha: 0.4,
+    rawTafelMvDec: 95,
+    asrOhmM2: 0.0003,
+    costUsdM2: 200,
+    peakPowerMWm2: 1100,
+    color: '#3a1a1a',
+    notes:
+      'Iron/nitrogen-doped carbon non-PGM ORR catalyst. High intrinsic neutral-pH activity reported in literature; performance depends on precursor, pyrolysis, and loading.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeCathodeRecord({
+    id: 'cobalt-oxide',
+    name: 'CoOx',
+    formulationName: 'Mixed cobalt oxide (CoOₓ) on carbon support',
+    chemistryClass: 'metal_oxide',
+    supportMaterial: 'Carbon cloth / carbon black',
+    preparationMethod: 'Binder-bonded oxide nanoparticle coating',
+    orrElectronPathway: 'mixed_2_4',
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 120,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 10,
+    i0Apm2: 0.002,
+    alpha: 0.4,
+    rawTafelMvDec: 110,
+    asrOhmM2: 0.001,
+    costUsdM2: 300,
+    peakPowerMWm2: null,
+    color: '#0c1a2a',
+    notes:
+      'Mixed cobalt oxide ORR catalyst. Activity and stability in neutral wastewater depend on phase and leaching control; cobalt supply constraints apply at scale.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeCathodeRecord({
+    id: 'biocathode',
+    name: 'Biocathode (mixed culture)',
+    formulationName: 'Aerobic electrotrophic biofilm on porous carbon support',
+    chemistryClass: 'biocathode',
+    supportMaterial: 'Carbon felt / carbon cloth',
+    preparationMethod: 'In-situ microbial enrichment (no abiotic metal catalyst)',
+    orrElectronPathway: 4,
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 5,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 8,
+    i0Apm2: 0.0005,
+    alpha: 0.3,
+    rawTafelMvDec: 150,
+    asrOhmM2: 0.0006,
+    costUsdM2: 20,
+    peakPowerMWm2: 400,
+    color: '#243028',
+    notes:
+      'Self-regenerating biological cathode — uses electrotrophic microbes instead of an abiotic catalyst. Sustainable but slower startup and sensitive to biofilm operating window.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeCathodeRecord({
+    id: 'plain-carbon',
+    name: 'Plain carbon (no catalyst)',
+    formulationName: 'Bare carbon cloth cathode (uncatalyzed support baseline)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Monolithic carbon cloth',
+    preparationMethod: 'As-received bare electrode (no catalyst layer)',
+    orrElectronPathway: 2,
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 1,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 80,
+    i0Apm2: 0.0003,
+    alpha: 0.4,
+    rawTafelMvDec: 130,
+    asrOhmM2: 0.0002,
+    costUsdM2: 50,
+    peakPowerMWm2: null,
+    color: '#2a2520',
+    notes:
+      'Bare carbon-cloth cathode. Low ORR activity (largely 2e⁻ peroxide pathway) — essential uncatalyzed control baseline.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeCathodeRecord({
+    id: 'stainless-cathode',
+    name: 'Stainless steel mesh',
+    formulationName: 'Bare AISI 304/316 stainless steel wire mesh (no catalyst)',
+    chemistryClass: 'bare_metal',
+    supportMaterial: 'Monolithic stainless steel mesh',
+    preparationMethod: 'As-received bare metallic mesh',
+    orrElectronPathway: 2,
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 0.1,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 1400,
+    bulkConductivity: {
+      value: 1.35e6,
+      range: [1.3e6, 1.45e6],
+      conditions: 'AISI 304 / 316L bulk stainless steel at 298 K',
+      source: 'ASM Metals Handbook (AISI 304/316L resistivity ~72–74 µΩ·cm)',
+    },
+    i0Apm2: 0.0002,
+    alpha: 0.4,
+    rawTafelMvDec: 150,
+    asrOhmM2: 0.00005,
+    costUsdM2: 60,
+    peakPowerMWm2: null,
+    color: '#9E9E9E',
+    notes:
+      'High-conductivity current-collector scaffold; very modest intrinsic ORR activity on its own without an activated carbon or metal-oxide catalyst layer.',
+    reference: 'MESS-Materials (CC BY 4.0)',
+    warnings: ['Limited ORR activity — pair with a catalyst layer for MFC use.'],
+  }),
+  makeCathodeRecord({
+    id: 'fepc-black-pearl',
+    name: 'Iron phthalocyanine on Black Pearl',
+    formulationName: 'FePc supported on Black Pearl 2000 carbon black (pyrolysis-free)',
+    chemistryClass: 'm_n_c',
+    supportMaterial: 'Black Pearl carbon black + PTFE/AC matrix',
+    preparationMethod: 'Pyrolysis-free wet deposition onto carbon black',
+    orrElectronPathway: 4,
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 700,
+    betStatus: 'literature_range',
+    betRange: [400, 1000],
+    rawConductivityIndex: 30,
+    i0Apm2: 0.0045,
+    alpha: 0.4,
+    rawTafelMvDec: 92,
+    asrOhmM2: 0.0003,
+    costUsdM2: 220,
+    peakPowerMWm2: 970,
+    color: '#0c0a0a',
+    notes:
+      'FePc supported on Black Pearl carbon black via pyrolysis-free deposition. Reported 4e⁻ ORR pathway in neutral pH with strong sulfide tolerance.',
+    reference: 'Santoro et al., ChemSusChem 2017 (10.1002/cssc.201700851)',
+  }),
+  makeCathodeRecord({
+    id: 'fe-mn-aapyr',
+    name: 'Fe-Mn-AAPyr',
+    formulationName: 'Pyrolyzed bimetallic Fe–Mn–aminoantipyrine on AC/PTFE cathode',
+    chemistryClass: 'm_n_c',
+    supportMaterial: 'Activated carbon / PTFE air-cathode matrix',
+    preparationMethod: 'Sacrificial-support pyrolysis of Fe/Mn-AAPyr precursor',
+    orrElectronPathway: 4,
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 550,
+    betStatus: 'literature_range',
+    betRange: [300, 800],
+    rawConductivityIndex: 25,
+    i0Apm2: 0.004,
+    alpha: 0.4,
+    rawTafelMvDec: 95,
+    asrOhmM2: 0.00035,
+    costUsdM2: 280,
+    peakPowerMWm2: 890,
+    color: '#2a1a14',
+    notes:
+      'Bimetallic Fe–Mn non-PGM ORR catalyst synthesized from aminoantipyrine precursor. Synergistic neutral-pH ORR reported in cited lab study.',
+    reference: 'Kodali et al., J Power Sources 2017 (10.1016/j.jpowsour.2017.08.110)',
+  }),
+  makeCathodeRecord({
+    id: 'mn-n-sludge-carbon',
+    name: 'Mn-N / sewage-sludge carbon',
+    formulationName: 'Mn/N-doped pyrolyzed sewage-sludge carbon catalyst',
+    chemistryClass: 'm_n_c',
+    supportMaterial: 'Pyrolyzed sludge-derived carbon',
+    preparationMethod: 'Waste-sludge pyrolysis with Mn/N doping',
+    orrElectronPathway: 'mixed_2_4',
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 900,
+    betStatus: 'literature_range',
+    betRange: [500, 1200],
+    rawConductivityIndex: 12,
+    i0Apm2: 0.0035,
+    alpha: 0.4,
+    rawTafelMvDec: 100,
+    asrOhmM2: 0.0005,
+    costUsdM2: 12,
+    peakPowerMWm2: 1120,
+    color: '#2a2018',
+    notes:
+      'Waste-derived Mn/N-doped carbon cathode. Low material cost; high N₂ BET is informational only and not used to inflate kinetic exchange current.',
+    reference: 'Huang et al., Water Sci Technol 2019 (10.2166/wst.2019.344)',
+  }),
+  makeCathodeRecord({
+    id: 'copper-cathode',
+    name: 'Copper',
+    formulationName: 'Solid bare copper cathode plate/mesh (abiotic metal)',
+    chemistryClass: 'bare_metal',
+    supportMaterial: 'Monolithic solid copper',
+    preparationMethod: 'As-received bare metal',
+    orrElectronPathway: 'unknown',
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 0.1,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 2000,
+    bulkConductivity: {
+      value: 5.96e7,
+      range: [5.8e7, 5.98e7],
+      conditions: 'Annealed pure copper at 293–298 K',
+      source: 'CRC Handbook / IACS standard (5.96×10⁷ S/m; upstream index 2000 was non-SI)',
+    },
+    i0Apm2: 0.0005,
+    alpha: 0.5,
+    rawTafelMvDec: 130,
+    asrOhmM2: 0.00003,
+    costUsdM2: 80,
+    peakPowerMWm2: null,
+    color: '#b87333',
+    notes:
+      'Solid copper cathode — highest metallic conductivity, low BET. Used in metal-recovery MES and as an abiotic cathode collector; Cu²⁺ leaching is cytotoxic to biofilms.',
+    reference: 'MESS corpus crossref: 390 papers (MFC-dominant)',
+    warnings: ['Cu ion leaching is toxic to biofilms — cathode / abiotic use only'],
+  }),
 ] as const;
 
-export const SURFACE_TREATMENTS: readonly SurfaceTreatmentEntry[] = [
+/** Alias preserved for consumers importing CATHODE_MATERIALS */
+export const CATHODE_MATERIALS: readonly CathodeCatalystFormulationRecord[] =
+  CATHODE_CATALYST_FORMULATIONS;
+
+function makeTreatmentQty(
+  value: number,
+  range: readonly [number, number],
+  basis: 'bio_accessible_ratio' | 'projected_area' | 'bio_interface',
+  conditions: string,
+  source: string,
+  license: string,
+  note?: string
+): ProvenancedQuantity<'1'> {
+  return {
+    value,
+    unit: '1',
+    range,
+    basis,
+    conditions,
+    method: 'Reduced-order L1 multiplicative factor from upstream MESS-Materials snapshot',
+    status: 'illustrative',
+    source,
+    license,
+    ...(note ? { note } : {}),
+  };
+}
+
+/**
+ * Anode-compatible surface treatments (`scope: 'anode' | 'both'`).
+ * Strictly separated from cathode binder/GDL treatments (`CATHODE_LAYER_TREATMENTS`).
+ */
+export const ANODE_SURFACE_TREATMENTS: readonly AnodeSurfaceTreatmentRecord[] = [
   {
     id: 'none',
     name: 'Untreated (as-received)',
     scope: 'both',
     effect: 'Baseline electrode surface without chemical or thermal pre-treatment.',
-    surfaceAreaFactor: 1.0,
-    conductivityFactor: 1.0,
-    biocompatFactor: 1.0,
-    costDelta: 0,
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.0,
+      [1.0, 1.0],
+      'bio_accessible_ratio',
+      'As-received baseline reference',
+      'Baseline reference',
+      'CC-BY-4.0'
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1.0,
+      [1.0, 1.0],
+      'projected_area',
+      'Baseline anode ASR multiplier (1.0 = unchanged)',
+      'Baseline reference',
+      'CC-BY-4.0'
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.0,
+      [1.0, 1.0],
+      'bio_interface',
+      'Baseline anodic biofilm attachment proxy',
+      'Baseline reference',
+      'CC-BY-4.0'
+    ),
     reference: 'Baseline',
-  },
-  ...[
-  {
-    "id": "heat-450",
-    "name": "Heat treatment (450 °C, air, 30 min)",
-    "scope": "anode",
-    "effect": "Burns off PTFE / sizing; opens pore structure.",
-    "surfaceAreaFactor": 1.3,
-    "conductivityFactor": 1,
-    "biocompatFactor": 1.2,
-    "costDelta": 0,
-    "reference": "Wang et al., ES&T 2009"
+    license: 'CC-BY-4.0',
   },
   {
-    "id": "acid-hno3",
-    "name": "Acid wash (HNO₃, 70 °C)",
-    "scope": "anode",
-    "effect": "Cleans surface, increases hydrophilicity + carboxyl groups.",
-    "surfaceAreaFactor": 1.1,
-    "conductivityFactor": 1,
-    "biocompatFactor": 1.4,
-    "costDelta": 0,
-    "reference": "MESS-Materials (CC BY 4.0)"
+    id: 'heat-450',
+    name: 'Heat treatment (450 °C, air, 30 min)',
+    scope: 'anode',
+    effect: 'Burns off manufacturing sizing; cleans fibers and increases accessible wetted surface.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.3,
+      [1.1, 1.5],
+      'bio_accessible_ratio',
+      'Carbon cloth/brush heated at 450 °C in air for 30 min',
+      `Wang et al., ES&T 2009, 43(17):6870-6874 (10.1021/es900997w); ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1.0,
+      [0.85, 1.05],
+      'projected_area',
+      'Anode ASR multiplier',
+      `Wang et al., ES&T 2009; ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.2,
+      [1.05, 1.4],
+      'bio_interface',
+      'Illustrative startup/biofilm-adhesion proxy after removing hydrophobic sizing',
+      `Wang et al., ES&T 2009; ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'Wang et al., ES&T 2009',
+    license: MESS_MATERIALS_LIC,
   },
   {
-    "id": "ammonia",
-    "name": "Ammonia treatment (NH₃, 700 °C)",
-    "scope": "anode",
-    "effect": "Nitrogen-doping; improves bacterial adhesion + electron transfer.",
-    "surfaceAreaFactor": 1,
-    "conductivityFactor": 1.2,
-    "biocompatFactor": 1.6,
-    "costDelta": 1,
-    "reference": "Cheng & Logan, Electrochem Commun 2007"
+    id: 'acid-hno3',
+    name: 'Acid wash (HNO₃, 70 °C)',
+    scope: 'anode',
+    effect: 'Cleans surface, increases hydrophilicity and surface carboxyl groups.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.1,
+      [1.0, 1.25],
+      'bio_accessible_ratio',
+      'Oxidative nitric-acid surface cleaning',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1.0,
+      [0.9, 1.1],
+      'projected_area',
+      'Anode ASR multiplier',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.4,
+      [1.1, 1.6],
+      'bio_interface',
+      'Illustrative hydrophilicity / carboxyl-group adhesion proxy',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'MESS-Materials (CC BY 4.0)',
+    license: MESS_MATERIALS_LIC,
   },
   {
-    "id": "pani",
-    "name": "Polyaniline (PANI) coating",
-    "scope": "anode",
-    "effect": "Conductive polymer — boosts charge transfer at the bio-interface.",
-    "surfaceAreaFactor": 1.05,
-    "conductivityFactor": 1.4,
-    "biocompatFactor": 1.3,
-    "costDelta": 1,
-    "reference": "MESS-Materials (CC BY 4.0)"
+    id: 'ammonia',
+    name: 'Ammonia treatment (NH₃, 700 °C)',
+    scope: 'anode',
+    effect: 'Adds positive surface charge / N-functional groups aiding exoelectrogen adhesion.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.0,
+      [0.95, 1.15],
+      'bio_accessible_ratio',
+      'High-temperature NH₃ gas treatment of carbon cloth',
+      `Cheng & Logan, Electrochem Commun 2007, 9(3):492-496 (10.1016/j.elecom.2006.10.023); ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1 / 1.2,
+      [0.7, 1.0],
+      'projected_area',
+      'Anode ASR multiplier (1 / 1.2 ≈ 0.833; lowers interface resistance)',
+      `Cheng & Logan, Electrochem Commun 2007; ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.6,
+      [1.2, 1.8],
+      'bio_interface',
+      'Illustrative surface-charge / startup acceleration proxy (not calibrated across all inocula)',
+      `Cheng & Logan, Electrochem Commun 2007; ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'Cheng & Logan, Electrochem Commun 2007',
+    license: MESS_MATERIALS_LIC,
   },
   {
-    "id": "cnt-coating",
-    "name": "CNT surface coating",
-    "scope": "anode",
-    "effect": "Adds nanoscale roughness — large gain in BET area.",
-    "surfaceAreaFactor": 2,
-    "conductivityFactor": 1.3,
-    "biocompatFactor": 1.2,
-    "costDelta": 2,
-    "reference": "MESS-Materials (CC BY 4.0)"
+    id: 'pani',
+    name: 'Polyaniline (PANI) coating',
+    scope: 'anode',
+    effect: 'Conductive polymer coating facilitating charge transfer at the bio-interface.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.05,
+      [1.0, 1.25],
+      'bio_accessible_ratio',
+      'Electropolymerized or dip-coated PANI layer on carbon support',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1 / 1.4,
+      [0.6, 0.95],
+      'projected_area',
+      'Anode ASR multiplier (1 / 1.4 ≈ 0.714)',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.3,
+      [1.05, 1.5],
+      'bio_interface',
+      'Illustrative bio-interface conductivity/adhesion proxy',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'MESS-Materials (CC BY 4.0)',
+    license: MESS_MATERIALS_LIC,
   },
   {
-    "id": "plasma-o2",
-    "name": "O₂ plasma",
-    "scope": "anode",
-    "effect": "Activates the surface, creates oxygen functional groups.",
-    "surfaceAreaFactor": 1.1,
-    "conductivityFactor": 1,
-    "biocompatFactor": 1.3,
-    "costDelta": 0,
-    "reference": "MESS-Materials (CC BY 4.0)"
+    id: 'cnt-coating',
+    name: 'CNT surface coating',
+    scope: 'anode',
+    effect: 'Adds nanostructured conductive roughness onto a macro-porous anode backbone.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.5,
+      [1.2, 2.0],
+      'bio_accessible_ratio',
+      'Moderated macro-accessible surface gain (excludes inaccessible sub-micron CNT BET)',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC,
+      'Upstream listed 2.0 based on BET roughness; moderated to illustrative 1.5 for whole-cell biofilm accessibility.'
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1 / 1.3,
+      [0.65, 0.95],
+      'projected_area',
+      'Anode ASR multiplier (1 / 1.3 ≈ 0.769)',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.2,
+      [1.0, 1.4],
+      'bio_interface',
+      'Illustrative conductive-scaffold attachment proxy',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'MESS-Materials (CC BY 4.0)',
+    license: MESS_MATERIALS_LIC,
   },
   {
-    "id": "ptfe-binder",
-    "name": "PTFE binder (10 wt%)",
-    "scope": "cathode",
-    "effect": "Standard catalyst-layer binder for air-cathodes.",
-    "surfaceAreaFactor": 0.95,
-    "conductivityFactor": 0.9,
-    "biocompatFactor": 0.85,
-    "costDelta": 0,
-    "reference": "MESS-Materials (CC BY 4.0)"
+    id: 'plasma-o2',
+    name: 'O₂ plasma',
+    scope: 'anode',
+    effect: 'Activates surface with hydrophilic oxygen functional groups.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.1,
+      [1.0, 1.2],
+      'bio_accessible_ratio',
+      'Low-temperature O₂ plasma treatment',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1.0,
+      [0.9, 1.05],
+      'projected_area',
+      'Anode ASR multiplier',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.3,
+      [1.1, 1.5],
+      'bio_interface',
+      'Illustrative hydrophilicity-enhanced attachment proxy',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'MESS-Materials (CC BY 4.0)',
+    license: MESS_MATERIALS_LIC,
   },
-  {
-    "id": "nafion-binder",
-    "name": "Nafion binder (10 wt%)",
-    "scope": "cathode",
-    "effect": "Higher proton conductivity; preferred for Pt-based cathodes.",
-    "surfaceAreaFactor": 0.95,
-    "conductivityFactor": 1,
-    "biocompatFactor": 0.9,
-    "costDelta": 1,
-    "reference": "MESS-Materials (CC BY 4.0)"
-  },
-  {
-    "id": "gdl",
-    "name": "Gas-diffusion layer (GDL)",
-    "scope": "cathode",
-    "effect": "PTFE-impregnated carbon backing — required for air-cathodes.",
-    "surfaceAreaFactor": 1,
-    "conductivityFactor": 1,
-    "biocompatFactor": 1,
-    "costDelta": 1,
-    "reference": "MESS-Materials (CC BY 4.0)"
-  },
-  {
-    "id": "waterproofing",
-    "name": "PTFE waterproofing (4 layers)",
-    "scope": "cathode",
-    "effect": "Prevents flooding while admitting O₂ — extends air-cathode life.",
-    "surfaceAreaFactor": 0.9,
-    "conductivityFactor": 1,
-    "biocompatFactor": 0.7,
-    "costDelta": 1,
-    "reference": "Cheng et al., Electrochem Commun 2006"
-  }
-],
 ] as const;
 
-export const MEMBRANE_MATERIALS: readonly MembraneMaterialEntry[] = [
+/**
+ * Cathode-scoped binder/GDL treatments preserved as separate catalogue metadata so
+ * `validateConfig` rejects accidental anode application (Issue #1 D2) and Issue #5
+ * consumes them solely on the cathode catalyst/GDL layer.
+ */
+export const CATHODE_LAYER_TREATMENTS: readonly CathodeLayerTreatmentRecord[] = [
+  {
+    id: 'ptfe-binder',
+    name: 'PTFE binder (10 wt%)',
+    scope: 'cathode',
+    effect: 'Hydrophobic catalyst-layer binder for rolled/pressed air-cathodes.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      0.95,
+      [0.85, 1.0],
+      'projected_area',
+      'Cathode catalyst-layer binder coverage',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1 / 0.9,
+      [1.0, 1.25],
+      'projected_area',
+      'Insulating PTFE binder slightly increases layer ASR',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      0.85,
+      [0.7, 1.0],
+      'bio_interface',
+      'Hydrophobic binder (cathode only — never applied to anode)',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'MESS-Materials (CC BY 4.0)',
+    license: MESS_MATERIALS_LIC,
+    deferredNote: 'Cathode layer metadata only in current L1; wired into cathode formulation in Issue #5.',
+  },
+  {
+    id: 'nafion-binder',
+    name: 'Nafion binder (10 wt%)',
+    scope: 'cathode',
+    effect: 'Proton-conducting ionomer binder standard for Pt/C catalyst layers.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      0.95,
+      [0.85, 1.0],
+      'projected_area',
+      'Cathode catalyst-layer ionomer dispersion',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1.0,
+      [0.9, 1.1],
+      'projected_area',
+      'Cathode layer ASR factor',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      0.9,
+      [0.8, 1.0],
+      'bio_interface',
+      'Cathode-side ionomer binder (never applied to anode)',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'MESS-Materials (CC BY 4.0)',
+    license: MESS_MATERIALS_LIC,
+    deferredNote: 'Cathode layer metadata only in current L1; wired into cathode formulation in Issue #5.',
+  },
+  {
+    id: 'gdl',
+    name: 'Gas-diffusion layer (GDL)',
+    scope: 'cathode',
+    effect: 'PTFE-impregnated carbon backing separating air from aqueous anolyte.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      1.0,
+      [0.9, 1.05],
+      'projected_area',
+      'Air-cathode GDL backing',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1.0,
+      [0.95, 1.2],
+      'projected_area',
+      'GDL backing contact ASR factor',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      1.0,
+      [0.9, 1.0],
+      'bio_interface',
+      'Air-side GDL component (modeled in GDL_CATALOG for Issue #5)',
+      MESS_MATERIALS_SRC,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'MESS-Materials (CC BY 4.0)',
+    license: MESS_MATERIALS_LIC,
+    deferredNote: 'Superseded by typed GDL_CATALOG records for two-film GDL transport in Issue #5.',
+  },
+  {
+    id: 'waterproofing',
+    name: 'PTFE waterproofing (4 layers)',
+    scope: 'cathode',
+    effect: 'Hydrophobic PTFE diffusion layers limit water leakage and oxygen crossover.',
+    accessibleAreaMultiplier: makeTreatmentQty(
+      0.9,
+      [0.8, 1.0],
+      'projected_area',
+      'Air-side 4-layer PTFE diffusion coating',
+      `Cheng et al., Electrochem Commun 2006; ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    resistanceFactor: makeTreatmentQty(
+      1.0,
+      [0.95, 1.15],
+      'projected_area',
+      'Air-side PTFE coating ASR factor',
+      `Cheng et al., Electrochem Commun 2006; ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    attachmentBiocompatFactor: makeTreatmentQty(
+      0.7,
+      [0.5, 0.85],
+      'bio_interface',
+      'Hydrophobic air-side barrier (strictly cathode only)',
+      `Cheng et al., Electrochem Commun 2006; ${MESS_MATERIALS_SRC}`,
+      MESS_MATERIALS_LIC
+    ),
+    reference: 'Cheng et al., Electrochem Commun 2006',
+    license: MESS_MATERIALS_LIC,
+    deferredNote: 'Represented quantitatively by ptfe-4dl in GDL_CATALOG for Issue #5.',
+  },
+] as const;
+
+/** Combined readonly list preserved for backward-compatible validation of cathode-scoped treatment IDs. */
+export const SURFACE_TREATMENTS: readonly SurfaceTreatmentRecord[] = [
+  ...ANODE_SURFACE_TREATMENTS,
+  ...CATHODE_LAYER_TREATMENTS,
+] as const;
+
+const CHENG_LOGAN_2006_GDL_SRC =
+  'Cheng, Liu & Logan, Electrochem Commun 2006, 8(3):489-492 (10.1016/j.elecom.2005.12.020)';
+
+function makePtfeGdl(params: {
+  id: string;
+  name: string;
+  layers: number;
+  thicknessM: number;
+  porosity: number;
+  tortuosity: number;
+  defaultWaterSaturation: number;
+  kO2MPerS: number;
+  contactAsrOhmM2: number;
+  notes: string;
+}): GasDiffusionLayerRecord {
+  return {
+    id: params.id,
+    name: params.name,
+    architecture: params.layers === 0 ? 'bare-cloth' : 'air-breathing-ptfe',
+    ptfeDiffusionLayers: params.layers,
+    catalogueMetadataOnlyInL1: true,
+    thicknessM: {
+      value: params.thicknessM,
+      unit: 'm',
+      range: [params.thicknessM * 0.8, params.thicknessM * 1.25],
+      basis: 'gdl_transport',
+      conditions: `30 wt% wet-proofed carbon cloth + ${params.layers} PTFE diffusion layer(s)`,
+      method: 'Nominal backing + PTFE coating stack thickness',
+      status: 'literature_range',
+      source: CHENG_LOGAN_2006_GDL_SRC,
+      license: 'literature',
+    },
+    porosity: {
+      value: params.porosity,
+      unit: '1',
+      range: [Math.max(0.2, params.porosity - 0.12), Math.min(0.88, params.porosity + 0.1)],
+      basis: 'porous_void_fraction',
+      conditions: 'Dry uncompressed GDL stack',
+      method: 'Reduced-order L1/Issue #5 transport parameter estimate',
+      status: 'illustrative',
+      source: `MFC Lab P1 blueprint §2.3 (${CHENG_LOGAN_2006_GDL_SRC} context)`,
+      license: 'CC-BY-4.0',
+    },
+    tortuosity: {
+      value: params.tortuosity,
+      unit: '1',
+      range: [1.5, 4.5],
+      basis: 'gdl_transport',
+      conditions: 'Effective gas-phase diffusion path tortuosity',
+      method: 'Reduced-order porous-GDL transport estimate',
+      status: 'illustrative',
+      source: `MFC Lab P1 blueprint §2.3 (${CHENG_LOGAN_2006_GDL_SRC} context)`,
+      license: 'CC-BY-4.0',
+    },
+    defaultWaterSaturation: {
+      value: params.defaultWaterSaturation,
+      unit: '1',
+      range: [0.05, 0.85],
+      basis: 'gdl_transport',
+      conditions: 'Baseline non-flooded air-cathode operating pore water fraction s_w',
+      method: 'Illustrative operating baseline (flooding sweeps in Issue #5)',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §2.3',
+      license: 'CC-BY-4.0',
+    },
+    catalystLiquidFilmM: {
+      value: 2.5e-5,
+      unit: 'm',
+      range: [1e-5, 6e-5],
+      basis: 'gdl_transport',
+      conditions: 'Wetted ionomer / catalyst-layer liquid film thickness δ_cl,liq',
+      method: 'Reduced-order L1 lumped liquid-film estimate (pending Issue #9 calibration)',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §2.3',
+      license: 'CC-BY-4.0',
+    },
+    measuredOxygenTransferCoeffMPerS: {
+      value: params.kO2MPerS,
+      unit: 'm/s',
+      basis: 'gdl_transport',
+      conditions: 'Abiotic dissolved-oxygen mass transfer across air-cathode into deoxygenated water (25 °C)',
+      method: 'DO probe reaeration measurement (converted from 10⁻³ cm/s to m/s)',
+      status: 'measured',
+      source: CHENG_LOGAN_2006_GDL_SRC,
+      license: 'literature',
+      note: 'Exact SI conversion of Cheng & Logan (2006) Table 1 measured k_O2; wired into crossover/GDL solver in Issue #5.',
+    },
+    contactAsrOhmM2: {
+      value: params.contactAsrOhmM2,
+      unit: 'Ω·m²',
+      range: [5e-5, 5e-4],
+      basis: 'projected_area',
+      conditions: 'GDL backing + collector contact ASR',
+      method: 'Illustrative projected-area contact estimate',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §1.2',
+      license: 'CC-BY-4.0',
+    },
+    notes: params.notes,
+    reference: CHENG_LOGAN_2006_GDL_SRC,
+    license: 'literature',
+  };
+}
+
+/**
+ * Gas Diffusion Layer (GDL) catalogue prepared for Issue #5 two-film gas/liquid O₂ transport.
+ * In current L1 (Issue #3), these records are exposed as structured catalogue metadata only.
+ */
+export const GDL_CATALOG: readonly GasDiffusionLayerRecord[] = [
+  makePtfeGdl({
+    id: 'ptfe-4dl',
+    name: 'PTFE-coated carbon cloth (4 diffusion layers)',
+    layers: 4,
+    thicknessM: 3.8e-4,
+    porosity: 0.62,
+    tortuosity: 2.5,
+    defaultWaterSaturation: 0.15,
+    kO2MPerS: 2.3e-5,
+    contactAsrOhmM2: 1.5e-4,
+    notes:
+      'Standard 4-layer PTFE air-cathode GDL (Cheng & Logan 2006): balances high O₂ availability with low water weeping and reduced O₂ crossover.',
+  }),
+  makePtfeGdl({
+    id: 'ptfe-0dl',
+    name: 'Bare carbon cloth (0 PTFE diffusion layers)',
+    layers: 0,
+    thicknessM: 3.5e-4,
+    porosity: 0.78,
+    tortuosity: 1.8,
+    defaultWaterSaturation: 0.35,
+    kO2MPerS: 3.3e-5,
+    contactAsrOhmM2: 1.0e-4,
+    notes:
+      'Uncoated cloth allows high initial O₂ flux but suffers high O₂ crossover (lowering CE) and water leakage/flooding.',
+  }),
+  makePtfeGdl({
+    id: 'ptfe-2dl',
+    name: 'PTFE-coated carbon cloth (2 diffusion layers)',
+    layers: 2,
+    thicknessM: 3.65e-4,
+    porosity: 0.7,
+    tortuosity: 2.1,
+    defaultWaterSaturation: 0.22,
+    kO2MPerS: 2.9e-5,
+    contactAsrOhmM2: 1.2e-4,
+    notes: 'Light PTFE diffusion coating — higher O₂ flux and crossover than 4-layer benchmark.',
+  }),
+  makePtfeGdl({
+    id: 'ptfe-6dl',
+    name: 'PTFE-coated carbon cloth (6 diffusion layers)',
+    layers: 6,
+    thicknessM: 4.0e-4,
+    porosity: 0.52,
+    tortuosity: 3.0,
+    defaultWaterSaturation: 0.12,
+    kO2MPerS: 1.5e-5,
+    contactAsrOhmM2: 1.8e-4,
+    notes: 'Thicker hydrophobic barrier lowers O₂ crossover further at the expense of lower j_lim,O2.',
+  }),
+  makePtfeGdl({
+    id: 'ptfe-8dl',
+    name: 'PTFE-coated carbon cloth (8 diffusion layers)',
+    layers: 8,
+    thicknessM: 4.2e-4,
+    porosity: 0.4,
+    tortuosity: 3.8,
+    defaultWaterSaturation: 0.1,
+    kO2MPerS: 0.6e-5,
+    contactAsrOhmM2: 2.2e-4,
+    notes: 'Heavy 8-layer PTFE barrier strongly suppresses crossover and constrains cathodic O₂ transport.',
+  }),
+  {
+    id: 'rolled-ac-mesh',
+    name: 'Rolled PTFE / activated-carbon GDL on stainless mesh',
+    architecture: 'rolled-ac-mesh',
+    ptfeDiffusionLayers: 1,
+    catalogueMetadataOnlyInL1: true,
+    thicknessM: {
+      value: 5.5e-4,
+      unit: 'm',
+      range: [4.0e-4, 8.0e-4],
+      basis: 'gdl_transport',
+      conditions: 'Rolled carbon-black/PTFE diffusion layer pressed on SS mesh',
+      method: 'Literature typical rolled air-cathode thickness',
+      status: 'literature_range',
+      source: 'Dong et al., Environ Sci Technol 2012, 46(23):13009-13015 (10.1021/es303619a)',
+      license: 'literature',
+    },
+    porosity: {
+      value: 0.55,
+      unit: '1',
+      range: [0.4, 0.7],
+      basis: 'porous_void_fraction',
+      conditions: 'Rolled hydrophobic diffusion layer',
+      method: 'Reduced-order transport estimate',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §1.2 (Dong et al. 2012 context)',
+      license: 'CC-BY-4.0',
+    },
+    tortuosity: {
+      value: 2.8,
+      unit: '1',
+      range: [2.0, 4.0],
+      basis: 'gdl_transport',
+      conditions: 'Rolled PTFE/carbon-black diffusion layer',
+      method: 'Reduced-order transport estimate',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §1.2',
+      license: 'CC-BY-4.0',
+    },
+    defaultWaterSaturation: {
+      value: 0.18,
+      unit: '1',
+      range: [0.05, 0.85],
+      basis: 'gdl_transport',
+      conditions: 'Baseline non-flooded rolled cathode operation',
+      method: 'Illustrative operating baseline',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §1.2',
+      license: 'CC-BY-4.0',
+    },
+    catalystLiquidFilmM: {
+      value: 3.0e-5,
+      unit: 'm',
+      range: [1.5e-5, 7.0e-5],
+      basis: 'gdl_transport',
+      conditions: 'Wetted AC/PTFE catalyst boundary layer',
+      method: 'Reduced-order L1 lumped liquid-film estimate',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §2.3',
+      license: 'CC-BY-4.0',
+    },
+    measuredOxygenTransferCoeffMPerS: unknownQuantity({
+      unit: 'm/s',
+      basis: 'gdl_transport',
+      conditions: 'Abiotic O₂ transfer coefficient for rolled AC/PTFE diffusion layer',
+      method: 'Depends on pressing pressure and PTFE:CB ratio; not standardized across studies',
+      source: 'Dong et al., ES&T 2012 (10.1021/es303619a)',
+      license: 'literature',
+      note: 'Left unknown until a single rolled-cathode reaeration dataset is calibrated in Issue #5 / #9.',
+    }),
+    contactAsrOhmM2: {
+      value: 2.0e-4,
+      unit: 'Ω·m²',
+      range: [1.0e-4, 5.0e-4],
+      basis: 'projected_area',
+      conditions: 'Pressed SS-mesh current collector contact',
+      method: 'Illustrative estimate',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §1.2',
+      license: 'CC-BY-4.0',
+    },
+    notes:
+      'Scalable low-cost rolled activated-carbon/PTFE air-cathode architecture on stainless-steel mesh.',
+    reference: 'Dong et al., ES&T 2012 (10.1021/es303619a)',
+    license: 'literature',
+  },
+  {
+    id: 'submerged-aqueous',
+    name: 'Submerged aqueous cathode (no air GDL)',
+    architecture: 'submerged-aqueous',
+    ptfeDiffusionLayers: 0,
+    catalogueMetadataOnlyInL1: true,
+    thicknessM: {
+      value: 0,
+      unit: 'm',
+      basis: 'gdl_transport',
+      conditions: 'Aerated aqueous catholyte in Dual-Chamber H-Cell (no gas-diffusion backing)',
+      method: 'Topology definition',
+      status: 'measured',
+      source: 'Dual-Chamber H-Cell submerged cathode geometry',
+      license: 'CC-BY-4.0',
+    },
+    porosity: unknownQuantity({
+      unit: '1',
+      basis: 'porous_void_fraction',
+      conditions: 'No gas-diffusion layer in submerged aqueous catholyte',
+      method: 'Not applicable',
+      source: 'Dual-Chamber H-Cell topology',
+      license: 'CC-BY-4.0',
+    }),
+    tortuosity: unknownQuantity({
+      unit: '1',
+      basis: 'gdl_transport',
+      conditions: 'No gas-diffusion layer in submerged aqueous catholyte',
+      method: 'Not applicable',
+      source: 'Dual-Chamber H-Cell topology',
+      license: 'CC-BY-4.0',
+    }),
+    defaultWaterSaturation: {
+      value: 1.0,
+      unit: '1',
+      basis: 'gdl_transport',
+      conditions: 'Fully immersed in sparged aqueous catholyte',
+      method: 'Topology boundary condition',
+      status: 'measured',
+      source: 'Dual-Chamber H-Cell topology',
+      license: 'CC-BY-4.0',
+    },
+    catalystLiquidFilmM: {
+      value: 6.0e-5,
+      unit: 'm',
+      range: [3.0e-5, 1.5e-4],
+      basis: 'gdl_transport',
+      conditions: 'Sparged aqueous liquid boundary layer δ_bl on submerged cathode',
+      method: 'Reduced-order hydrodynamic boundary-layer estimate (Issue #5)',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §2.3',
+      license: 'CC-BY-4.0',
+    },
+    measuredOxygenTransferCoeffMPerS: unknownQuantity({
+      unit: 'm/s',
+      basis: 'gdl_transport',
+      conditions: 'Submerged H-Cell uses separator O₂ crossover + liquid boundary layer',
+      method: 'Determined by sparging hydrodynamics and separator membrane',
+      source: 'Dual-Chamber H-Cell topology',
+      license: 'CC-BY-4.0',
+    }),
+    contactAsrOhmM2: {
+      value: 1.0e-4,
+      unit: 'Ω·m²',
+      range: [5e-5, 3e-4],
+      basis: 'projected_area',
+      conditions: 'Submerged electrode wire/clip contact',
+      method: 'Illustrative estimate',
+      status: 'illustrative',
+      source: 'MFC Lab P1 blueprint §1.2',
+      license: 'CC-BY-4.0',
+    },
+    notes:
+      'Dual-chamber submerged cathode immersed in aerated catholyte; O₂ transport occurs through the aqueous boundary layer.',
+    reference: 'Logan et al., ES&T 2006 (10.1021/es0605016)',
+    license: 'literature',
+  },
+] as const;
+
+/**
+ * Catalogue-first Cathode Assembly Presets separating catalyst formulation, loading, and GDL.
+ * Exposed as structured metadata in Issue #3 and wired as interactive selectors in Issue #5.
+ */
+export const CATHODE_ASSEMBLY_PRESETS: readonly CathodeAssemblyPreset[] = [
+  {
+    id: 'air-ptc-05-4dl',
+    name: 'Air-Cathode Benchmark: Pt/C (0.5 mg/cm²) + 4-layer PTFE GDL',
+    topology: 'air-cathode-mfc',
+    catalystFormulationId: 'pt-c',
+    catalystLoadingMgPerCm2: 0.5,
+    gdlId: 'ptfe-4dl',
+    catalogueMetadataOnlyInL1: true,
+    status: 'literature_range',
+    source: CHENG_LOGAN_2006_GDL_SRC,
+    license: 'literature',
+    notes: 'Classic laboratory single-chamber air-cathode reference assembly (Cheng & Logan 2006).',
+  },
+  {
+    id: 'air-mno2-4dl',
+    name: 'Non-PGM Oxide: MnO₂ + 4-layer PTFE GDL',
+    topology: 'air-cathode-mfc',
+    catalystFormulationId: 'mno2',
+    catalystLoadingMgPerCm2: null,
+    gdlId: 'ptfe-4dl',
+    catalogueMetadataOnlyInL1: true,
+    status: 'illustrative',
+    source: `Roche et al., Bioelectrochemistry 2010; ${CHENG_LOGAN_2006_GDL_SRC}`,
+    license: 'CC-BY-4.0',
+    notes: 'Earth-abundant MnO₂ catalyst paired with 4-layer PTFE carbon cloth GDL.',
+  },
+  {
+    id: 'air-ac-rolled',
+    name: 'Scalable Wastewater: Rolled Activated Carbon + PTFE/SS Mesh',
+    topology: 'air-cathode-mfc',
+    catalystFormulationId: 'activated-carbon',
+    catalystLoadingMgPerCm2: null,
+    gdlId: 'rolled-ac-mesh',
+    catalogueMetadataOnlyInL1: true,
+    status: 'illustrative',
+    source: `Dong et al., ES&T 2012; ${MESS_MATERIALS_SRC}`,
+    license: 'CC-BY-4.0',
+    notes: 'Precious-metal-free rolled activated-carbon cathode architecture for long-term wastewater operation.',
+  },
+  {
+    id: 'hcell-ptc-submerged',
+    name: 'H-Cell Submerged: Pt/C (0.5 mg/cm²) in Aerated Catholyte',
+    topology: 'dual-chamber-hcell',
+    catalystFormulationId: 'pt-c',
+    catalystLoadingMgPerCm2: 0.5,
+    gdlId: 'submerged-aqueous',
+    catalogueMetadataOnlyInL1: true,
+    status: 'literature_range',
+    source: 'Logan et al., ES&T 2006 (10.1021/es0605016)',
+    license: 'literature',
+    notes: 'Standard dual-chamber submerged Pt/C cathode without air-side GDL.',
+  },
+] as const;
+
+export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
   {
     id: 'nafion-117',
     name: 'Nafion 117 (PEM)',
     namePl: 'Nafion 117 (membrana PEM)',
-    areaSpecificResistanceOhmM2: 0.0045, // 45 Ω·cm² typical in neutral wastewater/PBS
-    oxygenCrossoverFactor: 0.08,
-    costPerSquareMeter: 1400,
+    areaSpecificResistanceOhmM2: {
+      value: 0.0045,
+      unit: 'Ω·m²',
+      range: [0.0025, 0.007],
+      basis: 'membrane_ionic',
+      conditions: 'Hydrated PEM in neutral 50 mM PBS / municipal wastewater (~25 °C)',
+      method: 'Typical neutral-pH EIS membrane resistance (~45 Ω·cm²)',
+      status: 'literature_range',
+      source: 'Logan et al., ES&T 2006 (10.1021/es0605016)',
+      license: 'literature',
+    },
+    oxygenCrossoverFactor: {
+      value: 0.08,
+      unit: '1',
+      range: [0.04, 0.14],
+      basis: 'membrane_ionic',
+      conditions: 'Reduced-order L1 O₂ crossover penalty proxy (replaced by k_O2,mem in Issue #5)',
+      method: 'Illustrative L1 scaling proxy',
+      status: 'illustrative',
+      source: 'Logan et al., ES&T 2006; Kim et al., ES&T 2007 context',
+      license: 'CC-BY-4.0',
+    },
+    costPerSquareMeterUsd: {
+      value: 1400,
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'Commercial perfluorosulfonic acid sheet reference price',
+      method: 'Vendor catalog reference',
+      status: 'illustrative',
+      source: 'Commercial Nafion 117 reference',
+      license: 'CC-BY-4.0',
+    },
     color: '#c7d2fe',
     reference: 'Logan et al., ES&T 2006 (illustrative neutral-pH ASR)',
+    license: 'literature',
   },
   {
     id: 'ultrex-cmi7000',
     name: 'Ultrex CMI-7000 (CEM)',
     namePl: 'Ultrex CMI-7000 (kationowymienna)',
-    areaSpecificResistanceOhmM2: 0.0065, // 65 Ω·cm²
-    oxygenCrossoverFactor: 0.06,
-    costPerSquareMeter: 80,
+    areaSpecificResistanceOhmM2: {
+      value: 0.0065,
+      unit: 'Ω·m²',
+      range: [0.004, 0.0095],
+      basis: 'membrane_ionic',
+      conditions: 'Hydrated CEM in neutral PBS / wastewater (~25 °C)',
+      method: 'Neutral-pH separator resistance (~65 Ω·cm²)',
+      status: 'literature_range',
+      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m)',
+      license: 'literature',
+    },
+    oxygenCrossoverFactor: {
+      value: 0.06,
+      unit: '1',
+      range: [0.03, 0.1],
+      basis: 'membrane_ionic',
+      conditions: 'Reduced-order L1 O₂ crossover proxy (lower O₂ permeability than Nafion 117)',
+      method: 'Illustrative L1 scaling proxy',
+      status: 'illustrative',
+      source: 'Kim et al., ES&T 2007 (10.1021/es062202m)',
+      license: 'CC-BY-4.0',
+    },
+    costPerSquareMeterUsd: {
+      value: 80,
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'Commercial CEM sheet reference price',
+      method: 'Vendor catalog reference',
+      status: 'illustrative',
+      source: 'Membranes International CMI-7000 reference',
+      license: 'CC-BY-4.0',
+    },
     color: '#cbd5e1',
     reference: 'Kim et al., ES&T 2007 (illustrative neutral-pH ASR)',
+    license: 'literature',
   },
   {
     id: 'ceramic-terracotta',
     name: 'Porous Ceramic Separator',
     namePl: 'Separator ceramiczny (terakota)',
-    areaSpecificResistanceOhmM2: 0.0085, // 85 Ω·cm²
-    oxygenCrossoverFactor: 0.14,
-    costPerSquareMeter: 15,
+    areaSpecificResistanceOhmM2: {
+      value: 0.0085,
+      unit: 'Ω·m²',
+      range: [0.004, 0.015],
+      basis: 'membrane_ionic',
+      conditions: 'Fired porous terracotta separator (~3–5 mm wall, neutral wastewater)',
+      method: 'Literature typical range (~85 Ω·cm²)',
+      status: 'illustrative',
+      source: 'Behera et al., Bioresour Technol 2010, 101(4):1183-1189 (10.1016/j.biortech.2009.07.089)',
+      license: 'literature',
+    },
+    oxygenCrossoverFactor: {
+      value: 0.14,
+      unit: '1',
+      range: [0.08, 0.22],
+      basis: 'membrane_ionic',
+      conditions: 'Reduced-order L1 O₂ crossover proxy through macroporous clay wall',
+      method: 'Illustrative L1 scaling proxy',
+      status: 'illustrative',
+      source: 'Behera et al., Bioresour Technol 2010',
+      license: 'CC-BY-4.0',
+    },
+    costPerSquareMeterUsd: {
+      value: 15,
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'Low-cost fired clay separator estimate',
+      method: 'Literature cost estimate',
+      status: 'illustrative',
+      source: 'Behera et al., Bioresour Technol 2010',
+      license: 'CC-BY-4.0',
+    },
     color: '#c27a56',
     reference: 'Behera et al., Bioresour Technol 2010 (illustrative)',
+    license: 'literature',
   },
   {
     id: 'membraneless',
     name: 'Membraneless (Open electrolyte)',
     namePl: 'Bezmembranowe (otwarty elektrolit)',
-    areaSpecificResistanceOhmM2: 0.0,
-    oxygenCrossoverFactor: 0.24,
-    costPerSquareMeter: 0,
+    areaSpecificResistanceOhmM2: {
+      value: 0.0,
+      unit: 'Ω·m²',
+      basis: 'membrane_ionic',
+      conditions: 'Single-chamber open electrolyte (zero separator resistance)',
+      method: 'Exact geometric definition',
+      status: 'measured',
+      source: 'Liu & Logan, ES&T 2004, 38(14):4040-4046 (10.1021/es0499344)',
+      license: 'literature',
+    },
+    oxygenCrossoverFactor: {
+      value: 0.24,
+      unit: '1',
+      range: [0.12, 0.42],
+      basis: 'membrane_ionic',
+      conditions: 'Reduced-order L1 air-cathode crossover proxy (replaced by GDL k_O2 in Issue #5)',
+      method: 'Illustrative L1 scaling proxy',
+      status: 'illustrative',
+      source: 'Liu & Logan, ES&T 2004 (10.1021/es0499344)',
+      license: 'CC-BY-4.0',
+    },
+    costPerSquareMeterUsd: {
+      value: 0,
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'No ion-exchange membrane',
+      method: 'Exact definition',
+      status: 'measured',
+      source: 'Liu & Logan, ES&T 2004',
+      license: 'CC-BY-4.0',
+    },
     color: '#93c5fd',
     reference: 'Liu & Logan, ES&T 2004 (air-cathode membraneless MFC)',
+    license: 'literature',
   },
 ] as const;
 
-/**
- * Anode-compatible surface treatments (excludes cathode-only binder/GDL/waterproofing entries,
- * which remain in SURFACE_TREATMENTS for future cathode-layer modeling in Issue #5).
- */
-export const ANODE_SURFACE_TREATMENTS: readonly SurfaceTreatmentEntry[] = SURFACE_TREATMENTS.filter(
-  (t) => t.scope !== 'cathode'
-);
+const ANODE_BY_ID = new Map(ANODE_MATERIALS.map((m) => [m.id, m]));
+const CATHODE_BY_ID = new Map(CATHODE_CATALYST_FORMULATIONS.map((m) => [m.id, m]));
+const TREATMENT_BY_ID = new Map(SURFACE_TREATMENTS.map((t) => [t.id, t]));
+const ANODE_TREATMENT_BY_ID = new Map(ANODE_SURFACE_TREATMENTS.map((t) => [t.id, t]));
+const MEMBRANE_BY_ID = new Map(MEMBRANE_MATERIALS.map((m) => [m.id, m]));
+const GDL_BY_ID = new Map(GDL_CATALOG.map((g) => [g.id, g]));
+const ASSEMBLY_PRESET_BY_ID = new Map(CATHODE_ASSEMBLY_PRESETS.map((p) => [p.id, p]));
 
 export function hasAnodeMaterial(id: string): boolean {
-  return ANODE_MATERIALS.some((m) => m.id === id);
+  return ANODE_BY_ID.has(id);
 }
 
 export function hasCathodeMaterial(id: string): boolean {
-  return CATHODE_MATERIALS.some((m) => m.id === id);
+  return CATHODE_BY_ID.has(id);
 }
 
+export const hasCathodeCatalyst = hasCathodeMaterial;
+
 export function hasSurfaceTreatment(id: string): boolean {
-  return SURFACE_TREATMENTS.some((t) => t.id === id);
+  return TREATMENT_BY_ID.has(id);
 }
 
 export function isAnodeSurfaceTreatment(id: string): boolean {
-  return ANODE_SURFACE_TREATMENTS.some((t) => t.id === id);
+  return ANODE_TREATMENT_BY_ID.has(id);
 }
 
 export function hasMembraneMaterial(id: string): boolean {
-  return MEMBRANE_MATERIALS.some((m) => m.id === id);
+  return MEMBRANE_BY_ID.has(id);
 }
 
-export function getAnodeMaterial(id: string): ElectrodeMaterialEntry {
-  return ANODE_MATERIALS.find((m) => m.id === id) ?? ANODE_MATERIALS[0];
+export function hasGdl(id: string): boolean {
+  return GDL_BY_ID.has(id);
 }
 
-export function getCathodeMaterial(id: string): ElectrodeMaterialEntry {
-  return CATHODE_MATERIALS.find((m) => m.id === id) ?? CATHODE_MATERIALS[0];
+export function hasCathodeAssemblyPreset(id: string): boolean {
+  return ASSEMBLY_PRESET_BY_ID.has(id);
 }
 
-export function getSurfaceTreatment(id: string): SurfaceTreatmentEntry {
-  return SURFACE_TREATMENTS.find((t) => t.id === id) ?? SURFACE_TREATMENTS[0];
+export function getAnodeMaterial(id: string): AnodeMaterialRecord {
+  return ANODE_BY_ID.get(id) ?? ANODE_MATERIALS[0];
 }
 
-export function getMembraneMaterial(id: string): MembraneMaterialEntry {
-  return MEMBRANE_MATERIALS.find((m) => m.id === id) ?? MEMBRANE_MATERIALS[0];
+export function getCathodeMaterial(id: string): CathodeCatalystFormulationRecord {
+  return CATHODE_BY_ID.get(id) ?? CATHODE_CATALYST_FORMULATIONS[0];
+}
+
+export const getCathodeCatalyst = getCathodeMaterial;
+
+export function getSurfaceTreatment(id: string): SurfaceTreatmentRecord {
+  return TREATMENT_BY_ID.get(id) ?? ANODE_SURFACE_TREATMENTS[0];
+}
+
+export function getAnodeSurfaceTreatment(id: string): AnodeSurfaceTreatmentRecord {
+  return ANODE_TREATMENT_BY_ID.get(id) ?? ANODE_SURFACE_TREATMENTS[0];
+}
+
+export function getMembraneMaterial(id: string): MembraneMaterialRecord {
+  return MEMBRANE_BY_ID.get(id) ?? MEMBRANE_MATERIALS[0];
+}
+
+export function getGdl(id: string): GasDiffusionLayerRecord {
+  return GDL_BY_ID.get(id) ?? GDL_CATALOG[0];
+}
+
+export function getDefaultGdlForTopology(
+  topology: 'air-cathode-mfc' | 'dual-chamber-hcell'
+): GasDiffusionLayerRecord {
+  return topology === 'air-cathode-mfc' ? getGdl('ptfe-4dl') : getGdl('submerged-aqueous');
+}
+
+export function getCathodeAssemblyPreset(id: string): CathodeAssemblyPreset {
+  return ASSEMBLY_PRESET_BY_ID.get(id) ?? CATHODE_ASSEMBLY_PRESETS[0];
 }

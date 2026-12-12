@@ -50,8 +50,8 @@ describe('Open Messai-io catalogs integrity', () => {
     expect(MICROBE_CATALOG.length).toBe(16);
 
     for (const a of ANODE_MATERIALS) {
-      expect(a.exchangeCurrentDensityApm2).toBeGreaterThan(0);
-      expect(a.areaSpecificResistanceOhmM2).toBeGreaterThan(0);
+      expect(a.exchangeCurrentDensityApm2.value).toBeGreaterThan(0);
+      expect(a.areaSpecificResistanceOhmM2.value).toBeGreaterThan(0);
     }
     for (const r of Object.values(CORPUS_RANGES)) {
       expect(r.p10).toBeLessThanOrEqual(r.p50);

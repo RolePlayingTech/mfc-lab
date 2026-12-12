@@ -53,6 +53,22 @@ body,
   --chart-sky: #0369a1;
   --chart-magenta: #be185d;
   --chart-red: #b91c1c;
+  /* WCAG AAA provenance status badges (Light theme) */
+  --prov-measured-bg: #dcfce7;
+  --prov-measured-text: #166534;
+  --prov-measured-border: #86efac;
+  --prov-lit-bg: #dbeafe;
+  --prov-lit-text: #1e40af;
+  --prov-lit-border: #93c5fd;
+  --prov-fitted-bg: #ede9fe;
+  --prov-fitted-text: #5b21b6;
+  --prov-fitted-border: #c4b5fd;
+  --prov-illustrative-bg: #fef3c7;
+  --prov-illustrative-text: #92400e;
+  --prov-illustrative-border: #fcd34d;
+  --prov-unknown-bg: #f1f5f9;
+  --prov-unknown-text: #334155;
+  --prov-unknown-border: #cbd5e1;
 }
 
 /* Dark Graphite Studio Theme — WCAG AA/AAA verified contrast */
@@ -94,6 +110,22 @@ body,
   --chart-sky: #38bdf8;
   --chart-magenta: #f472b6;
   --chart-red: #f87171;
+  /* WCAG AAA provenance status badges (Dark theme) */
+  --prov-measured-bg: rgba(22, 163, 74, 0.22);
+  --prov-measured-text: #86efac;
+  --prov-measured-border: rgba(74, 222, 128, 0.45);
+  --prov-lit-bg: rgba(37, 99, 235, 0.24);
+  --prov-lit-text: #93c5fd;
+  --prov-lit-border: rgba(96, 165, 250, 0.45);
+  --prov-fitted-bg: rgba(124, 58, 237, 0.24);
+  --prov-fitted-text: #d8b4fe;
+  --prov-fitted-border: rgba(192, 132, 252, 0.45);
+  --prov-illustrative-bg: rgba(245, 158, 11, 0.2);
+  --prov-illustrative-text: #fde68a;
+  --prov-illustrative-border: rgba(251, 191, 36, 0.45);
+  --prov-unknown-bg: rgba(100, 116, 139, 0.22);
+  --prov-unknown-text: #cbd5e1;
+  --prov-unknown-border: rgba(148, 163, 184, 0.42);
 }
 
 /* Two-Band Scrollable Laboratory Shell */
@@ -110,6 +142,7 @@ button:focus-visible,
 select:focus-visible,
 input:focus-visible,
 a:focus-visible,
+summary:focus-visible,
 .clickable-svg:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -741,6 +774,244 @@ button:hover:not(:disabled) {
   font-size: 0.7rem;
   line-height: 1.38;
   color: var(--muted);
+}
+
+/* Progressive-disclosure Provenance & Physical Basis Inspector (Issue #3) */
+.provenance-drawer {
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.provenance-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.provenance-summary::-webkit-details-marker {
+  display: none;
+}
+
+.provenance-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.provenance-summary-title::before {
+  content: '▸';
+  display: inline-block;
+  font-size: 0.68rem;
+  transition: transform 0.14s ease;
+}
+
+.provenance-drawer[open] > .provenance-summary {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+
+.provenance-drawer[open] > .provenance-summary .provenance-summary-title::before {
+  transform: rotate(90deg);
+}
+
+.provenance-summary-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.prov-chip {
+  font-size: 0.64rem;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.provenance-body {
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.provenance-meta-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--border);
+  font-size: 0.69rem;
+  line-height: 1.35;
+}
+
+.prov-meta-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.prov-meta-val {
+  color: var(--text);
+}
+
+.provenance-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.provenance-row {
+  padding: 5px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.provenance-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.prov-prop-name {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.prov-status-badge {
+  font-size: 0.63rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.prov-status-measured {
+  background: var(--prov-measured-bg);
+  color: var(--prov-measured-text);
+  border-color: var(--prov-measured-border);
+}
+
+.prov-status-literature_range {
+  background: var(--prov-lit-bg);
+  color: var(--prov-lit-text);
+  border-color: var(--prov-lit-border);
+}
+
+.prov-status-fitted {
+  background: var(--prov-fitted-bg);
+  color: var(--prov-fitted-text);
+  border-color: var(--prov-fitted-border);
+}
+
+.prov-status-illustrative {
+  background: var(--prov-illustrative-bg);
+  color: var(--prov-illustrative-text);
+  border-color: var(--prov-illustrative-border);
+}
+
+.prov-status-unknown {
+  background: var(--prov-unknown-bg);
+  color: var(--prov-unknown-text);
+  border-color: var(--prov-unknown-border);
+}
+
+.provenance-row-val {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  font-size: 0.71rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.prov-val-num {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.prov-val-unknown {
+  color: var(--muted);
+  font-style: italic;
+  font-weight: 500;
+}
+
+.prov-range {
+  font-size: 0.67rem;
+  color: var(--muted);
+}
+
+.prov-basis-tag {
+  font-size: 0.64rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.prov-guard-tag {
+  font-size: 0.63rem;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.prov-guard-context {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+}
+
+.prov-guard-info {
+  background: var(--prov-lit-bg);
+  color: var(--prov-lit-text);
+  border: 1px solid var(--prov-lit-border);
+}
+
+.prov-extra-note {
+  font-size: 0.66rem;
+  line-height: 1.32;
+  color: var(--muted);
+}
+
+.provenance-footnote {
+  font-size: 0.66rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.provenance-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+  font-size: 0.66rem;
+  line-height: 1.35;
+  color: var(--muted);
+  word-break: break-word;
 }
 
 .inline-warn {
