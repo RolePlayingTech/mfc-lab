@@ -2,6 +2,15 @@ export type Locale = 'en' | 'pl';
 
 export type AppMode = 'explore' | 'research';
 
+export interface MaterialDisplayTranslation {
+  name: string;
+  description: string;
+  warnings: readonly string[];
+  formulationName?: string;
+  supportMaterial?: string;
+  preparationMethod?: string;
+}
+
 export interface TranslationDictionary {
   app: {
     title: string;
@@ -412,6 +421,10 @@ export interface TranslationDictionary {
     };
     fidelitySelector: string;
     provenanceLabel: string;
+    materialLabels: {
+      anodes: Record<string, MaterialDisplayTranslation>;
+      cathodes: Record<string, MaterialDisplayTranslation>;
+    };
     provenanceTags: {
       illustrative: string;
       literature: string;
