@@ -1,4 +1,27 @@
 import type { TranslationDictionary } from './types.ts';
+import { ANODE_MATERIALS, CATHODE_MATERIALS } from '../data/catalogs/materials.ts';
+
+const materialLabels: TranslationDictionary['research']['materialLabels'] = {
+  anodes: Object.fromEntries(
+    ANODE_MATERIALS.map((material) => [
+      material.id,
+      { name: material.name, description: material.notes, warnings: material.warnings },
+    ])
+  ),
+  cathodes: Object.fromEntries(
+    CATHODE_MATERIALS.map((material) => [
+      material.id,
+      {
+        name: material.name,
+        description: material.notes,
+        warnings: material.warnings,
+        formulationName: material.formulationName,
+        supportMaterial: material.supportMaterial,
+        preparationMethod: material.preparationMethod,
+      },
+    ])
+  ),
+};
 
 export const en: TranslationDictionary = {
   app: {
@@ -420,13 +443,14 @@ export const en: TranslationDictionary = {
     },
     fidelitySelector: 'Model fidelity',
     provenanceLabel: 'Provenance',
+    materialLabels,
     provenanceTags: {
       illustrative: 'Illustrative',
       literature: 'Literature',
       calibrated: 'Calibrated',
     },
     provenanceInspector: {
-      toggleLabel: 'Provenance & physical basis',
+      toggleLabel: 'Model assumptions & sources',
       schemaBadgePrefix: 'Catalog',
       unknownValue: 'Unknown',
       contextOnlyTag: 'Context only · never in solver',
