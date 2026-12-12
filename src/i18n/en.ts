@@ -204,7 +204,32 @@ export const en: TranslationDictionary = {
     cathodeTreatmentDeferredNote:
       'Cathode catalyst formulation, loading, and PTFE GDL layers are configured separately below.',
     membraneType: 'Separator / membrane',
-    microbeSpecies: 'Dominant electrogen (16)',
+    microbeSpecies: 'Dominant electrogenic microorganism (16)',
+    electrogenStrengths: {
+      strong: 'high',
+      moderate: 'moderate',
+      weak: 'low',
+    },
+    eetMechanisms: {
+      syntrophicConsortium:
+        'Syntrophic consortium: fermenters break down organics into simpler substrates, electrogens (including Geobacteraceae) transfer electrons to the anode, and aerobic bacteria consume oxygen that enters the anode chamber.',
+      directCytochromesNanowires:
+        'Direct electron transfer from the cell to the anode through outer-membrane cytochromes and conductive structures known as nanowires.',
+      extracellularElectronTransfer:
+        'Extracellular electron transfer (EET) to the electrode; the catalogue does not specify a more detailed organism-specific mechanism.',
+      flavinMediated:
+        'Flavin-assisted electron transfer: redox-active flavins shuttle electrons between the cell and the electrode.',
+      phenazineMediated:
+        'Phenazine-mediated electron transfer: redox-active phenazines can act as mobile mediators between the cell and the electrode.',
+      directCytochromesFlavinNanowires:
+        'Direct electron transfer through outer-membrane cytochromes, assisted by flavins and nanowires.',
+      lightDependent:
+        'Light-dependent extracellular electron transfer associated with the cell’s photosynthetic activity.',
+    },
+    mechanismLabel: 'EET mechanism',
+    temperatureLabel: 'Temperature',
+    optimumLabel: 'optimum',
+    phLabel: 'pH',
     substrateType: 'Substrate / electron donor',
     substrates: {
       acetate: 'Acetate',
