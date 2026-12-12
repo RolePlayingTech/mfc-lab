@@ -61,7 +61,8 @@ export function MatchedMaterialOverlayCard({
   const regimes = t.research.diagnostics.regimes;
   const isL0 = config.fidelity === 'L0';
   const materials = axis === 'anode' ? ANODE_MATERIALS : CATHODE_MATERIALS;
-  const materialLabels = axis === 'anode' ? t.research.materialLabels.anodes : t.research.materialLabels.cathodes;
+  const materialLabels =
+    axis === 'anode' ? t.research.materialLabels.anodes : t.research.materialLabels.cathodes;
 
   return (
     <section
