@@ -33,6 +33,10 @@ function formatWarningMessage(code: string, t: TranslationDictionary): string {
       return t.warnings.phOutOfRange;
     case 'tight_spacing_oxygen_crossover':
       return t.warnings.tightSpacingOxygenCrossover;
+    case 'catalyst_loading_out_of_range':
+      return t.warnings.catalystLoadingOutOfRange;
+    case 'gdl_flooding_risk':
+      return t.warnings.gdlFloodingRisk;
     case 'supply_limited':
       return t.warnings.supplyLimited;
     case 'transport_limited':

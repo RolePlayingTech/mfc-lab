@@ -293,7 +293,8 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     config.geometry.widthM,
     config.geometry.heightM,
     config.geometry.depthM,
-    config.electrodeAreaM2,
+    config.anodeAreaM2,
+    config.cathodeAreaM2,
     config.electrodeSpacingM,
     studioTheme,
   ].join('|');
