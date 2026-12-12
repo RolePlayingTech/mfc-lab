@@ -190,6 +190,24 @@ export interface TranslationDictionary {
     cathodeTreatmentDeferredNote: string;
     membraneType: string;
     microbeSpecies: string;
+    electrogenStrengths: {
+      strong: string;
+      moderate: string;
+      weak: string;
+    };
+    eetMechanisms: {
+      syntrophicConsortium: string;
+      directCytochromesNanowires: string;
+      extracellularElectronTransfer: string;
+      flavinMediated: string;
+      phenazineMediated: string;
+      directCytochromesFlavinNanowires: string;
+      lightDependent: string;
+    };
+    mechanismLabel: string;
+    temperatureLabel: string;
+    optimumLabel: string;
+    phLabel: string;
     substrateType: string;
     substrates: {
       acetate: string;
