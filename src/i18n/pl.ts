@@ -183,9 +183,9 @@ export const pl: TranslationDictionary = {
     membraneType: 'Separator / membrana',
     microbeSpecies: 'Dominujący mikroorganizm elektrogenny (16)',
     electrogenStrengths: {
-      strong: 'wysoka',
+      strong: 'silna',
       moderate: 'umiarkowana',
-      weak: 'niska',
+      weak: 'słaba',
     },
     eetMechanisms: {
       syntrophicConsortium:
