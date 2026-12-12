@@ -358,14 +358,12 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await page.locator('#select-surface-treatment').selectOption('none');
     await page.locator('#select-anode-material').selectOption('graphite-brush');
     await page.waitForTimeout(150);
-    const brushPower = parseFloat(
-      await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
-    );
+    const powerValLoc = page.locator('[data-metric-id="powerDensity"] .prediction-value');
+    const brushText = await powerValLoc.innerText();
+    const brushPower = parseFloat(brushText);
     await page.locator('#select-anode-material').selectOption('biochar');
-    await page.waitForTimeout(150);
-    const biocharPower = parseFloat(
-      await page.locator('[data-metric-id="powerDensity"] .prediction-value').innerText()
-    );
+    await expect(powerValLoc).not.toHaveText(brushText, { timeout: 10_000 });
+    const biocharPower = parseFloat(await powerValLoc.innerText());
     expect(brushPower).toBeGreaterThan(biocharPower);
     await page.locator('#select-anode-material').selectOption('graphite-brush');
     await page.locator('#select-surface-treatment').selectOption('heat-450');
@@ -1087,7 +1085,10 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await thicknessSlider.fill('18');
     await expect(refPowerVal).not.toHaveText(l2ThinText, { timeout: 10_000 });
     const l2ThickPower = parseFloat(await refPowerVal.innerText());
-    expect(l2ThickPower).toBeGreaterThan(l2ThinPower * 2);
+    // With conserved biofilm mass (SCI-02) and exposed outer face area, thickening 1 -> 18 mm
+    // yields a genuine physical gain from internal porous access without phantom 58x biomass creation.
+    expect(l2ThickPower).toBeGreaterThan(l2ThinPower);
+    expect(l2ThickPower - l2ThinPower).toBeGreaterThan(20);
 
     // Toggle gap convention to Fixed chamber depth -> effective surface gap readout changes (20.0 mm -> 37.0 mm -> 20.0 mm)
     const gapToggle = page.getByTestId('gap-convention-toggle');

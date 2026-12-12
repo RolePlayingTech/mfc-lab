@@ -24,6 +24,7 @@ import {
   createMulberry32,
   extractSourcedUncertaintyParameters,
   generateLatinHypercube,
+  mapUnitToSourcedSample,
   type PolarizationRibbonPoint,
   type SpearmanSensitivityEntry,
   UNCERTAINTY_MANDATORY_DISCLOSURE_EN,
@@ -433,7 +434,9 @@ function runChunkedUncertainty(jobId: number, request: UncertaintyAnalysisReques
     try {
       const end = Math.min(sampleCount, cursor + chunkSize);
       for (; cursor < end; cursor++) {
-        const drawValues = audit.sampled.map((p, col) => p.range[0] + lhsUnit[cursor][col] * (p.range[1] - p.range[0]));
+        const drawValues = audit.sampled.map((p, col) =>
+          mapUnitToSourcedSample(lhsUnit[cursor][col], p.range[0], p.nominal, p.range[1])
+        );
         const sampleCfg = buildUncertaintySampleConfig(request.baseConfig, audit.sampled, drawValues);
         const sampleState = createDevelopedReferenceState(sampleCfg);
         const out = evaluateCircuit(sampleState, sampleCfg);

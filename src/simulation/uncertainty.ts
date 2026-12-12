@@ -210,6 +210,29 @@ export function generateLatinHypercube(
 }
 
 /**
+ * Inverse CDF of Triangular(min, nominal, max) mapped from u ∈ [0, 1).
+ * Strictly honors catalog bounds [min, max] while centering probability density around
+ * the documented nominal value (mode) when physical valid domains are asymmetric.
+ */
+export function mapUnitToSourcedSample(
+  u: number,
+  min: number,
+  nominal: number,
+  max: number
+): number {
+  const clampedU = Math.max(0, Math.min(1, u));
+  if (!(max > min)) return min;
+  const mode = Math.max(min, Math.min(max, Number.isFinite(nominal) ? nominal : 0.5 * (min + max)));
+  const span = max - min;
+  const fc = (mode - min) / span;
+  if (fc <= 1e-12) return max - Math.sqrt((1 - clampedU) * span * span);
+  if (fc >= 1 - 1e-12) return min + Math.sqrt(clampedU * span * span);
+  return clampedU < fc
+    ? min + Math.sqrt(clampedU * span * (mode - min))
+    : max - Math.sqrt((1 - clampedU) * span * (max - mode));
+}
+
+/**
  * Computes linear-interpolated quantile p ∈ [0, 1] from a numeric array.
  */
 export function computeQuantile(values: readonly number[], p: number): number {
@@ -966,7 +989,7 @@ export function runSourcedUncertaintyAnalysis(
 
     const drawValues = audit.sampled.map((p, col) => {
       const [lo, hi] = p.range;
-      return lo + lhsUnit[i][col] * (hi - lo);
+      return mapUnitToSourcedSample(lhsUnit[i][col], lo, p.nominal, hi);
     });
 
     const sampleCfg = buildUncertaintySampleConfig(request.baseConfig, audit.sampled, drawValues);

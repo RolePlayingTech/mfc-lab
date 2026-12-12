@@ -219,13 +219,17 @@ function analyzeDistBundle(rootDir) {
       const entry = measureFile(abs, `assets/${name}`);
       if (name.endsWith('.map')) {
         groups.hiddenSourceMaps.push(entry);
-      } else if (name.startsWith('simulation.worker-')) {
+      } else if (name.startsWith('simulation.worker-') || name.startsWith('compute.worker-')) {
         groups.worker.push(entry);
       } else if (/^(?:STLExporter|OBJExporter)-/.test(name)) {
         groups.lazyExporters.push(entry);
-      } else if (/^(?:StudioScene|vendor-r3f|vendor-three)-/.test(name)) {
+      } else if (
+        /^(?:StudioScene|ShowcaseShell|MicroEetScene3D|SpatialLossCallouts3D|sharedHardware|vendor-r3f|vendor-three)-/.test(
+          name
+        )
+      ) {
         groups.lazy3d.push(entry);
-      } else if (eagerRefs.has(name) || name.endsWith('.css')) {
+      } else if (eagerRefs.has(name)) {
         groups.eagerShell.push(entry);
       } else {
         groups.other.push(entry);
@@ -246,12 +250,14 @@ function analyzeDistBundle(rootDir) {
     worker: sumGroup(groups.worker),
     lazy3d: sumGroup(groups.lazy3d),
     lazyExporters: sumGroup(groups.lazyExporters),
+    other: sumGroup(groups.other),
     hiddenSourceMaps: sumGroup(groups.hiddenSourceMaps),
   };
 
   const total2DRuntimeGzipBytes = totals.eagerShell.gzipBytes + totals.worker.gzipBytes;
   const total3DRuntimeGzipBytes = total2DRuntimeGzipBytes + totals.lazy3d.gzipBytes;
-  const totalAllRuntimeGzipBytes = total3DRuntimeGzipBytes + totals.lazyExporters.gzipBytes;
+  const totalAllRuntimeGzipBytes =
+    total3DRuntimeGzipBytes + totals.lazyExporters.gzipBytes + totals.other.gzipBytes;
 
   return {
     groups,
