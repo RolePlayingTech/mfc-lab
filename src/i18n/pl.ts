@@ -21,8 +21,8 @@ export const pl: TranslationDictionary = {
   topologies: {
     'air-cathode-mfc': {
       shortName: 'MFC katoda powietrzna',
-      name: 'Bezmembranowe MFC — katoda powietrzna',
-      tagline: 'Jednokomorowy blok akrylowy, szczotka grafitowa i otwarta katoda powietrzna PTFE/katalizator.',
+      name: 'Air-Cathode',
+      tagline: 'Jednokomorowe MFC z katodą powietrzną, z opcjonalną membraną lub separatorem.',
     },
     'dual-chamber-hcell': {
       shortName: 'H-Cell dwukomorowe',
@@ -72,7 +72,7 @@ export const pl: TranslationDictionary = {
     cathodeChamber: 'Komora katodowa (tlenowa)',
     anodeElectrode: 'Elektroda anodowa (anoda)',
     cathodeElectrode: 'Elektroda katodowa (katoda)',
-    membrane: 'Membrana jonowymienna (PEM/CEM)',
+    membrane: 'Membrana / separator',
     biofilm: 'Biofilm elektrogeniczny',
     externalCircuit: 'Obwód zewnętrzny i rezystor',
     airCathodeWindow: 'Okno katody powietrznej (GDL)',
@@ -181,6 +181,8 @@ export const pl: TranslationDictionary = {
     cathodeTreatmentDeferredNote:
       'Formulacja katalizatora katody, obciążenie i warstwy PTFE GDL są konfigurowane osobno poniżej.',
     membraneType: 'Separator / membrana',
+    airCathodeSeparatorNote:
+      'Wybierz układ bez membrany lub separator po stronie elektrolitu. Model wykorzystuje katalogowy opór jonowy i współczynnik transportu tlenu. Grubość na wizualizacji jest schematyczna; nie jest parametrem regulowanym.',
     microbeSpecies: 'Dominujący mikroorganizm elektrogenny (16)',
     electrogenStrengths: {
       strong: 'silna',
@@ -1117,7 +1119,7 @@ export const pl: TranslationDictionary = {
     substrateMicrobeLowCompatibility:
       'Niska zgodność mikroorganizm–substrat — tylko niewielka część tego podłoża jest bezpośrednio dostępna bez syntroficznych fermentorów.',
     tightSpacingOxygenCrossover:
-      'Mały rozstaw elektrod (< 1 cm) zwiększa przenikanie tlenu i obniża wydajność kulombowską w bezmembranowym MFC.',
+      'Mały rozstaw elektrod (< 1 cm) może zwiększać przenikanie tlenu do anody; wpływ zależy także od GDL i separatora.',
     catalystLoadingOutOfRange:
       'Wybrane obciążenie katalizatorem wykracza poza udokumentowany zakres badawczy tej formulacji.',
     gdlFloodingRisk:

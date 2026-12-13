@@ -1035,6 +1035,52 @@ export function ResearchPanel({
             <h3>{t.research.sections.materials}</h3>
 
             <div className="select-field">
+              <label htmlFor="select-membrane-type">{t.parameters.membraneType}</label>
+              <select
+                id="select-membrane-type"
+                disabled={isL0}
+                value={config.membraneMaterialId}
+                onChange={(e) => sim.updateLiveConfig({ membraneMaterialId: e.target.value })}
+              >
+                {MEMBRANE_MATERIALS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {locale === 'pl' ? m.namePl : m.name}
+                  </option>
+                ))}
+              </select>
+              {config.topology === 'air-cathode-mfc' && (
+                <small className="catalog-note">{t.parameters.airCathodeSeparatorNote}</small>
+              )}
+              <small className="catalog-note">
+                ASR {((membrane.areaSpecificResistanceOhmM2.value ?? 0) * 1e4).toFixed(0)} Ω·cm² —{' '}
+                <em>{membrane.reference}</em>
+              </small>
+              <ProvenanceDrawer
+                testId="provenance-drawer-membrane"
+                t={t}
+                rows={[
+                  {
+                    key: 'areaSpecificResistanceOhmM2',
+                    label: t.research.provenanceInspector.fields.membraneAsr,
+                    quantity: membrane.areaSpecificResistanceOhmM2,
+                  },
+                  {
+                    key: 'oxygenPermeabilityMPerS',
+                    label: t.research.provenanceInspector.fields.membranePermeability,
+                    quantity: membrane.oxygenPermeabilityMPerS,
+                  },
+                  {
+                    key: 'oxygenCrossoverFactor',
+                    label: t.research.provenanceInspector.fields.membraneCrossover,
+                    quantity: membrane.oxygenCrossoverFactor,
+                  },
+                ]}
+                footerSource={membrane.reference}
+                footerLicense={membrane.license}
+              />
+            </div>
+
+            <div className="select-field">
               <label htmlFor="select-anode-material">{t.parameters.anodeMaterial}</label>
               <select
                 id="select-anode-material"
@@ -1773,50 +1819,7 @@ export function ResearchPanel({
               </div>
             </details>
 
-            {config.topology === 'dual-chamber-hcell' && (
-              <div className="select-field">
-                <label htmlFor="select-membrane-type">{t.parameters.membraneType}</label>
-                <select
-                  id="select-membrane-type"
-                  disabled={isL0}
-                  value={config.membraneMaterialId}
-                  onChange={(e) => sim.updateLiveConfig({ membraneMaterialId: e.target.value })}
-                >
-                  {MEMBRANE_MATERIALS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {locale === 'pl' ? m.namePl : m.name}
-                    </option>
-                  ))}
-                </select>
-                <small className="catalog-note">
-                  ASR {((membrane.areaSpecificResistanceOhmM2.value ?? 0) * 1e4).toFixed(0)} Ω·cm² —{' '}
-                  <em>{membrane.reference}</em>
-                </small>
-                <ProvenanceDrawer
-                  testId="provenance-drawer-membrane"
-                  t={t}
-                  rows={[
-                    {
-                      key: 'areaSpecificResistanceOhmM2',
-                      label: t.research.provenanceInspector.fields.membraneAsr,
-                      quantity: membrane.areaSpecificResistanceOhmM2,
-                    },
-                    {
-                      key: 'oxygenPermeabilityMPerS',
-                      label: t.research.provenanceInspector.fields.membranePermeability,
-                      quantity: membrane.oxygenPermeabilityMPerS,
-                    },
-                    {
-                      key: 'oxygenCrossoverFactor',
-                      label: t.research.provenanceInspector.fields.membraneCrossover,
-                      quantity: membrane.oxygenCrossoverFactor,
-                    },
-                  ]}
-                  footerSource={membrane.reference}
-                  footerLicense={membrane.license}
-                />
-              </div>
-            )}
+
           </section>
 
           {/* Biology catalog (Messai-io/MESS-Microbes MIT) */}

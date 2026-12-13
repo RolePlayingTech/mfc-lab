@@ -40,6 +40,26 @@ import {
 } from '../../src/simulation/types.ts';
 
 describe('Issue #5 — n_rds = 1 Asymmetric & Parallel Cathode ORR Kinetics', () => {
+  it('accounts for optional Air-Cathode separators in ionic resistance and oxygen crossover', () => {
+    const base: SimulationConfig = {
+      ...AIR_CATHODE_MFC_PRESET,
+      fidelity: 'L1',
+      deriveInternalResistance: true,
+      membraneMaterialId: 'membraneless',
+    };
+    const open = computeOhmicBreakdown(base);
+    const openTransport = computeCathodeO2Transport(base);
+    expect(open.membraneOhm).toBe(0);
+    for (const membraneMaterialId of ['nafion-117', 'ultrex-cmi7000', 'ceramic-terracotta']) {
+      const cfg = { ...base, membraneMaterialId };
+      const resistance = computeOhmicBreakdown(cfg);
+      const transport = computeCathodeO2Transport(cfg);
+      expect(resistance.membraneOhm).toBeGreaterThan(0);
+      expect(transport.kCrossoverMPerS).toBeLessThanOrEqual(openTransport.kCrossoverMPerS);
+      expect(transport.kOrrMPerS).toBeCloseTo(openTransport.kOrrMPerS, 12);
+    }
+  });
+
   it('inverts asymmetric and parallel support+catalyst Butler-Volmer to < 1e-11 relative error and matches exact Tafel slope', () => {
     const tempK = 298.15;
     const f = PHYSICAL_CONSTANTS.FARADAY / (PHYSICAL_CONSTANTS.GAS_CONSTANT * tempK);

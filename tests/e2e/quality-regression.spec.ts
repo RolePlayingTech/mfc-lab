@@ -259,7 +259,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
       ),
     });
     await expect(importWarn).toContainText('invalid topology');
-    await expect(page.getByText('Membraneless MFC — Air-Cathode')).toBeVisible();
+    await expect(page.getByText('Air-Cathode', { exact: true })).toBeVisible();
     await expect(refPowerLoc).toHaveText(baselinePower);
 
     // 4. Raw null OCV (corrupted JSON.stringify(Infinity) -> null must be rejected, not coerced)
@@ -326,7 +326,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     });
 
     await expect(importWarn).toHaveCount(0);
-    await expect(page.getByText('Membraneless MFC — Air-Cathode')).toBeVisible();
+    await expect(page.getByText('Air-Cathode', { exact: true })).toBeVisible();
     await expect(refCurrentLoc).toContainText('0.00 A/m²');
     await expect(refPowerLoc).toContainText('0.0 mW/m²');
     await expect(refVoltageLoc).toHaveText(expectedOcvVoltage);
@@ -488,7 +488,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
 
       // Air-Cathode cycle (with live Play -> Pause -> Reset)
       await page.getByRole('button', { name: 'Air-Cathode MFC' }).click();
-      await expect(page.getByText('Membraneless MFC — Air-Cathode')).toBeVisible();
+      await expect(page.getByText('Air-Cathode', { exact: true })).toBeVisible();
       await page.getByTestId('exp-play-pause').click();
       await expect(page.getByTestId('exp-run-state')).toContainText('Running');
       await expect(page.getByTestId('exp-clock')).not.toContainText('0d 0.0h');

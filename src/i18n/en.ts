@@ -44,8 +44,8 @@ export const en: TranslationDictionary = {
   topologies: {
     'air-cathode-mfc': {
       shortName: 'Air-Cathode MFC',
-      name: 'Membraneless MFC — Air-Cathode',
-      tagline: 'Single-chamber acrylic block, graphite brush anode, open-air PTFE/catalyst cathode.',
+      name: 'Air-Cathode',
+      tagline: 'Single-chamber MFC with an air cathode and an optional membrane or separator.',
     },
     'dual-chamber-hcell': {
       shortName: 'Dual-Chamber H-Cell',
@@ -95,7 +95,7 @@ export const en: TranslationDictionary = {
     cathodeChamber: 'Cathode chamber (aerobic)',
     anodeElectrode: 'Anode electrode',
     cathodeElectrode: 'Cathode electrode',
-    membrane: 'Ion-exchange membrane (PEM/CEM)',
+    membrane: 'Ionic membrane / separator',
     biofilm: 'Electrogenic biofilm',
     externalCircuit: 'External load circuit & resistor',
     airCathodeWindow: 'Air-cathode GDL open-air frame',
@@ -204,6 +204,8 @@ export const en: TranslationDictionary = {
     cathodeTreatmentDeferredNote:
       'Cathode catalyst formulation, loading, and PTFE GDL layers are configured separately below.',
     membraneType: 'Separator / membrane',
+    airCathodeSeparatorNote:
+      'Choose an open electrolyte or an electrolyte-facing separator. The model uses catalogue ionic resistance and oxygen-transfer coefficient. Rendered thickness is schematic, not an adjustable parameter.',
     microbeSpecies: 'Dominant electrogenic microorganism (16)',
     electrogenStrengths: {
       strong: 'high',
@@ -944,7 +946,7 @@ export const en: TranslationDictionary = {
     substrateMicrobeLowCompatibility:
       'Low organism–substrate compatibility — only a limited fraction of this feed is directly accessible without syntrophic fermenters.',
     tightSpacingOxygenCrossover:
-      'Tight electrode spacing (< 1 cm) increases oxygen crossover and lowers Coulombic efficiency in membraneless air-cathode cells.',
+      'Tight electrode spacing (< 1 cm) may increase oxygen crossover to the anode; the effect also depends on the GDL and separator.',
     catalystLoadingOutOfRange:
       'Selected catalyst loading lies outside the documented reference study range for this formulation.',
     gdlFloodingRisk:

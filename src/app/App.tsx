@@ -592,6 +592,7 @@ export function App() {
                 {!isShowcase && (
                   <ViewportLegend
                     topology={sceneConfig.topology}
+                    membraneMaterialId={sceneConfig.membraneMaterialId}
                     selectedPart={selectedPart}
                     onSelectPart={setSelectedPart}
                     t={t}
