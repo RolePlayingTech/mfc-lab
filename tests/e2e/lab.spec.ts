@@ -109,14 +109,18 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await expect(manualRSlider).toBeHidden();
 
     // L0 disables L1 controls and shows 5/5 physics checks
-    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await expect(page.getByRole('heading', { name: 'Model level', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Operating conditions', exact: true })).toBeVisible();
+    await expect(page.locator('#model-level-description')).toContainText('Recommended starting point');
+    await page.getByRole('button', { name: 'L0 – Simplified Circuit' }).click();
+    await expect(page.locator('#model-level-description')).toContainText('without biology or transport');
     await expect(page.locator('#select-anode-material')).toBeDisabled();
     await expect(page.locator('#select-cathode-material')).toBeDisabled();
     await expect(page.locator('#select-gdl')).toBeDisabled();
     await page.getByRole('tab', { name: 'Analyze' }).click();
     await expect(page.locator('[data-testid="ref-physics-checks"] li.check-pass')).toHaveCount(5);
     await page.getByRole('tab', { name: 'Parameters' }).click();
-    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await page.getByRole('button', { name: 'L1 – Biology & Electrochemistry' }).click();
     await expect(page.locator('#select-cathode-material')).toBeEnabled();
 
     // Specific warning banners
@@ -578,12 +582,12 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await expect(page.locator('[data-warning-code="transport_limited"]')).toBeHidden();
     await expect(refPowerVal).toHaveText(pLoad05Text);
 
-    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await page.getByRole('button', { name: 'L0 – Simplified Circuit' }).click();
     await expect(presetSelect).toBeDisabled();
     await expect(loadingSlider).toBeDisabled();
     await expect(gdlSelect).toBeDisabled();
     await expect(cathodeAreaSlider).toBeDisabled();
-    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await page.getByRole('button', { name: 'L1 – Biology & Electrochemistry' }).click();
 
     // 6. PL Dark Graphite verification & screenshot
     await page.getByRole('button', { name: 'Dark Graphite' }).click();
@@ -699,10 +703,10 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await page.getByTestId('match-ph-btn').click();
     await expect(gradReadout).toContainText('+0.0');
 
-    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await page.getByRole('button', { name: 'L0 – Simplified Circuit' }).click();
     await expect(catPhSlider).toBeDisabled();
     await expect(condToggle.locator('button[data-basis="reference_25C"]')).toBeDisabled();
-    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await page.getByRole('button', { name: 'L1 – Biology & Electrochemistry' }).click();
     await expect(catPhSlider).toBeEnabled();
 
     // 4. PL Dark Graphite verification & screenshots
@@ -866,7 +870,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     );
 
     // 3. L0 honest unavailability checks (Half-Cell & Tafel hidden with explicit notices; N/A (L0) bounds)
-    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await page.getByRole('button', { name: 'L0 – Simplified Circuit' }).click();
     await page.getByRole('tab', { name: 'Analyze' }).click();
     await expect(page.getByTestId('half-cell-unavailable-l0')).toBeVisible();
     await expect(page.getByTestId('cathode-tafel-unavailable-l0')).toBeVisible();
@@ -880,7 +884,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // Restore L1
     await page.getByRole('tab', { name: 'Parameters' }).click();
-    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await page.getByRole('button', { name: 'L1 – Biology & Electrochemistry' }).click();
 
     // 4. PL Dark Graphite verification & screenshots
     await page.getByRole('button', { name: 'Dark Graphite' }).click();
@@ -974,10 +978,10 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     expect(mixPowerNum).toBeGreaterThan(100);
 
     // Verify L0 disables substrate buttons cleanly
-    await page.getByRole('button', { name: 'L0 (Circuit)' }).click();
+    await page.getByRole('button', { name: 'L0 – Simplified Circuit' }).click();
     await expect(substrateSelector.locator('button[data-substrate="acetate"]')).toBeDisabled();
     await expect(substrateSelector.locator('button[data-substrate="glucose"]')).toBeDisabled();
-    await page.getByRole('button', { name: 'L1 (Coupled COD + BV)' }).click();
+    await page.getByRole('button', { name: 'L1 – Biology & Electrochemistry' }).click();
     await expect(substrateSelector.locator('button[data-substrate="wastewater"]')).toBeEnabled();
 
     // 4. Band 2 Time-Dependent Experiment: Fresh startup biofilm thickening (µm) & 3-pathway COD breakdown (EN Light)
@@ -1071,7 +1075,8 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // 2. Switch to L2 (1D Porous Anode) -> coupled FVM badge, real thickness response & computed spatial field
     await page.getByRole('tab', { name: 'Parameters' }).click();
-    await page.locator('button[data-fidelity="L2"]').click();
+    await page.getByRole('button', { name: 'L2 – 1D Spatial Anode Model' }).click();
+    await expect(page.locator('#model-level-description')).toContainText('More detail does not replace validation');
     await expect(modeBadge).toContainText('Coupled 1D FVM (N=40)');
     await expect(page.getByTestId('live-reference-strip')).toContainText('L2 1D porous-anode FVM');
     await expect(refPowerVal).not.toHaveText(l1PowerBefore, { timeout: 10_000 });

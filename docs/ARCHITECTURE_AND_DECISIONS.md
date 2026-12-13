@@ -141,7 +141,7 @@ c:\repos\mfc-lab\
 
 ## 6. UX Note: Model-Fidelity Selector in the Research Lab (2026-12-12)
 
-**Status: accepted design direction for a future UI change; documentation note only, not implemented in this commit.**
+**Status: selector UI implemented in the dedicated change; runtime verification and integration subject to AGENTS.md quality gates.**
 
 The `L0 / L1 / L2` selector chooses the **model's level of detail and physical scope**, not the operating conditions of the fuel cell. The interface should communicate that distinction explicitly.
 

@@ -638,15 +638,12 @@ export function ResearchPanel({
         <>
           {/* Operating conditions + corpus p10-p90 */}
           <section className="card">
-            <div className="row-between">
-              <h3>{t.research.sections.operating}</h3>
-              <span className="pill">{t.research.provenanceTags[config.provenance]}</span>
-            </div>
-
+            <h3>{t.research.fidelitySelector}</h3>
             <div
               className="segmented full-width fidelity-toggle"
               role="group"
               aria-label={t.research.fidelitySelector}
+              aria-describedby="model-level-description"
             >
               <button
                 type="button"
@@ -677,6 +674,19 @@ export function ResearchPanel({
               </button>
             </div>
 
+            <small
+              id="model-level-description"
+              className="catalog-note"
+              aria-live="polite"
+            >
+              {t.parameters.fidelityDescriptions[config.fidelity]}
+            </small>
+            <div className="row-between">
+              <span className="field-sub-label">{t.parameters.fidelityParameterStatus}</span>
+              <span className="pill">{t.research.provenanceTags[config.provenance]}</span>
+            </div>
+
+            <h3 style={{ marginTop: 8 }}>{t.research.sections.operating}</h3>
             {isL0 && <div className="inline-info">{t.parameters.l0ControlsDisabledNote}</div>}
 
             <div

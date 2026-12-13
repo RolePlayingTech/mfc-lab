@@ -29,10 +29,21 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     expect(dictionaries.pl.visualModes.legendIons).toContain('kationy');
     expect(dictionaries.pl.visualModes.legendOxygen).toContain('katody');
     expect(dictionaries.pl.viewport2d.ambientOxygen).toContain('powietrze');
-    expect(dictionaries.pl.parameters.fidelityL0Option).toContain('Obwód');
+    expect(dictionaries.pl.parameters.fidelityL0Option).toBe('L0 – Uproszczony obwód');
     expect(dictionaries.pl.research.runs.metricCol).toBe('Metryka');
     expect(dictionaries.pl.experiment.sectionTitle).toContain('Eksperyment w czasie');
     expect(dictionaries.pl.reference.stateDisclosureL1).toContain('nie stan ustalony');
+  });
+
+  it('explains each model level in both locales and separates parameter status', () => {
+    expect(dictionaries.pl.research.fidelitySelector).toBe('Poziom modelu');
+    expect(dictionaries.en.research.fidelitySelector).toBe('Model level');
+    expect(dictionaries.pl.parameters.fidelityL1Option).toBe('L1 – Biologia i elektrochemia');
+    expect(dictionaries.pl.parameters.fidelityL2Option).toBe('L2 – Przestrzenny model anody 1D');
+    expect(dictionaries.pl.parameters.fidelityDescriptions.L1).toContain('bez rozkładów przestrzennych');
+    expect(dictionaries.en.parameters.fidelityDescriptions.L2).toContain('does not replace validation');
+    expect(dictionaries.pl.parameters.fidelityParameterStatus).toBe('Status parametrów');
+    expect(dictionaries.en.parameters.fidelityParameterStatus).toBe('Parameter status');
   });
 
   it('localizes every anode and cathode material in Polish', () => {

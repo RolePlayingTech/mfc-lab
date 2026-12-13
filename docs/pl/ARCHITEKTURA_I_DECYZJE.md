@@ -128,7 +128,7 @@ c:\repos\mfc-lab\
 
 ## 6. Uwaga UX: wybór poziomu modelu w Laboratorium (2026-12-12)
 
-**Status: zaakceptowany kierunek do uwzględnienia przy kolejnej zmianie interfejsu; notatka projektowa, bez implementacji w tym commicie.**
+**Status: zmiana selektora zaimplementowana; weryfikacja uruchomieniowa i integracja podlegają bramkom jakości z AGENTS.md.**
 
 Obecny przełącznik `L0 / L1 / L2` wybiera **poziom szczegółowości i zakres fizyki modelu**, a nie warunki pracy ogniwa. Interfejs powinien komunikować tę różnicę wprost.
 

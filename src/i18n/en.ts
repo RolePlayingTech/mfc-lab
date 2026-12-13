@@ -107,9 +107,15 @@ export const en: TranslationDictionary = {
     closeInspector: 'Close component details',
   },
   parameters: {
-    fidelityL0Option: 'L0 (Circuit)',
-    fidelityL1Option: 'L1 (Coupled COD + BV)',
-    fidelityL2Option: 'L2 (1D Porous Anode)',
+    fidelityL0Option: 'L0 – Simplified Circuit',
+    fidelityL1Option: 'L1 – Biology & Electrochemistry',
+    fidelityL2Option: 'L2 – 1D Spatial Anode Model',
+    fidelityDescriptions: {
+      L0: 'Simple electrical model with prescribed internal resistance, without biology or transport.',
+      L1: 'Recommended starting point: models biofilm, COD consumption and electrochemistry, without spatial profiles.',
+      L2: 'Solves substrate, oxygen, potential and local current profiles in the porous anode (1D). More detail does not replace validation.',
+    },
+    fidelityParameterStatus: 'Parameter status',
     externalResistance: 'External load resistance',
     openCircuitToggle: 'OCV (∞ Ω)',
     manualInternalResistance: 'Manual internal resistance (R_int)',
@@ -466,7 +472,7 @@ export const en: TranslationDictionary = {
       biology: 'Electrogenic microbiology',
       geometry: 'Chamber + spacing geometry',
     },
-    fidelitySelector: 'Model fidelity',
+    fidelitySelector: 'Model level',
     provenanceLabel: 'Provenance',
     materialLabels,
     provenanceTags: {
@@ -714,7 +720,7 @@ export const en: TranslationDictionary = {
         computedBadge: 'Computed 1D FVM field (N=40)',
         unavailableTitle: 'Spatial porous-anode profiles require L2 fidelity',
         unavailableBody:
-          'L0 and L1 never fabricate spatial gradients. Switch Model fidelity to L2 (1D Porous Anode) to solve S(x), O₂(x), φ_s(x), φ_l(x), and local j_F(x) across anode thickness.',
+          'L0 and L1 never fabricate spatial gradients. Switch the model level to L2 – 1D Spatial Anode Model to solve S(x), O₂(x), φ_s(x), φ_l(x), and local j_F(x) across anode thickness.',
         xAxisLabel: 'Depth from collector x (mm)',
         collectorTag: 'Collector (x=0)',
         anolyteFaceTag: 'Bulk face (x=L_a)',
