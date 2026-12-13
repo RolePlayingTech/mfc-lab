@@ -14,6 +14,9 @@
  *     --perf      also run `npm run perf:baseline` (writes gate-logs/<stamp>/perf.json)
  *     --xbrowser  additionally run the Playwright suite in Firefox and WebKit when installed
  *     --grep      forward a Playwright --grep filter (recorded; partial E2E is never a full pass)
+ *     --publish   ONLY if every required gate passed on a clean tree: push HEAD to origin under its
+ *                 branch name, fast-forward origin/main to HEAD (plain push, never --force; rejected
+ *                 unless origin/main is an ancestor of HEAD) and record the remote SHAs afterwards
  *
  * Double-click helper for Windows Explorer: scripts/run-gates.cmd
  */
@@ -113,6 +116,40 @@ const summary = {
   results: results.map(({ id, cmd, status, code, seconds, reason }) => ({ id, cmd, status, code, seconds, reason })),
   allRequiredPassed: results.every((r) => r.status === 'PASS' || r.optional || r.id === 'git-status'),
 };
+// Optional publication of exactly the verified commit (AGENTS.md §7 remote-integration gate).
+if (has('--publish')) {
+  const statusStep = results.find((r) => r.id === 'git-status');
+  const statusLog = fs.readFileSync(
+    path.join(outDir, `${String(steps.findIndex((st) => st.id === 'git-status')).padStart(2, '0')}-git-status.log`),
+    'utf8'
+  );
+  const dirty = statusLog
+    .split('\n')
+    .some((line) => /^(\?\?| M|M |A |D | D|R )/.test(line));
+  const publish = [];
+  const pubRun = async (id, cmd) => {
+    const logFile = path.join(outDir, `pub-${id}.log`);
+    process.stdout.write(`[publish] ${id}: ${cmd}\n`);
+    const r = await run(cmd, logFile, { GIT_TERMINAL_PROMPT: '0' });
+    publish.push({ id, cmd, code: r.code, tail: r.tail.trim().split('\n').slice(-4).join('\n') });
+    return r.code === 0;
+  };
+  if (!summary.allRequiredPassed || !statusStep || dirty) {
+    publish.push({ id: 'refused', cmd: '-', code: null, tail: dirty ? 'working tree not clean' : 'required gate failed' });
+  } else {
+    const branch = results.find((r) => r.id === 'git-branch')?.tail?.trim().split('\n')[0] ?? '';
+    const ok =
+      (await pubRun('fetch', 'git fetch origin')) &&
+      (await pubRun('ff-check', 'git merge-base --is-ancestor origin/main HEAD')) &&
+      (branch && branch !== 'HEAD' && branch !== 'main' ? await pubRun('push-branch', `git push origin HEAD:refs/heads/${branch}`) : true) &&
+      (await pubRun('push-main', 'git push origin HEAD:refs/heads/main'));
+    await pubRun('remote-heads', 'git ls-remote origin refs/heads/main' + (branch && branch !== 'HEAD' ? ` refs/heads/${branch}` : ''));
+    await pubRun('local-head', 'git rev-parse HEAD');
+    summary.published = ok;
+  }
+  summary.publish = publish;
+}
+
 fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
 const md = [
   `# Gate run ${stamp}`,
@@ -123,6 +160,9 @@ const md = [
   '|---|---|---|---|---|',
   ...summary.results.map((r) => `| ${r.id} | \`${r.cmd}\` | ${r.status}${r.reason ? ` (${r.reason})` : ''} | ${r.code ?? '–'} | ${r.seconds.toFixed(1)} |`),
   '',
+  ...(summary.publish
+    ? ['## Publish', '', ...summary.publish.map((p) => `- ${p.id}: \`${p.cmd}\` → exit ${p.code ?? '–'}\n\n  \`\`\`\n  ${p.tail.replace(/\n/g, '\n  ')}\n  \`\`\``), '']
+    : []),
   ...results.filter((r) => r.tail).map((r) => `<details><summary>${r.id} tail</summary>\n\n\`\`\`\n${r.tail}\n\`\`\`\n</details>`),
 ].join('\n');
 fs.writeFileSync(path.join(outDir, 'summary.md'), md);
