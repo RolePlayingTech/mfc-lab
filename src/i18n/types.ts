@@ -191,7 +191,25 @@ export interface TranslationDictionary {
     treatmentBioShort: string;
     cathodeTreatmentDeferredNote: string;
     membraneType: string;
-    airCathodeSeparatorNote: string;
+    separator: {
+      openElectrolyteNote: string;
+      airCathodeNote: string;
+      hcellNote: string;
+      hcellMembranelessWarning: string;
+      referenceThickness: string;
+      thicknessUsed: string;
+      thicknessStates: Record<'dry_nominal' | 'as_supplied' | 'not_applicable', string>;
+      asr25: string;
+      resistance: string;
+      oxygenTransfer: string;
+      thicknessSlider: string;
+      resetThickness: string;
+      /** Contains {min} and {max} placeholders. */
+      adjustableNote: string;
+      fixedNote: string;
+      thicknessLawNote: string;
+      schematicNote: string;
+    };
     microbeSpecies: string;
     electrogenStrengths: {
       strong: string;
@@ -445,6 +463,15 @@ export interface TranslationDictionary {
     materialLabels: {
       anodes: Record<string, MaterialDisplayTranslation>;
       cathodes: Record<string, MaterialDisplayTranslation>;
+      /** Anode surface treatments by stable catalogue ID (Issue #22). */
+      treatments: Record<string, { name: string; description: string }>;
+      /** Gas diffusion layers by stable catalogue ID. */
+      gdls: Record<string, { name: string; description: string }>;
+      /** Cathode assembly presets by stable catalogue ID. */
+      cathodePresets: Record<string, { name: string; description: string }>;
+      gdlArchitectures: Record<'air-breathing-ptfe' | 'rolled-ac-mesh' | 'bare-cloth' | 'submerged-aqueous', string>;
+      /** Short caveat shown next to compact treatment multipliers. */
+      treatmentMultiplierCaveat: string;
     };
     provenanceTags: {
       illustrative: string;
@@ -562,6 +589,8 @@ export interface TranslationDictionary {
         membraneAsr: string;
         membraneCrossover: string;
         membranePermeability: string;
+        membraneThickness: string;
+        membraneFixedAsrFraction: string;
         tempWindow: string;
         phWindow: string;
         midpointPotential: string;

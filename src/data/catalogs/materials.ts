@@ -199,15 +199,49 @@ export interface CathodeAssemblyPreset {
   readonly notes: string;
 }
 
+/**
+ * Physical state in which a separator reference thickness is specified. Thickness scaling
+ * uses only the ratio L / L_ref, so a user value must be entered on the SAME basis.
+ */
+export type MembraneThicknessState = 'dry_nominal' | 'as_supplied' | 'not_applicable';
+
+/**
+ * Separator thickness contract (Issue #23).
+ *
+ * `reference` is the thickness at which the catalogue ASR and O₂ transfer coefficient apply.
+ * `scaling === null` means the thickness is displayed only (single commercial thickness or no
+ * evidence for a thickness law) and MUST NOT be exposed as an adjustable control.
+ *
+ * When `scaling` is present the solver uses, at fixed material state and temperature:
+ *   ASR(L)   = ASR_ref · [φ + (1 − φ) · L / L_ref]     (bulk ionic path ∝ L, fixed part φ)
+ *   k_O2(L)  = k_O2,ref · L_ref / L                     (dense/pore diffusion, k = D_eff / L)
+ * φ (thicknessIndependentAsrFraction) is the share of the reference ASR that does not scale
+ * with thickness (surface/skin or interfacial contribution). It never includes the separately
+ * modelled electrolyte, GDL contact or wiring resistances, so nothing is counted twice.
+ */
+export interface MembraneThicknessSpec {
+  readonly reference: ProvenancedQuantity<'m'>;
+  readonly state: MembraneThicknessState;
+  readonly scaling: null | {
+    readonly adjustableRangeM: readonly [number, number];
+    /** Evidence that defines the adjustable domain (never extrapolated beyond it). */
+    readonly rangeBasis: string;
+    readonly thicknessIndependentAsrFraction: ProvenancedQuantity<'1'>;
+  };
+}
+
 export interface MembraneMaterialRecord {
   readonly id: string;
   readonly name: string;
   readonly namePl: string;
+  /** Separator ionic area-specific resistance at the reference thickness and 25 °C [Ω·m²]. */
   readonly areaSpecificResistanceOhmM2: ProvenancedQuantity<'Ω·m²'>;
   readonly oxygenCrossoverFactor: ProvenancedQuantity<'1'>;
-  /** SI separator O₂ mass-transfer coefficient k_O2,mem [m/s] (used in Dual-Chamber H-Cell crossover balance). */
+  /** SI separator O₂ mass-transfer coefficient k_O2,mem at the reference thickness [m/s]. */
   readonly oxygenPermeabilityMPerS: ProvenancedQuantity<'m/s'>;
   readonly costPerSquareMeterUsd: ProvenancedQuantity<'USD/m²'>;
+  /** Reference thickness, its physical basis and (where evidence supports it) a thickness law. */
+  readonly thickness: MembraneThicknessSpec;
   readonly color: string;
   readonly reference: string;
   readonly license: string;
@@ -2434,11 +2468,12 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       unit: 'Ω·m²',
       range: [0.0025, 0.007],
       basis: 'membrane_ionic',
-      conditions: 'Hydrated PEM in neutral 50 mM PBS / municipal wastewater (~25 °C)',
-      method: 'Typical neutral-pH EIS membrane resistance (~45 Ω·cm²)',
-      status: 'literature_range',
-      source: 'Logan et al., ES&T 2006 (10.1021/es0605016)',
+      conditions: 'Hydrated PEM in neutral 50 mM PBS / municipal wastewater (~25 °C), reference thickness 183 µm (dry nominal)',
+      method: 'Illustrative neutral-pH membrane resistance (~45 Ω·cm²); no primary EIS value isolating the membrane was found',
+      status: 'illustrative',
+      source: 'Logan et al., ES&T 2006 (10.1021/es0605016) context; bound: Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m)',
       license: 'literature',
+      note: 'Kim et al. (2007) measured 84±4 Ω with Nafion 117 vs 84±3 Ω without a membrane in air-cathode cube MFCs (7 cm² membrane, 50 mM PBS), i.e. the membrane contribution was below EIS resolution (≲ ~10 Ω ⇒ ≲ ~70 Ω·cm² at 2σ). The default is consistent with that bound but is not a direct measurement.',
     },
     oxygenCrossoverFactor: {
       value: 0.08,
@@ -2452,15 +2487,17 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       license: 'CC-BY-4.0',
     },
     oxygenPermeabilityMPerS: {
-      value: 2.0e-6,
+      value: 1.3e-6,
       unit: 'm/s',
-      range: [1.0e-6, 4.0e-6],
+      range: [0.65e-6, 2.6e-6],
       basis: 'membrane_ionic',
-      conditions: 'Hydrated Nafion 117 (~183 µm) dissolved-O₂ mass-transfer coefficient at 25 °C',
-      method: 'Two-chamber dissolved-oxygen permeability measurement (k_O2 = D_O2 / L_mem)',
-      status: 'literature_range',
-      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m); Chae et al., Bioresour Technol 2008',
+      conditions:
+        'Hydrated Nafion 117 (manufacturer thickness 0.019 cm) between a deoxygenated and an air-saturated chamber; temperature not reported (MFCs operated at 30 °C)',
+      method: 'Two-chamber dissolved-oxygen permeation (DO probe); k_O = 1.3 × 10⁻⁴ cm/s, D_O = 2.4 × 10⁻⁶ cm²/s',
+      status: 'measured',
+      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m); J.R. Kim PhD thesis, Penn State 2006, Table 5.1',
       license: 'literature',
+      note: 'Previous catalogue value 2.0 × 10⁻⁶ m/s was not traceable to the cited study and was corrected to the published 1.3 × 10⁻⁶ m/s. The ±factor-2 range reflects the spread of Nafion 117 values across MFC studies (Oliot et al., Appl Energy 2016, 183:1682-1704) and is illustrative.',
     },
     costPerSquareMeterUsd: {
       value: 1400,
@@ -2471,6 +2508,38 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       status: 'illustrative',
       source: 'Commercial Nafion 117 reference',
       license: 'CC-BY-4.0',
+    },
+    thickness: {
+      reference: {
+        value: 183e-6,
+        unit: 'm',
+        range: [175e-6, 190e-6],
+        basis: 'membrane_ionic',
+        conditions: 'Nafion 117, dry nominal (manufacturer); hydrated sheets swell by roughly 10–15 %',
+        method: 'Manufacturer nominal thickness (7 mil); Kim et al. 2007 list 0.019 cm',
+        status: 'measured',
+        source: 'Chemours Nafion N115/N117/N1110 product bulletin; Kim et al., ES&T 2007 (10.1021/es062202m)',
+        license: 'literature',
+      },
+      state: 'dry_nominal',
+      scaling: {
+        adjustableRangeM: [51e-6, 183e-6],
+        rangeBasis:
+          'Extruded Nafion 1100 EW series N112 (51 µm) – N117 (183 µm) characterised by Slade et al., J Electrochem Soc 2002, 149(12):A1556-A1564',
+        thicknessIndependentAsrFraction: {
+          value: 0.22,
+          unit: '1',
+          range: [0, 0.5],
+          basis: 'membrane_ionic',
+          conditions:
+            'Derived from ex situ four-electrode area resistances ≈0.07 Ω·cm² (N112) and ≈0.16 Ω·cm² (N117) in 1.0 M H₂SO₄ at 25 °C; transferred to neutral-pH MFC electrolyte WITHOUT validation',
+          method: 'Linear fit ASR = a + b·L through N112 and N117; φ = a / ASR(N117)',
+          status: 'literature_range',
+          source: 'Slade, Campbell, Ralph & Walsh, J Electrochem Soc 2002, 149(12):A1556-A1564',
+          license: 'literature',
+          note: 'Slade et al. attribute the thickness-independent part to membrane structure (surface skin from extrusion), not to electrode contact. Its size in Na⁺/K⁺-form Nafion in dilute buffer is unknown; φ = 0 (pure bulk scaling) is the upper bound on thickness sensitivity.',
+        },
+      },
     },
     color: '#c7d2fe',
     reference: 'Logan et al., ES&T 2006 (illustrative neutral-pH ASR)',
@@ -2485,11 +2554,12 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       unit: 'Ω·m²',
       range: [0.004, 0.0095],
       basis: 'membrane_ionic',
-      conditions: 'Hydrated CEM in neutral PBS / wastewater (~25 °C)',
-      method: 'Neutral-pH separator resistance (~65 Ω·cm²)',
-      status: 'literature_range',
-      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m)',
+      conditions: 'Hydrated CEM in neutral PBS / wastewater (~25 °C), as supplied 0.45 mm',
+      method: 'Illustrative neutral-pH separator resistance (~65 Ω·cm²); manufacturer quotes < 30 Ω·cm² in 0.5 M NaCl',
+      status: 'illustrative',
+      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m) (bound only); Membranes International CMI-7000S specification',
       license: 'literature',
+      note: 'Kim et al. (2007) measured 84±2 Ω with CMI-7000 vs 84±3 Ω without a membrane in air-cathode cube MFCs (7 cm²), so the membrane share was not resolved. Dilute buffer raises resistance relative to the 0.5 M NaCl datasheet condition.',
     },
     oxygenCrossoverFactor: {
       value: 0.06,
@@ -2522,6 +2592,21 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       status: 'illustrative',
       source: 'Membranes International CMI-7000 reference',
       license: 'CC-BY-4.0',
+    },
+    thickness: {
+      reference: {
+        value: 450e-6,
+        unit: 'm',
+        range: [425e-6, 475e-6],
+        basis: 'membrane_ionic',
+        conditions: 'Ultrex CMI-7000, as supplied (reinforced heterogeneous cation-exchange sheet)',
+        method: 'Manufacturer specification 0.45 ± 0.025 mm; Kim et al. 2007 list 0.046 cm',
+        status: 'measured',
+        source: 'Membranes International CMI-7000S technical specification; Kim et al., ES&T 2007 (10.1021/es062202m)',
+        license: 'literature',
+      },
+      state: 'as_supplied',
+      scaling: null,
     },
     color: '#cbd5e1',
     reference: 'Kim et al., ES&T 2007 (illustrative neutral-pH ASR)',
@@ -2574,6 +2659,36 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       source: 'Behera et al., Bioresour Technol 2010',
       license: 'CC-BY-4.0',
     },
+    thickness: {
+      reference: {
+        value: 4.0e-3,
+        unit: 'm',
+        range: [3.0e-3, 5.0e-3],
+        basis: 'membrane_ionic',
+        conditions: 'Fired earthenware/terracotta wall used as separator; reference wall for the illustrative ASR',
+        method: 'Illustrative reference wall thickness within reported earthen-pot MFC walls',
+        status: 'illustrative',
+        source: 'Behera & Ghangrekar, Water Sci Technol 2011, 64(12):2468-2473 (10.2166/wst.2011.822)',
+        license: 'literature',
+      },
+      state: 'as_supplied',
+      scaling: {
+        adjustableRangeM: [3.0e-3, 8.5e-3],
+        rangeBasis:
+          'Earthen-pot separator walls of 3, 5, 7 and 8.5 mm tested by Behera & Ghangrekar (2011), where internal resistance increased with wall thickness',
+        thicknessIndependentAsrFraction: {
+          value: 0,
+          unit: '1',
+          basis: 'membrane_ionic',
+          conditions: 'Macroporous electrolyte-filled ceramic: ionic path through pores, no dense skin layer assumed',
+          method: 'Porous-medium assumption R = L·τ / (ε·σ·A) at fixed microstructure',
+          status: 'illustrative',
+          source: 'Behera & Ghangrekar, Water Sci Technol 2011 (qualitative trend only)',
+          license: 'literature',
+          note: 'Clay type, porosity and firing change ASR more than thickness does (Winfield et al. compared 4–18 mm walls); this law holds the material fixed and does not rank clays.',
+        },
+      },
+    },
     color: '#c27a56',
     reference: 'Behera et al., Bioresour Technol 2010 (illustrative)',
     license: 'literature',
@@ -2621,6 +2736,19 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       status: 'measured',
       source: 'Liu & Logan, ES&T 2004',
       license: 'CC-BY-4.0',
+    },
+    thickness: {
+      reference: unknownQuantity({
+        unit: 'm',
+        basis: 'membrane_ionic',
+        conditions: 'No separator',
+        method: 'Not applicable (membraneless)',
+        source: 'Liu & Logan, ES&T 2004 (10.1021/es0499344)',
+        license: 'CC-BY-4.0',
+        note: 'Membraneless cells have no separator thickness; spacing and the GDL govern ionic path and O₂ crossover.',
+      }),
+      state: 'not_applicable',
+      scaling: null,
     },
     color: '#93c5fd',
     reference: 'Liu & Logan, ES&T 2004 (air-cathode membraneless MFC)',

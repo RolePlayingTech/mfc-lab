@@ -517,11 +517,10 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
           )
         : derivedKOrrMPerS;
 
-    const membrane = getMembraneMaterial(config.membraneMaterialId);
-    const kCrossRaw =
-      membrane.id === 'membraneless'
-        ? 1 / (1 / 3.3e-5 + Math.max(1e-4, effectiveGapM) / BULK_O2_DISPERSION_M2_PER_S)
-        : (membrane.oxygenPermeabilityMPerS.value ?? 2.0e-6);
+    const separator = resolveMembraneSeparator(config);
+    const kCrossRaw = !separator.present
+      ? 1 / (1 / 3.3e-5 + Math.max(1e-4, effectiveGapM) / BULK_O2_DISPERSION_M2_PER_S)
+      : (separator.oxygenTransferMPerS ?? 2.0e-6);
     const kCrossoverMPerS = Math.min(kOrrMPerS, Math.max(0, kCrossRaw));
 
     return {
@@ -595,10 +594,10 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
     rGdlRef / 3,
     rGdlRef + (Math.max(1e-4, effectiveGapM) - CHENG_2006_REF_GAP_M) / BULK_O2_DISPERSION_M2_PER_S
   );
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const separator = resolveMembraneSeparator(config);
   const rMemO2 =
-    membrane.id !== 'membraneless' && membrane.oxygenPermeabilityMPerS.value !== null
-      ? 1 / Math.max(1e-9, membrane.oxygenPermeabilityMPerS.value)
+    separator.present && separator.oxygenTransferMPerS !== null
+      ? 1 / Math.max(1e-9, separator.oxygenTransferMPerS)
       : 0;
   const kCrossRaw = 1 / (rOpenGapAdjusted + rMemO2);
   // Physical mass-conservation bound: crossover through a flooded GDL cannot exceed k_O2,ORR supply rate
@@ -834,6 +833,13 @@ export function buildManifestCatalogProvenance(
       keyStatuses: {
         areaSpecificResistanceOhmM2: membrane.areaSpecificResistanceOhmM2.status,
         oxygenPermeabilityMPerS: membrane.oxygenPermeabilityMPerS.status,
+        referenceThicknessM: membrane.thickness.reference.status,
+        ...(membrane.thickness.scaling
+          ? {
+              thicknessIndependentAsrFraction:
+                membrane.thickness.scaling.thicknessIndependentAsrFraction.status,
+            }
+          : {}),
       },
     },
     microbe: {
@@ -872,6 +878,108 @@ export function computeGeometryVolumeM3(geometry: ChamberGeometry): number {
   return geometry.widthM * geometry.heightM * geometry.depthM;
 }
 
+export interface ResolvedMembraneSeparator {
+  readonly membraneId: string;
+  /** True when a physical separator is present (any catalogue entry other than 'membraneless'). */
+  readonly present: boolean;
+  /** Catalogue reference thickness L_ref [m] (null when not applicable). */
+  readonly referenceThicknessM: number | null;
+  /** Thickness used by the solver [m] (null when not applicable). */
+  readonly effectiveThicknessM: number | null;
+  /** True when the user-selected thickness differs from the catalogue reference. */
+  readonly thicknessAdjusted: boolean;
+  /** Whether the catalogue supports a thickness law for this separator. */
+  readonly thicknessAdjustable: boolean;
+  /** True when a requested thickness was outside the separator's documented domain and not applied. */
+  readonly requestedThicknessIgnored: boolean;
+  /** Thickness-independent fraction φ of the reference ASR [1] (0 when no thickness law). */
+  readonly thicknessIndependentAsrFraction: number;
+  /** Area-specific resistance at the effective thickness and 25 °C [Ω·m²]. */
+  readonly asr25COhmM2: number;
+  /** Area-specific resistance at operating temperature [Ω·m²]. */
+  readonly asrOperatingOhmM2: number;
+  /** Ionic cross-section of the separator [m²]. */
+  readonly ionicAreaM2: number;
+  /** Separator ionic resistance [Ω]. */
+  readonly resistanceOhm: number;
+  /** O₂ mass-transfer coefficient at the effective thickness [m/s] (null when unknown / absent). */
+  readonly oxygenTransferMPerS: number | null;
+}
+
+/**
+ * Single source of truth for separator ionic resistance and O₂ transfer (Issue #23).
+ *
+ * Thickness law (only where the catalogue documents one, at fixed material state):
+ *   ASR(L) = ASR_ref · [φ + (1 − φ) · L / L_ref],   k_O2(L) = k_O2,ref · L_ref / L.
+ * Ionic area: Air-Cathode separators cover the cathode window (A_mem = A_c); the H-Cell keeps its
+ * established bridge-area approximation A_mem = 0.65 · min(A_a, A_c).
+ * Temperature: ASR scales with the membrane-ion mobility Arrhenius factor (E_a = 13 kJ/mol).
+ * `asrReferenceOverrideOhmM2` lets uncertainty sampling vary ASR_ref through the SAME law.
+ */
+export function resolveMembraneSeparator(
+  config: SimulationConfig,
+  options: { readonly asrReferenceOverrideOhmM2?: number } = {}
+): ResolvedMembraneSeparator {
+  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const present = membrane.id !== 'membraneless';
+  const scaling = membrane.thickness.scaling;
+  const referenceThicknessM = membrane.thickness.reference.value;
+  const requested = config.membraneThicknessM;
+  const thicknessAdjustable = present && scaling !== null && referenceThicknessM !== null;
+  const hasRequest = typeof requested === 'number' && Number.isFinite(requested);
+  // validateConfig rejects out-of-domain requests; direct solver calls never extrapolate silently:
+  // the reference thickness is used and the rejection is reported in `requestedThicknessIgnored`.
+  const requestInDomain =
+    thicknessAdjustable &&
+    hasRequest &&
+    requested >= scaling.adjustableRangeM[0] - 1e-12 &&
+    requested <= scaling.adjustableRangeM[1] + 1e-12;
+  const effectiveThicknessM = requestInDomain ? requested : referenceThicknessM;
+  const thicknessRatio =
+    thicknessAdjustable && effectiveThicknessM !== null && referenceThicknessM !== null
+      ? effectiveThicknessM / referenceThicknessM
+      : 1;
+  const phi = thicknessAdjustable
+    ? Math.min(1, Math.max(0, scaling.thicknessIndependentAsrFraction.value ?? 0))
+    : 0;
+
+  const asrRef = options.asrReferenceOverrideOhmM2 ?? membrane.areaSpecificResistanceOhmM2.value ?? 0;
+  const asr25COhmM2 = present ? asrRef * (phi + (1 - phi) * thicknessRatio) : 0;
+  const mobility = Kinetics.arrheniusFactor(
+    config.temperatureK,
+    PHYSICAL_CONSTANTS.EA_MEMBRANE_IONIC_J_PER_MOL,
+    PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+  );
+  const asrOperatingOhmM2 = asr25COhmM2 / Math.max(0.1, mobility);
+
+  const areas = resolveElectrodeAreas(config);
+  const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
+  const cathodeArea = Math.max(1e-6, areas.cathodeAreaM2);
+  const ionicAreaM2 =
+    config.topology === 'dual-chamber-hcell' ? 0.65 * Math.min(anodeArea, cathodeArea) : cathodeArea;
+  const resistanceOhm = present ? asrOperatingOhmM2 / ionicAreaM2 : 0;
+
+  const kRef = membrane.oxygenPermeabilityMPerS.value;
+  const oxygenTransferMPerS =
+    present && kRef !== null ? kRef / Math.max(1e-6, thicknessRatio) : null;
+
+  return {
+    membraneId: membrane.id,
+    present,
+    referenceThicknessM: present ? referenceThicknessM : null,
+    effectiveThicknessM: present ? effectiveThicknessM : null,
+    thicknessAdjusted: thicknessAdjustable && Math.abs(thicknessRatio - 1) > 1e-12,
+    thicknessAdjustable,
+    requestedThicknessIgnored: hasRequest && !requestInDomain,
+    thicknessIndependentAsrFraction: phi,
+    asr25COhmM2,
+    asrOperatingOhmM2,
+    ionicAreaM2,
+    resistanceOhm,
+    oxygenTransferMPerS,
+  };
+}
+
 /**
  * Derives physical ohmic resistance breakdown [Ω] from topology, geometry,
  * electrolyte conductivity, independent anode/cathode projected areas,
@@ -894,7 +1002,6 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
   const overrides = resolveResearchOverrides(config.researchOverrides);
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
 
   const areas = resolveElectrodeAreas(config);
   const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
@@ -908,16 +1015,8 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
   const electrolyteOhm =
     (bridgeFactor * porousGeom.effectiveSurfaceGapM) / (conductivity * effectiveCrossSectionM2);
 
-  // Membrane/separator ionic resistance scales with min(A_a, A_c) and aqueous ion mobility Arrhenius(T)
-  const membraneAreaFactor = config.topology === 'dual-chamber-hcell' ? 0.65 : 1.0;
-  const membraneAsr25 = membrane.areaSpecificResistanceOhmM2.value ?? 0;
-  const membraneMobilityFactor = Kinetics.arrheniusFactor(
-    config.temperatureK,
-    PHYSICAL_CONSTANTS.EA_MEMBRANE_IONIC_J_PER_MOL,
-    PHYSICAL_CONSTANTS.STANDARD_TEMP_K
-  );
-  const membraneAsr = membraneAsr25 / Math.max(0.1, membraneMobilityFactor);
-  const membraneOhm = membraneAsr / (Math.min(anodeArea, cathodeArea) * membraneAreaFactor);
+  // Separator ionic resistance: catalogue ASR at the effective thickness, Arrhenius(T), separator area
+  const membraneOhm = resolveMembraneSeparator(config).resistanceOhm;
 
   // Electrode substrate + catalyst + GDL projected-area resistance (each normalized to its own projected area)
   const anodeAsrBase = anode.areaSpecificResistanceOhmM2.value ?? 0.0005;
@@ -1144,6 +1243,20 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
   }
   if (!hasMembraneMaterial(config.membraneMaterialId)) {
     errors.push(`unknown membraneMaterialId: ${config.membraneMaterialId}`);
+  } else if (config.membraneThicknessM !== undefined && config.membraneThicknessM !== null) {
+    const scaling = getMembraneMaterial(config.membraneMaterialId).thickness.scaling;
+    const value = config.membraneThicknessM;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      errors.push('membraneThicknessM must be a finite number [m] or null');
+    } else if (scaling === null) {
+      errors.push(
+        `membraneThicknessM is not adjustable for separator "${config.membraneMaterialId}" (no evidence-backed thickness law); use null for the catalogue reference thickness`
+      );
+    } else if (value < scaling.adjustableRangeM[0] - 1e-12 || value > scaling.adjustableRangeM[1] + 1e-12) {
+      errors.push(
+        `membraneThicknessM must be within [${scaling.adjustableRangeM[0]}, ${scaling.adjustableRangeM[1]}] m for separator "${config.membraneMaterialId}"`
+      );
+    }
   }
   if (!hasGdl(config.gdlId)) {
     errors.push(`unknown gdlId: ${config.gdlId}`);

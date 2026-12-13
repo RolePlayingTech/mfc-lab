@@ -581,8 +581,10 @@ export function buildGroupEvaluationConfig(
   }
   if (topologyChanged && cfg.topology === 'air-cathode-mfc') {
     cfg.membraneMaterialId = 'membraneless';
+    cfg.membraneThicknessM = null;
   } else if (cfg.topology === 'dual-chamber-hcell' && cfg.membraneMaterialId === 'membraneless') {
     cfg.membraneMaterialId = 'nafion-117';
+    cfg.membraneThicknessM = null;
   }
 
   cfg.anodeAreaM2 = metadata.anodeAreaM2;

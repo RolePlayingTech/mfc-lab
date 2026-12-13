@@ -632,6 +632,21 @@ export function diffExperimentConfig(
     });
   }
 
+  // Separator thickness: null/absent both mean "catalogue reference thickness".
+  const prevMemL = experimentConfig.membraneThicknessM ?? null;
+  const currMemL = liveConfig.membraneThicknessM ?? null;
+  if (
+    (prevMemL === null) !== (currMemL === null) ||
+    (prevMemL !== null && currMemL !== null && !valuesEqual(prevMemL, currMemL))
+  ) {
+    fields.push({
+      key: 'membraneThicknessM',
+      category: 'structural',
+      previousValue: prevMemL === null ? 'reference' : prevMemL,
+      currentValue: currMemL === null ? 'reference' : currMemL,
+    });
+  }
+
   const prevOvSig = serializeOverridesDigest(experimentConfig.researchOverrides);
   const currOvSig = serializeOverridesDigest(liveConfig.researchOverrides);
   if (prevOvSig !== currOvSig) {

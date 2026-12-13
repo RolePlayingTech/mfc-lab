@@ -1,0 +1,185 @@
+import {
+  getMembraneMaterial,
+  MEMBRANE_MATERIALS,
+  type MembraneMaterialRecord,
+} from '../../data/catalogs/materials.ts';
+import { formatLengthM, formatLocaleNumber } from '../../i18n/format.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
+import { resolveMembraneSeparator } from '../../simulation/engine.ts';
+import type { SimulationConfig } from '../../simulation/types.ts';
+import { ProvenanceDrawer, type ProvenanceRowItem } from './ProvenanceDrawer.tsx';
+
+interface SeparatorSelectorProps {
+  readonly config: SimulationConfig;
+  readonly t: TranslationDictionary;
+  readonly locale: Locale;
+  readonly disabled: boolean;
+  readonly onUpdate: (patch: Partial<SimulationConfig>) => void;
+}
+
+/** Slider resolution: 1 µm for dense membranes (< 1 mm), 0.1 mm for porous walls. */
+function sliderStepM(rangeM: readonly [number, number]): number {
+  return rangeM[1] < 1e-3 ? 1e-6 : 1e-4;
+}
+
+function optionsForTopology(config: SimulationConfig): readonly MembraneMaterialRecord[] {
+  if (config.topology !== 'dual-chamber-hcell') return MEMBRANE_MATERIALS;
+  // A two-chamber H-Cell without a separator is not physical; keep a legacy value visible only.
+  return MEMBRANE_MATERIALS.filter(
+    (m) => m.id !== 'membraneless' || config.membraneMaterialId === 'membraneless'
+  );
+}
+
+/**
+ * Catalogue-first separator / membrane selection with reference thickness, basis and — only
+ * where the catalogue documents a thickness law — an adjustable thickness (Issue #23).
+ */
+export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: SeparatorSelectorProps) {
+  const s = t.parameters.separator;
+  const fields = t.research.provenanceInspector.fields;
+  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const resolved = resolveMembraneSeparator(config);
+  const scaling = membrane.thickness.scaling;
+  const isHcell = config.topology === 'dual-chamber-hcell';
+
+  const topologyNote = isHcell
+    ? membrane.id === 'membraneless'
+      ? s.hcellMembranelessWarning
+      : s.hcellNote
+    : membrane.id === 'membraneless'
+      ? s.openElectrolyteNote
+      : s.airCathodeNote;
+
+  const rows: ProvenanceRowItem[] = [
+    { key: 'areaSpecificResistanceOhmM2', label: fields.membraneAsr, quantity: membrane.areaSpecificResistanceOhmM2, extraNote: membrane.areaSpecificResistanceOhmM2.note },
+    { key: 'oxygenPermeabilityMPerS', label: fields.membranePermeability, quantity: membrane.oxygenPermeabilityMPerS, extraNote: membrane.oxygenPermeabilityMPerS.note },
+    { key: 'referenceThicknessM', label: fields.membraneThickness, quantity: membrane.thickness.reference, extraNote: membrane.thickness.reference.note },
+    ...(scaling
+      ? [
+          {
+            key: 'thicknessIndependentAsrFraction',
+            label: fields.membraneFixedAsrFraction,
+            quantity: scaling.thicknessIndependentAsrFraction,
+            extraNote: [scaling.thicknessIndependentAsrFraction.note, scaling.rangeBasis]
+              .filter(Boolean)
+              .join(' '),
+          },
+        ]
+      : []),
+    { key: 'oxygenCrossoverFactor', label: fields.membraneCrossover, quantity: membrane.oxygenCrossoverFactor },
+  ];
+
+  const handleMaterialChange = (membraneMaterialId: string) => {
+    // Thickness is material-specific: an explicit reset to the new catalogue reference (shown in
+    // the UI) is safer than carrying a Nafion thickness onto a ceramic wall.
+    onUpdate({ membraneMaterialId, membraneThicknessM: null });
+  };
+
+  return (
+    <div className="select-field separator-field" data-testid="separator-field">
+      <label htmlFor="select-membrane-type">{t.parameters.membraneType}</label>
+      <select
+        id="select-membrane-type"
+        disabled={disabled}
+        value={config.membraneMaterialId}
+        onChange={(e) => handleMaterialChange(e.target.value)}
+      >
+        {optionsForTopology(config).map((m) => (
+          <option key={m.id} value={m.id}>
+            {locale === 'pl' ? m.namePl : m.name}
+          </option>
+        ))}
+      </select>
+      <small className="catalog-note" data-testid="separator-topology-note">
+        {topologyNote}
+      </small>
+
+      {resolved.present && (
+        <dl className="separator-facts" data-testid="separator-facts">
+          <div>
+            <dt>{s.referenceThickness}</dt>
+            <dd data-testid="separator-reference-thickness">
+              {resolved.referenceThicknessM !== null
+                ? `${formatLengthM(resolved.referenceThicknessM, locale)} (${s.thicknessStates[membrane.thickness.state]})`
+                : '—'}
+            </dd>
+          </div>
+          <div>
+            <dt>{s.asr25}</dt>
+            <dd data-testid="separator-asr">
+              {formatLocaleNumber(resolved.asr25COhmM2 * 1e4, locale, { maximumFractionDigits: 1 })} Ω·cm²
+            </dd>
+          </div>
+          <div>
+            <dt>{s.resistance}</dt>
+            <dd data-testid="separator-resistance">
+              {formatLocaleNumber(resolved.resistanceOhm, locale, { maximumFractionDigits: 2 })} {t.units.ohms}
+            </dd>
+          </div>
+          <div>
+            <dt>{s.oxygenTransfer}</dt>
+            <dd data-testid="separator-o2-transfer">
+              {resolved.oxygenTransferMPerS !== null
+                ? `${formatLocaleNumber(resolved.oxygenTransferMPerS * 1e6, locale, { maximumFractionDigits: 2 })} × 10⁻⁶ m/s`
+                : '—'}
+            </dd>
+          </div>
+        </dl>
+      )}
+
+      {resolved.present && scaling && resolved.effectiveThicknessM !== null && (
+        <div className={`slider-field ${disabled ? 'control-disabled' : ''}`}>
+          <div className="slider-header">
+            <span>{s.thicknessSlider}</span>
+            <strong data-testid="separator-thickness-value">
+              {formatLengthM(resolved.effectiveThicknessM, locale)}
+            </strong>
+          </div>
+          <input
+            type="range"
+            aria-label={s.thicknessSlider}
+            data-testid="separator-thickness-slider"
+            min={scaling.adjustableRangeM[0]}
+            max={scaling.adjustableRangeM[1]}
+            step={sliderStepM(scaling.adjustableRangeM)}
+            disabled={disabled}
+            value={resolved.effectiveThicknessM}
+            onChange={(e) => onUpdate({ membraneThicknessM: Number(e.target.value) })}
+          />
+          <small className="catalog-note" data-testid="separator-adjustable-note">
+            {s.adjustableNote
+              .replace('{min}', formatLengthM(scaling.adjustableRangeM[0], locale))
+              .replace('{max}', formatLengthM(scaling.adjustableRangeM[1], locale))}
+          </small>
+          {resolved.thicknessAdjusted && (
+            <button
+              type="button"
+              className="link-button"
+              data-testid="separator-thickness-reset"
+              disabled={disabled}
+              onClick={() => onUpdate({ membraneThicknessM: null })}
+            >
+              {s.resetThickness}
+            </button>
+          )}
+        </div>
+      )}
+      {resolved.present && !scaling && (
+        <small className="catalog-note" data-testid="separator-fixed-note">
+          {s.fixedNote}
+        </small>
+      )}
+
+      {resolved.present && (
+        <ProvenanceDrawer
+          testId="provenance-drawer-membrane"
+          t={t}
+          rows={rows}
+          footerSource={membrane.reference}
+          footerLicense={membrane.license}
+          footnote={`${scaling ? `${s.thicknessLawNote} ` : ''}${s.schematicNote}`}
+        />
+      )}
+    </div>
+  );
+}

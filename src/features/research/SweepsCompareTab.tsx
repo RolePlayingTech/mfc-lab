@@ -85,6 +85,12 @@ export function SweepsCompareTab({
   locale,
 }: SweepsCompareTabProps) {
   const dict = SWEEPS_I18N[locale];
+  /** Localized display name for a matrix candidate (stable catalogue IDs, data unchanged). */
+  const matrixItemName = (category: BatchMatrixCategory, id: string, fallback: string): string => {
+    if (category === 'anode') return t.research.materialLabels.anodes[id]?.name ?? fallback;
+    if (category === 'cathode') return t.research.materialLabels.cathodes[id]?.name ?? fallback;
+    return fallback;
+  };
   const compute = useComputeWorker();
   const [subTab, setSubTab] = useState<SweepsSubTabId>('ab-runs');
 
@@ -724,7 +730,7 @@ export function SweepsCompareTab({
                       disabled={!checked && selectedMatrixIds.length >= 8}
                       onChange={() => toggleMatrixCandidate(opt.id)}
                     />
-                    <span>{opt.name}</span>
+                    <span>{matrixItemName(matrixCategory, opt.id, opt.name)}</span>
                   </label>
                 );
               })}
@@ -798,7 +804,7 @@ export function SweepsCompareTab({
                     {sortedMatrixRows.map((row) => (
                       <tr key={row.id}>
                         <td title={row.baselineDisclosure}>
-                          <strong>{row.name}</strong>
+                          <strong>{matrixItemName(matrixResult.category, row.id, row.name)}</strong>
                         </td>
                         <td>{row.fixedLoadPowerMWPerM2.toFixed(1)}</td>
                         <td>{row.peakPowerMWPerM2.toFixed(1)}</td>

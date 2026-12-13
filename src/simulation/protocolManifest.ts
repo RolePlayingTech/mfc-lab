@@ -32,7 +32,8 @@ import type {
 export const PROTOCOL_MANIFEST_SCHEMA_VERSION = '0.8.0' as const;
 export type ProtocolManifestSchemaVersion = typeof PROTOCOL_MANIFEST_SCHEMA_VERSION;
 
-export const MODEL_VERSION = 'mfc-lab-model-0.8.0' as const;
+// 0.9.0: separator thickness law + A_mem = A_c (Air-Cathode), Nafion 117 k_O2 corrected to Kim et al. 2007 (Issue #23)
+export const MODEL_VERSION = 'mfc-lab-model-0.9.0' as const;
 export const SOLVER_VERSION = 'rk4-l1-fvm40-l2-v0.8.0' as const;
 export const EVENT_TIME_EPS_S = 1e-6;
 

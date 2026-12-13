@@ -880,6 +880,50 @@ button:hover:not(:disabled) {
   color: var(--muted);
 }
 
+/* Separator / membrane facts (Issue #23): reference thickness, ASR, resistance, O₂ transfer */
+.separator-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  margin: 4px 0 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  font-size: 0.72rem;
+}
+
+.separator-facts div {
+  min-width: 0;
+}
+
+.separator-facts dt {
+  color: var(--muted);
+}
+
+.separator-facts dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.separator-field .link-button {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent, #2563eb);
+  font-size: 0.72rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.separator-field .link-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 /* Progressive-disclosure Provenance & Physical Basis Inspector (Issue #3) */
 .provenance-drawer {
   margin-top: 4px;

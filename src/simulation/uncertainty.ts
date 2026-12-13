@@ -26,6 +26,7 @@ import {
   evaluateCircuit,
   resolveCanonicalOverridePath,
   resolveElectrodeAreas,
+  resolveMembraneSeparator,
   resolveResearchOverrides,
 } from './engine.ts';
 import { analyzePolarizationCurve } from './analytics.ts';
@@ -733,7 +734,7 @@ export function buildUncertaintySampleConfig(
   const membrane = getMembraneMaterial(cfg.membraneMaterialId);
   const microbe = getMicrobe(cfg.microbeId);
   const resolvedBase = resolveResearchOverrides(cfg.researchOverrides);
-  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(cfg);
+  const { cathodeAreaM2 } = resolveElectrodeAreas(cfg);
   const isAirCathode = cfg.topology === 'air-cathode-mfc' && gdl.architecture !== 'submerged-aqueous';
 
   const valMap = new Map<SourcedUncertaintyParamId, number>();
@@ -809,13 +810,10 @@ export function buildUncertaintySampleConfig(
   }
   const sampledMemAsr = valMap.get('membrane.areaSpecificResistanceOhmM2');
   if (sampledMemAsr !== undefined && membrane.areaSpecificResistanceOhmM2.value !== null) {
-    const geomArea = Math.sqrt(Math.max(1e-9, anodeAreaM2 * cathodeAreaM2));
-    const memTempScale = Math.exp(
-      (PHYSICAL_CONSTANTS.EA_MEMBRANE_IONIC_J_PER_MOL / PHYSICAL_CONSTANTS.GAS_CONSTANT) *
-        (1 / cfg.temperatureK - 1 / PHYSICAL_CONSTANTS.STANDARD_TEMP_K)
-    );
+    // Same separator law as evaluateCircuit (thickness, area basis, Arrhenius) — no duplicate formula.
     deltaOhmicOhm +=
-      ((sampledMemAsr - membrane.areaSpecificResistanceOhmM2.value) * memTempScale) / geomArea;
+      resolveMembraneSeparator(cfg, { asrReferenceOverrideOhmM2: sampledMemAsr }).resistanceOhm -
+      resolveMembraneSeparator(cfg).resistanceOhm;
   }
   if (Math.abs(deltaOhmicOhm) > 1e-12) {
     const baseContactR =

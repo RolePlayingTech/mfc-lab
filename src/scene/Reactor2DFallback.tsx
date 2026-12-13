@@ -1,7 +1,8 @@
 import type { KeyboardEvent } from 'react';
 import { getAnodeMaterial, getGdl, getMembraneMaterial } from '../data/catalogs/materials.ts';
 import type { TranslationDictionary } from '../i18n/types.ts';
-import { resolveElectrodeAreas } from '../simulation/engine.ts';
+import { resolveElectrodeAreas, resolveMembraneSeparator } from '../simulation/engine.ts';
+import { separatorSchematicThickness } from './separatorSchematic.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
 import { extractL2FieldMeta, sampleScientificColormap } from './overlays/l2Colormaps.ts';
 import type { ReactorPartId, StudioTheme } from './types.ts';
@@ -61,6 +62,9 @@ export function Reactor2DFallback({
 
   const gdl = getGdl(config.gdlId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
+  // Schematic (not-to-scale) separator width in SVG px, log-scaled like the 3D slab (Nafion 117 ≈ 8 px).
+  const separatorWidthPx =
+    (separatorSchematicThickness(resolveMembraneSeparator(config).effectiveThicknessM) / 0.022) * 8;
   const gdlShortLabel =
     gdl.architecture === 'rolled-ac-mesh'
       ? 'PTFE/SS'
@@ -255,12 +259,12 @@ export function Reactor2DFallback({
               Lₐ {anodeThicknessMm.toFixed(1)}mm{l2Stops ? ' · L2 S(x)' : ''}
             </text>
             {/* Optional electrolyte-facing separator (schematic thickness). */}
-            {membrane.id !== 'membraneless' && (
+            {membrane.id !== 'membraneless' && separatorWidthPx > 0 && (
               <rect
                 data-testid="air-cathode-separator-2d"
-                x="446"
+                x={454 - separatorWidthPx}
                 y={cathodeY}
-                width="8"
+                width={separatorWidthPx}
                 height={cathodeHeight}
                 fill={membrane.color}
                 stroke={strokeFor('membrane', '#6366f1')}

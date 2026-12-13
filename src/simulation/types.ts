@@ -153,6 +153,12 @@ export interface SimulationConfig {
   cathodeMaterialId: string;
   surfaceTreatmentId: string;
   membraneMaterialId: string;
+  /**
+   * Separator thickness L_mem [m] on the catalogue reference basis (Issue #23). `null`/absent uses
+   * the catalogue reference thickness. Only accepted for separators whose catalogue record carries
+   * an evidence-backed thickness law, and only inside its documented adjustable range.
+   */
+  membraneThicknessM?: number | null;
   microbeId: string;
   /** Feed / electron-donor substrate chemistry (checked against organism compatibility in L1) */
   substrateType: SubstrateType;

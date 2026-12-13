@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { detectInitialLocale, dictionaries, formatUnit } from '../../src/i18n/index.ts';
-import { ANODE_MATERIALS, CATHODE_MATERIALS } from '../../src/data/catalogs/materials.ts';
+import {
+  ANODE_MATERIALS,
+  ANODE_SURFACE_TREATMENTS,
+  CATHODE_ASSEMBLY_PRESETS,
+  CATHODE_MATERIALS,
+  GDL_CATALOG,
+  MEMBRANE_MATERIALS,
+} from '../../src/data/catalogs/materials.ts';
+import { formatLengthM, formatLocaleNumber } from '../../src/i18n/format.ts';
 
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -84,5 +92,50 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
   it('formats finite and non-finite unit values safely', () => {
     expect(formatUnit(1.234, 'V', 2)).toBe('1.23 V');
     expect(formatUnit(Number.NaN, 'V', 2)).toBe('— V');
+  });
+  it('localizes all anode surface treatments, GDLs and cathode presets in Polish by stable ID (Issue #22)', () => {
+    const pl = dictionaries.pl.research.materialLabels;
+    const en = dictionaries.en.research.materialLabels;
+    const cases: [string, readonly { id: string }[], Record<string, { name: string; description: string }>][] = [
+      ['treatments', ANODE_SURFACE_TREATMENTS, pl.treatments],
+      ['gdls', GDL_CATALOG, pl.gdls],
+      ['cathodePresets', CATHODE_ASSEMBLY_PRESETS, pl.cathodePresets],
+    ];
+    for (const [label, catalogue, plMap] of cases) {
+      const enMap = en[label as 'treatments' | 'gdls' | 'cathodePresets'];
+      expect(Object.keys(plMap).sort()).toEqual(catalogue.map((c) => c.id).sort());
+      expect(Object.keys(enMap).sort()).toEqual(catalogue.map((c) => c.id).sort());
+      for (const { id } of catalogue) {
+        expect(plMap[id].name.length).toBeGreaterThan(3);
+        expect(plMap[id].description.length).toBeGreaterThan(20);
+        // Polish text must not just echo the English catalogue string.
+        expect(plMap[id].name).not.toBe(enMap[id].name);
+        expect(plMap[id].description).not.toBe(enMap[id].description);
+      }
+    }
+    expect(pl.treatments['heat-450'].name).toBe('Obróbka termiczna (450 °C, powietrze, 30 min)');
+    expect(pl.treatments.none.name).toBe('Bez obróbki (stan dostawy)');
+    expect(pl.treatments['cnt-coating'].name).toContain('CNT');
+    expect(Object.keys(pl.gdlArchitectures).sort()).toEqual(Object.keys(en.gdlArchitectures).sort());
+    expect(new Set(GDL_CATALOG.map((g) => g.architecture)).size).toBeLessThanOrEqual(Object.keys(pl.gdlArchitectures).length);
+    for (const g of GDL_CATALOG) expect(pl.gdlArchitectures[g.architecture]).toBeDefined();
+  });
+
+  it('formats user-facing numbers and lengths per locale without touching catalogue data', () => {
+    expect(formatLocaleNumber(1.3, 'pl')).toBe('1,3');
+    expect(formatLocaleNumber(1.3, 'en')).toBe('1.3');
+    expect(formatLengthM(183e-6, 'en')).toBe('183 µm');
+    expect(formatLengthM(4.5e-3, 'pl')).toBe('4,5 mm');
+    expect(formatLocaleNumber(Number.NaN, 'en')).toBe('—');
+  });
+
+  it('provides complete separator wording in both locales (Issue #23)', () => {
+    for (const locale of ['en', 'pl'] as const) {
+      const sep = dictionaries[locale].parameters.separator;
+      expect(sep.adjustableNote).toContain('{min}');
+      expect(sep.adjustableNote).toContain('{max}');
+      for (const m of MEMBRANE_MATERIALS) expect(sep.thicknessStates[m.thickness.state].length).toBeGreaterThan(3);
+    }
+    expect(dictionaries.pl.parameters.separator.thicknessSlider).toBe('Grubość separatora');
   });
 });

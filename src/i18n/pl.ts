@@ -187,8 +187,34 @@ export const pl: TranslationDictionary = {
     cathodeTreatmentDeferredNote:
       'Formulacja katalizatora katody, obciążenie i warstwy PTFE GDL są konfigurowane osobno poniżej.',
     membraneType: 'Separator / membrana',
-    airCathodeSeparatorNote:
-      'Wybierz układ bez membrany lub separator po stronie elektrolitu. Model wykorzystuje katalogowy opór jonowy i współczynnik transportu tlenu. Grubość na wizualizacji jest schematyczna; nie jest parametrem regulowanym.',
+    separator: {
+      openElectrolyteNote:
+        'Bez separatora: drogę jonów i przenikanie tlenu do anody wyznaczają rozstaw elektrod i warstwa GDL.',
+      airCathodeNote:
+        'Opcjonalny separator po stronie elektrolitu, przy warstwie katalizatora (prasowany na gorąco lub dociśnięty). Dodaje opór jonowy i szeregowy opór transportu O₂; katalizator, jego obciążenie i GDL pozostają niezależne.',
+      hcellNote: 'Ogniwo H-Cell wymaga separatora między komorą anodową a katodową.',
+      hcellMembranelessWarning:
+        'H-Cell bez separatora nie jest fizycznym ogniwem dwukomorowym; ta wartość pochodzi ze starszej konfiguracji.',
+      referenceThickness: 'Grubość referencyjna',
+      thicknessUsed: 'Grubość w modelu',
+      thicknessStates: {
+        dry_nominal: 'na sucho, nominalna',
+        as_supplied: 'w stanie dostawy',
+        not_applicable: 'nie dotyczy',
+      },
+      asr25: 'Opór powierzchniowy jonowy (25 °C)',
+      resistance: 'Opór separatora',
+      oxygenTransfer: 'Współczynnik przenikania O₂',
+      thicknessSlider: 'Grubość separatora',
+      resetThickness: 'Przywróć grubość referencyjną',
+      adjustableNote:
+        'Regulacja tylko w przebadanym zakresie {min}–{max}. Cieńszy separator obniża opór jonowy, ale przepuszcza więcej tlenu, więc moc może wzrosnąć lub spaść zależnie od dominującej straty.',
+      fixedNote:
+        'Jedna handlowa grubość i brak udokumentowanej zależności od grubości: wartość informacyjna, bez regulacji.',
+      thicknessLawNote:
+        'Model: ASR(L) = ASR_ref·[φ + (1−φ)·L/L_ref], k_O₂(L) = k_O₂,ref·L_ref/L przy stałym stanie materiału. φ to część oporu referencyjnego niezależna od grubości.',
+      schematicNote: 'Grubość separatora w widoku 3D/2D jest schematyczna, nie w skali.',
+    },
     microbeSpecies: 'Dominujący mikroorganizm elektrogenny (16)',
     electrogenStrengths: {
       strong: 'silna',
@@ -649,6 +675,101 @@ export const pl: TranslationDictionary = {
           preparationMethod: 'Gotowa elektroda metalowa bez dodatkowej obróbki',
         },
       },
+      treatments: {
+        none: {
+          name: 'Bez obróbki (stan dostawy)',
+          description: 'Powierzchnia elektrody w stanie dostawy, bez obróbki chemicznej ani termicznej.',
+        },
+        'heat-450': {
+          name: 'Obróbka termiczna (450 °C, powietrze, 30 min)',
+          description:
+            'Usuwa preparację technologiczną z włókien, oczyszcza ich powierzchnię i zwiększa powierzchnię dostępną po zwilżeniu.',
+        },
+        'acid-hno3': {
+          name: 'Trawienie kwasem azotowym (HNO₃, 70 °C)',
+          description: 'Oczyszcza powierzchnię, zwiększa jej hydrofilowość i liczbę grup karboksylowych.',
+        },
+        ammonia: {
+          name: 'Obróbka amoniakiem (NH₃, 700 °C)',
+          description:
+            'Wprowadza dodatni ładunek powierzchniowy i grupy azotowe, które ułatwiają przyleganie bakterii elektrogennych.',
+        },
+        pani: {
+          name: 'Powłoka z polianiliny (PANI)',
+          description: 'Przewodząca powłoka polimerowa ułatwiająca przenoszenie ładunku na granicy elektroda–biofilm.',
+        },
+        'cnt-coating': {
+          name: 'Powłoka z nanorurek węglowych (CNT)',
+          description: 'Nadaje nanostrukturalną, przewodzącą chropowatość powierzchni makroporowatej anody.',
+        },
+        'plasma-o2': {
+          name: 'Obróbka plazmą tlenową (O₂)',
+          description: 'Aktywuje powierzchnię, wprowadzając hydrofilowe tlenowe grupy funkcyjne.',
+        },
+      },
+      gdls: {
+        'ptfe-4dl': {
+          name: 'Tkanina węglowa z PTFE (4 warstwy dyfuzyjne)',
+          description:
+            'Standardowa 4-warstwowa warstwa dyfuzji gazu z PTFE (Cheng i Logan 2006): równoważy dostęp tlenu z ograniczeniem przesiąkania wody i przenikania O₂ do anody.',
+        },
+        'ptfe-0dl': {
+          name: 'Tkanina węglowa bez PTFE (0 warstw dyfuzyjnych)',
+          description:
+            'Niepowlekana tkanina daje największy strumień O₂ (j_lim,O2), ale też największe przenikanie O₂ do anody (niższa wydajność kulombowska) i większe ryzyko przesiąkania wody oraz zalewania.',
+        },
+        'ptfe-2dl': {
+          name: 'Tkanina węglowa z PTFE (2 warstwy dyfuzyjne)',
+          description: 'Lekka powłoka dyfuzyjna z PTFE — większy strumień i większe przenikanie O₂ niż w układzie 4-warstwowym.',
+        },
+        'ptfe-6dl': {
+          name: 'Tkanina węglowa z PTFE (6 warstw dyfuzyjnych)',
+          description: 'Grubsza bariera hydrofobowa dodatkowo ogranicza przenikanie O₂ kosztem niższego j_lim,O2.',
+        },
+        'ptfe-8dl': {
+          name: 'Tkanina węglowa z PTFE (8 warstw dyfuzyjnych)',
+          description: 'Gruba, 8-warstwowa bariera z PTFE silnie ogranicza przenikanie O₂ i jednocześnie zawęża transport tlenu do katody.',
+        },
+        'rolled-ac-mesh': {
+          name: 'Walcowana warstwa węgla aktywnego z PTFE na siatce stalowej',
+          description: 'Tania, skalowalna katoda powietrzna z walcowanego węgla aktywnego i PTFE na siatce ze stali nierdzewnej.',
+        },
+        'submerged-aqueous': {
+          name: 'Katoda zanurzona w katolicie (bez warstwy GDL)',
+          description:
+            'Katoda dwukomorowa zanurzona w napowietrzanym katolicie; tlen dociera przez wodną warstwę przyścienną.',
+        },
+      },
+      cathodePresets: {
+        'air-ptc-05-4dl': {
+          name: 'Wzorzec katody powietrznej: Pt/C (0,5 mg/cm²) + GDL z PTFE (4 warstwy)',
+          description: 'Klasyczny laboratoryjny zestaw odniesienia jednokomorowej katody powietrznej (Cheng i Logan 2006).',
+        },
+        'air-fe-n-c-4dl': {
+          name: 'Bez metali szlachetnych M–N–C: Fe–N–C (2,0 mg/cm²) + GDL z PTFE (4 warstwy)',
+          description: 'Pirolizowany katalizator Fe–N–C z tkaniną węglową z 4 warstwami dyfuzyjnymi PTFE.',
+        },
+        'air-mno2-4dl': {
+          name: 'Tlenek bez metali szlachetnych: MnO₂ (3,0 mg/cm²) + GDL z PTFE (4 warstwy)',
+          description: 'Powszechnie dostępny katalizator MnO₂ z tkaniną węglową z 4 warstwami dyfuzyjnymi PTFE.',
+        },
+        'air-ac-rolled': {
+          name: 'Do skalowania w ściekach: walcowany węgiel aktywny (30 mg/cm²) + PTFE na siatce stalowej',
+          description: 'Katoda z walcowanego węgla aktywnego bez metali szlachetnych do długotrwałej pracy w ściekach.',
+        },
+        'hcell-ptc-submerged': {
+          name: 'H-Cell, katoda zanurzona: Pt/C (0,5 mg/cm²) w napowietrzanym katolicie',
+          description: 'Standardowa zanurzona katoda Pt/C w układzie dwukomorowym, bez warstwy GDL od strony powietrza.',
+        },
+      },
+      gdlArchitectures: {
+        'air-breathing-ptfe': 'Tkanina węglowa z PTFE od strony powietrza',
+        'rolled-ac-mesh': 'Walcowany węgiel aktywny z PTFE na siatce stalowej',
+        'bare-cloth': 'Tkanina węglowa bez warstw dyfuzyjnych PTFE',
+        'submerged-aqueous': 'Katoda zanurzona (bez strony powietrznej)',
+      },
+      treatmentMultiplierCaveat:
+        'Mnożniki są poglądowymi danymi wejściowymi modelu z pojedynczych badań, a nie zmierzonymi uniwersalnymi zyskami; źródła poniżej.',
     },
     provenanceTags: {
       illustrative: 'Ilustracyjny',
@@ -766,6 +887,8 @@ export const pl: TranslationDictionary = {
         membraneAsr: 'Opór jonowy separatora (ASR)',
         membraneCrossover: 'Starszy wsp. przenikania O₂',
         membranePermeability: 'Przepuszczalność O₂ separatora (k_O2,mem)',
+        membraneThickness: 'Grubość referencyjna separatora L_ref',
+        membraneFixedAsrFraction: 'Udział oporu niezależny od grubości φ',
         tempWindow: 'Okno temperatury wzrostu',
         phWindow: 'Okno tolerancji pH',
         midpointPotential: 'Potencjał redoks EET',

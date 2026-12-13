@@ -7,9 +7,10 @@ import {
   getGdl,
   getMembraneMaterial,
 } from '../../data/catalogs/materials.ts';
-import { resolveResearchOverrides } from '../../simulation/engine.ts';
+import { resolveMembraneSeparator, resolveResearchOverrides } from '../../simulation/engine.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../../simulation/types.ts';
 import type { ProceduralTexturePool } from '../materials/proceduralTextures.ts';
+import { separatorSchematicThickness } from '../separatorSchematic.ts';
 import { L2FieldSlice3D } from '../overlays/L2FieldSlice3D.tsx';
 import type {
   CameraPreset,
@@ -132,6 +133,9 @@ export function AirCathodeAssembly({
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
   const gdl = getGdl(config.gdlId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const separatorVisualT = separatorSchematicThickness(
+    resolveMembraneSeparator(config).effectiveThicknessM
+  );
   const overrides = resolveResearchOverrides(config.researchOverrides);
   const effectiveSw = overrides.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12;
 
@@ -369,17 +373,18 @@ export function AirCathodeAssembly({
 
       {/* Open-Air Cathode Assembly (Catalyst layer + Microporous PTFE GDL + Fine Woven SS Screen + EPDM + Window) */}
       <group name="air_cathode_assembly" position={[cathodeX, 0, 0]}>
-        {/* Optional electrolyte-facing separator; exaggerated thickness for schematic visibility only. */}
-        {membrane.id !== 'membraneless' && (
+        {/* Optional electrolyte-facing separator; schematic log-scaled thickness (not to scale),
+            cathode-side face fixed against the catalyst layer. */}
+        {membrane.id !== 'membraneless' && separatorVisualT > 0 && (
           <mesh
             name="air_cathode_separator"
-            position={[-0.054 - explode * 0.18, 0, 0]}
+            position={[-0.043 - separatorVisualT / 2 - explode * 0.18, 0, 0]}
             onClick={(e) => {
               e.stopPropagation();
               onSelectPart('membrane');
             }}
           >
-            <boxGeometry args={[0.022, cathodeSide, cathodeSide]} />
+            <boxGeometry args={[separatorVisualT, cathodeSide, cathodeSide]} />
             <meshStandardMaterial
               color={membrane.color}
               roughness={0.65}

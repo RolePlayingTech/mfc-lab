@@ -152,7 +152,12 @@ describe('L1 Dual-Chamber H-Cell vs Air-Cathode MFC physics', () => {
     expect(snap.state.cumulativeEnergyJ).toBeGreaterThan(0);
 
     expect(state30dChunked.codKgPerM3).toBeCloseTo(state30dSingle.codKgPerM3, 12);
-    expect(state30dChunked.cumulativeEnergyJ).toBeCloseTo(state30dSingle.cumulativeEnergyJ, 12);
+    // Relative tolerance: |E| ≈ 10³ J, so an absolute 5e-13 J bound sits at ~4 ulp and flips with
+    // round-off order; 1e-12 relative is still ~10⁴ below any physically meaningful drift.
+    expect(
+      Math.abs(state30dChunked.cumulativeEnergyJ - state30dSingle.cumulativeEnergyJ) /
+        Math.abs(state30dSingle.cumulativeEnergyJ)
+    ).toBeLessThan(1e-12);
 
     // Also verify continuous-flow steady state preserves mass conservation & sustained power at Day 10
     const cont10d = stepSimulation(

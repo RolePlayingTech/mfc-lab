@@ -81,6 +81,8 @@ function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
       return t.parameters.surfaceTreatment;
     case 'membraneMaterialId':
       return t.parameters.membraneType;
+    case 'membraneThicknessM':
+      return t.parameters.separator.thicknessSlider;
     case 'microbeId':
       return t.parameters.microbeSpecies;
     case 'substrateType':
@@ -162,6 +164,9 @@ function formatDiffValue(
     ) {
       return t.parameters.anodeCollectors[val];
     }
+    if (key === 'membraneThicknessM' && val === 'reference') {
+      return t.parameters.separator.referenceThickness;
+    }
     if (key === 'gapConvention') {
       return val === 'fixed_chamber_depth'
         ? t.parameters.gapFixedDepth
@@ -198,6 +203,10 @@ function formatDiffValue(
       return `${(val * 100).toFixed(1)} ${t.units.centimeters}`;
     case 'anodeThicknessM':
       return `${(val * 1000).toFixed(1)} ${t.units.millimeters}`;
+    case 'membraneThicknessM':
+      return val < 1e-3
+        ? `${(val * 1e6).toFixed(0)} ${t.units.micrometers}`
+        : `${(val * 1000).toFixed(1)} ${t.units.millimeters}`;
     case 'anodeActiveFaces':
       return val === 2 ? t.parameters.anodeActiveFaceTwo : t.parameters.anodeActiveFaceOne;
     case 'anodeVolumeM3':

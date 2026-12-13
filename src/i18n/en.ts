@@ -1,5 +1,11 @@
 import type { TranslationDictionary } from './types.ts';
-import { ANODE_MATERIALS, CATHODE_MATERIALS } from '../data/catalogs/materials.ts';
+import {
+  ANODE_MATERIALS,
+  ANODE_SURFACE_TREATMENTS,
+  CATHODE_ASSEMBLY_PRESETS,
+  CATHODE_MATERIALS,
+  GDL_CATALOG,
+} from '../data/catalogs/materials.ts';
 
 const materialLabels: TranslationDictionary['research']['materialLabels'] = {
   anodes: Object.fromEntries(
@@ -21,6 +27,24 @@ const materialLabels: TranslationDictionary['research']['materialLabels'] = {
       },
     ] as const)
   ),
+  // English labels are read from the catalogue itself (single source of truth).
+  treatments: Object.fromEntries(
+    ANODE_SURFACE_TREATMENTS.map((tr) => [tr.id, { name: tr.name, description: tr.effect }] as const)
+  ),
+  gdls: Object.fromEntries(
+    GDL_CATALOG.map((g) => [g.id, { name: g.name, description: g.notes }] as const)
+  ),
+  cathodePresets: Object.fromEntries(
+    CATHODE_ASSEMBLY_PRESETS.map((p) => [p.id, { name: p.name, description: p.notes }] as const)
+  ),
+  gdlArchitectures: {
+    'air-breathing-ptfe': 'Air-breathing PTFE-coated carbon cloth',
+    'rolled-ac-mesh': 'Rolled activated carbon/PTFE on stainless mesh',
+    'bare-cloth': 'Bare carbon cloth (no PTFE diffusion layers)',
+    'submerged-aqueous': 'Submerged aqueous cathode (no air side)',
+  },
+  treatmentMultiplierCaveat:
+    'Multipliers are illustrative model inputs from single studies, not measured universal gains; see sources below.',
 };
 
 export const en: TranslationDictionary = {
@@ -210,8 +234,34 @@ export const en: TranslationDictionary = {
     cathodeTreatmentDeferredNote:
       'Cathode catalyst formulation, loading, and PTFE GDL layers are configured separately below.',
     membraneType: 'Separator / membrane',
-    airCathodeSeparatorNote:
-      'Choose an open electrolyte or an electrolyte-facing separator. The model uses catalogue ionic resistance and oxygen-transfer coefficient. Rendered thickness is schematic, not an adjustable parameter.',
+    separator: {
+      openElectrolyteNote:
+        'No separator: the ionic path and oxygen crossover to the anode are set by electrode spacing and the GDL.',
+      airCathodeNote:
+        'Optional separator on the electrolyte side of the catalyst layer (hot-pressed or placed against it). It adds ionic resistance and an extra O₂ transfer resistance in series; catalyst, loading and GDL stay independent.',
+      hcellNote: 'The H-Cell needs a separator between the anode and cathode chambers.',
+      hcellMembranelessWarning:
+        'An H-Cell without a separator is not a physical two-chamber cell; this value comes from an older configuration.',
+      referenceThickness: 'Reference thickness',
+      thicknessUsed: 'Thickness in model',
+      thicknessStates: {
+        dry_nominal: 'dry, nominal',
+        as_supplied: 'as supplied',
+        not_applicable: 'not applicable',
+      },
+      asr25: 'Ionic ASR (25 °C)',
+      resistance: 'Separator resistance',
+      oxygenTransfer: 'O₂ transfer coefficient',
+      thicknessSlider: 'Separator thickness',
+      resetThickness: 'Use reference thickness',
+      adjustableNote:
+        'Adjustable only within the tested range {min}–{max}. Thinner separators lower ionic resistance but let more oxygen through, so power can rise or fall depending on which loss dominates.',
+      fixedNote:
+        'Single commercial thickness and no evidence-backed thickness law: shown for reference, not adjustable.',
+      thicknessLawNote:
+        'Model: ASR(L) = ASR_ref·[φ + (1−φ)·L/L_ref], k_O₂(L) = k_O₂,ref·L_ref/L at fixed material state. φ is the thickness-independent share of the reference ASR.',
+      schematicNote: 'Separator thickness in the 3D/2D view is schematic, not to scale.',
+    },
     microbeSpecies: 'Dominant electrogenic microorganism (16)',
     electrogenStrengths: {
       strong: 'high',
@@ -593,6 +643,8 @@ export const en: TranslationDictionary = {
         membraneAsr: 'Separator ionic ASR',
         membraneCrossover: 'Legacy O₂ crossover factor',
         membranePermeability: 'Separator O₂ permeability (k_O2,mem)',
+        membraneThickness: 'Separator reference thickness L_ref',
+        membraneFixedAsrFraction: 'Thickness-independent ASR share φ',
         tempWindow: 'Growth temperature window',
         phWindow: 'Growth pH tolerance window',
         midpointPotential: 'EET midpoint potential',
