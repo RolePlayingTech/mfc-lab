@@ -46,7 +46,12 @@ const steps = [
   { id: 'verify', cmd: 'npm run verify' },
   { id: 'smoke-static', cmd: 'npm run smoke:static' },
   { id: 'smoke-static-browser', cmd: 'node scripts/smoke-static.mjs --browser' },
-  { id: 'e2e-chromium', cmd: `npx playwright test --reporter=line${grep ? ` --grep "${grep}"` : ''}` },
+  {
+    id: 'e2e-chromium',
+    cmd: `npx playwright test --reporter=line${grep ? ` --grep "${grep}"` : ''}`,
+    // Screenshots taken by the specs' maybeShot() land next to the logs as visual evidence.
+    env: { MFC_SCREENSHOT_DIR: path.join(outDir, 'screens') },
+  },
   ...(has('--xbrowser')
     ? [
         { id: 'e2e-firefox', cmd: 'npx playwright test --reporter=line --browser=firefox', optional: true },
@@ -60,12 +65,12 @@ const steps = [
     : []),
 ];
 
-function run(cmd, logFile) {
+function run(cmd, logFile, extraEnv = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
     const log = fs.createWriteStream(logFile);
     log.write(`$ ${cmd}\n# cwd ${root}\n# started ${new Date(started).toISOString()}\n\n`);
-    const child = spawn(cmd, { cwd: root, shell: true, env: { ...process.env, FORCE_COLOR: '0', CI: '' } });
+    const child = spawn(cmd, { cwd: root, shell: true, env: { ...process.env, FORCE_COLOR: '0', CI: '', ...extraEnv } });
     let tail = '';
     const onData = (buf) => {
       const text = buf.toString();
@@ -86,14 +91,15 @@ const results = [];
 let blocked = false;
 for (const [index, step] of steps.entries()) {
   const logFile = path.join(outDir, `${String(index).padStart(2, '0')}-${step.id}.log`);
-  if (step.skip || blocked) {
+  // Optional diagnostics (audit, extra browsers) still run after a failure; required gates do not.
+  if (step.skip || (blocked && !step.optional)) {
     const reason = step.skip ?? 'not run: an earlier required gate failed';
     fs.writeFileSync(logFile, `$ ${step.cmd}\n# SKIPPED: ${reason}\n`);
     results.push({ ...step, status: 'SKIPPED', reason, code: null, seconds: 0 });
     continue;
   }
   process.stdout.write(`[gates] ${step.id}: ${step.cmd}\n`);
-  const { code, seconds, tail } = await run(step.cmd, logFile);
+  const { code, seconds, tail } = await run(step.cmd, logFile, step.env);
   const status = code === 0 ? 'PASS' : step.optional ? 'FAIL(optional)' : 'FAIL';
   results.push({ ...step, status, code, seconds, tail: tail.split('\n').slice(-12).join('\n') });
   process.stdout.write(`[gates] ${step.id}: ${status} (${seconds.toFixed(1)} s)\n`);

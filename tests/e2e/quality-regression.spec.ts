@@ -289,7 +289,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     // 6. OCV (∞ Ω) Export -> Mutate Config -> Re-Import Round-Trip
     await page.getByRole('tab', { name: 'Parameters' }).click();
     await page.getByTestId('initial-cod-slider').fill('1600');
-    await page.locator('.side-panel select').nth(2).selectOption('mno2');
+    await page.locator('#select-cathode-material').selectOption('mno2');
     await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
 
     await expect(page.getByRole('button', { name: 'OCV (∞ Ω)' })).toHaveAttribute(
@@ -338,7 +338,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     );
     await expect(page.getByTestId('r-ext-slider')).toBeDisabled();
     await expect(page.getByTestId('initial-cod-slider')).toHaveValue('1600');
-    await expect(page.locator('.side-panel select').nth(2)).toHaveValue('mno2');
+    await expect(page.locator('#select-cathode-material')).toHaveValue('mno2');
 
     expect(errors, `Manifest round-trip emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });

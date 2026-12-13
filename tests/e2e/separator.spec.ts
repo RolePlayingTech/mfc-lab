@@ -10,6 +10,13 @@ async function maybeShot(page: import('@playwright/test').Page, name: string) {
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, name), fullPage: false });
 }
 
+async function maybeShotOf(locator: import('@playwright/test').Locator, name: string) {
+  if (!SCREENSHOT_DIR) return;
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  await locator.scrollIntoViewIfNeeded();
+  await locator.screenshot({ path: path.join(SCREENSHOT_DIR, name) });
+}
+
 /** Issue #23 — catalogue-first separator selection and evidence-bounded thickness. */
 test.describe('Air-Cathode separator selection and thickness (Issue #23)', () => {
   test('selects separators, adjusts thickness only where sourced, updates the live solver and stays consistent in EN/PL', async ({
@@ -59,6 +66,7 @@ test.describe('Air-Cathode separator selection and thickness (Issue #23)', () =>
     await expect(page.getByTestId('separator-o2-transfer')).toContainText('4.66 × 10⁻⁶ m/s');
     await expect(refPower).not.toHaveText(powerNafionRef ?? '', { timeout: 10_000 });
     await maybeShot(page, 'separator-nafion-51um-en.png');
+    await maybeShotOf(page.getByTestId('separator-field'), 'separator-field-nafion-51um-en.png');
 
     // Reset returns exactly to the reference prediction.
     await page.getByTestId('separator-thickness-reset').click();
@@ -84,6 +92,8 @@ test.describe('Air-Cathode separator selection and thickness (Issue #23)', () =>
     await expect(page.getByTestId('separator-o2-transfer')).toContainText('1,3 × 10⁻⁶ m/s');
     await expect(page.getByTestId('separator-adjustable-note')).toContainText('Regulacja tylko w przebadanym zakresie 51 µm–183 µm');
     await maybeShot(page, 'separator-nafion-ref-pl.png');
+    await maybeShotOf(page.getByTestId('separator-field'), 'separator-field-nafion-ref-pl.png');
+    await maybeShotOf(page.getByTestId('treatment-note'), 'treatment-note-pl.png');
 
     // H-Cell offers no membraneless option (not a physical two-chamber cell).
     await page.getByRole('button', { name: 'EN', exact: true }).click();
