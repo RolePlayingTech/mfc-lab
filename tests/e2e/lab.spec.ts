@@ -30,10 +30,19 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     // 1. Switch to EN explicitly & verify <html lang="en"> sync + Band 1 Live Reference strip
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    await expect(page.getByText('Membraneless MFC — Air-Cathode')).toBeVisible();
+    await expect(page.getByText('Air-Cathode', { exact: true })).toBeVisible();
     await expect(page.locator('.live-prediction-bar .prediction-card')).toHaveCount(4);
     await expect(page.getByTestId('live-reference-strip')).toContainText('not steady state');
     await expect(page.getByTestId('dominant-loss-chip')).toBeVisible();
+
+    const separator = page.locator('#select-membrane-type');
+    await expect(separator).toHaveValue('membraneless');
+    for (const id of ['nafion-117', 'ultrex-cmi7000', 'ceramic-terracotta']) {
+      await separator.selectOption(id);
+      await expect(separator).toHaveValue(id);
+      await expect(page.getByText('Air-Cathode', { exact: true })).toBeVisible();
+    }
+    await separator.selectOption('membraneless');
 
     // Open legend & verify all 12 items render cleanly without clipping
     await page.locator('.legend-toggle').click();

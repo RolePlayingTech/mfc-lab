@@ -1,7 +1,12 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { getAnodeMaterial, getCathodeMaterial, getGdl } from '../../data/catalogs/materials.ts';
+import {
+  getAnodeMaterial,
+  getCathodeMaterial,
+  getGdl,
+  getMembraneMaterial,
+} from '../../data/catalogs/materials.ts';
 import { resolveResearchOverrides } from '../../simulation/engine.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../../simulation/types.ts';
 import type { ProceduralTexturePool } from '../materials/proceduralTextures.ts';
@@ -126,6 +131,7 @@ export function AirCathodeAssembly({
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
   const gdl = getGdl(config.gdlId);
+  const membrane = getMembraneMaterial(config.membraneMaterialId);
   const overrides = resolveResearchOverrides(config.researchOverrides);
   const effectiveSw = overrides.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12;
 
@@ -363,6 +369,25 @@ export function AirCathodeAssembly({
 
       {/* Open-Air Cathode Assembly (Catalyst layer + Microporous PTFE GDL + Fine Woven SS Screen + EPDM + Window) */}
       <group name="air_cathode_assembly" position={[cathodeX, 0, 0]}>
+        {/* Optional electrolyte-facing separator; exaggerated thickness for schematic visibility only. */}
+        {membrane.id !== 'membraneless' && (
+          <mesh
+            name="air_cathode_separator"
+            position={[-0.054 - explode * 0.18, 0, 0]}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectPart('membrane');
+            }}
+          >
+            <boxGeometry args={[0.022, cathodeSide, cathodeSide]} />
+            <meshStandardMaterial
+              color={membrane.color}
+              roughness={0.65}
+              emissive={selectedPart === 'membrane' ? '#0284c7' : '#000000'}
+              emissiveIntensity={selectedPart === 'membrane' ? 0.4 : 0}
+            />
+          </mesh>
+        )}
         <group
           onClick={(e) => {
             e.stopPropagation();

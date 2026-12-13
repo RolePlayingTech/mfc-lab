@@ -191,6 +191,7 @@ export interface TranslationDictionary {
     treatmentBioShort: string;
     cathodeTreatmentDeferredNote: string;
     membraneType: string;
+    airCathodeSeparatorNote: string;
     microbeSpecies: string;
     electrogenStrengths: {
       strong: string;

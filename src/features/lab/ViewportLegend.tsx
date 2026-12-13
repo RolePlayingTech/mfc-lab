@@ -5,6 +5,7 @@ import type { ReactorTopology } from '../../simulation/types.ts';
 
 interface ViewportLegendProps {
   topology: ReactorTopology;
+  membraneMaterialId: string;
   selectedPart: ReactorPartId | null;
   onSelectPart: (part: ReactorPartId) => void;
   t: TranslationDictionary;
@@ -18,6 +19,7 @@ interface LegendItem {
 
 export function ViewportLegend({
   topology,
+  membraneMaterialId,
   selectedPart,
   onSelectPart,
   t,
@@ -30,7 +32,6 @@ export function ViewportLegend({
     { part: 'cathodeElectrode', color: '#94a3b8', label: t.reactorParts.cathodeElectrode },
     ...(topology === 'dual-chamber-hcell'
       ? [
-          { part: 'membrane' as const, color: '#a5b4fc', label: t.reactorParts.membrane },
           { part: 'cathodeChamber' as const, color: '#38bdf8', label: t.reactorParts.cathodeChamber },
         ]
       : [
@@ -40,6 +41,9 @@ export function ViewportLegend({
             label: t.reactorParts.airCathodeWindow,
           },
         ]),
+    ...(membraneMaterialId !== 'membraneless'
+      ? [{ part: 'membrane' as const, color: '#a5b4fc', label: t.reactorParts.membrane }]
+      : []),
     { part: 'anodeChamber', color: '#8c6b3f', label: t.reactorParts.anodeChamber },
     { part: 'externalCircuit', color: '#166534', label: t.reactorParts.externalCircuit },
     { part: 'tieRods', color: '#94a3b8', label: t.reactorParts.tieRods },

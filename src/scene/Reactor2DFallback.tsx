@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react';
-import { getAnodeMaterial, getGdl } from '../data/catalogs/materials.ts';
+import { getAnodeMaterial, getGdl, getMembraneMaterial } from '../data/catalogs/materials.ts';
 import type { TranslationDictionary } from '../i18n/types.ts';
 import { resolveElectrodeAreas } from '../simulation/engine.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
@@ -60,6 +60,7 @@ export function Reactor2DFallback({
   const anodeFillPattern = resolve2DAnodePatternId(anodeMat.id, anodeMat.structureClass);
 
   const gdl = getGdl(config.gdlId);
+  const membrane = getMembraneMaterial(config.membraneMaterialId);
   const gdlShortLabel =
     gdl.architecture === 'rolled-ac-mesh'
       ? 'PTFE/SS'
@@ -187,7 +188,7 @@ export function Reactor2DFallback({
 
         {isAirCathode ? (
           <>
-            {/* Single-Chamber Membraneless Air-Cathode MFC */}
+            {/* Single-chamber Air-Cathode MFC */}
             <rect
               x="120"
               y="110"
@@ -253,6 +254,20 @@ export function Reactor2DFallback({
             >
               Lₐ {anodeThicknessMm.toFixed(1)}mm{l2Stops ? ' · L2 S(x)' : ''}
             </text>
+            {/* Optional electrolyte-facing separator (schematic thickness). */}
+            {membrane.id !== 'membraneless' && (
+              <rect
+                data-testid="air-cathode-separator-2d"
+                x="446"
+                y={cathodeY}
+                width="8"
+                height={cathodeHeight}
+                fill={membrane.color}
+                stroke={strokeFor('membrane', '#6366f1')}
+                strokeWidth="1.5"
+                {...interactiveProps('membrane')}
+              />
+            )}
             {/* Air-Cathode Catalyst + GDL on right wall */}
             <rect
               x="454"
