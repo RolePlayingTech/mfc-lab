@@ -84,9 +84,15 @@ export const pl: TranslationDictionary = {
     closeInspector: 'Zamknij opis elementu',
   },
   parameters: {
-    fidelityL0Option: 'L0 (Obwód)',
-    fidelityL1Option: 'L1 (Sprzężone ChZT + BV)',
-    fidelityL2Option: 'L2 (Porowata anoda 1D)',
+    fidelityL0Option: 'L0 – Uproszczony obwód',
+    fidelityL1Option: 'L1 – Biologia i elektrochemia',
+    fidelityL2Option: 'L2 – Przestrzenny model anody 1D',
+    fidelityDescriptions: {
+      L0: 'Prosty model elektryczny z zadanym oporem wewnętrznym, bez biologii i transportu.',
+      L1: 'Zalecany na początek: uwzględnia biofilm, zużycie ChZT i elektrochemię, bez rozkładów przestrzennych.',
+      L2: 'Oblicza profile substratu, tlenu, potencjałów i lokalnego prądu w porowatej anodzie (1D). Większa szczegółowość nie zastępuje walidacji.',
+    },
+    fidelityParameterStatus: 'Status parametrów',
     externalResistance: 'Rezystancja obciążenia zewnętrznego',
     openCircuitToggle: 'OCV (∞ Ω)',
     manualInternalResistance: 'Ręczna rezystancja wewnętrzna (R_int)',
@@ -887,7 +893,7 @@ export const pl: TranslationDictionary = {
         computedBadge: 'Obliczone pole 1D FVM (N=40)',
         unavailableTitle: 'Profile przestrzenne porowatej anody wymagają poziomu L2',
         unavailableBody:
-          'Poziomy L0 i L1 nigdy nie generują zmyślonych gradientów. Przełącz poziom modelu na L2 (Porowata anoda 1D), aby rozwiązać S(x), O₂(x), φ_s(x), φ_l(x) oraz lokalne j_F(x) w głąb elektrody.',
+          'Poziomy L0 i L1 nigdy nie generują zmyślonych gradientów. Przełącz poziom modelu na L2 – Przestrzenny model anody 1D, aby rozwiązać S(x), O₂(x), φ_s(x), φ_l(x) oraz lokalne j_F(x) w głąb elektrody.',
         xAxisLabel: 'Głębokość od kolektora x (mm)',
         collectorTag: 'Kolektor (x=0)',
         anolyteFaceTag: 'Strona roztworu (x=L_a)',

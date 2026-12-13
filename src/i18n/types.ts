@@ -98,6 +98,8 @@ export interface TranslationDictionary {
     fidelityL0Option: string;
     fidelityL1Option: string;
     fidelityL2Option: string;
+    fidelityDescriptions: Record<'L0' | 'L1' | 'L2', string>;
+    fidelityParameterStatus: string;
     externalResistance: string;
     openCircuitToggle: string;
     manualInternalResistance: string;
