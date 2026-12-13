@@ -924,6 +924,7 @@ export interface TranslationDictionary {
     phOutOfRange: string;
     substrateMicrobeIncompatible: string;
     substrateMicrobeLowCompatibility: string;
+    glucoseFermentationMediatedCouple: string;
     tightSpacingOxygenCrossover: string;
     catalystLoadingOutOfRange: string;
     gdlFloodingRisk: string;

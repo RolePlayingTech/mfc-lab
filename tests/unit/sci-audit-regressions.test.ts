@@ -24,6 +24,7 @@ import {
   createDevelopedReferenceState,
   createExperimentInitialState,
   evaluateCircuit,
+  resolveAnodeElectrodeCouple,
   resolveAnodePorousProperties,
   stepSimulation,
   validateConfig,
@@ -259,7 +260,7 @@ describe('SCI-03: Live config.maxUptakeRatePerS & legacy manifest migration', ()
 });
 
 describe('SCI-04: Shared literature-cited substrate thermodynamics in L1 & L2', () => {
-  it('orders OCV strictly glucose > lactate > acetate === wastewater at 28 °C, pH 7, 1 g COD/L identically in L1 & L2', () => {
+  it('uses the electrode couple: fermentation-mediated glucose === acetate === wastewater < lactate at 28 °C, pH 7, 1 g COD/L identically in L1 & L2', () => {
     expect(SUBSTRATE_THERMODYNAMICS.acetate.electronsPerMol).toBe(8);
     expect(SUBSTRATE_THERMODYNAMICS.lactate.electronsPerMol).toBe(12);
     expect(SUBSTRATE_THERMODYNAMICS.glucose.electronsPerMol).toBe(24);
@@ -288,14 +289,40 @@ describe('SCI-04: Shared literature-cited substrate thermodynamics in L1 & L2', 
         };
         const out = evaluateCircuit(createDevelopedReferenceState(cfg), cfg);
         ocvs[sub] = out.voltageV;
-        const canonicalEAn = anodeEquilibriumPotentialSheV(sub, 301.15, 7.0, 1.0);
+        // Mixed consortia ferment glucose; the anode biofilm oxidizes acetate (electrode couple).
+        const couple = sub === 'glucose' ? 'acetate' : sub;
+        const canonicalEAn = anodeEquilibriumPotentialSheV(couple, 301.15, 7.0, 1.0);
         expect(out.anodeEquilibriumPotentialSheV).toBeCloseTo(canonicalEAn, 12);
       }
 
-      expect(ocvs.glucose).toBeGreaterThan(ocvs.lactate + 0.08);
+      expect(ocvs.glucose).toBeCloseTo(ocvs.acetate, 12);
       expect(ocvs.lactate).toBeGreaterThan(ocvs.acetate + 0.03);
       expect(ocvs.acetate).toBeCloseTo(ocvs.wastewater, 12);
     }
+  });
+
+  it('keeps the ideal glucose couple only for an organism documented to oxidize glucose at the anode', () => {
+    const base: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      substrateType: 'glucose',
+      initialCodKgPerM3: 1.0,
+      influentCodKgPerM3: 1.0,
+      temperatureK: 301.15,
+      ph: 7.0,
+      catholytePh: 7.0,
+      externalResistanceOhm: Number.POSITIVE_INFINITY,
+    };
+    const direct = { ...base, microbeId: 'rhodoferax_ferrireducens_t118' };
+    const fermented = { ...base, microbeId: 'mixed-wastewater-consortium' };
+    expect(resolveAnodeElectrodeCouple(direct)).toEqual({ couple: 'glucose', fermentationMediated: false });
+    expect(resolveAnodeElectrodeCouple(fermented)).toEqual({ couple: 'acetate', fermentationMediated: true });
+    const outDirect = evaluateCircuit(createDevelopedReferenceState(direct), direct);
+    expect(outDirect.anodeEquilibriumPotentialSheV).toBeCloseTo(
+      anodeEquilibriumPotentialSheV('glucose', 301.15, 7.0, 1.0),
+      12
+    );
+    expect(validateConfig(fermented).warnings).toContain('glucose_fermentation_mediated_couple');
+    expect(validateConfig(direct).warnings).not.toContain('glucose_fermentation_mediated_couple');
   });
 });
 

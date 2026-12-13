@@ -143,6 +143,36 @@ export function computeEffectiveElectrolyteConductivitySPerM(config: SimulationC
   );
 }
 
+export interface AnodeElectrodeCouple {
+  /** Substrate couple whose Nernst potential sets E_an,eq at the anode. */
+  readonly couple: SubstrateType;
+  /** True when the feed reaches the anode-respiring biofilm only via fermentation products. */
+  readonly fermentationMediated: boolean;
+}
+
+/**
+ * Electron-donor couple that the anode-respiring biofilm actually oxidizes.
+ *
+ * Glucose is not oxidized at the electrode by typical anode-respiring bacteria: mixed cultures
+ * (and fermenters such as Clostridium) first ferment it, and Geobacteraceae-type ARB oxidize the
+ * products (mainly acetate). The ideal glucose/HCO₃⁻ couple (−0.43 V vs SHE) therefore overstates
+ * the anode EMF by ~0.13 V; measured glucose-fed anodes behave like acetate-fed ones in OCV and
+ * produce equal or lower power with much lower CE (Liu & Logan 2004 vs Liu et al. 2005;
+ * Chae et al., Bioresour Technol 2009, 100:3518: CE 72 % acetate vs 15 % glucose). The acetate couple
+ * is used unless the organism is documented to oxidize glucose completely at the anode
+ * (Rhodoferax ferrireducens: Chaudhuri & Lovley, Nat Biotechnol 2003, 21:1229). COD accounting is
+ * unchanged (per-electron); fermentation losses stay in the non-EET pathway.
+ */
+export function resolveAnodeElectrodeCouple(config: SimulationConfig): AnodeElectrodeCouple {
+  if (config.substrateType !== 'glucose') {
+    return { couple: config.substrateType, fermentationMediated: false };
+  }
+  const direct = getMicrobe(config.microbeId).directGlucoseOxidation;
+  return direct
+    ? { couple: 'glucose', fermentationMediated: false }
+    : { couple: 'acetate', fermentationMediated: true };
+}
+
 /**
  * Computes explicit half-cell Nernst equilibrium potentials vs SHE and sat. KCl Ag/AgCl:
  * - Anode (acetate/bicarbonate reference convention per Logan et al. 2006, NIST ΔS°):
@@ -1331,6 +1361,9 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     } else if (subCompat < 0.45) {
       warnings.push('substrate_microbe_low_compatibility');
     }
+    if (subCompat > 0.05 && resolveAnodeElectrodeCouple(config).fermentationMediated) {
+      warnings.push('glucose_fermentation_mediated_couple');
+    }
     const resolvedOv = resolveResearchOverrides(config.researchOverrides);
     const porousGeom = computePorousElectrodeGeometry(config, resolvedOv);
     if (config.topology === 'air-cathode-mfc' && porousGeom.effectiveSurfaceGapM < 0.01) {
@@ -1804,6 +1837,7 @@ function evaluateCircuitWithContext(
   const anodeActScale = relief?.anodeActivationScale ?? 1;
   const o2TransScale = relief?.o2TransportScale ?? 1;
   const supplyScale = relief?.electronSupplyScale ?? 1;
+  const electrodeCouple = resolveAnodeElectrodeCouple(config);
 
   const rawOhmicBreakdown = precomputed?.rawOhmicBreakdown ?? computeOhmicBreakdown(config);
   const ohmicBreakdown: DerivedOhmicBreakdown =
@@ -2024,13 +2058,14 @@ function evaluateCircuitWithContext(
       catholytePh,
       codKgPerM3: state.codKgPerM3,
       pO2Pa: transport.pO2Pa,
-      substrateType: config.substrateType,
+      substrateType: electrodeCouple.couple,
     });
     const eRevL2 = halfCellL2.thermodynamicEmfV;
 
     const l2 = solveL2PorousAnodeOperatingPoint({
       meshNodes: l2MeshNodes,
-      substrateType: config.substrateType,
+      // Electrode couple (not the raw feed) sets E_an,eq inside the L2 solver as well.
+      substrateType: electrodeCouple.couple,
       anodeThicknessM: porousGeom.anodeThicknessM,
       anodeActiveFaces: config.anodeActiveFaces ?? 1,
       anodeCollectorGeometry: config.anodeCollectorGeometry ?? 'back_plate',
@@ -2298,7 +2333,7 @@ function evaluateCircuitWithContext(
     catholytePh,
     codKgPerM3: state.codKgPerM3,
     pO2Pa: transport.pO2Pa,
-    substrateType: config.substrateType,
+    substrateType: electrodeCouple.couple,
   });
   const eRev = halfCell.thermodynamicEmfV;
 

@@ -1003,6 +1003,8 @@ export const en: TranslationDictionary = {
       'Selected organism cannot directly utilize this substrate as an anaerobic electron donor (0% compatibility) — electrogenic current and biofilm growth are zero.',
     substrateMicrobeLowCompatibility:
       'Low organism–substrate compatibility — only a limited fraction of this feed is directly accessible without syntrophic fermenters.',
+    glucoseFermentationMediatedCouple:
+      'Glucose reaches this anode biofilm via fermentation, so the anode potential follows the acetate couple; fermentation losses lower Coulombic efficiency.',
     tightSpacingOxygenCrossover:
       'Tight electrode spacing (< 1 cm) may increase oxygen crossover to the anode; the effect also depends on the GDL and separator.',
     catalystLoadingOutOfRange:

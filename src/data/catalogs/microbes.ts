@@ -92,6 +92,12 @@ export interface MicrobeProfileRecord {
   readonly maxSpecificGrowthRatePerS: ProvenancedQuantity<'1/s'>;
   /** Organism-specific substrate half-saturation K_S [kg O₂/m³] (`unknown` pending Issue #9 calibration). */
   readonly halfSaturationCodKgPerM3: ProvenancedQuantity<'kg O₂/m³'>;
+  /**
+   * True only for organisms with primary evidence of complete glucose oxidation with the anode as the
+   * sole electron acceptor. Otherwise glucose reaches the anode via fermentation products, and the
+   * anode equilibrium potential follows the acetate couple (see resolveAnodeElectrodeCouple).
+   */
+  readonly directGlucoseOxidation: boolean;
   readonly reference: string;
   readonly license: string;
 }
@@ -118,6 +124,7 @@ interface RawMicrobeInput {
   activityMultiplier: number;
   ceBonus: number;
   substrateCompatibility: Readonly<Record<SubstrateType, number>>;
+  directGlucoseOxidation?: boolean;
   substrateNotes: string;
   competingNonEetRatePerS: number;
   attachmentVelocityMPerS?: number;
@@ -379,6 +386,7 @@ function makeMicrobeRecord(r: RawMicrobeInput): MicrobeProfileRecord {
       license: MESS_MICROBES_LIC,
       note: 'Unknown — left null rather than fabricated from species name (pending Issue #9 calibration).',
     }),
+    directGlucoseOxidation: r.directGlucoseOxidation ?? false,
     reference: r.reference,
     license: MESS_MICROBES_LIC,
   };
@@ -740,6 +748,7 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     ceBonus: 0.95,
     substrateCompatibility: { acetate: 0.7, lactate: 0.85, glucose: 1.0, wastewater: 0.65 },
     substrateNotes: 'facultative psychrotolerant electrogen documented for direct glucose oxidation to anode',
+    directGlucoseOxidation: true,
     competingNonEetRatePerS: 5.0e-7,
     reference:
       'Chaudhuri SK, Lovley DR (2003). Electricity generation by direct oxidation of glucose in mediatorless microbial fuel cells. Nat Biotechnol 21:1229-1232.',

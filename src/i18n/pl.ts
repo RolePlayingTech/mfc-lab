@@ -1247,6 +1247,8 @@ export const pl: TranslationDictionary = {
       'Wybrany mikroorganizm nie utlenia bezpośrednio tego substratu jako beztlenowego donora elektronów (0% zgodności) — prąd elektrogeniczny i wzrost biofilmu wynoszą zero.',
     substrateMicrobeLowCompatibility:
       'Niska zgodność mikroorganizm–substrat — tylko niewielka część tego podłoża jest bezpośrednio dostępna bez syntroficznych fermentorów.',
+    glucoseFermentationMediatedCouple:
+      'Glukoza trafia do biofilmu anodowego przez fermentację, więc potencjał anody wyznacza para octanowa; straty fermentacyjne obniżają wydajność kulombowską.',
     tightSpacingOxygenCrossover:
       'Mały rozstaw elektrod (< 1 cm) może zwiększać przenikanie tlenu do anody; wpływ zależy także od GDL i separatora.',
     catalystLoadingOutOfRange:
