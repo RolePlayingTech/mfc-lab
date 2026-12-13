@@ -499,6 +499,7 @@ export interface CathodeO2TransportDiagnostics {
   readonly rLiqFilmSPerM: number;
   readonly kOrrMPerS: number;
   readonly jLimO2Apm2: number;
+  /** O₂ crossover conductance normalized to the projected cathode area A_c [m/s]. */
   readonly kCrossoverMPerS: number;
   readonly effectiveThicknessM: number;
   readonly effectivePorosity: number | null;
@@ -548,9 +549,12 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
         : derivedKOrrMPerS;
 
     const separator = resolveMembraneSeparator(config);
+    // kCrossoverMPerS is normalized to the projected cathode area A_c (flux = k·C·A_c downstream);
+    // O₂ crosses the H-Cell separator over its own area A_mem, so k_mem is rescaled by A_mem/A_c.
+    const cathodeAreaForCross = Math.max(1e-6, resolveElectrodeAreas(config).cathodeAreaM2);
     const kCrossRaw = !separator.present
       ? 1 / (1 / 3.3e-5 + Math.max(1e-4, effectiveGapM) / BULK_O2_DISPERSION_M2_PER_S)
-      : (separator.oxygenTransferMPerS ?? 2.0e-6);
+      : (separator.oxygenTransferMPerS ?? 2.0e-6) * (separator.ionicAreaM2 / cathodeAreaForCross);
     const kCrossoverMPerS = Math.min(kOrrMPerS, Math.max(0, kCrossRaw));
 
     return {
@@ -928,7 +932,7 @@ export interface ResolvedMembraneSeparator {
   readonly asr25COhmM2: number;
   /** Area-specific resistance at operating temperature [Ω·m²]. */
   readonly asrOperatingOhmM2: number;
-  /** Ionic cross-section of the separator [m²]. */
+  /** Separator area for ionic conduction and O₂ permeation [m²]. */
   readonly ionicAreaM2: number;
   /** Separator ionic resistance [Ω]. */
   readonly resistanceOhm: number;

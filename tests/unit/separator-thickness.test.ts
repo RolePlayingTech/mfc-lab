@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { getMembraneMaterial, MEMBRANE_MATERIALS } from '../../src/data/catalogs/materials.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import { getPublishedBenchmarkById } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import { diffExperimentConfig } from '../../src/simulation/analytics.ts';
+import {
+  buildCalibrationConfigSignature,
+  evaluatePublishedLiteratureBenchmark,
+} from '../../src/simulation/calibration.ts';
+import { parseImportedManifestConfig, serializeSimulationJson } from '../../src/simulation/serialization.ts';
 import { Kinetics, PHYSICAL_CONSTANTS } from '../../src/simulation/constants.ts';
 import {
   computeCathodeO2Transport,
@@ -193,9 +199,9 @@ describe('Issue #23 — validation and solver coupling', () => {
       expect(Number.isFinite(out.powerDensityWpm2)).toBe(true);
       expect(out.powerDensityWpm2).toBeGreaterThanOrEqual(0);
       expect(out.oxygenCrossoverFluxMolPerS).toBeGreaterThanOrEqual(0);
-      if (out.solverStatus === 'ok') {
-        expect(Math.abs(out.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-6);
-      }
+      // All cases are regular loaded operating points; a solver failure must fail the test.
+      expect(out.solverStatus).toBe('ok');
+      expect(Math.abs(out.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-6);
     }
     // Mechanism directions (not a power ranking): thinner Nafion → lower ohmic share, more O2 crossover.
     const thin = evaluateCircuit(createDevelopedReferenceState(cases[1]), cases[1]);
@@ -245,5 +251,44 @@ describe('Issue #23 — validation and solver coupling', () => {
     const ts = [51e-6, 183e-6, 450e-6, 3e-3, 8.5e-3].map(separatorSchematicThickness);
     for (let i = 1; i < ts.length; i++) expect(ts[i]).toBeGreaterThan(ts[i - 1]);
     expect(separatorSchematicThickness(183e-6)).toBeCloseTo(0.0212, 3);
+  });
+  it('keeps published benchmarks independent of the session separator thickness', () => {
+    const liu = getPublishedBenchmarkById('liu2004_pem_vs_membraneless');
+    expect(liu).toBeDefined();
+    const ref = evaluatePublishedLiteratureBenchmark(liu!, AIR);
+    const thin = evaluatePublishedLiteratureBenchmark(liu!, { ...AIR, membraneThicknessM: 51e-6 });
+    expect(thin.rows.map((r) => r.predictedMaxPowerMWPerM2)).toEqual(ref.rows.map((r) => r.predictedMaxPowerMWPerM2));
+  });
+  it('never inherits the live session thickness on import (legacy or untouched exports)', () => {
+    const live: SimulationConfig = { ...AIR, membraneThicknessM: 51e-6 };
+    const exported: SimulationConfig = { ...AIR };
+    delete exported.membraneThicknessM;
+    const nafion = parseImportedManifestConfig(serializeSimulationJson({ schemaVersion: '0.7.0', config: exported }), live);
+    expect(nafion.ok).toBe(true);
+    expect(nafion.config?.membraneThicknessM ?? null).toBeNull();
+    const ceramic = parseImportedManifestConfig(
+      serializeSimulationJson({ schemaVersion: '0.7.0', config: { ...exported, membraneMaterialId: 'ceramic-terracotta' } }),
+      live
+    );
+    expect(ceramic.ok).toBe(true);
+    const kept = parseImportedManifestConfig(
+      serializeSimulationJson({ schemaVersion: '0.7.0', config: { ...AIR, membraneThicknessM: 120e-6 } }),
+      AIR
+    );
+    expect(kept.config?.membraneThicknessM).toBeCloseTo(120e-6, 15);
+  });
+
+  it('marks calibration reports stale when only the separator thickness changes', () => {
+    expect(buildCalibrationConfigSignature({ ...AIR, membraneThicknessM: 100e-6 })).not.toBe(
+      buildCalibrationConfigSignature(AIR)
+    );
+  });
+
+  it('applies the H-Cell separator area to O2 permeation as well as to ionic resistance', () => {
+    const h: SimulationConfig = { ...DUAL_CHAMBER_HCELL_PRESET, fidelity: 'L1', membraneMaterialId: 'nafion-117' };
+    const sep = resolveMembraneSeparator(h);
+    const k = computeCathodeO2Transport(h).kCrossoverMPerS;
+    // flux = k_cross · C · A_c downstream, so k_cross·A_c must equal k_mem·A_mem.
+    expect(k * h.cathodeAreaM2).toBeCloseTo(sep.oxygenTransferMPerS! * sep.ionicAreaM2, 18);
   });
 });

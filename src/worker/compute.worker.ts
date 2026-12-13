@@ -351,6 +351,7 @@ function runChunkedBatchMatrix(jobId: number, request: ControlledMatrixRequest):
           initialCodKgPerM3: request.baseConfig.initialCodKgPerM3,
           gdlId: request.baseConfig.gdlId,
           membraneMaterialId: request.baseConfig.membraneMaterialId,
+          membraneThicknessM: request.baseConfig.membraneThicknessM ?? null,
           surfaceTreatmentId: request.baseConfig.surfaceTreatmentId,
         },
         controlledConditionsNotice:

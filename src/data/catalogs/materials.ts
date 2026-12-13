@@ -2527,17 +2527,18 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
         rangeBasis:
           'Extruded Nafion 1100 EW series N112 (51 µm) – N117 (183 µm) characterised by Slade et al., J Electrochem Soc 2002, 149(12):A1556-A1564',
         thicknessIndependentAsrFraction: {
-          value: 0.22,
+          value: 0.96,
           unit: '1',
-          range: [0, 0.5],
+          range: [0.93, 0.99],
           basis: 'membrane_ionic',
           conditions:
-            'Derived from ex situ four-electrode area resistances ≈0.07 Ω·cm² (N112) and ≈0.16 Ω·cm² (N117) in 1.0 M H₂SO₄ at 25 °C; transferred to neutral-pH MFC electrolyte WITHOUT validation',
-          method: 'Linear fit ASR = a + b·L through N112 and N117; φ = a / ASR(N117)',
-          status: 'literature_range',
-          source: 'Slade, Campbell, Ralph & Walsh, J Electrochem Soc 2002, 149(12):A1556-A1564',
+            'Neutral-pH MFC electrolyte; bulk Na⁺-form Nafion conductivity 1.1 S/m (20 °C, λ ≈ 10) gives ≈1.7 Ω·cm² over 183 µm of the 45 Ω·cm² illustrative reference ASR',
+          method: 'Derived: φ = 1 − (L_ref / σ_bulk,Na⁺) / ASR_ref (bulk path ∝ L, remainder held fixed)',
+          status: 'illustrative',
+          source:
+            'σ_bulk: Volkov, Chernyak, Gnezdilov & Skirda, Solid State Ionics 2021, 364:115627 (10.1016/j.ssi.2021.115627); ASR_ref: this catalogue (illustrative)',
           license: 'literature',
-          note: 'Slade et al. attribute the thickness-independent part to membrane structure (surface skin from extrusion), not to electrode contact. Its size in Na⁺/K⁺-form Nafion in dilute buffer is unknown; φ = 0 (pure bulk scaling) is the upper bound on thickness sensitivity.',
+          note: 'Bulk cation conduction through Nafion is only a few percent of the neutral-pH reference ASR, so thinning the membrane mainly increases O₂ crossover and barely lowers ionic resistance. Immersed membranes conduct better than at λ ≈ 10, so φ is a lower bound. Slade et al. (2002) acid-form data (φ ≈ 0.22) describe H⁺-form Nafion in 1 M H₂SO₄ and are not transferable.',
         },
       },
     },

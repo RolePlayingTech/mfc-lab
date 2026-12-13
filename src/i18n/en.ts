@@ -243,7 +243,9 @@ export const en: TranslationDictionary = {
       hcellMembranelessWarning:
         'An H-Cell without a separator is not a physical two-chamber cell; this value comes from an older configuration.',
       referenceThickness: 'Reference thickness',
-      thicknessUsed: 'Thickness in model',
+      notModelledNote:
+        'Not modelled: cation transport and pH splitting at the separator–cathode interface. Experiments with a hot-pressed Nafion PEM lost about half the power of the membraneless cell (Liu & Logan 2004), so treat power predictions with a separator as optimistic; the CE gain from less O₂ crossover is captured.',
+      manualRintNote: 'not applied (manual R_int)',
       thicknessStates: {
         dry_nominal: 'dry, nominal',
         as_supplied: 'as supplied',
@@ -641,7 +643,6 @@ export const en: TranslationDictionary = {
         gdlLiquidFilm: 'Catalyst liquid film (δ_cl,liq)',
         gdlContactAsr: 'GDL backing contact ASR',
         membraneAsr: 'Separator ionic ASR',
-        membraneCrossover: 'Legacy O₂ crossover factor',
         membranePermeability: 'Separator O₂ permeability (k_O2,mem)',
         membraneThickness: 'Separator reference thickness L_ref',
         membraneFixedAsrFraction: 'Thickness-independent ASR share φ',

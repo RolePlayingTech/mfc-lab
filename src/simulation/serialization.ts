@@ -226,6 +226,9 @@ export function migrateSimulationConfig(
     anodeCollectorGeometry,
     gapConvention,
     gdlId: hasGdl(gdlId) ? gdlId : gdlId,
+    // Separator thickness belongs to the imported separator: absent (legacy / untouched) means the
+    // catalogue reference, never the live session's thickness (which may belong to another material).
+    membraneThicknessM: incomingCfg.membraneThicknessM ?? null,
     catalystLoadingMgPerCm2,
     conductivityBasis,
     substrateType,

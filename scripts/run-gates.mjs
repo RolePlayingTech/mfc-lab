@@ -51,7 +51,7 @@ const steps = [
   { id: 'smoke-static-browser', cmd: 'node scripts/smoke-static.mjs --browser' },
   {
     id: 'e2e-chromium',
-    cmd: `npx playwright test --reporter=line${grep ? ` --grep "${grep}"` : ''}`,
+    cmd: `npx playwright test --reporter=line${grep ? ` --grep ${JSON.stringify(grep)}` : ''}`,
     // Screenshots taken by the specs' maybeShot() land next to the logs as visual evidence.
     env: { MFC_SCREENSHOT_DIR: path.join(outDir, 'screens') },
   },
@@ -73,7 +73,7 @@ function run(cmd, logFile, extraEnv = {}) {
     const started = Date.now();
     const log = fs.createWriteStream(logFile);
     log.write(`$ ${cmd}\n# cwd ${root}\n# started ${new Date(started).toISOString()}\n\n`);
-    const child = spawn(cmd, { cwd: root, shell: true, env: { ...process.env, FORCE_COLOR: '0', CI: '', ...extraEnv } });
+    const child = spawn(cmd, { cwd: root, shell: true, env: { ...process.env, FORCE_COLOR: '0', CI: '1', ...extraEnv } });
     let tail = '';
     const onData = (buf) => {
       const text = buf.toString();
@@ -109,23 +109,33 @@ for (const [index, step] of steps.entries()) {
   if (status === 'FAIL' && !step.id.startsWith('env') && !step.id.startsWith('git')) blocked = true;
 }
 
+const statusIndex = steps.findIndex((st) => st.id === 'git-status');
+const statusLog = fs.readFileSync(
+  path.join(outDir, `${String(statusIndex).padStart(2, '0')}-git-status.log`),
+  'utf8'
+);
+// Any porcelain entry (modified, staged, untracked, renamed, conflicted, type change…) = dirty.
+const dirtyTree = statusLog
+  .split('\n')
+  .some((line) => line.length > 3 && !line.startsWith('$ ') && !line.startsWith('# '));
+const partialE2e = Boolean(grep);
 const summary = {
   stamp,
+  dirtyTree,
+  partialE2e,
   host: { platform: process.platform, release: os.release(), cpus: os.cpus().length, node: process.version },
   args,
   results: results.map(({ id, cmd, status, code, seconds, reason }) => ({ id, cmd, status, code, seconds, reason })),
-  allRequiredPassed: results.every((r) => r.status === 'PASS' || r.optional || r.id === 'git-status'),
+  // A dirty tree or a --grep subset can never count as a full pass of the recorded HEAD.
+  allRequiredPassed:
+    !dirtyTree &&
+    !partialE2e &&
+    results.every((r) => r.status === 'PASS' || r.optional || r.id === 'git-status'),
 };
 // Optional publication of exactly the verified commit (AGENTS.md §7 remote-integration gate).
 if (has('--publish')) {
   const statusStep = results.find((r) => r.id === 'git-status');
-  const statusLog = fs.readFileSync(
-    path.join(outDir, `${String(steps.findIndex((st) => st.id === 'git-status')).padStart(2, '0')}-git-status.log`),
-    'utf8'
-  );
-  const dirty = statusLog
-    .split('\n')
-    .some((line) => /^(\?\?| M|M |A |D | D|R )/.test(line));
+  const dirty = dirtyTree;
   const publish = [];
   const pubRun = async (id, cmd) => {
     const logFile = path.join(outDir, `pub-${id}.log`);
@@ -135,7 +145,12 @@ if (has('--publish')) {
     return r.code === 0;
   };
   if (!summary.allRequiredPassed || !statusStep || dirty) {
-    publish.push({ id: 'refused', cmd: '-', code: null, tail: dirty ? 'working tree not clean' : 'required gate failed' });
+    publish.push({
+      id: 'refused',
+      cmd: '-',
+      code: null,
+      tail: dirty ? 'working tree not clean' : partialE2e ? 'partial E2E (--grep)' : 'required gate failed',
+    });
   } else {
     const branch = results.find((r) => r.id === 'git-branch')?.tail?.trim().split('\n')[0] ?? '';
     const ok =
@@ -155,6 +170,8 @@ const md = [
   `# Gate run ${stamp}`,
   '',
   `Host: ${summary.host.platform} ${summary.host.release}, ${summary.host.cpus} CPUs, Node ${summary.host.node}`,
+  '',
+  `Overall: ${summary.allRequiredPassed ? 'ALL REQUIRED GATES PASSED' : 'NOT A FULL PASS'}${dirtyTree ? ' — working tree was dirty (results do not describe HEAD alone)' : ''}${partialE2e ? ' — partial E2E (--grep)' : ''}`,
   '',
   '| Step | Command | Status | Exit | Time (s) |',
   '|---|---|---|---|---|',

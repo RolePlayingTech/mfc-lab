@@ -66,7 +66,6 @@ export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: Sep
           },
         ]
       : []),
-    { key: 'oxygenCrossoverFactor', label: fields.membraneCrossover, quantity: membrane.oxygenCrossoverFactor },
   ];
 
   const handleMaterialChange = (membraneMaterialId: string) => {
@@ -113,7 +112,9 @@ export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: Sep
           <div>
             <dt>{s.resistance}</dt>
             <dd data-testid="separator-resistance">
-              {formatLocaleNumber(resolved.resistanceOhm, locale, { maximumFractionDigits: 2 })} {t.units.ohms}
+              {config.deriveInternalResistance
+                ? `${formatLocaleNumber(resolved.resistanceOhm, locale, { maximumFractionDigits: 2 })} ${t.units.ohms}`
+                : s.manualRintNote}
             </dd>
           </div>
           <div>
@@ -125,6 +126,11 @@ export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: Sep
             </dd>
           </div>
         </dl>
+      )}
+      {resolved.present && (
+        <small className="catalog-note separator-caveat" data-testid="separator-not-modelled-note">
+          {s.notModelledNote}
+        </small>
       )}
 
       {resolved.present && scaling && resolved.effectiveThicknessM !== null && (
@@ -138,6 +144,7 @@ export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: Sep
           <input
             type="range"
             aria-label={s.thicknessSlider}
+            aria-valuetext={formatLengthM(resolved.effectiveThicknessM, locale)}
             data-testid="separator-thickness-slider"
             min={scaling.adjustableRangeM[0]}
             max={scaling.adjustableRangeM[1]}

@@ -1849,6 +1849,7 @@ export function buildCalibrationConfigSignature(config: SimulationConfig): strin
     config.cathodeMaterialId,
     config.surfaceTreatmentId,
     config.membraneMaterialId,
+    config.membraneThicknessM ?? 'ref',
     config.gdlId,
     config.catalystLoadingMgPerCm2 ?? 'null',
     config.microbeId,
@@ -1917,6 +1918,9 @@ export function evaluatePublishedLiteratureBenchmark(
       },
       // Published literature baseline benchmarks remain strictly independent of session-local overrides
       researchOverrides: undefined,
+      // ...and of the session's separator thickness (benchmarks use the catalogue reference unless
+      // the condition itself specifies one), so a user-adjusted Nafion cannot leak into published rows.
+      membraneThicknessM: cond.configPatch.membraneThicknessM ?? null,
     };
 
     const refState = createDevelopedReferenceState(condCfg);

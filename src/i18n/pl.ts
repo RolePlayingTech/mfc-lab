@@ -196,7 +196,9 @@ export const pl: TranslationDictionary = {
       hcellMembranelessWarning:
         'H-Cell bez separatora nie jest fizycznym ogniwem dwukomorowym; ta wartość pochodzi ze starszej konfiguracji.',
       referenceThickness: 'Grubość referencyjna',
-      thicknessUsed: 'Grubość w modelu',
+      notModelledNote:
+        'Nie modelowano: transportu kationów i rozwarstwienia pH na granicy separator–katoda. W doświadczeniach z membraną Nafion prasowaną na katodę moc spadała mniej więcej o połowę względem ogniwa bez membrany (Liu i Logan 2004), dlatego przewidywania mocy z separatorem są optymistyczne; wzrost wydajności kulombowskiej dzięki mniejszemu przenikaniu O₂ jest uwzględniony.',
+      manualRintNote: 'nie stosowany (ręczne R_int)',
       thicknessStates: {
         dry_nominal: 'na sucho, nominalna',
         as_supplied: 'w stanie dostawy',
@@ -885,7 +887,6 @@ export const pl: TranslationDictionary = {
         gdlLiquidFilm: 'Film cieczowy katalizatora (δ_cl,liq)',
         gdlContactAsr: 'Opór stykowy podłoża GDL (ASR)',
         membraneAsr: 'Opór jonowy separatora (ASR)',
-        membraneCrossover: 'Starszy wsp. przenikania O₂',
         membranePermeability: 'Przepuszczalność O₂ separatora (k_O2,mem)',
         membraneThickness: 'Grubość referencyjna separatora L_ref',
         membraneFixedAsrFraction: 'Udział oporu niezależny od grubości φ',

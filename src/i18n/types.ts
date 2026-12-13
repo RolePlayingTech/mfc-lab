@@ -197,7 +197,8 @@ export interface TranslationDictionary {
       hcellNote: string;
       hcellMembranelessWarning: string;
       referenceThickness: string;
-      thicknessUsed: string;
+      notModelledNote: string;
+      manualRintNote: string;
       thicknessStates: Record<'dry_nominal' | 'as_supplied' | 'not_applicable', string>;
       asr25: string;
       resistance: string;
@@ -587,7 +588,6 @@ export interface TranslationDictionary {
         gdlLiquidFilm: string;
         gdlContactAsr: string;
         membraneAsr: string;
-        membraneCrossover: string;
         membranePermeability: string;
         membraneThickness: string;
         membraneFixedAsrFraction: string;

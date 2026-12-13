@@ -51,14 +51,15 @@ test.describe('Air-Cathode separator selection and thickness (Issue #23)', () =>
     await expect(page.getByTestId('separator-o2-transfer')).toContainText('1.3 × 10⁻⁶ m/s');
     const slider = page.getByTestId('separator-thickness-slider');
     await expect(slider).toBeVisible();
-    await expect(slider).toHaveAttribute('min', '0.000051');
-    await expect(slider).toHaveAttribute('max', '0.000183');
+    await expect(page.getByTestId('separator-thickness-value')).toHaveText('183 µm');
+    // The missing PEM interface mechanism is disclosed whenever a separator is present.
+    await expect(page.getByTestId('separator-not-modelled-note')).toContainText('Not modelled');
     await expect(refPower).not.toHaveText(openPower ?? '', { timeout: 10_000 });
     const asrRef = await page.getByTestId('separator-asr').textContent();
     const resRef = await page.getByTestId('separator-resistance').textContent();
     const powerNafionRef = await refPower.textContent();
 
-    // Thinner Nafion: lower ASR and resistance, higher O2 transfer; solver output changes live.
+    // Thinner Nafion: slightly lower ASR (bulk share only), 3.6× higher O2 transfer; solver output changes live.
     await slider.fill('0.000051');
     await expect(page.getByTestId('separator-thickness-value')).toHaveText('51 µm');
     await expect(page.getByTestId('separator-asr')).not.toHaveText(asrRef ?? '');
@@ -73,16 +74,22 @@ test.describe('Air-Cathode separator selection and thickness (Issue #23)', () =>
     await expect(page.getByTestId('separator-thickness-value')).toHaveText('183 µm');
     await expect(refPower).toHaveText(powerNafionRef ?? '', { timeout: 10_000 });
 
+    // A material change resets thickness to the new catalogue reference (no carry-over 51 µm → ceramic).
+    await slider.fill('0.000051');
+    await expect(page.getByTestId('separator-thickness-value')).toHaveText('51 µm');
+    await select.selectOption('ceramic-terracotta');
+    await expect(page.getByTestId('separator-thickness-value')).toHaveText('4 mm');
+    await slider.fill('0.0085');
+    await expect(page.getByTestId('separator-thickness-value')).toHaveText('8.5 mm');
+
     // Single commercial thickness: shown, not adjustable.
     await select.selectOption('ultrex-cmi7000');
     await expect(page.getByTestId('separator-reference-thickness')).toContainText('450 µm (as supplied)');
     await expect(page.getByTestId('separator-thickness-slider')).toHaveCount(0);
     await expect(page.getByTestId('separator-fixed-note')).toBeVisible();
 
-    // Ceramic wall: millimetre range from the tested domain; material change resets thickness.
-    await select.selectOption('ceramic-terracotta');
-    await expect(page.getByTestId('separator-thickness-value')).toHaveText('4 mm');
-    await expect(slider).toHaveAttribute('max', '0.0085');
+    await select.selectOption('membraneless');
+    await expect(page.getByTestId('separator-not-modelled-note')).toHaveCount(0);
 
     // Polish locale: same IDs, natural labels, decimal comma.
     await page.getByRole('button', { name: 'PL', exact: true }).click();

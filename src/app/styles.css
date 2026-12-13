@@ -908,6 +908,13 @@ button:hover:not(:disabled) {
   color: var(--text);
 }
 
+.separator-caveat {
+  padding: 4px 8px;
+  border-left: 3px solid #d97706;
+  background: var(--surface-subtle);
+  border-radius: 0 4px 4px 0;
+}
+
 .separator-field .link-button {
   align-self: flex-start;
   padding: 0;

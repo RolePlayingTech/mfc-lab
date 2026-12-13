@@ -15,8 +15,8 @@ Not tested: Firefox, WebKit/Safari, physical mobile devices, hardware-GPU render
 
 | # | Finding | Severity | Resolution |
 |---|---|---|---|
-| F1 | Separator thickness existed only as free text; no thickness law, no reference basis. | P1 (Issue #23) | Typed `thickness` contract per separator; law `ASR(L)=ASR_ref[φ+(1−φ)L/L_ref]`, `k_O2(L)=k_ref·L_ref/L` only where sourced (Nafion 51–183 µm, ceramic 3–8.5 mm); CMI-7000 display-only. |
-| F2 | Nafion 117 `k_O2` = 2.0 × 10⁻⁶ m/s cited to Kim et al. 2007, which reports 1.3 × 10⁻⁴ cm/s. | P1 | Corrected to 1.3 × 10⁻⁶ m/s (`measured`). H-Cell preset CE 52.2 → 53.7 %. |
+| F1 | Separator thickness existed only as free text; no thickness law, no reference basis. | P1 (Issue #23) | Typed `thickness` contract per separator; law `ASR(L)=ASR_ref[φ+(1−φ)L/L_ref]`, `k_O2(L)=k_ref·L_ref/L` only where sourced (Nafion 51–183 µm with φ = 0.96 from bulk Na⁺-form conductivity; ceramic 3–8.5 mm, φ = 0); CMI-7000 display-only. |
+| F2 | Nafion 117 `k_O2` = 2.0 × 10⁻⁶ m/s cited to Kim et al. 2007, which reports 1.3 × 10⁻⁴ cm/s. | P1 | Corrected to 1.3 × 10⁻⁶ m/s (`measured`). Together with F13, H-Cell preset CE 52.2 → 54.7 %. |
 | F3 | Nafion / CMI-7000 ASR tagged `literature_range` without a primary value isolating the membrane. | P2 | Relabelled `illustrative`; Kim 2007 EIS bound recorded in the provenance note. |
 | F4 | Air-Cathode separator area used `min(A_a, A_c)`; a separator on the cathode window spans `A_c`. | P2 | `A_mem = A_c` for Air-Cathode; H-Cell bridge convention unchanged. |
 | F5 | LHS uncertainty sampled membrane ASR with `√(A_a·A_c)` and no H-Cell factor, unlike the solver. | P2 | Uncertainty now calls the solver's `resolveMembraneSeparator()`; unit test proves equality. |
@@ -25,6 +25,12 @@ Not tested: Firefox, WebKit/Safari, physical mobile devices, hardware-GPU render
 | F8 | E2E used positional `.side-panel select`.nth(2), which silently retargeted after PR #24 moved the separator select. | P2 | Stable `#select-cathode-material`; harness rule added to AGENTS.md. |
 | F9 | `simulation.test` energy speed-invariance used an absolute 5 × 10⁻¹³ J bound on ~10³ J (≈ 4 ulp). | P3 | Relative 10⁻¹² bound. |
 | F10 | H-Cell selector offered "membraneless", which is not a physical two-chamber cell. | P3 | Option hidden for H-Cell unless a legacy config already holds it (then labelled). |
+| F11 | (independent review) Session separator thickness leaked into published-benchmark rows; with a thin Nafion selected, the membraneless Liu & Logan rows threw and broke the validation preview. | P1 | Benchmarks use the catalogue reference unless a condition specifies a thickness; regression test. |
+| F12 | (review) Imports merged the live thickness into configs that carry none (legacy/untouched exports), silently changing Nafion imports and rejecting ceramic ones. | P1 | Import sets `membraneThicknessM` from the file only (absent → reference); test. Calibration signature and controlled-matrix `heldConstant` now include the thickness. |
+| F13 | (review) H-Cell ionic path used the separator area but O₂ permeation used A_c. | P2 | `k_cross·A_c = k_mem·A_mem`; test. |
+| F14 | (review) φ = 0.22 from acid-form Nafion overstated how much thinning lowers neutral-pH ASR (bulk Na⁺-form conduction is ≈ 1.7 of 45 Ω·cm²). | P2 | φ = 0.96 derived from Volkov et al. 2021; acid-form value documented as non-transferable. |
+| F15 | (review) Adding a separator raises predicted power, while Liu & Logan (2004) measured −47 % / −81 % with a hot-pressed PEM: the model lacks cation transport / pH splitting at the separator–cathode interface. | P1 (open) | Disclosed in the UI (amber caveat whenever a separator is selected), SCIENCE.md and here; mechanism not yet implemented. |
+| F16 | (review) Gate runner: `--grep` subsets and dirty trees could count as a full pass; `CI=''` let Vitest `.only` and Playwright server reuse slip through; unquoted grep. | P2 | Fixed: both now force "NOT A FULL PASS" and block `--publish`; `CI=1`; quoted grep. |
 
 Separator effect at the Air-Cathode preset (*G. sulfurreducens*, acetate, 25 cm², R_ext preset), model 0.9.0:
 
@@ -32,12 +38,12 @@ Separator effect at the Air-Cathode preset (*G. sulfurreducens*, acetate, 25 cm�
 |---|---|---|---|---|
 | Membraneless | 1279 | 2132 | 0 | 12.1 |
 | Nafion 117, 183 µm | 1342 | 2173 | 1.71 | 0.57 |
-| Nafion, 51 µm | 1343 | 2215 | 0.75 | 1.83 |
+| Nafion, 51 µm | 1330 | 2155 | 1.66 | 1.83 |
 | CMI-7000, 450 µm | 1332 | 2126 | 2.47 | 0.53 |
 | Ceramic, 3 mm | 1316 | 2100 | 2.42 | 2.26 |
 | Ceramic, 8.5 mm | 1270 | 1877 | 6.86 | 0.91 |
 
-The small power differences are expected: at this operating point (R_ext = 150 Ω) cathode activation (167 mV) and anode activation (145 mV) exceed the ohmic loss (84 mV), and the separator adds 0.75–6.9 Ω to an 18 Ω membraneless ohmic path (electrolyte 9.9 Ω, lumped contacts 8 Ω).
+The small power differences are expected: at this operating point (R_ext = 150 Ω) cathode activation (167 mV) and anode activation (145 mV) exceed the ohmic loss (84 mV), and the separator adds 1.7–6.9 Ω to an 18 Ω membraneless ohmic path (electrolyte 9.9 Ω, lumped contacts 8 Ω). Thinning Nafion lowers power here because the 3.2× higher O₂ crossover inhibits the strict-anaerobe anode more than the small ionic gain helps. The separator raising power over the membraneless cell is the F15 limitation, not a prediction to rely on.
 
 ## Issue #20 checklist — independent re-verification on `09bf6e2`
 
@@ -50,7 +56,7 @@ The small power differences are expected: at this operating point (R_ext = 150 �
 | 5 Singleton vs replicate weights | Verified fixed | Pooled-variance σ² for n = 1, σ²/n for replicates in objective and Fisher; dedicated unit test. |
 | 6 Calibration cancellation | Verified fixed | Dedicated terminable compute worker (`terminate()` on cancel); E2E "dedicated terminable calibration worker keeping Band 2 live" passes. |
 | 7 Backward seek schedule | Verified fixed | Immutable protocol schedule; E2E "backward-seek preservation & Replay vs Reset" passes. |
-| 8 Liu & Logan topology | Verified fixed | Modeled as `air-cathode-mfc` with optional hot-pressed Nafion; now uses `A_mem = A_c` (7 cm²). |
+| 8 Liu & Logan topology | Verified fixed (topology); model gap remains | Modeled as `air-cathode-mfc` with hot-pressed Nafion, `A_mem = A_c` (7 cm²), independent of session thickness (F11). The PEM power penalty is not reproduced (F15). |
 | 9 Synchronous useMemo | Verified fixed | Preview computed in a worker; E2E "off-thread L2 validation preview" passes. |
 | 11 Gate evidence | Done | Table above (reproduced, not copied from earlier reports). |
 | 13 Cross-browser / mobile | Partially verified | Chromium headless + 390 × 844 mobile E2E only; Firefox/WebKit/physical devices untested. |

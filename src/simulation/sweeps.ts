@@ -801,6 +801,8 @@ export interface ControlledMatrixHeldConstantSummary {
   readonly initialCodKgPerM3: number;
   readonly gdlId: string;
   readonly membraneMaterialId: string;
+  /** Separator thickness [m]; null = catalogue reference thickness. */
+  readonly membraneThicknessM: number | null;
   readonly surfaceTreatmentId: string;
 }
 
@@ -997,6 +999,7 @@ export function runControlledBatchMatrix(
     initialCodKgPerM3: request.baseConfig.initialCodKgPerM3,
     gdlId: request.baseConfig.gdlId,
     membraneMaterialId: request.baseConfig.membraneMaterialId,
+    membraneThicknessM: request.baseConfig.membraneThicknessM ?? null,
     surfaceTreatmentId: request.baseConfig.surfaceTreatmentId,
   };
 
