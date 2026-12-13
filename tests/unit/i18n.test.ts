@@ -55,7 +55,7 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     expect(dictionaries.pl.parameters.electrogenStrengths.moderate).toBe('umiarkowana');
     expect(dictionaries.pl.parameters.electrogenStrengths.weak).toBe('słaba');
     expect(dictionaries.pl.parameters.eetMechanisms.directCytochromesNanowires).toContain(
-      'cytochromy błony zewnętrznej'
+      'cytochromów błony zewnętrznej'
     );
     expect(dictionaries.pl.parameters.eetMechanisms.directCytochromesNanowires).toContain(
       'nanodrutami'

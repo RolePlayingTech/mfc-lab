@@ -229,6 +229,8 @@ export interface CalibrationReport {
   readonly collinearPairs: readonly string[];
   readonly identifiabilityVerdict: IdentifiabilityVerdict;
   readonly canApplyOverrides: boolean;
+  readonly weakValidationWarning?: boolean;
+  readonly calibratedConfigSignature?: string;
 
   readonly fittedParameters: readonly FittedParameterEstimate[];
   readonly lockedParameters: readonly LockedParameterNotice[];
@@ -1709,6 +1711,11 @@ export function runBoundedCalibration(
       'One or more fitted parameters reached their physical box bound; inspect model assumptions or data normalization.'
     );
   }
+  if (!best.converged) {
+    warnings.push(
+      'Levenberg–Marquardt optimizer did not converge within the iteration/damping budget; calibrated overrides are blocked from auto-application.'
+    );
+  }
   if (ident.verdict === 'ill_conditioned_or_non_identifiable') {
     warnings.push(
       `Fisher matrix ill-conditioned (κ_F = ${Number.isFinite(ident.fisherConditionNumber) ? ident.fisherConditionNumber.toExponential(2) : '∞'}); calibrated overrides are blocked from auto-application.`
@@ -1724,6 +1731,18 @@ export function runBoundedCalibration(
     dataset.metadata,
     calibratedConfig
   );
+  const valR2V = calibratedEval.validation.r2V;
+  const weakValidationWarning =
+    calibratedEval.validation.n >= 2 &&
+    ((valR2V !== null && Number.isFinite(valR2V) && valR2V < 0.5) ||
+      calibratedEval.validation.rmseV >
+        Math.max(0.05, 2.5 * Math.max(0.005, calibratedEval.calibration.rmseV)));
+  if (weakValidationWarning) {
+    const r2Str = valR2V !== null && Number.isFinite(valR2V) ? valR2V.toFixed(2) : 'N/A';
+    warnings.push(
+      `Weak held-out validation fit (R²_V = ${r2Str}, RMSE_V = ${(calibratedEval.validation.rmseV * 1000).toFixed(1)} mV vs calibration ${(calibratedEval.calibration.rmseV * 1000).toFixed(1)} mV); do not interpret fitted overrides as predictive outside this dataset.`
+    );
+  }
   const applicabilityDomain = buildApplicabilityDomain(
     calGroups,
     dataset.metadata,
@@ -1770,7 +1789,11 @@ export function runBoundedCalibration(
     collinearPairs: ident.collinearPairs,
     identifiabilityVerdict: ident.verdict,
     canApplyOverrides:
-      ident.verdict !== 'ill_conditioned_or_non_identifiable' && !isCrossTopology,
+      best.converged &&
+      ident.verdict !== 'ill_conditioned_or_non_identifiable' &&
+      !isCrossTopology,
+    weakValidationWarning,
+    calibratedConfigSignature: buildCalibrationConfigSignature(baseConfig),
     fittedParameters,
     lockedParameters,
     recommendedOverrides,
@@ -1814,6 +1837,56 @@ export function buildCalibrationExportManifest(
     report,
     ...(includeRawObservations ? { rawRows: dataset.rawRows } : {}),
   };
+}
+
+export function buildCalibrationConfigSignature(config: SimulationConfig): string {
+  return [
+    config.topology,
+    config.fidelity,
+    config.anodeMaterialId,
+    config.cathodeMaterialId,
+    config.surfaceTreatmentId,
+    config.membraneMaterialId,
+    config.gdlId,
+    config.catalystLoadingMgPerCm2 ?? 'null',
+    config.microbeId,
+    config.substrateType,
+    config.anodeThicknessM.toFixed(6),
+    config.anodeActiveFaces,
+    config.anodeCollectorGeometry,
+    config.gapConvention,
+    config.electrodeSpacingM.toFixed(5),
+    config.anodeAreaM2.toFixed(6),
+    config.cathodeAreaM2.toFixed(6),
+    config.temperatureK.toFixed(2),
+    config.ph.toFixed(2),
+    config.catholytePh.toFixed(2),
+    config.electrolyteConductivitySPerM.toFixed(4),
+    config.conductivityBasis,
+    config.initialCodKgPerM3.toFixed(4),
+  ].join('|');
+}
+
+export function isCalibrationReportStaleForConfig(
+  report: CalibrationReport | null,
+  config: SimulationConfig
+): boolean {
+  if (!report || !report.ok) return false;
+  if (report.applicabilityDomain) {
+    if (
+      report.applicabilityDomain.topology !== config.topology ||
+      report.applicabilityDomain.fidelity !== config.fidelity
+    ) {
+      return true;
+    }
+  }
+  if (
+    report.calibratedConfigSignature &&
+    report.calibratedConfigSignature !== buildCalibrationConfigSignature(config)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**

@@ -13,9 +13,9 @@ MFC Lab is a browser-first, local-first virtual laboratory for microbial fuel ce
 ```bash
 npm ci                    # clean lockfile install (Node >=22.12 || >=24, 0 npm audit vulnerabilities)
 npm run dev               # local dev server (http://localhost:5173)
-npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (143 unit tests) + Vite 7 build
+npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (147 unit tests) + Vite 7 build
 npm run smoke:static      # standalone Node HTTP static-hosting & strict CSP verification (not vite preview)
-npm run test:e2e          # Playwright end-to-end & visual verification (18 tests)
+npm run test:e2e          # Playwright end-to-end & visual verification (19 tests)
 npm run perf:baseline     # dual-profile Hardware GPU + SwiftShader frame-time, bundle & WebGL leak check
 ```
 
@@ -35,7 +35,7 @@ npm run perf:baseline     # dual-profile Hardware GPU + SwiftShader frame-time, 
   - Local-only experimental CSV import (data never uploaded), DOI-cited `published_table_exact` literature benchmarks (Cheng 2006 `10.1016/j.elecom.2006.01.010`, Liu & Logan 2004, Ahn & Logan 2013), bounded Levenberg–Marquardt calibration (L1 & L2 Tier 1A/1B) with Fisher `κ_F` identifiability gating, exact Student-`t` 95% CIs, held-out validation scorecards, and STL/OBJ CAD exports.
 - **Museum-grade 3D visualization & measured quality gates:**
   - Single-package **Vite 7 + React + TypeScript + Three.js/R3F WebGL2 + accessible 2D SVG fallback**, offline procedural PBR material library (`cloth`, `felt`, `brush`, `planar`, perforated metallic `stainless-mesh`, Voronoi `foam`, `granular`, `paper`), CNC PMMA acrylic panels, OLED precision load module, EPS biofilm & dynamic `cm`/`mm`/`µm` scale bar, live **1D Computed L2 Profile** cutaway slice, adaptive quality tiers (`HQ`/`Bal`/`Eco`), strict zero-`unsafe-inline` CSP (`public/_headers`), `WebGLErrorBoundary` + `WEBGL_lose_context` recovery, and compact mobile chrome.
-  - Verified locally: **`143/143` unit tests (`15` files)**, **`18/18` Playwright E2E tests**, **`0` `npm audit` vulnerabilities**, **`0` strict CSP violations** across Lab, Sweeps, Uncertainty & Showcase, **`651.89 kB` gzip** all-runtime bundle (budget `5,000 kB`), **60 FPS locked (`p50 = 16.7 ms`, `p95 = 16.7–16.8 ms`)** on Hardware GPU (`AMD Radeon 760M D3D11`, `100`/`106` draws/frame, `-27–33%` triangles vs P1 baseline), **`112.8–128.8 ms`** live-browser 30d/60d worker seek, and **0 WebGL resource leaks** across 5× topology/reset cycles.
+  - Verified locally: **`147/147` unit tests (`15` files)**, **`19/19` Playwright E2E tests**, **`0` `npm audit` vulnerabilities**, **`0` strict CSP violations** across Lab, Sweeps, Uncertainty & Showcase, **`667.27 kB` gzip** all-runtime bundle (budget `5,000 kB`), **60 FPS locked (`p50 = 16.7 ms`, `p95 = 16.7–16.8 ms`)** on Hardware GPU (`AMD Radeon 760M D3D11`, `100`/`106` draws/frame, `-27–33%` triangles vs P1 baseline), **`126.4–148.6 ms`** live-browser 30d/60d worker seek, and **0 WebGL resource leaks** across 5× topology/reset cycles.
 
 ## Start here
 

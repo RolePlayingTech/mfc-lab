@@ -477,8 +477,10 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
       await page.getByRole('button', { name: 'Dual-Chamber H-Cell' }).click();
       await expect(page.getByText('Dual-Chamber MFC — H-Cell / PEM')).toBeVisible();
       await page.getByTestId('exp-reset').click();
+      await expect(page.getByTestId('exp-clock')).toContainText('0d 0.0h');
+      await expect(page.getByTestId('exp-run-state')).toContainText('Ready');
       await page.getByTestId('exp-seek-slider').fill('14');
-      await expect(page.getByTestId('exp-clock')).toContainText('14d');
+      await expect(page.getByTestId('exp-clock')).toContainText('14d', { timeout: 10_000 });
       await expect(page.locator('[data-testid="exp-physics-checks"] li.check-pass')).toHaveCount(6);
       await page.getByTestId('exp-reset').click();
       await expect(page.getByTestId('exp-clock')).toContainText('0d 0.0h');

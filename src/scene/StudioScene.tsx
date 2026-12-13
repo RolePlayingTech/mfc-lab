@@ -528,7 +528,13 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                   : '3D 1D cross-section field requires L2 (1D Porous Anode). L0 and L1 never fabricate spatial gradients.'
               }
             >
-              {isPl ? `Pole 1D: tylko L2 (${config.fidelity})` : `1D Field: L2 only (${config.fidelity})`}
+              {config.fidelity === 'L2'
+                ? isPl
+                  ? 'Obliczanie profilu 1D L2…'
+                  : 'Computing 1D L2 profile…'
+                : isPl
+                  ? `Pole 1D: tylko L2 (${config.fidelity})`
+                  : `1D Field: L2 only (${config.fidelity})`}
             </span>
           )}
           <div

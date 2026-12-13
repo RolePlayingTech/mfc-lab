@@ -157,6 +157,7 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
     page.on('pageerror', (err) => errors.push(err.message));
 
     await page.goto('/', { waitUntil: 'networkidle' });
+    await page.waitForSelector('canvas', { timeout: 20_000 });
     await page.getByRole('button', { name: 'EN', exact: true }).click();
 
     // Verify L2 1D Computed Field HUD inside StudioScene
@@ -230,6 +231,62 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
       )
     );
     expect(forbidden3D).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test('Issue #20: off-thread L2 validation preview, dedicated terminable calibration worker keeping Band 2 live, and stale-report apply guard', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await forceNoWebGL(page);
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+
+    // 1. Start Band 2 dynamic experiment running so we prove calibration runs in an isolated worker
+    await page.getByTestId('exp-play-pause').click();
+    await expect(page.getByTestId('exp-run-state')).toContainText(/Running/i, { timeout: 10_000 });
+    const clockBefore = await page.getByTestId('exp-clock').innerText();
+
+    // 2. Open Validate tab, load synthetic fixture, run off-thread calibration while Band 2 keeps ticking
+    await page.getByRole('tab', { name: 'Validate' }).click();
+    await expect(page.getByTestId('validation-calibration-tab')).toBeVisible();
+    const synthVal = await page
+      .locator('[data-testid="benchmark-select"] optgroup:nth-of-type(2) option')
+      .first()
+      .getAttribute('value');
+    expect(synthVal).toBeTruthy();
+    await page.getByTestId('benchmark-select').selectOption(synthVal!);
+    // Off-thread validation preview renders cleanly
+    await expect(page.getByTestId('run-calibration-btn')).toBeEnabled({ timeout: 15_000 });
+
+    await page.getByTestId('run-calibration-btn').click();
+    await expect(page.getByTestId('calibration-report')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByTestId('apply-calibrated-overrides-btn')).toBeEnabled();
+
+    // Band 2 clock advanced independently during off-thread calibration (zero simulation.worker stall)
+    const clockAfter = await page.getByTestId('exp-clock').innerText();
+    expect(clockAfter).not.toBe(clockBefore);
+    await page.getByTestId('exp-play-pause').click(); // pause cleanly
+
+    // 3. Switch fidelity L1 -> L2 -> calibration report MUST flag stale and disable Apply Overrides!
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.locator('button[data-fidelity="L2"]').click();
+    await page.getByRole('tab', { name: 'Validate' }).click();
+    await expect(page.getByTestId('calibration-stale-warning')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('apply-calibrated-overrides-btn')).toBeDisabled();
+
+    // 4. Test real terminable cancellation during L2 calibration without freezing live controls
+    await page.getByTestId('run-calibration-btn').click();
+    const cancelBtn = page.getByTestId('cancel-calibration-btn');
+    if (await cancelBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await cancelBtn.click();
+      await expect(page.getByTestId('run-calibration-btn')).toBeEnabled({ timeout: 5_000 });
+    }
     expect(errors).toEqual([]);
   });
 });

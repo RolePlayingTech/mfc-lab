@@ -13,9 +13,9 @@ MFC Lab to przeglądarkowe, lokalne laboratorium wirtualne dla mikrobiologicznyc
 ```bash
 npm ci                    # czysta instalacja z lockfile (Node >=22.12 || >=24, 0 podatności npm audit)
 npm run dev               # lokalny serwer deweloperski (http://localhost:5173)
-npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (143 testy jednostkowe) + build Vite 7
+npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (147 testów jednostkowych) + build Vite 7
 npm run smoke:static      # weryfikacja statycznego serwowania i ścisłego CSP w Node HTTP (bez vite preview)
-npm run test:e2e          # testy E2E i weryfikacja wizualna w Playwright (18 testów)
+npm run test:e2e          # testy E2E i weryfikacja wizualna w Playwright (19 testów)
 npm run perf:baseline     # profilowanie GPU/SwiftShader, rozmiaru paczek i wycieków WebGL
 ```
 
@@ -36,7 +36,7 @@ Otwierasz laboratorium bezpośrednio w przeglądarce, bez zakładania konta. Wsz
 ## Fundamenty techniczne i zmierzone bramki jakości
 
 - **Stos produkcyjny i wizualizacja 3D:** **Vite 7 + React + ścisły TypeScript + Three.js/R3F WebGL2 + fallback 2D SVG**, proceduralne tekstury PBR materiałów elektrod (`cloth`, `felt`, `brush`, perforowana `stainless-mesh`, piana Voronoi, granulat), optyka PMMA, moduł obciążenia OLED, warstwa EPS ze skalą `cm`/`mm`/`µm`, profil 1D L2 na przekroju anody, skalowanie jakości (`HQ`/`Bal`/`Eco`), ścisłe CSP bez `unsafe-inline` (`public/_headers`) i kompaktowy nagłówek mobilny.
-- **Zweryfikowane wyniki lokalne:** **`143/143` testów jednostkowych (`15` plików)**, **`18/18` testów Playwright E2E**, **`0` podatności `npm audit`**, **`0` naruszeń ścisłego CSP** (Lab, Sweepy, Niepewność, Pokaz), **`651,89 kB` gzip** całej paczki (budżet `5 000 kB`), **stałe 60 FPS (`p50 = 16,7 ms`, `p95 = 16,7–16,8 ms`)** na GPU sprzętowym (`AMD Radeon 760M D3D11`, `100`/`106` wywołań rysowania, `-27–33%` trójkątów), **`112,8–128,8 ms`** dla skoku 30/60 dni w workerze oraz **0 wycieków zasobów WebGL**.
+- **Zweryfikowane wyniki lokalne:** **`147/147` testów jednostkowych (`15` plików)**, **`19/19` testów Playwright E2E**, **`0` podatności `npm audit`**, **`0` naruszeń ścisłego CSP** (Lab, Sweepy, Niepewność, Pokaz), **`667,27 kB` gzip** całej paczki (budżet `5 000 kB`), **stałe 60 FPS (`p50 = 16,7 ms`, `p95 = 16,7–16,8 ms`)** na GPU sprzętowym (`AMD Radeon 760M D3D11`, `100`/`106` wywołań rysowania, `-27–33%` trójkątów), **`126,4–148,6 ms`** dla skoku 30/60 dni w workerze oraz **0 wycieków zasobów WebGL**.
 - **Baza odniesienia (`MESS-Simulations`):** repozytorium [`Messai-io/MESS-Simulations`](https://github.com/Messai-io/MESS-Simulations) przypięte w [`vendor/mess-simulations/`](vendor/mess-simulations/) (MIT) oraz otwarte katalogi `Messai-io` udokumentowane w [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Dokumentacja i katalogi — od czego zacząć

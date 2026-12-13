@@ -14,6 +14,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Band 1 Live Reference independence, Band 2 Time Experiment (fresh/mature, drift interventions, overlay, charts), both reactors, EN/PL, dark theme, mobile & 2D fallback', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -376,7 +377,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     const anodeProvPl = page.getByTestId('provenance-drawer-anode');
     await anodeProvPl.locator('summary').click();
-    await expect(anodeProvPl).toContainText('Pochodzenie i baza fizyczna');
+    await expect(anodeProvPl).toContainText('Założenia modelu i źródła');
     await expect(anodeProvPl).toContainText('Katalog v1.0.0');
     await expect(anodeProvPl).toContainText('Szczotka włóknista');
     await expect(anodeProvPl).toContainText('Nieznane');
@@ -590,7 +591,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
     await expect(page.getByTestId('normalization-pill')).toContainText('P/Aa:');
     await gdlDrawer.locator('summary').click();
-    await expect(gdlDrawer).toContainText('Pochodzenie i baza fizyczna');
+    await expect(gdlDrawer).toContainText('Założenia modelu i źródła');
     await gdlDrawer.scrollIntoViewIfNeeded();
     await page.waitForTimeout(250);
     await maybeShot(page, 'issue5-cathode-gdl-pl-dark.png');

@@ -34,11 +34,47 @@ import {
 } from '../simulation/uncertainty.ts';
 import { analyzePolarizationCurve } from '../simulation/analytics.ts';
 import {
+  buildGroupEvaluationConfig,
+  type CalibrationProgress,
+  type CalibrationReport,
+  type CalibrationTier,
+  evaluateDatasetAgainstConfig,
+  evaluatePublishedLiteratureBenchmark,
+  type PublishedBenchmarkEvaluation,
+  runBoundedCalibration,
+} from '../simulation/calibration.ts';
+import {
   computePolarizationCurve,
   createDevelopedReferenceState,
   evaluateCircuit,
+  resolveCanonicalOverridePath,
   resolveElectrodeAreas,
 } from '../simulation/engine.ts';
+import type {
+  ObservationDataset,
+  ReplicateGroup,
+  SplitStrategy,
+} from '../simulation/experimentalData.ts';
+import type { PublishedLiteratureBenchmark } from '../data/benchmarks/publishedBenchmarks.ts';
+import type { PolarizationPoint, SimulationConfig } from '../simulation/types.ts';
+
+type DatasetEvaluationResult = ReturnType<typeof evaluateDatasetAgainstConfig>;
+
+export interface ValidationPreviewRequest {
+  readonly config: SimulationConfig;
+  readonly isL0: boolean;
+  readonly activeDataset: ObservationDataset | null;
+  readonly splitGroups: readonly ReplicateGroup[];
+  readonly calibrationReport: CalibrationReport | null;
+  readonly selectedBenchmark: PublishedLiteratureBenchmark | null;
+}
+
+export interface ValidationPreviewResult {
+  readonly liveDatasetEvaluation:
+    | (DatasetEvaluationResult & { readonly predictedCurve: readonly PolarizationPoint[] })
+    | null;
+  readonly benchmarkEvaluation: PublishedBenchmarkEvaluation | null;
+}
 
 export type ComputeJobKind =
   | 'sweep1d'
@@ -53,6 +89,17 @@ export type ComputeWorkerCommand =
   | { type: 'runControlledBatchMatrix'; jobId: number; request: ControlledMatrixRequest }
   | { type: 'runUncertainty'; jobId: number; request: UncertaintyAnalysisRequest }
   | { type: 'runSyncDualCompare'; jobId: number; request: SyncDualCompareRequest }
+  | {
+      type: 'runExperimentalCalibration';
+      jobId: number;
+      dataset: ObservationDataset;
+      baseConfig: SimulationConfig;
+      tier: CalibrationTier;
+      splitStrategy: SplitStrategy;
+      autoDropJLimO2?: boolean;
+      maxIterations?: number;
+    }
+  | { type: 'evaluateValidationPreview'; jobId: number; request: ValidationPreviewRequest }
   | { type: 'cancelJob'; jobId: number };
 
 export type ComputeWorkerMessage =
@@ -62,6 +109,9 @@ export type ComputeWorkerMessage =
   | { type: 'result'; jobId: number; kind: 'batchMatrix'; result: ControlledMatrixResult }
   | { type: 'result'; jobId: number; kind: 'uncertainty'; result: UncertaintyAnalysisResult }
   | { type: 'result'; jobId: number; kind: 'syncDual'; result: SyncDualCompareResult }
+  | { type: 'calibrationProgress'; jobId: number; progress: CalibrationProgress }
+  | { type: 'calibrationResult'; jobId: number; report: CalibrationReport }
+  | { type: 'validationPreviewResult'; jobId: number; result: ValidationPreviewResult }
   | { type: 'cancelled'; jobId: number }
   | { type: 'error'; jobId: number; message: string };
 
@@ -586,6 +636,129 @@ function runChunkedSyncDual(jobId: number, request: SyncDualCompareRequest): voi
   }, 0);
 }
 
+function runOffThreadCalibration(
+  jobId: number,
+  dataset: ObservationDataset,
+  baseConfig: SimulationConfig,
+  tier: CalibrationTier,
+  splitStrategy: SplitStrategy,
+  autoDropJLimO2?: boolean,
+  maxIterations?: number
+): void {
+  activeTimer = setTimeout(() => {
+    activeTimer = null;
+    if (isCancelled(jobId)) {
+      finishCancelled(jobId);
+      return;
+    }
+    try {
+      const report = runBoundedCalibration(dataset, baseConfig, {
+        tier,
+        splitStrategy,
+        autoDropJLimO2,
+        maxIterations,
+        shouldAbort: () => isCancelled(jobId),
+        onProgress: (progress) => {
+          if (isCancelled(jobId)) return;
+          post({ type: 'calibrationProgress', jobId, progress });
+        },
+      });
+      if (isCancelled(jobId)) {
+        finishCancelled(jobId);
+        return;
+      }
+      activeJobId = null;
+      post({ type: 'calibrationResult', jobId, report });
+    } catch (err) {
+      activeJobId = null;
+      post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
+    }
+  }, 0);
+}
+
+function runOffThreadValidationPreview(jobId: number, request: ValidationPreviewRequest): void {
+  activeTimer = setTimeout(() => {
+    activeTimer = null;
+    if (isCancelled(jobId)) {
+      finishCancelled(jobId);
+      return;
+    }
+    try {
+      let liveDatasetEvaluation: ValidationPreviewResult['liveDatasetEvaluation'] = null;
+      const { activeDataset, splitGroups, config, calibrationReport, isL0, selectedBenchmark } =
+        request;
+
+      if (
+        activeDataset &&
+        activeDataset.accepted &&
+        activeDataset.metadata.kind === 'polarization' &&
+        splitGroups.length > 0
+      ) {
+        const primaryCond = splitGroups[0]?.conditionId;
+        const primaryGroup = splitGroups.find((g) => g.conditionId === primaryCond);
+        let evalConfigSource = config;
+        if (
+          calibrationReport &&
+          calibrationReport.ok &&
+          calibrationReport.recommendedOverrides.length > 0 &&
+          !isL0
+        ) {
+          const ovPaths = new Set(
+            calibrationReport.recommendedOverrides.map(
+              (o) => resolveCanonicalOverridePath(o.parameterPath) ?? o.parameterPath
+            )
+          );
+          const kept = (config.researchOverrides ?? []).filter((ov) => {
+            const canon = resolveCanonicalOverridePath(ov.parameterPath) ?? ov.parameterPath;
+            return !ovPaths.has(canon);
+          });
+          evalConfigSource = {
+            ...config,
+            researchOverrides: [...kept, ...calibrationReport.recommendedOverrides],
+          };
+        }
+        const evalCfg = buildGroupEvaluationConfig(
+          evalConfigSource,
+          activeDataset.metadata,
+          primaryGroup
+        );
+        const refState = createDevelopedReferenceState(evalCfg);
+        const predictedCurve = computePolarizationCurve(refState, evalCfg);
+        const evalRes = evaluateDatasetAgainstConfig(
+          splitGroups,
+          activeDataset.metadata,
+          evalConfigSource
+        );
+        liveDatasetEvaluation = { predictedCurve, ...evalRes };
+      }
+
+      if (isCancelled(jobId)) {
+        finishCancelled(jobId);
+        return;
+      }
+
+      const benchmarkEvaluation = selectedBenchmark
+        ? evaluatePublishedLiteratureBenchmark(selectedBenchmark, config)
+        : null;
+
+      if (isCancelled(jobId)) {
+        finishCancelled(jobId);
+        return;
+      }
+
+      activeJobId = null;
+      post({
+        type: 'validationPreviewResult',
+        jobId,
+        result: { liveDatasetEvaluation, benchmarkEvaluation },
+      });
+    } catch (err) {
+      activeJobId = null;
+      post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
+    }
+  }, 0);
+}
+
 self.onmessage = (event: MessageEvent<ComputeWorkerCommand>) => {
   const cmd = event.data;
 
@@ -624,6 +797,20 @@ self.onmessage = (event: MessageEvent<ComputeWorkerCommand>) => {
       break;
     case 'runSyncDualCompare':
       runChunkedSyncDual(cmd.jobId, cmd.request);
+      break;
+    case 'runExperimentalCalibration':
+      runOffThreadCalibration(
+        cmd.jobId,
+        cmd.dataset,
+        cmd.baseConfig,
+        cmd.tier,
+        cmd.splitStrategy,
+        cmd.autoDropJLimO2,
+        cmd.maxIterations
+      );
+      break;
+    case 'evaluateValidationPreview':
+      runOffThreadValidationPreview(cmd.jobId, cmd.request);
       break;
   }
 };

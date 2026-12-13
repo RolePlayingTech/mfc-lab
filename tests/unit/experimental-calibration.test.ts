@@ -6,10 +6,12 @@ import {
 } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
 import {
+  buildCalibrationConfigSignature,
   buildCalibrationExportManifest,
   checkConfigInApplicabilityDomain,
   evaluateParameterSubsetIdentifiability,
   evaluatePublishedLiteratureBenchmark,
+  isCalibrationReportStaleForConfig,
   LOCKED_BIOLOGY_PARAMETERS,
   runBoundedCalibration,
   studentT95,
@@ -811,5 +813,154 @@ describe('Issue #9: Bounded LM Calibration, Student-t 95% CIs, Fisher Identifiab
     expect(report.identifiabilityVerdict).toBe('well_conditioned');
     expect(report.fisherConditionNumber).toBeLessThan(100);
     expect(report.calibratedMetrics.validation.rmseV * 1000).toBeLessThan(6.0);
+  });
+
+  it('Issue #20: blocks canApplyOverrides on forced nonconvergence, detects stale reports after topology/config edits, and discloses weak held-out validation', () => {
+    const fixture = generateSyntheticPolarizationFixture({
+      seed: 20261231,
+      noiseMv: 2.5,
+      includeSecondSpacingCondition: false,
+      trueLog10CathodeI0: -2.4,
+      trueCathodeContactOhm: 22.0,
+      trueCathodeJLimO2Apm2: 6.0,
+    });
+    const ds = parseObservationCsv(fixture.csvText, fixture.mapping, fixture.metadata);
+    expect(ds.accepted).toBe(true);
+
+    // 1. Forced nonconvergence via maxIterations: 1 -> converged=false MUST block canApplyOverrides
+    const nonConv = runBoundedCalibration(ds, fixture.baseConfig, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+      maxIterations: 1,
+    });
+    expect(nonConv.ok).toBe(true);
+    expect(nonConv.converged).toBe(false);
+    expect(nonConv.canApplyOverrides).toBe(false);
+    expect(nonConv.warnings.some((w) => /did not converge/i.test(w))).toBe(true);
+
+    // 2. Converged fit -> stale detection triggers on topology/fidelity/material edit, NOT on applying fitted overrides
+    const conv = runBoundedCalibration(ds, fixture.baseConfig, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(conv.ok).toBe(true);
+    expect(conv.converged).toBe(true);
+    expect(conv.canApplyOverrides).toBe(true);
+    expect(conv.calibratedConfigSignature).toBe(buildCalibrationConfigSignature(fixture.baseConfig));
+    expect(isCalibrationReportStaleForConfig(conv, fixture.baseConfig)).toBe(false);
+    expect(
+      isCalibrationReportStaleForConfig(conv, {
+        ...fixture.baseConfig,
+        researchOverrides: [...conv.recommendedOverrides],
+      })
+    ).toBe(false);
+    expect(
+      isCalibrationReportStaleForConfig(conv, {
+        ...fixture.baseConfig,
+        fidelity: 'L2',
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForConfig(conv, {
+        ...fixture.baseConfig,
+        topology: 'dual-chamber-hcell',
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForConfig(conv, {
+        ...fixture.baseConfig,
+        anodeMaterialId: 'carbon-felt',
+      })
+    ).toBe(true);
+
+    // 3. Weak held-out validation disclosure: shift held-out load voltages strongly to trigger explicit warning
+    const rawLines = fixture.csvText.split('\n');
+    const hdr = rawLines[0].split(',');
+    const rIdx = hdr.findIndex((h) => /R_ext/i.test(h));
+    const vIdx = hdr.findIndex((h) => /^V_mV/i.test(h));
+    const iIdx = hdr.findIndex((h) => /^I_mA/i.test(h));
+    const pIdx = hdr.findIndex((h) => /^P_mW/i.test(h));
+    const splitPreview = assignCalibrationValidationSplit(ds.replicateGroups, 'alternating_loads');
+    const heldOutR = new Set(
+      splitPreview
+        .filter((g) => g.splitRole === 'validation' && Number.isFinite(g.externalResistanceOhm))
+        .map((g) => Math.round(g.externalResistanceOhm!))
+    );
+    const shiftedRows = rawLines.map((line, idx) => {
+      if (idx === 0 || !line.trim()) return line;
+      const cols = line.split(',');
+      const rExt = Number(cols[rIdx]);
+      if (Number.isFinite(rExt) && heldOutR.has(Math.round(rExt))) {
+        const vMv = Math.max(8, Number(cols[vIdx]) * 0.45);
+        const iMa = vMv / rExt;
+        const pMwM2 = (vMv * iMa) / (fixture.metadata.anodeAreaM2 * 1000);
+        cols[vIdx] = vMv.toFixed(2);
+        if (iIdx >= 0) cols[iIdx] = iMa.toFixed(4);
+        if (pIdx >= 0) cols[pIdx] = pMwM2.toFixed(2);
+        return cols.join(',');
+      }
+      return line;
+    });
+    const weakDs = parseObservationCsv(shiftedRows.join('\n'), fixture.mapping, fixture.metadata);
+    expect(weakDs.accepted).toBe(true);
+    const weakReport = runBoundedCalibration(weakDs, fixture.baseConfig, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(weakReport.ok).toBe(true);
+    expect(weakReport.weakValidationWarning).toBe(true);
+    expect(weakReport.warnings.some((w) => /Weak held-out validation/i.test(w))).toBe(true);
+  });
+
+  it('Issue #20: keeps mixed singleton (n=1) and replicate (n=3) WLS weights consistent in both objective and Fisher matrix', () => {
+    const fixture = generateSyntheticPolarizationFixture({
+      seed: 20261233,
+      noiseMv: 3.0,
+      includeSecondSpacingCondition: false,
+      trueLog10CathodeI0: -2.4,
+      trueCathodeContactOhm: 22.0,
+      trueCathodeJLimO2Apm2: 6.0,
+    });
+    // Strip replicates 2 & 3 from alternating loads so dataset mixes n=1 and n=3 groups
+    const lines = fixture.csvText.split('\n');
+    const hdr = lines[0].split(',');
+    const rIdx = hdr.findIndex((h) => /R_ext/i.test(h));
+    const distinctLoads: string[] = [];
+    for (let i = 1; i < lines.length; i++) {
+      if (!lines[i].trim()) continue;
+      const rk = lines[i].split(',')[rIdx];
+      if (!distinctLoads.includes(rk)) distinctLoads.push(rk);
+    }
+    const singletonLoads = new Set(distinctLoads.filter((_, idx) => idx % 2 === 1));
+    const seen = new Map<string, number>();
+    const mixed = [lines[0]];
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line.trim()) continue;
+      const rKey = line.split(',')[rIdx];
+      const count = (seen.get(rKey) ?? 0) + 1;
+      seen.set(rKey, count);
+      if (!singletonLoads.has(rKey) || count === 1) {
+        mixed.push(line);
+      }
+    }
+    const ds = parseObservationCsv(mixed.join('\n'), fixture.mapping, fixture.metadata);
+    expect(ds.accepted).toBe(true);
+    expect(ds.replicateGroups.some((g) => g.n === 1)).toBe(true);
+    expect(ds.replicateGroups.some((g) => g.n >= 2)).toBe(true);
+
+    const report = runBoundedCalibration(ds, fixture.baseConfig, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(report.ok).toBe(true);
+    expect(report.converged).toBe(true);
+    expect(report.identifiabilityVerdict).toBe('well_conditioned');
+    expect(Number.isFinite(report.fisherConditionNumber)).toBe(true);
+    expect(report.fisherConditionNumber).toBeLessThan(100);
+    for (const p of report.fittedParameters) {
+      expect(Number.isFinite(p.standardError)).toBe(true);
+      expect(Number.isFinite(p.ci95HalfWidth)).toBe(true);
+    }
   });
 });

@@ -25,6 +25,7 @@ import type {
   CalibrationReport,
   CalibrationTier,
 } from '../simulation/calibration.ts';
+import type { ComputeWorkerCommand, ComputeWorkerMessage } from './compute.worker.ts';
 import type {
   ObservationDataset,
   SplitStrategy,
@@ -179,7 +180,11 @@ export function useSimulationWorker(
   initialConfig: SimulationConfig = DEFAULT_MFC_CONFIG
 ): SimulationController {
   const workerRef = useRef<Worker | null>(null);
+  const calibrationWorkerRef = useRef<Worker | null>(null);
+  const activeCalibrationReqIdRef = useRef<number | null>(null);
+  const liveConfigRef = useRef<SimulationConfig>(cloneConfig(initialConfig));
   const nextRequestIdRef = useRef(1);
+  const latestLiveReqIdRef = useRef(0);
   const latestRefGenRef = useRef(0);
   const latestExpGenRef = useRef(0);
   const quickPairCallbacksRef = useRef<Map<number, (result: QuickPairComparisonResult) => void>>(
@@ -239,7 +244,10 @@ export function useSimulationWorker(
         if (msg.reference.generation < latestRefGenRef.current) return;
         latestRefGenRef.current = msg.reference.generation;
         setReference(msg.reference);
-        setLiveConfigState(msg.reference.config);
+        if (msg.requestId === 0 || msg.requestId >= latestLiveReqIdRef.current) {
+          liveConfigRef.current = msg.reference.config;
+          setLiveConfigState(msg.reference.config);
+        }
         if (msg.requestId > 0) setError(null);
       } else if (msg.type === 'experimentSnapshot') {
         if (msg.experiment.generation < latestExpGenRef.current) return;
@@ -288,6 +296,7 @@ export function useSimulationWorker(
     };
 
     const initReqId = nextRequestIdRef.current++;
+    latestLiveReqIdRef.current = initReqId;
     worker.postMessage({
       type: 'init',
       config: cloneConfig(initialConfig),
@@ -301,6 +310,11 @@ export function useSimulationWorker(
       callbacksMap.clear();
       matchedCallbacksMap.clear();
       calCallbacksMap.clear();
+      if (calibrationWorkerRef.current) {
+        calibrationWorkerRef.current.terminate();
+        calibrationWorkerRef.current = null;
+      }
+      activeCalibrationReqIdRef.current = null;
       worker.terminate();
       workerRef.current = null;
     };
@@ -329,9 +343,14 @@ export function useSimulationWorker(
         if (patch.geometry && patch.anodeVolumeM3 === undefined) {
           candidate.anodeVolumeM3 = computeGeometryVolumeM3(mergedGeometry);
         }
-        return validateConfig(candidate).valid ? candidate : prev;
+        if (validateConfig(candidate).valid) {
+          liveConfigRef.current = candidate;
+          return candidate;
+        }
+        return prev;
       });
-      post({ type: 'updateLiveConfig', patch });
+      const reqId = post({ type: 'updateLiveConfig', patch });
+      latestLiveReqIdRef.current = reqId;
     },
     [post]
   );
@@ -340,9 +359,11 @@ export function useSimulationWorker(
     (newConfig: SimulationConfig) => {
       const normalized = normalizeIncomingConfig(newConfig);
       if (validateConfig(normalized).valid) {
+        liveConfigRef.current = normalized;
         setLiveConfigState(normalized);
       }
-      post({ type: 'setLiveConfig', config: normalized });
+      const reqId = post({ type: 'setLiveConfig', config: normalized });
+      latestLiveReqIdRef.current = reqId;
     },
     [post]
   );
@@ -473,6 +494,19 @@ export function useSimulationWorker(
     [post]
   );
 
+  const terminateCalibrationWorker = useCallback(() => {
+    if (calibrationWorkerRef.current) {
+      calibrationWorkerRef.current.terminate();
+      calibrationWorkerRef.current = null;
+    }
+    activeCalibrationReqIdRef.current = null;
+  }, []);
+
+  /**
+   * Executes bounded LM calibration in a dedicated terminable Web Worker (`compute.worker.ts`)
+   * so `simulation.worker.ts` (Band 1 sliders and active Band 2 time experiments) NEVER blocks,
+   * and `cancelExperimentalCalibration` performs immediate OS-level worker termination (< 1 ms).
+   */
   const runExperimentalCalibration = useCallback(
     (
       options: {
@@ -485,29 +519,76 @@ export function useSimulationWorker(
       onError?: (message: string) => void,
       onProgress?: (progress: CalibrationProgress) => void
     ): number => {
-      const reqId = post({
+      terminateCalibrationWorker();
+      calibrationCallbacksRef.current.clear();
+
+      const reqId = nextRequestIdRef.current++;
+      activeCalibrationReqIdRef.current = reqId;
+      calibrationCallbacksRef.current.set(reqId, { onResult, onError, onProgress });
+
+      const calWorker = new Worker(new URL('./compute.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      calibrationWorkerRef.current = calWorker;
+
+      calWorker.onmessage = (event: MessageEvent<ComputeWorkerMessage>) => {
+        const msg = event.data;
+        if (msg.jobId !== reqId || activeCalibrationReqIdRef.current !== reqId) return;
+        const entry = calibrationCallbacksRef.current.get(reqId);
+        if (!entry) return;
+
+        if (msg.type === 'calibrationProgress') {
+          entry.onProgress?.(msg.progress);
+        } else if (msg.type === 'calibrationResult') {
+          calibrationCallbacksRef.current.delete(reqId);
+          terminateCalibrationWorker();
+          entry.onResult(msg.report);
+        } else if (msg.type === 'error') {
+          calibrationCallbacksRef.current.delete(reqId);
+          terminateCalibrationWorker();
+          entry.onError?.(msg.message);
+        } else if (msg.type === 'cancelled') {
+          calibrationCallbacksRef.current.delete(reqId);
+          terminateCalibrationWorker();
+        }
+      };
+
+      calWorker.onerror = (ev) => {
+        if (activeCalibrationReqIdRef.current !== reqId) return;
+        const entry = calibrationCallbacksRef.current.get(reqId);
+        calibrationCallbacksRef.current.delete(reqId);
+        terminateCalibrationWorker();
+        entry?.onError?.(ev.message || 'Calibration worker error');
+      };
+
+      const cmd: ComputeWorkerCommand = {
         type: 'runExperimentalCalibration',
+        jobId: reqId,
         dataset: options.dataset,
+        baseConfig: cloneConfig(liveConfigRef.current),
         tier: options.tier,
         splitStrategy: options.splitStrategy,
         autoDropJLimO2: options.autoDropJLimO2,
-      });
-      calibrationCallbacksRef.current.set(reqId, { onResult, onError, onProgress });
+      };
+      calWorker.postMessage(cmd);
       return reqId;
     },
-    [post]
+    [terminateCalibrationWorker]
   );
 
   const cancelExperimentalCalibration = useCallback(
     (targetRequestId?: number) => {
       if (targetRequestId !== undefined) {
         calibrationCallbacksRef.current.delete(targetRequestId);
+        if (activeCalibrationReqIdRef.current === targetRequestId) {
+          terminateCalibrationWorker();
+        }
       } else {
         calibrationCallbacksRef.current.clear();
+        terminateCalibrationWorker();
       }
-      post({ type: 'cancelExperimentalCalibration', targetRequestId });
     },
-    [post]
+    [terminateCalibrationWorker]
   );
 
   const configDiff = useMemo(

@@ -9,20 +9,19 @@ import type { ExperimentParameterOverride } from '../../data/catalogs/provenance
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
   buildCalibrationExportManifest,
-  buildGroupEvaluationConfig,
   type CalibrationProgress,
   type CalibrationReport,
   type CalibrationTier,
   checkConfigInApplicabilityDomain,
-  evaluateDatasetAgainstConfig,
-  evaluatePublishedLiteratureBenchmark,
+  isCalibrationReportStaleForConfig,
   type PointResidualRecord,
 } from '../../simulation/calibration.ts';
-import {
-  computePolarizationCurve,
-  createDevelopedReferenceState,
-  resolveCanonicalOverridePath,
-} from '../../simulation/engine.ts';
+import { resolveCanonicalOverridePath } from '../../simulation/engine.ts';
+import type {
+  ComputeWorkerCommand,
+  ComputeWorkerMessage,
+  ValidationPreviewResult,
+} from '../../worker/compute.worker.ts';
 import {
   type AreaNormalizationBasis,
   assignCalibrationValidationSplit,
@@ -568,42 +567,104 @@ export function ValidationCalibrationTab({
     );
   }, [activeDataset, splitGroups]);
 
-  // Synchronized model evaluation against imported polarization dataset:
-  // when a valid CalibrationReport is active, render the calibrated curve so overlay & residual charts always agree!
-  const liveDatasetEvaluation = useMemo(() => {
-    if (!activeDataset || !activeDataset.accepted || activeDataset.metadata.kind !== 'polarization') {
-      return null;
-    }
-    const primaryCond = splitGroups[0]?.conditionId;
-    const primaryGroup = splitGroups.find((g) => g.conditionId === primaryCond);
-    let evalConfigSource = config;
-    if (calibrationReport && calibrationReport.ok && calibrationReport.recommendedOverrides.length > 0 && !isL0) {
-      const ovPaths = new Set(
-        calibrationReport.recommendedOverrides.map(
-          (o) => resolveCanonicalOverridePath(o.parameterPath) ?? o.parameterPath
-        )
-      );
-      const kept = (config.researchOverrides ?? []).filter((ov) => {
-        const canon = resolveCanonicalOverridePath(ov.parameterPath) ?? ov.parameterPath;
-        return !ovPaths.has(canon);
-      });
-      evalConfigSource = {
-        ...config,
-        researchOverrides: [...kept, ...calibrationReport.recommendedOverrides],
-      };
-    }
-    const evalCfg = buildGroupEvaluationConfig(evalConfigSource, activeDataset.metadata, primaryGroup);
-    const refState = createDevelopedReferenceState(evalCfg);
-    const predictedCurve = computePolarizationCurve(refState, evalCfg);
-    const evalRes = evaluateDatasetAgainstConfig(splitGroups, activeDataset.metadata, evalConfigSource);
-    return { predictedCurve, ...evalRes };
-  }, [activeDataset, splitGroups, config, calibrationReport, isL0]);
+  // Off-thread debounced & terminable worker evaluation for polarization datasets and
+  // published literature benchmarks (prevents blocking 60 FPS UI / L2 renders in React useMemo).
+  const [previewState, setPreviewState] = useState<{
+    result: ValidationPreviewResult;
+    computing: boolean;
+  }>({
+    result: { liveDatasetEvaluation: null, benchmarkEvaluation: null },
+    computing: false,
+  });
+  const previewWorkerRef = useRef<Worker | null>(null);
+  const previewJobIdRef = useRef(0);
 
-  // Published literature summary table evaluation
-  const benchmarkEvaluation = useMemo(() => {
-    if (!selectedBenchmark) return null;
-    return evaluatePublishedLiteratureBenchmark(selectedBenchmark, config);
-  }, [selectedBenchmark, config]);
+  const hasPreviewWork = Boolean(
+    selectedBenchmark ||
+      (activeDataset &&
+        activeDataset.accepted &&
+        activeDataset.metadata.kind === 'polarization' &&
+        splitGroups.length > 0)
+  );
+
+  useEffect(() => {
+    const cancelPreviewWorker = () => {
+      if (previewWorkerRef.current) {
+        previewWorkerRef.current.terminate();
+        previewWorkerRef.current = null;
+      }
+    };
+
+    if (!hasPreviewWork) {
+      cancelPreviewWorker();
+      return;
+    }
+
+    const jobId = ++previewJobIdRef.current;
+    const debounceMs = config.fidelity === 'L2' ? 75 : 12;
+
+    const timer = window.setTimeout(() => {
+      cancelPreviewWorker();
+      setPreviewState((prev) => ({ ...prev, computing: true }));
+      const worker = new Worker(new URL('../../worker/compute.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      previewWorkerRef.current = worker;
+
+      worker.onmessage = (event: MessageEvent<ComputeWorkerMessage>) => {
+        const msg = event.data;
+        if (msg.jobId !== jobId || previewJobIdRef.current !== jobId) return;
+        if (msg.type === 'validationPreviewResult') {
+          setPreviewState({ result: msg.result, computing: false });
+          cancelPreviewWorker();
+        } else if (msg.type === 'error' || msg.type === 'cancelled') {
+          setPreviewState((prev) => ({ ...prev, computing: false }));
+          cancelPreviewWorker();
+        }
+      };
+
+      worker.onerror = () => {
+        if (previewJobIdRef.current !== jobId) return;
+        setPreviewState((prev) => ({ ...prev, computing: false }));
+        cancelPreviewWorker();
+      };
+
+      const cmd: ComputeWorkerCommand = {
+        type: 'evaluateValidationPreview',
+        jobId,
+        request: {
+          config,
+          isL0,
+          activeDataset,
+          splitGroups,
+          calibrationReport,
+          selectedBenchmark,
+        },
+      };
+      worker.postMessage(cmd);
+    }, debounceMs);
+
+    return () => {
+      window.clearTimeout(timer);
+      cancelPreviewWorker();
+    };
+  }, [hasPreviewWork, activeDataset, splitGroups, config, calibrationReport, isL0, selectedBenchmark]);
+
+  const previewComputing = hasPreviewWork && previewState.computing;
+  const liveDatasetEvaluation = hasPreviewWork ? previewState.result.liveDatasetEvaluation : null;
+  const benchmarkEvaluation = hasPreviewWork ? previewState.result.benchmarkEvaluation : null;
+
+  const isReportStale = useMemo(
+    () => isCalibrationReportStaleForConfig(calibrationReport, config),
+    [calibrationReport, config]
+  );
+
+  const canApplyReportNow = Boolean(
+    calibrationReport &&
+      calibrationReport.ok &&
+      calibrationReport.canApplyOverrides &&
+      !isReportStale
+  );
 
   const domainCheck = useMemo(() => {
     if (!calibrationReport?.applicabilityDomain) return null;
@@ -777,7 +838,7 @@ export function ValidationCalibrationTab({
   };
 
   const handleApplyOverrides = () => {
-    if (!calibrationReport || !calibrationReport.ok || !calibrationReport.canApplyOverrides) return;
+    if (!canApplyReportNow || !calibrationReport) return;
     if (appliedOverridesBackup === null) {
       patchSession({
         appliedOverridesBackup: config.researchOverrides ? [...config.researchOverrides] : [],
@@ -956,6 +1017,13 @@ export function ValidationCalibrationTab({
       )}
 
       {/* 2A. Published Literature Matched Condition Summary Table */}
+      {previewComputing && hasPreviewWork && (
+        <div className="inline-info" role="status" data-testid="validation-preview-computing">
+          {locale === 'pl'
+            ? 'Przeliczanie podglądu walidacji w wątku roboczym…'
+            : 'Evaluating validation preview off-thread…'}
+        </div>
+      )}
       {selectedBenchmark && benchmarkEvaluation && (
         <section className="card" data-testid="published-benchmark-table">
           <div className="row-between">
@@ -1407,6 +1475,7 @@ export function ValidationCalibrationTab({
                 <button
                   type="button"
                   className="btn-small"
+                  data-testid="cancel-calibration-btn"
                   onClick={clearActiveCalibration}
                 >
                   {tv.cancelCalibrationBtn}
@@ -1638,8 +1707,8 @@ export function ValidationCalibrationTab({
                       type="button"
                       className="btn-primary"
                       data-testid="apply-calibrated-overrides-btn"
-                      disabled={!calibrationReport.canApplyOverrides}
-                      title={!calibrationReport.canApplyOverrides ? tv.blockedApplyHint : undefined}
+                      disabled={!canApplyReportNow}
+                      title={!canApplyReportNow ? tv.blockedApplyHint : undefined}
                       onClick={handleApplyOverrides}
                     >
                       {tv.applyOverridesBtn}
@@ -1660,12 +1729,23 @@ export function ValidationCalibrationTab({
                       {tv.appliedOverridesBadge}
                     </span>
                   )}
+                  {isReportStale && (
+                    <div className="inline-warn" data-testid="calibration-stale-warning">
+                      {locale === 'pl'
+                        ? 'Raport kalibracji jest nieaktualny — zmieniono topologię, poziom modelu (L1/L2) lub konfigurację bazową. Uruchom kalibrację ponownie przed zastosowaniem nadpisań.'
+                        : 'Calibration report is stale — topology, model fidelity (L1/L2), or baseline configuration changed since the fit ran. Re-run calibration before applying overrides.'}
+                    </div>
+                  )}
                   {!calibrationReport.canApplyOverrides && (
-                    <div className="inline-warn">
-                      {calibrationReport.identifiabilityVerdict ===
-                      'ill_conditioned_or_non_identifiable'
-                        ? tv.blockedApplyHint
-                        : (calibrationReport.warnings[0] ?? tv.blockedApplyHint)}
+                    <div className="inline-warn" data-testid="calibration-apply-blocked-note">
+                      {!calibrationReport.converged
+                        ? locale === 'pl'
+                          ? 'Optymalizator LM nie osiągnął zbieżności — zastosowanie nadpisań zablokowane.'
+                          : 'LM optimizer did not converge — applying calibrated overrides is blocked.'
+                        : calibrationReport.identifiabilityVerdict ===
+                            'ill_conditioned_or_non_identifiable'
+                          ? tv.blockedApplyHint
+                          : (calibrationReport.warnings[0] ?? tv.blockedApplyHint)}
                     </div>
                   )}
 
