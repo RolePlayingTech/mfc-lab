@@ -82,6 +82,19 @@ import {
 
 export type ResearchTabId = 'parameters' | 'analyze' | 'validate' | 'runs';
 
+const EET_MECHANISM_TRANSLATION_KEYS: Partial<
+  Record<string, keyof TranslationDictionary['parameters']['eetMechanisms']>
+> = {
+  'Syntrophic fermenters + Geobacteraceae electrogens + aerobic scavengers': 'syntrophicConsortium',
+  'Direct outer-membrane cytochromes / nanowires': 'directCytochromesNanowires',
+  'Extracellular electron transfer': 'extracellularElectronTransfer',
+  'Flavin-based extracellular electron transfer': 'flavinMediated',
+  'Phenazine-mediated extracellular electron transfer': 'phenazineMediated',
+  'Direct outer-membrane cytochromes / flavin-assisted nanowires':
+    'directCytochromesFlavinNanowires',
+  'Light-dependent extracellular electron transfer': 'lightDependent',
+};
+
 interface ResearchPanelProps {
   sim: SimulationController;
   t: TranslationDictionary;
@@ -100,6 +113,12 @@ interface ResearchPanelProps {
   onAssignB: (id: string) => void;
   onLoadRun: (run: SavedRun) => void;
   onDeleteRun: (id: string) => void;
+}
+
+function formatMicrobeNumber(value: number, locale: Locale): string {
+  return new Intl.NumberFormat(locale === 'pl' ? 'pl-PL' : 'en-US', {
+    maximumFractionDigits: 2,
+  }).format(value);
 }
 
 function downloadBlob(filename: string, content: string, mime: string): void {
@@ -405,9 +424,26 @@ export function ResearchPanel({
 
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
+  const anodeDisplay = t.research.materialLabels.anodes[anodeMat.id] ?? {
+    name: anodeMat.name,
+    description: anodeMat.notes,
+    warnings: anodeMat.warnings,
+  };
+  const cathodeDisplay = t.research.materialLabels.cathodes[cathodeMat.id] ?? {
+    name: cathodeMat.name,
+    description: cathodeMat.notes,
+    warnings: cathodeMat.warnings,
+    formulationName: cathodeMat.formulationName,
+    supportMaterial: cathodeMat.supportMaterial,
+    preparationMethod: cathodeMat.preparationMethod,
+  };
   const treatment = getAnodeSurfaceTreatment(config.surfaceTreatmentId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
   const microbe = getMicrobe(config.microbeId);
+  const eetMechanismKey = EET_MECHANISM_TRANSLATION_KEYS[microbe.eetMechanism];
+  const eetMechanismLabel = eetMechanismKey
+    ? t.parameters.eetMechanisms[eetMechanismKey]
+    : microbe.eetMechanism;
   const activeGdl = hasGdl(config.gdlId)
     ? getGdl(config.gdlId)
     : getDefaultGdlForTopology(config.topology);
@@ -1008,15 +1044,15 @@ export function ResearchPanel({
               >
                 {ANODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} (${m.costPerSquareMeterUsd.value ?? '—'}/m²)
+                    {t.research.materialLabels.anodes[m.id]?.name ?? m.name}
                   </option>
                 ))}
               </select>
               <small className="catalog-note">
-                {anodeMat.notes} — <em>{anodeMat.reference}</em>
+                {anodeDisplay.description} — <em>{anodeMat.reference}</em>
               </small>
-              {anodeMat.warnings.length > 0 && (
-                <div className="inline-warn">{anodeMat.warnings[0]}</div>
+              {anodeDisplay.warnings.length > 0 && (
+                <div className="inline-warn">{anodeDisplay.warnings[0]}</div>
               )}
               <ProvenanceDrawer
                 testId="provenance-drawer-anode"
@@ -1158,15 +1194,15 @@ export function ResearchPanel({
               >
                 {CATHODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} (${m.costPerSquareMeterUsd.value ?? '—'}/m²)
+                    {t.research.materialLabels.cathodes[m.id]?.name ?? m.name}
                   </option>
                 ))}
               </select>
               <small className="catalog-note">
-                {cathodeMat.notes} — <em>{cathodeMat.reference}</em>
+                {cathodeDisplay.description} — <em>{cathodeMat.reference}</em>
               </small>
-              {cathodeMat.warnings.length > 0 && (
-                <div className="inline-warn">{cathodeMat.warnings[0]}</div>
+              {cathodeDisplay.warnings.length > 0 && (
+                <div className="inline-warn">{cathodeDisplay.warnings[0]}</div>
               )}
 
               {/* Catalyst Loading control (explicitly disabled/N/A for monolithic bare electrodes) */}
@@ -1250,15 +1286,15 @@ export function ResearchPanel({
                 metaItems={[
                   {
                     label: t.research.provenanceInspector.formulationLabel,
-                    value: cathodeMat.formulationName,
+                    value: cathodeDisplay.formulationName ?? cathodeMat.formulationName,
                   },
                   {
                     label: t.research.provenanceInspector.supportLabel,
-                    value: cathodeMat.supportMaterial,
+                    value: cathodeDisplay.supportMaterial ?? cathodeMat.supportMaterial,
                   },
                   {
                     label: t.research.provenanceInspector.preparationLabel,
-                    value: cathodeMat.preparationMethod,
+                    value: cathodeDisplay.preparationMethod ?? cathodeMat.preparationMethod,
                   },
                   {
                     label: t.research.provenanceInspector.orrPathwayLabel,
@@ -1796,7 +1832,11 @@ export function ResearchPanel({
               >
                 {MICROBE_CATALOG.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.scientificName} ({m.electrogenStrength})
+                    {m.scientificName} (
+                    {t.parameters.electrogenStrengths[
+                      m.electrogenStrength as keyof typeof t.parameters.electrogenStrengths
+                    ] ?? m.electrogenStrength}
+                    )
                   </option>
                 ))}
               </select>
@@ -1882,8 +1922,13 @@ export function ResearchPanel({
               </div>
 
               <small className="catalog-note">
-                {microbe.eetMechanism} · T: {microbe.tempMinC}–{microbe.tempMaxC} °C (opt{' '}
-                {microbe.tempOptC} °C) · pH: {microbe.phMin}–{microbe.phMax} (opt {microbe.phOpt})
+                {t.parameters.mechanismLabel}: {eetMechanismLabel} · {t.parameters.temperatureLabel}:{' '}
+                {formatMicrobeNumber(microbe.tempMinC, locale)}–
+                {formatMicrobeNumber(microbe.tempMaxC, locale)} °C ({t.parameters.optimumLabel}:{' '}
+                {formatMicrobeNumber(microbe.tempOptC, locale)} °C) · {t.parameters.phLabel}:{' '}
+                {formatMicrobeNumber(microbe.phMin, locale)}–
+                {formatMicrobeNumber(microbe.phMax, locale)} ({t.parameters.optimumLabel}:{' '}
+                {formatMicrobeNumber(microbe.phOpt, locale)})
               </small>
               <ProvenanceDrawer
                 testId="provenance-drawer-microbe"

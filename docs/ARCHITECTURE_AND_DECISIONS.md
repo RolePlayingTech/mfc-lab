@@ -139,7 +139,31 @@ c:\repos\mfc-lab\
 
 ---
 
-## 6. P2 Research Suite, Procedural 3D & Single-Canvas Showcase Architecture (`2026-12-12`)
+## 6. UX Note: Model-Fidelity Selector in the Research Lab (2026-12-12)
+
+**Status: accepted design direction for a future UI change; documentation note only, not implemented in this commit.**
+
+The `L0 / L1 / L2` selector chooses the **model's level of detail and physical scope**, not the operating conditions of the fuel cell. The interface should communicate that distinction explicitly.
+
+### Proposed labels
+
+| Level | UI label | Meaning |
+| --- | --- | --- |
+| `L0` | **L0 – Simplified Circuit** | Analytical equivalent circuit `E_oc / R_int`; an electrical benchmark without biology, electrode kinetics, or transport. |
+| `L1` | **L1 – Biology & Electrochemistry** | A lumped, well-mixed model coupling COD, biomass/biofilm, Monod kinetics, Butler–Volmer kinetics, and electrochemical losses; no spatial fields inside the anode. |
+| `L2` | **L2 – 1D Spatial Anode Model** | Extends L1 with finite-volume spatial calculations (FVM): substrate and oxygen profiles, solid- and liquid-phase potentials, and local current density inside the porous anode. |
+
+### UI presentation rules
+
+- Add a visible **“Model level”** label immediately above the L0/L1/L2 selector. Do not blindly rename the entire **“Operating Conditions”** card to “Model Level”: the card also contains batch/continuous mode and external-load resistance. If one shared card heading is preferred, consider **“Model & Operating Conditions”**.
+- Add short descriptions or contextual tooltips for each level, explaining both what it includes and its key limitations (especially the absence of spatial gradients in L1).
+- Keep parameter provenance visible, but separate it clearly from model fidelity. **“Illustrative” / “Literature” / “Calibrated” describes parameter provenance/status, not an L0/L1/L2 level**; it must not look like another simulation mode.
+- Recommended starting point for typical work: **L1**. L0 remains the simple analytical/electrical benchmark, while L2 is the research mode for studying transport and porous-anode geometry.
+- Do not imply that a higher level automatically produces a more realistic result. Greater model detail does not replace validation; parameters marked illustrative still produce illustrative results, including in L2.
+
+---
+
+## 7. P2 Research Suite, Procedural 3D & Single-Canvas Showcase Architecture (`2026-12-12`)
 
 - **Dual-Worker Separation (`src/worker/simulation.worker.ts` + `src/worker/compute.worker.ts`):**
   - `simulation.worker.ts` uses self-scheduling `setTimeout` ticks (preventing L2 `setInterval` stacking), preserves future scheduled interventions across backward `expSeek`, splits RK4/L2 integration steps strictly at intervention timestamps (`< 1e-5` speed invariance across `1×..43200×` & seek), and supports `expReplayProtocol` / `expLoadProtocolManifest` (`schemaVersion: '0.8.0'`).
