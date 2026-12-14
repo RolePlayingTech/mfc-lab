@@ -767,15 +767,24 @@ async function runRendererProfile(chromium, baseUrl, profile) {
     await page.getByRole('button', { name: 'Reset camera' }).click();
     await page.waitForTimeout(450);
 
+    // Stable semantic locators inside scene-source-toggle (AGENTS.md §6.3: never positional .nth()).
+    const sceneSourceToggle = page.getByTestId('scene-source-toggle');
+    const sceneLiveReferenceBtn = sceneSourceToggle.getByRole('button', {
+      name: /^(?:Live Reference|Referencja na żywo)$/i,
+    });
+    const sceneExperimentBtn = sceneSourceToggle.getByRole('button', {
+      name: /^(?:Experiment|Eksperyment)\b/i,
+    });
+
     // 3c. Air-Cathode Band 2 Live Playback (Scene Source = Experiment, 30d/60s, canvas scrolled back ON-SCREEN!)
-    await page.getByTestId('scene-source-toggle').locator('button').nth(1).click();
+    await sceneExperimentBtn.click();
     await page.getByTestId('exp-play-pause').click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(300);
     const airCathodePlayback = await sampleSceneWindow(page, 45);
     await page.getByTestId('exp-play-pause').click();
     await page.getByTestId('exp-reset').click();
-    await page.getByTestId('scene-source-toggle').locator('button').nth(0).click();
+    await sceneLiveReferenceBtn.click();
     await page.evaluate(() => window.scrollTo(0, 0));
 
     // 3d. Dual-Chamber H-Cell Idle + Playback (canvas ON-SCREEN)
@@ -783,14 +792,14 @@ async function runRendererProfile(chromium, baseUrl, profile) {
     await page.waitForTimeout(600);
     const hCellIdle = await sampleSceneWindow(page, 45);
 
-    await page.getByTestId('scene-source-toggle').locator('button').nth(1).click();
+    await sceneExperimentBtn.click();
     await page.getByTestId('exp-play-pause').click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(300);
     const hCellPlayback = await sampleSceneWindow(page, 45);
     await page.getByTestId('exp-play-pause').click();
     await page.getByTestId('exp-reset').click();
-    await page.getByTestId('scene-source-toggle').locator('button').nth(0).click();
+    await sceneLiveReferenceBtn.click();
     await page.evaluate(() => window.scrollTo(0, 0));
 
     // 4. Live-Browser Worker Seek Latency & Throughput (30d & 60d on both topologies)
