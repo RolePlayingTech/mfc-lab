@@ -7,21 +7,32 @@ const SCREENSHOT_DIR = process.env.MFC_SCREENSHOT_DIR || '';
 async function maybeShot(page: import('@playwright/test').Page, name: string) {
   if (!SCREENSHOT_DIR) return;
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-  await page.screenshot({
-    path: path.join(SCREENSHOT_DIR, name),
-    fullPage: false,
-    animations: 'disabled',
-  });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, name),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  } finally {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  }
 }
 
 async function maybeShotOf(locator: import('@playwright/test').Locator, name: string) {
   if (!SCREENSHOT_DIR) return;
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-  await locator.scrollIntoViewIfNeeded();
-  await locator.screenshot({
-    path: path.join(SCREENSHOT_DIR, name),
-    animations: 'disabled',
-  });
+  const page = locator.page();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await locator.scrollIntoViewIfNeeded();
+    await locator.screenshot({
+      path: path.join(SCREENSHOT_DIR, name),
+      animations: 'disabled',
+    });
+  } finally {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  }
 }
 
 /** Issue #23 — catalogue-first separator selection and evidence-bounded thickness. */

@@ -7,11 +7,17 @@ const SCREENSHOT_DIR = process.env.MFC_SCREENSHOT_DIR || '';
 async function maybeShot(page: import('@playwright/test').Page, name: string) {
   if (!SCREENSHOT_DIR) return;
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-  await page.screenshot({
-    path: path.join(SCREENSHOT_DIR, name),
-    fullPage: false,
-    animations: 'disabled',
-  });
+  // Pause WebGL particle demand-loop briefly during PNG capture so SwiftShader never starves Chromium compositor commits.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, name),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  } finally {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  }
 }
 
 test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verification', () => {
