@@ -125,6 +125,16 @@ function makeSubstrateThermo(params: {
 /**
  * Single canonical substrate half-cell thermodynamics table consumed by BOTH L1 and L2.
  * Eliminates duplicate L1/L2 Nernst constants and acetate-only hardcoding (SCI-04).
+ *
+ * Carbonate speciation & validity-domain caveat:
+ * - Anodic reactions are written to aqueous bicarbonate (HCO3-) with pH-stoichiometry
+ *   9/8 H+/e- (acetate/wastewater), 14/12 H+/e- (lactate), and 30/24 H+/e- (direct glucose).
+ * - Against 4e- ORR (1.0 H+/e-), single-chamber uniform pH yields exact net EMF slopes of
+ *   +7.4 mV/pH (acetate/wastewater), +9.9 mV/pH (lactate), and +14.8 mV/pH (direct glucose)
+ *   within the bicarbonate speciation validity domain pH ~6.5–9.0 (pKa1 = 6.35; below pH 6.35
+ *   CO2(aq)/H2CO3* dominates with ~1.0 H+/e- -> ~0 mV/pH net slope).
+ * - At S = 0 or abiotic open circuit, NERNST_SUBSTRATE_FLOOR_KG_PER_M3 (1e-6 kg/m³) prevents
+ *   ln(0) = -Infinity, yielding the ideal thermodynamic floor EMF (~1.06–1.10 V), NOT a measured abiotic OCV.
  */
 export const SUBSTRATE_THERMODYNAMICS: Readonly<
   Record<SubstrateType, SubstrateThermodynamicsEntry>

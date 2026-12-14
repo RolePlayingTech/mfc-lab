@@ -30,7 +30,7 @@ import {
   parseObservationCsv,
 } from '../../src/simulation/experimentalData.ts';
 import { parseSimulationJson, serializeSimulationJson } from '../../src/simulation/serialization.ts';
-import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
+import type { ComputeWorkerCommand, ComputeWorkerMessage } from '../../src/worker/compute.worker.ts';
 
 function makeBaseMetadata(overrides: Partial<ObservationMetadata> = {}): ObservationMetadata {
   return {
@@ -669,55 +669,54 @@ describe('Issue #9: Bounded LM Calibration, Student-t 95% CIs, Fisher Identifiab
     expect(parsed.report.fisherConditionNumber).toBeCloseTo(l1Report.fisherConditionNumber, 6);
   });
 
-  it('executes runExperimentalCalibration off-thread through simulation.worker.ts protocol cleanly', async () => {
+  it('executes runExperimentalCalibration off-thread through compute.worker.ts protocol cleanly', async () => {
     vi.resetModules();
-    const posted: WorkerMessage[] = [];
-    const mockSelf: {
-      onmessage: ((ev: MessageEvent<WorkerCommand>) => void) | null;
-      postMessage: (msg: WorkerMessage) => void;
-    } = {
-      onmessage: null,
-      postMessage: (msg: WorkerMessage) => {
-        posted.push(msg);
-      },
-    };
-    vi.stubGlobal('self', mockSelf);
-    await import('../../src/worker/simulation.worker.ts');
+    vi.useFakeTimers();
+    try {
+      const posted: ComputeWorkerMessage[] = [];
+      const mockSelf: {
+        onmessage: ((ev: MessageEvent<ComputeWorkerCommand>) => void) | null;
+        postMessage: (msg: ComputeWorkerMessage) => void;
+      } = {
+        onmessage: null,
+        postMessage: (msg: ComputeWorkerMessage) => {
+          posted.push(msg);
+        },
+      };
+      vi.stubGlobal('self', mockSelf);
+      await import('../../src/worker/compute.worker.ts');
 
-    const fixture = generateSyntheticPolarizationFixture({
-      seed: 20261212,
-      includeSecondSpacingCondition: false,
-    });
-    const ds = parseObservationCsv(fixture.csvText, fixture.mapping, fixture.metadata);
+      const fixture = generateSyntheticPolarizationFixture({
+        seed: 20261212,
+        includeSecondSpacingCondition: false,
+      });
+      const ds = parseObservationCsv(fixture.csvText, fixture.mapping, fixture.metadata);
 
-    mockSelf.onmessage?.({
-      data: {
-        type: 'init',
-        config: fixture.baseConfig,
-        requestId: 1,
-      },
-    } as MessageEvent<WorkerCommand>);
-    posted.length = 0;
+      mockSelf.onmessage?.({
+        data: {
+          type: 'runExperimentalCalibration',
+          jobId: 42,
+          dataset: ds,
+          baseConfig: fixture.baseConfig,
+          tier: 'tier_1a_whole_cell',
+          splitStrategy: 'alternating_loads',
+        },
+      } as MessageEvent<ComputeWorkerCommand>);
 
-    mockSelf.onmessage?.({
-      data: {
-        type: 'runExperimentalCalibration',
-        dataset: ds,
-        tier: 'tier_1a_whole_cell',
-        splitStrategy: 'alternating_loads',
-        requestId: 42,
-      },
-    } as MessageEvent<WorkerCommand>);
+      vi.runAllTimers();
 
-    const resultMsg = posted.find(
-      (m): m is Extract<WorkerMessage, { type: 'calibrationResult' }> =>
-        m.type === 'calibrationResult'
-    );
-    expect(resultMsg).toBeDefined();
-    expect(resultMsg!.requestId).toBe(42);
-    expect(resultMsg!.report.ok).toBe(true);
-    expect(resultMsg!.report.identifiabilityVerdict).toBe('well_conditioned');
-    expect(resultMsg!.report.calibratedMetrics.validation.rmseV * 1000).toBeLessThan(6.0);
+      const resultMsg = posted.find(
+        (m): m is Extract<ComputeWorkerMessage, { type: 'calibrationResult' }> =>
+          m.type === 'calibrationResult'
+      );
+      expect(resultMsg).toBeDefined();
+      expect(resultMsg!.jobId).toBe(42);
+      expect(resultMsg!.report.ok).toBe(true);
+      expect(resultMsg!.report.identifiabilityVerdict).toBe('well_conditioned');
+      expect(resultMsg!.report.calibratedMetrics.validation.rmseV * 1000).toBeLessThan(6.0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reconciles cross-topology calibration safely (blocking cross-topology override apply) and keeps published benchmarks invariant to session topology/overrides', () => {

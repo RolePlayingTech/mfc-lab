@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ControlledMatrixRequest,
   ControlledMatrixResult,
@@ -6,6 +6,8 @@ import type {
   Sweep1DResult,
   Sweep2DRequest,
   Sweep2DResult,
+  SweepAxisId,
+  SweepParameterId,
   SyncDualCompareRequest,
   SyncDualCompareResult,
 } from '../simulation/sweeps.ts';
@@ -27,8 +29,8 @@ export interface ComputeProgressState {
 }
 
 type ResultMap = {
-  sweep1d: Sweep1DResult;
-  sweep2d: Sweep2DResult;
+  sweep1d: Sweep1DResult<SweepAxisId>;
+  sweep2d: Sweep2DResult<SweepAxisId, SweepAxisId>;
   batchMatrix: ControlledMatrixResult;
   uncertainty: UncertaintyAnalysisResult;
   syncDual: SyncDualCompareResult;
@@ -45,14 +47,17 @@ export interface ComputeWorkerController {
   readonly busy: boolean;
   readonly progress: ComputeProgressState | null;
   readonly error: string | null;
-  readonly runSweep1D: (
-    request: Sweep1DRequest,
-    onResult: (result: Sweep1DResult) => void,
+  readonly runSweep1D: <P extends SweepAxisId = SweepParameterId>(
+    request: Sweep1DRequest<P>,
+    onResult: (result: Sweep1DResult<P>) => void,
     onError?: (message: string) => void
   ) => number;
-  readonly runSweep2D: (
-    request: Sweep2DRequest,
-    onResult: (result: Sweep2DResult) => void,
+  readonly runSweep2D: <
+    PX extends SweepAxisId = SweepParameterId,
+    PY extends SweepAxisId = SweepParameterId,
+  >(
+    request: Sweep2DRequest<PX, PY>,
+    onResult: (result: Sweep2DResult<PX, PY>) => void,
     onError?: (message: string) => void
   ) => number;
   readonly runControlledBatchMatrix: (
@@ -127,10 +132,15 @@ export function useComputeWorker(): ComputeWorkerController {
     };
     worker.onerror = (ev) => {
       const message = ev.message || 'Compute worker error';
+      const pending = Array.from(callbacksRef.current.values());
+      callbacksRef.current.clear();
       activeJobIdRef.current = null;
       setBusy(false);
       setProgress(null);
       setError(message);
+      for (const entry of pending) {
+        entry.onError?.(message);
+      }
     };
     workerRef.current = worker;
     return worker;
@@ -185,20 +195,32 @@ export function useComputeWorker(): ComputeWorkerController {
   }, []);
 
   const runSweep1D = useCallback(
-    (
-      request: Sweep1DRequest,
-      onResult: (result: Sweep1DResult) => void,
+    <P extends SweepAxisId = SweepParameterId>(
+      request: Sweep1DRequest<P>,
+      onResult: (result: Sweep1DResult<P>) => void,
       onError?: (message: string) => void
-    ) => dispatchJob('sweep1d', (jobId) => ({ type: 'runSweep1D', jobId, request }), onResult, onError),
+    ) =>
+      dispatchJob(
+        'sweep1d',
+        (jobId) => ({ type: 'runSweep1D', jobId, request }),
+        onResult as (result: Sweep1DResult<SweepAxisId>) => void,
+        onError
+      ),
     [dispatchJob]
   );
 
   const runSweep2D = useCallback(
-    (
-      request: Sweep2DRequest,
-      onResult: (result: Sweep2DResult) => void,
+    <PX extends SweepAxisId = SweepParameterId, PY extends SweepAxisId = SweepParameterId>(
+      request: Sweep2DRequest<PX, PY>,
+      onResult: (result: Sweep2DResult<PX, PY>) => void,
       onError?: (message: string) => void
-    ) => dispatchJob('sweep2d', (jobId) => ({ type: 'runSweep2D', jobId, request }), onResult, onError),
+    ) =>
+      dispatchJob(
+        'sweep2d',
+        (jobId) => ({ type: 'runSweep2D', jobId, request }),
+        onResult as (result: Sweep2DResult<SweepAxisId, SweepAxisId>) => void,
+        onError
+      ),
     [dispatchJob]
   );
 
@@ -247,15 +269,28 @@ export function useComputeWorker(): ComputeWorkerController {
     [dispatchJob]
   );
 
-  return {
-    busy,
-    progress,
-    error,
-    runSweep1D,
-    runSweep2D,
-    runControlledBatchMatrix,
-    runUncertainty,
-    runSyncDualCompare,
-    cancelJob,
-  };
+  return useMemo(
+    () => ({
+      busy,
+      progress,
+      error,
+      runSweep1D,
+      runSweep2D,
+      runControlledBatchMatrix,
+      runUncertainty,
+      runSyncDualCompare,
+      cancelJob,
+    }),
+    [
+      busy,
+      progress,
+      error,
+      runSweep1D,
+      runSweep2D,
+      runControlledBatchMatrix,
+      runUncertainty,
+      runSyncDualCompare,
+      cancelJob,
+    ]
+  );
 }

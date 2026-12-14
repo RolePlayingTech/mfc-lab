@@ -6,6 +6,7 @@ import {
 } from '../data/catalogs/materials.ts';
 import { getMicrobe } from '../data/catalogs/microbes.ts';
 import { sheToAgAgClV } from './constants.ts';
+import { createL2Workspace, DEFAULT_L2_MESH_NODES } from './l2PorousAnode.ts';
 import {
   buildSnapshot,
   circuitOutputToPolarizationPoint,
@@ -63,7 +64,9 @@ export function computeSensitivityTornado(
   state: SimulationState,
   config: SimulationConfig
 ): SensitivityBar[] {
-  const baseOut = evaluateCircuit(state, config);
+  const l2Workspace = config.fidelity === 'L2' ? createL2Workspace(DEFAULT_L2_MESH_NODES) : undefined;
+  const evalOpts = { includeL2Profile: false, l2Workspace } as const;
+  const baseOut = evaluateCircuit(state, config, undefined, evalOpts);
   const baseMW = baseOut.powerDensityWpm2 * 1000;
 
   const evalPowerMW = (
@@ -72,7 +75,7 @@ export function computeSensitivityTornado(
   ): number => {
     const nextCfg: SimulationConfig = { ...config, ...cfgPatch };
     const nextState: SimulationState = statePatch ? { ...state, ...statePatch } : state;
-    return evaluateCircuit(nextState, nextCfg).powerDensityWpm2 * 1000;
+    return evaluateCircuit(nextState, nextCfg, undefined, evalOpts).powerDensityWpm2 * 1000;
   };
 
   const specs: Array<{
@@ -735,7 +738,7 @@ export function analyzePolarizationCurve(
   precomputedPolarization?: PolarizationPoint[]
 ): PolarizationAnalysis {
   const polarization = precomputedPolarization ?? computePolarizationCurve(state, config);
-  const fixedOut = evaluateCircuit(state, config);
+  const fixedOut = evaluateCircuit(state, config, undefined, { includeL2Profile: false });
   const fixedLoadPoint = circuitOutputToPolarizationPoint(config.externalResistanceOhm, fixedOut);
 
   let peakPowerPoint: PolarizationPoint = fixedLoadPoint;
@@ -959,6 +962,8 @@ export function diagnoseLimitingMechanism(
   const baseP = outputs.powerDensityWpm2;
   const canPerturb = !isOpenCircuit && baseP > 1e-12;
   const pctDelta = (nextP: number): number => ((nextP - baseP) / baseP) * 100;
+  const l2ReliefWs = isL2 && canPerturb ? createL2Workspace(DEFAULT_L2_MESH_NODES) : undefined;
+  const reliefEvalOpts = { includeL2Profile: false, l2Workspace: l2ReliefWs } as const;
 
   const sensitivities: CounterfactualReliefSensitivities = canPerturb
     ? {
@@ -967,31 +972,56 @@ export function diagnoseLimitingMechanism(
           pctDelta(analysis.peakPowerPoint.powerDensityWpm2)
         ),
         ohmicRelief10PctDeltaPct: pctDelta(
-          evaluateCircuit(state, config, { ohmicScale: 0.9 }).powerDensityWpm2
+          evaluateCircuit(state, config, { ohmicScale: 0.9 }, reliefEvalOpts).powerDensityWpm2
         ),
         cathodeKineticRelief10PctDeltaPct: isL0
           ? null
           : pctDelta(
-              evaluateCircuit(state, config, { cathodeActivationScale: 0.9 }).powerDensityWpm2
+              evaluateCircuit(
+                state,
+                config,
+                { cathodeActivationScale: 0.9 },
+                reliefEvalOpts
+              ).powerDensityWpm2
             ),
         anodeKineticRelief10PctDeltaPct: isL0
           ? null
           : pctDelta(
-              evaluateCircuit(state, config, { anodeActivationScale: 0.9 }).powerDensityWpm2
+              evaluateCircuit(
+                state,
+                config,
+                { anodeActivationScale: 0.9 },
+                reliefEvalOpts
+              ).powerDensityWpm2
             ),
         gdlTransportRelief10PctDeltaPct: isL0
           ? null
           : pctDelta(
-              evaluateCircuit(state, config, { o2TransportScale: 1 / 0.9 }).powerDensityWpm2
+              evaluateCircuit(
+                state,
+                config,
+                { o2TransportScale: 1 / 0.9 },
+                reliefEvalOpts
+              ).powerDensityWpm2
             ),
         bioSupplyRelief10PctDeltaPct: isL0
           ? null
           : pctDelta(
-              evaluateCircuit(state, config, { electronSupplyScale: 1 / 0.9 }).powerDensityWpm2
+              evaluateCircuit(
+                state,
+                config,
+                { electronSupplyScale: 1 / 0.9 },
+                reliefEvalOpts
+              ).powerDensityWpm2
             ),
         anodePorousTransportRelief10PctDeltaPct: isL2
           ? pctDelta(
-              evaluateCircuit(state, config, { porousTransportScale: 1 / 0.9 }).powerDensityWpm2
+              evaluateCircuit(
+                state,
+                config,
+                { porousTransportScale: 1 / 0.9 },
+                reliefEvalOpts
+              ).powerDensityWpm2
             )
           : null,
       }
@@ -1038,14 +1068,27 @@ export function diagnoseLimitingMechanism(
       lossV: outputs.l2Profile.solidOhmicDropV + outputs.l2Profile.poreIonicDropV,
     });
   }
+  if (!isL0 && Number.isFinite(sensitivities.bioSupplyRelief10PctDeltaPct)) {
+    internalCandidates.push({
+      regime: 'bio_or_cod_supply_limited',
+      deltaPct: sensitivities.bioSupplyRelief10PctDeltaPct ?? 0,
+      lossV: 0,
+    });
+  }
   internalCandidates.sort((a, b) => {
     if (Math.abs(b.deltaPct - a.deltaPct) > 1e-4) return b.deltaPct - a.deltaPct;
     return b.lossV - a.lossV;
   });
 
   const nonTransportLosses = internalCandidates
-    .filter((c) => c.regime !== 'cathode_o2_transport_limited')
-    .sort((a, b) => b.lossV - a.lossV);
+    .filter(
+      (c) =>
+        c.regime !== 'cathode_o2_transport_limited' && c.regime !== 'bio_or_cod_supply_limited'
+    )
+    .sort((a, b) => {
+      if (Math.abs(b.deltaPct - a.deltaPct) > 0.25) return b.deltaPct - a.deltaPct;
+      return b.lossV - a.lossV;
+    });
 
   let primaryMechanism: LimitingRegimeId;
   let secondaryMechanism: LimitingRegimeId | null = null;
@@ -1072,6 +1115,9 @@ export function diagnoseLimitingMechanism(
     }
   } else if (
     outputs.solverStatus === 'supply_limited' ||
+    (electronSupplyUtilization !== null &&
+      electronSupplyUtilization >= 0.92 &&
+      (sensitivities.bioSupplyRelief10PctDeltaPct ?? 0) > (internalCandidates[0]?.deltaPct ?? 0)) ||
     (outputs.solverStatus === 'no_feasible_solution' &&
       (state.codKgPerM3 <= 1e-9 ||
         state.biomassKgPerM3 <= 1e-9 ||
@@ -1086,7 +1132,10 @@ export function diagnoseLimitingMechanism(
       analysis.loadMatchingFraction < 0.8
     ) {
       secondaryMechanism = 'external_load_dominated';
-    } else if (nonTransportLosses[0] && nonTransportLosses[0].lossV > 0.01) {
+    } else if (
+      nonTransportLosses[0] &&
+      (nonTransportLosses[0].deltaPct > 0.25 || nonTransportLosses[0].lossV > 0.01)
+    ) {
       secondaryMechanism = nonTransportLosses[0].regime;
     }
   } else if (

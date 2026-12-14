@@ -728,11 +728,15 @@ function precomputeGroupEvals(
 function predictGroupOutput(
   baseConfig: SimulationConfig,
   metadata: ObservationMetadata,
-  group: ReplicateGroup
+  group: ReplicateGroup,
+  l2Workspace?: L2Workspace
 ) {
   const evalCfg = buildGroupEvaluationConfig(baseConfig, metadata, group);
   const refState = createDevelopedReferenceState(evalCfg);
-  return evaluateCircuit(refState, evalCfg);
+  return evaluateCircuit(refState, evalCfg, undefined, {
+    includeL2Profile: false,
+    ...(l2Workspace ? { l2Workspace } : {}),
+  });
 }
 
 // ============================================================================
@@ -1035,6 +1039,10 @@ export function evaluateParameterSubsetIdentifiability(
   const bounds = probes.map((p) => p.bounds);
 
   const groupWeights = computeGroupWlsWeights(calGroups);
+  const groupWorkspaces =
+    baseConfig.fidelity === 'L2'
+      ? calGroups.map(() => createL2Workspace(DEFAULT_L2_MESH_NODES))
+      : null;
 
   const evalResidualVector = (th: readonly number[]): { residuals: number[]; weights: number[] } => {
     let cfg = cloneConfig(baseConfig);
@@ -1046,7 +1054,7 @@ export function evaluateParameterSubsetIdentifiability(
     for (let gi = 0; gi < calGroups.length; gi++) {
       const g = calGroups[gi];
       const gw = groupWeights[gi];
-      const out = predictGroupOutput(cfg, metadata, g);
+      const out = predictGroupOutput(cfg, metadata, g, groupWorkspaces?.[gi]);
       residuals.push(out.voltageV - g.voltageMeanV);
       weights.push(gw.wV);
       if (
@@ -1368,6 +1376,21 @@ export function runBoundedCalibration(
     }
   }
 
+  // When a coated cathode formulation has zero catalyst loading (L_cat === 0), f_load(0) === 0 so only
+  // the uncatalyzed carbon support contributes to ORR; log10(i0_c) has zero Jacobian and must be omitted.
+  const cathodeMat = getCathodeMaterial(baseConfig.cathodeMaterialId);
+  const isZeroLoadingCoated =
+    cathodeMat.referenceLoadingMgPerCm2.value !== null &&
+    cathodeMat.referenceLoadingMgPerCm2.value > 0 &&
+    baseConfig.catalystLoadingMgPerCm2 !== null &&
+    baseConfig.catalystLoadingMgPerCm2 <= 0;
+  if (isZeroLoadingCoated && paramIds.includes('log10_cathode_i0')) {
+    paramIds = paramIds.filter((id) => id !== 'log10_cathode_i0');
+    warnings.push(
+      `Coated cathode catalyst loading is 0 mg/cm² (f_load = 0, bare carbon support only); omitted structurally unidentifiable log₁₀(i₀,c) from calibration subset.`
+    );
+  }
+
   const m = paramIds.length;
   const includeHalfCellResiduals = tier === 'tier_1b_half_cell';
   const effectiveObsCount = includeHalfCellResiduals ? calGroups.length * 3 : calGroups.length;
@@ -1428,7 +1451,10 @@ export function runBoundedCalibration(
           researchOverrides: mergedOverrides,
         },
         undefined,
-        pre.l2Workspace ? { l2Workspace: pre.l2Workspace } : undefined
+        {
+          includeL2Profile: false,
+          ...(pre.l2Workspace ? { l2Workspace: pre.l2Workspace } : {}),
+        }
       );
       const rv = out.voltageV - g.voltageMeanV;
       r.push(rv);
@@ -1855,18 +1881,24 @@ export function buildCalibrationConfigSignature(config: SimulationConfig): strin
     config.microbeId,
     config.substrateType,
     config.anodeThicknessM.toFixed(6),
+    config.anodeThicknessState ?? 'wet_uncompressed',
     config.anodeActiveFaces,
     config.anodeCollectorGeometry,
     config.gapConvention,
     config.electrodeSpacingM.toFixed(5),
     config.anodeAreaM2.toFixed(6),
     config.cathodeAreaM2.toFixed(6),
+    config.anodeVolumeM3.toExponential(4),
     config.temperatureK.toFixed(2),
     config.ph.toFixed(2),
     config.catholytePh.toFixed(2),
     config.electrolyteConductivitySPerM.toFixed(4),
     config.conductivityBasis,
     config.initialCodKgPerM3.toFixed(4),
+    (config.airSideOxygenMoleFraction ?? 0.2095).toFixed(4),
+    (config.airSideRelativeHumidity ?? 0.5).toFixed(3),
+    String(config.deriveInternalResistance),
+    config.internalResistanceOhm.toFixed(4),
   ].join('|');
 }
 

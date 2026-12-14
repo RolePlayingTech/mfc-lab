@@ -14,7 +14,6 @@ import type {
 } from '../data/catalogs/provenance.ts';
 import {
   ELECTROCHEMISTRY_PROVENANCE,
-  GasLiquidTransport,
   PHYSICAL_CONSTANTS,
 } from './constants.ts';
 import {
@@ -23,14 +22,13 @@ import {
   cloneConfig,
   computePolarizationCurve,
   createDevelopedReferenceState,
+  DEFAULT_L2_MESH_NODES,
   evaluateCircuit,
   resolveCanonicalOverridePath,
-  resolveElectrodeAreas,
-  resolveMembraneSeparator,
-  resolveResearchOverrides,
 } from './engine.ts';
+import { createL2Workspace, type L2Workspace } from './l2PorousAnode.ts';
 import { analyzePolarizationCurve } from './analytics.ts';
-import type { SimulationConfig } from './types.ts';
+import type { SimulationConfig, SimulationState } from './types.ts';
 
 export const UNCERTAINTY_MANDATORY_DISCLOSURE_EN =
   'Propagated literature parameter range — NOT an experimental confidence interval or predictive validation.';
@@ -39,6 +37,7 @@ export const UNCERTAINTY_MANDATORY_DISCLOSURE_PL =
   'Propagowany literaturowy zakres parametrów — NIE jest eksperymentalnym przedziałem ufności ani walidacją predykcyjną.';
 
 export type SourcedUncertaintyParamId =
+  | 'cathode.transferCoefficientAlpha'
   | 'gdl.porosity'
   | 'gdl.tortuosity'
   | 'gdl.thicknessM'
@@ -510,7 +509,7 @@ export function extractSourcedUncertaintyParameters(
       range: eaProv.rangeJPerMol,
       status: eaProv.status,
       source: eaProv.source,
-      basis: 'membrane_ionic',
+      basis: 'electrolyte_ionic',
     });
   } else {
     excluded.push({
@@ -625,6 +624,42 @@ export function extractSourcedUncertaintyParameters(
     });
   }
 
+  // 7b. Cathode ORR transfer coefficient α_c (neutral-pH Tafel slope uncertainty when catalog-ranged)
+  if (
+    cathode.transferCoefficientAlpha.value !== null &&
+    cathode.transferCoefficientAlpha.range &&
+    cathode.transferCoefficientAlpha.range[1] > cathode.transferCoefficientAlpha.range[0] + 1e-12
+  ) {
+    const clampedAlpha = clampRangeToSpec(
+      cathode.transferCoefficientAlpha.range,
+      'cathode.transferCoefficientAlpha'
+    );
+    if (clampedAlpha) {
+      sampled.push({
+        id: 'cathode.transferCoefficientAlpha',
+        label: `Cathode ORR Transfer Coeff α_c / Tafel (${cathode.name})`,
+        unit: cathode.transferCoefficientAlpha.unit,
+        nominal: cathode.transferCoefficientAlpha.value,
+        range: clampedAlpha,
+        status: cathode.transferCoefficientAlpha.status,
+        source: cathode.transferCoefficientAlpha.source,
+        basis: cathode.transferCoefficientAlpha.basis,
+      });
+    }
+  } else {
+    excluded.push({
+      id: 'cathode.transferCoefficientAlpha',
+      label: `Cathode ORR Transfer Coeff α_c / Tafel (${cathode.name})`,
+      unit: cathode.transferCoefficientAlpha.unit,
+      status: cathode.transferCoefficientAlpha.status,
+      reason:
+        cathode.transferCoefficientAlpha.value === null
+          ? 'unknown_value'
+          : 'no_catalog_range_reported',
+      source: cathode.transferCoefficientAlpha.source,
+    });
+  }
+
   // 8. Explicitly audit un-ranged or unknown key parameters (ZERO fabricated ranges!)
   const auditUnranged = (
     id: string,
@@ -672,11 +707,6 @@ export function extractSourcedUncertaintyParameters(
     'cathode.exchangeCurrentDensityApm2',
     `Cathode ORR Exchange Current i_0,c (${cathode.name})`,
     cathode.exchangeCurrentDensityApm2
-  );
-  auditUnranged(
-    'cathode.transferCoefficientAlpha',
-    `Cathode ORR Transfer Coeff α_c / Tafel (${cathode.name})`,
-    cathode.transferCoefficientAlpha
   );
   auditUnranged(
     'gdl.measuredOxygenTransferCoeffMPerS',
@@ -730,19 +760,22 @@ export function buildUncertaintySampleConfig(
     ? cfg.researchOverrides.map((ov) => ({ ...ov }))
     : [];
 
-  const gdl = hasGdl(cfg.gdlId) ? getGdl(cfg.gdlId) : getDefaultGdlForTopology(cfg.topology);
-  const membrane = getMembraneMaterial(cfg.membraneMaterialId);
-  const microbe = getMicrobe(cfg.microbeId);
-  const resolvedBase = resolveResearchOverrides(cfg.researchOverrides);
-  const { cathodeAreaM2 } = resolveElectrodeAreas(cfg);
-  const isAirCathode = cfg.topology === 'air-cathode-mfc' && gdl.architecture !== 'submerged-aqueous';
-
   const valMap = new Map<SourcedUncertaintyParamId, number>();
   for (let i = 0; i < params.length; i++) {
     valMap.set(params[i].id, sampleValues[i]);
   }
 
-  // Apply direct GDL overrides
+  // Apply direct single-resolver overrides (zero duplicated O2 transport or ASR math, zero silent 50 A/m² or 200 Ω clipping!)
+  const sampledCatAlpha = valMap.get('cathode.transferCoefficientAlpha');
+  if (sampledCatAlpha !== undefined) {
+    upsertOverrideInList(
+      overrides,
+      'cathode.transferCoefficientAlpha',
+      sampledCatAlpha,
+      'LHS sourced cathode ORR transfer coefficient range'
+    );
+  }
+
   const sampledPorosity = valMap.get('gdl.porosity');
   const sampledTortuosity = valMap.get('gdl.tortuosity');
   const sampledThickness = valMap.get('gdl.thicknessM');
@@ -761,68 +794,32 @@ export function buildUncertaintySampleConfig(
   if (sampledSw !== undefined) {
     upsertOverrideInList(overrides, 'gdl.waterSaturation', sampledSw, 'LHS sourced GDL water saturation range');
   }
-
-  // Self-consistent two-film j_lim,O2 propagation when catalyst liquid film δ_cl,liq is sampled
-  if (sampledDeltaCl !== undefined && resolvedBase.cathodeLimitingCurrentDensityApm2 === undefined) {
-    const tempK = cfg.temperatureK;
-    const pO2Pa = GasLiquidTransport.humidAirO2PartialPressurePa(
-      tempK,
-      cfg.airSideOxygenMoleFraction ?? PHYSICAL_CONSTANTS.AMBIENT_O2_MOLE_FRACTION,
-      cfg.airSideRelativeHumidity ?? 0.5
-    );
-    const cGas = pO2Pa / (PHYSICAL_CONSTANTS.GAS_CONSTANT * tempK);
-    const hcc = GasLiquidTransport.henryDimensionlessO2(tempK);
-    const cSatLiq = hcc * cGas;
-    const dO2Air = GasLiquidTransport.dO2AirM2PerS(tempK);
-    const dO2Water = GasLiquidTransport.dO2WaterM2PerS(tempK);
-
-    let kOrr: number;
-    if (isAirCathode) {
-      const eps = sampledPorosity ?? resolvedBase.gdlPorosity ?? gdl.porosity.value ?? 0.6;
-      const tau = sampledTortuosity ?? resolvedBase.gdlTortuosity ?? gdl.tortuosity.value ?? 2.2;
-      const thick = sampledThickness ?? resolvedBase.gdlThicknessM ?? gdl.thicknessM.value ?? 4.5e-4;
-      const sw = sampledSw ?? resolvedBase.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12;
-      const epsOverTau = eps / tau;
-      const dEffGas = Math.max(1e-12, dO2Air * epsOverTau * Math.pow(1 - sw, 2.5));
-      const rGasLiqEq = hcc / (dEffGas / thick);
-      const dEffLiqCl = dO2Water * 0.3;
-      const dEffLiqFlood = Math.max(1e-12, dO2Water * epsOverTau);
-      const rLiq = sampledDeltaCl / dEffLiqCl + (0.35 * sw * sw * thick) / dEffLiqFlood;
-      kOrr = 1 / (rGasLiqEq + rLiq);
-    } else {
-      kOrr = dO2Water / Math.max(1e-6, sampledDeltaCl);
-    }
-    const jLimO2 =
-      PHYSICAL_CONSTANTS.ELECTRONS_PER_MOLE_O2 * PHYSICAL_CONSTANTS.FARADAY * kOrr * cSatLiq;
+  if (sampledDeltaCl !== undefined) {
     upsertOverrideInList(
       overrides,
-      'cathode.limitingCurrentDensityApm2',
-      jLimO2,
-      'LHS two-film O2 transport with sourced liquid film range'
+      'gdl.catalystLiquidFilmM',
+      sampledDeltaCl,
+      'LHS sourced catalyst liquid film range'
     );
   }
 
-  // Exact ohmic resistance shift from sourced GDL contact ASR & membrane ASR ranges
-  let deltaOhmicOhm = 0;
+  // Direct single-resolver ASR overrides routed through computeOhmicBreakdown & resolveMembraneSeparator
   const sampledContactAsr = valMap.get('gdl.contactAsrOhmM2');
-  if (sampledContactAsr !== undefined && gdl.contactAsrOhmM2.value !== null) {
-    deltaOhmicOhm += (sampledContactAsr - gdl.contactAsrOhmM2.value) / Math.max(1e-6, cathodeAreaM2);
+  if (sampledContactAsr !== undefined) {
+    upsertOverrideInList(
+      overrides,
+      'gdl.contactAsrOhmM2',
+      sampledContactAsr,
+      'LHS sourced GDL contact ASR range'
+    );
   }
   const sampledMemAsr = valMap.get('membrane.areaSpecificResistanceOhmM2');
-  if (sampledMemAsr !== undefined && membrane.areaSpecificResistanceOhmM2.value !== null) {
-    // Same separator law as evaluateCircuit (thickness, area basis, Arrhenius) — no duplicate formula.
-    deltaOhmicOhm +=
-      resolveMembraneSeparator(cfg, { asrReferenceOverrideOhmM2: sampledMemAsr }).resistanceOhm -
-      resolveMembraneSeparator(cfg).resistanceOhm;
-  }
-  if (Math.abs(deltaOhmicOhm) > 1e-12) {
-    const baseContactR =
-      resolvedBase.cathodeContactResistanceOhm ?? (cfg.topology === 'dual-chamber-hcell' ? 12 : 8);
+  if (sampledMemAsr !== undefined) {
     upsertOverrideInList(
       overrides,
-      'cathode.contactResistanceOhm',
-      Math.max(0, baseContactR + deltaOhmicOhm),
-      'LHS sourced contact/membrane ASR range'
+      'membrane.areaSpecificResistanceOhmM2',
+      sampledMemAsr,
+      'LHS sourced membrane ASR range'
     );
   }
 
@@ -857,11 +854,15 @@ export function buildUncertaintySampleConfig(
     );
   }
 
-  // Microbe activity multiplier sourced range
+  // Microbe activity multiplier routed directly through engine resolver so BOTH i0_anode kinetics AND q_max supply scale self-consistently
   const sampledAct = valMap.get('microbe.activityMultiplier');
-  if (sampledAct !== undefined && microbe.activityMultiplier.value !== null && microbe.activityMultiplier.value > 0) {
-    cfg.maxUptakeRatePerS =
-      cfg.maxUptakeRatePerS * (sampledAct / microbe.activityMultiplier.value);
+  if (sampledAct !== undefined) {
+    upsertOverrideInList(
+      overrides,
+      'microbe.activityMultiplier',
+      sampledAct,
+      'LHS sourced microbe electrogenic activity range'
+    );
   }
 
   if (overrides.length > 0) {
@@ -870,7 +871,7 @@ export function buildUncertaintySampleConfig(
   return cfg;
 }
 
-const RIBBON_LOAD_GRID_OHM: readonly number[] = [
+export const RIBBON_LOAD_GRID_OHM: readonly number[] = [
   Number.POSITIVE_INFINITY,
   10000,
   3000,
@@ -884,6 +885,273 @@ const RIBBON_LOAD_GRID_OHM: readonly number[] = [
   10,
   5,
 ];
+
+const LOW_LOAD_EXTENSION_OHM: readonly number[] = [2.5, 1.0, 0.5, 0.2];
+
+export interface UncertaintySampleAccumulator {
+  readonly paramColumns: number[][];
+  readonly powerSamples: number[];
+  readonly peakPowerSamples: number[];
+  readonly voltageSamples: number[];
+  readonly currentDensitySamples: number[];
+  readonly ceSamples: number[];
+  readonly ohmicSamples: number[];
+  readonly ribbonJ: number[][];
+  readonly ribbonV: number[][];
+  readonly ribbonP: number[][];
+}
+
+export function createUncertaintySampleAccumulator(
+  paramCount: number
+): UncertaintySampleAccumulator {
+  return {
+    paramColumns: Array.from({ length: paramCount }, () => []),
+    powerSamples: [],
+    peakPowerSamples: [],
+    voltageSamples: [],
+    currentDensitySamples: [],
+    ceSamples: [],
+    ohmicSamples: [],
+    ribbonJ: RIBBON_LOAD_GRID_OHM.map(() => []),
+    ribbonV: RIBBON_LOAD_GRID_OHM.map(() => []),
+    ribbonP: RIBBON_LOAD_GRID_OHM.map(() => []),
+  };
+}
+
+/**
+ * Evaluates one LHS sample draw, appending KPIs, polarization ribbon points, and
+ * golden-section-refined peak power (eliminating coarse-grid negative bias even when R_opt < 5 Ω).
+ * Shared directly by both `runSourcedUncertaintyAnalysis` and `compute.worker.ts` (zero duplication).
+ */
+export function evaluateUncertaintySampleInto(
+  baseConfig: SimulationConfig,
+  sampledParams: readonly SourcedUncertaintyParameter[],
+  unitRow: readonly number[],
+  includeRibbon: boolean,
+  acc: UncertaintySampleAccumulator,
+  l2Workspace?: L2Workspace
+): void {
+  const drawValues = sampledParams.map((p, col) => {
+    const [lo, hi] = p.range;
+    return mapUnitToSourcedSample(unitRow[col], lo, p.nominal, hi);
+  });
+
+  const sampleCfg = buildUncertaintySampleConfig(baseConfig, sampledParams, drawValues);
+  const sampleState: SimulationState = createDevelopedReferenceState(sampleCfg);
+  const evalOpts = { includeL2Profile: false, l2Workspace } as const;
+  const out = evaluateCircuit(sampleState, sampleCfg, undefined, evalOpts);
+
+  for (let col = 0; col < sampledParams.length; col++) {
+    acc.paramColumns[col].push(drawValues[col]);
+  }
+  acc.powerSamples.push(out.powerDensityWpm2 * 1000);
+  acc.voltageSamples.push(out.voltageV * 1000);
+  acc.currentDensitySamples.push(out.currentDensityApm2);
+  acc.ceSamples.push(out.instantaneousCe * 100);
+  acc.ohmicSamples.push(out.effectiveInternalResistanceOhm);
+
+  if (!includeRibbon) return;
+
+  const evalLoadMw = (rLoad: number): number =>
+    evaluateCircuit(
+      sampleState,
+      { ...sampleCfg, externalResistanceOhm: rLoad },
+      undefined,
+      evalOpts
+    ).powerDensityWpm2 * 1000;
+
+  // Track (R, P) pairs sorted descending by R so peak bracketing & low-load extension are exact
+  const finitePairs: Array<{ r: number; p: number }> = [];
+  for (let li = 0; li < RIBBON_LOAD_GRID_OHM.length; li++) {
+    const rLoad = RIBBON_LOAD_GRID_OHM[li];
+    const loadOut = evaluateCircuit(
+      sampleState,
+      { ...sampleCfg, externalResistanceOhm: rLoad },
+      undefined,
+      evalOpts
+    );
+    const pMw = loadOut.powerDensityWpm2 * 1000;
+    acc.ribbonJ[li].push(loadOut.currentDensityApm2);
+    acc.ribbonV[li].push(loadOut.voltageV);
+    acc.ribbonP[li].push(pMw);
+    if (Number.isFinite(rLoad)) {
+      finitePairs.push({ r: rLoad, p: pMw });
+    }
+  }
+
+  // Extend below 5 Ω if power is still climbing at the lowest coarse grid point (e.g. large-area 120 cm² cells)
+  if (
+    finitePairs.length >= 2 &&
+    finitePairs[finitePairs.length - 1].p >= finitePairs[finitePairs.length - 2].p
+  ) {
+    for (const rExt of LOW_LOAD_EXTENSION_OHM) {
+      const pExt = evalLoadMw(rExt);
+      const prevP = finitePairs[finitePairs.length - 1].p;
+      finitePairs.push({ r: rExt, p: pExt });
+      if (pExt < prevP) break;
+    }
+  }
+
+  // Also include the sample's operating load if finite and distinct
+  if (Number.isFinite(sampleCfg.externalResistanceOhm) && sampleCfg.externalResistanceOhm > 0) {
+    finitePairs.push({ r: sampleCfg.externalResistanceOhm, p: out.powerDensityWpm2 * 1000 });
+    finitePairs.sort((a, b) => b.r - a.r);
+  }
+
+  let bestIdx = 0;
+  let maxSamplePower = finitePairs[0]?.p ?? out.powerDensityWpm2 * 1000;
+  for (let i = 1; i < finitePairs.length; i++) {
+    if (finitePairs[i].p > maxSamplePower) {
+      maxSamplePower = finitePairs[i].p;
+      bestIdx = i;
+    }
+  }
+
+  // 8-step golden-section refinement in log-R around coarse peak bracket (eliminates coarse-grid negative bias!)
+  if (finitePairs.length >= 3) {
+    const hiR = finitePairs[Math.max(0, bestIdx - 1)].r;
+    const loR = finitePairs[Math.min(finitePairs.length - 1, bestIdx + 1)].r;
+    if (hiR > loR * 1.005) {
+      let logLo = Math.log(loR);
+      let logHi = Math.log(hiR);
+      const invPhi = (Math.sqrt(5) - 1) * 0.5;
+      const invPhi2 = 1 - invPhi;
+      let x1 = logLo + invPhi2 * (logHi - logLo);
+      let x2 = logLo + invPhi * (logHi - logLo);
+      let p1 = evalLoadMw(Math.exp(x1));
+      let p2 = evalLoadMw(Math.exp(x2));
+      if (p1 > maxSamplePower) maxSamplePower = p1;
+      if (p2 > maxSamplePower) maxSamplePower = p2;
+      for (let it = 0; it < 8; it++) {
+        if (p1 < p2) {
+          logLo = x1;
+          x1 = x2;
+          p1 = p2;
+          x2 = logLo + invPhi * (logHi - logLo);
+          p2 = evalLoadMw(Math.exp(x2));
+          if (p2 > maxSamplePower) maxSamplePower = p2;
+        } else {
+          logHi = x2;
+          x2 = x1;
+          p2 = p1;
+          x1 = logLo + invPhi2 * (logHi - logLo);
+          p1 = evalLoadMw(Math.exp(x1));
+          if (p1 > maxSamplePower) maxSamplePower = p1;
+        }
+      }
+    }
+  }
+
+  acc.peakPowerSamples.push(maxSamplePower);
+}
+
+export function finalizeUncertaintyAnalysis(params: {
+  readonly baseConfig: SimulationConfig;
+  readonly baseState: SimulationState;
+  readonly baseOut: ReturnType<typeof evaluateCircuit>;
+  readonly basePeak: number | null;
+  readonly audit: UncertaintyParameterAudit;
+  readonly sampleCount: number;
+  readonly seed: number;
+  readonly includeRibbon: boolean;
+  readonly acc: UncertaintySampleAccumulator;
+  readonly aborted: boolean;
+  readonly elapsedMs: number;
+}): UncertaintyAnalysisResult {
+  const {
+    baseConfig,
+    baseState,
+    baseOut,
+    basePeak,
+    audit,
+    sampleCount,
+    seed,
+    includeRibbon,
+    acc,
+    aborted,
+    elapsedMs,
+  } = params;
+
+  const completedSamples = acc.powerSamples.length;
+  const polarizationRibbon: PolarizationRibbonPoint[] = [];
+
+  if (includeRibbon && completedSamples >= 2) {
+    const l2Ws = baseConfig.fidelity === 'L2' ? createL2Workspace(DEFAULT_L2_MESH_NODES) : undefined;
+    for (let li = 0; li < RIBBON_LOAD_GRID_OHM.length; li++) {
+      const rLoad = RIBBON_LOAD_GRID_OHM[li];
+      const baseLoadOut = evaluateCircuit(
+        baseState,
+        { ...baseConfig, externalResistanceOhm: rLoad },
+        undefined,
+        { includeL2Profile: false, l2Workspace: l2Ws }
+      );
+      polarizationRibbon.push({
+        externalResistanceOhm: rLoad,
+        currentDensityP10Apm2: computeQuantile(acc.ribbonJ[li], 0.1),
+        currentDensityP50Apm2: computeQuantile(acc.ribbonJ[li], 0.5),
+        currentDensityP90Apm2: computeQuantile(acc.ribbonJ[li], 0.9),
+        voltageP10V: computeQuantile(acc.ribbonV[li], 0.1),
+        voltageP50V: computeQuantile(acc.ribbonV[li], 0.5),
+        voltageP90V: computeQuantile(acc.ribbonV[li], 0.9),
+        powerDensityP10MWPerM2: computeQuantile(acc.ribbonP[li], 0.1),
+        powerDensityP50MWPerM2: computeQuantile(acc.ribbonP[li], 0.5),
+        powerDensityP90MWPerM2: computeQuantile(acc.ribbonP[li], 0.9),
+        baselineCurrentDensityApm2: baseLoadOut.currentDensityApm2,
+        baselineVoltageV: baseLoadOut.voltageV,
+        baselinePowerDensityMWPerM2: baseLoadOut.powerDensityWpm2 * 1000,
+      });
+    }
+    polarizationRibbon.sort((a, b) => a.currentDensityP50Apm2 - b.currentDensityP50Apm2);
+  }
+
+  const spearmanSensitivity: SpearmanSensitivityEntry[] = audit.sampled
+    .map((param, col) => {
+      const rhoPower = computeSpearmanRankCorrelation(acc.paramColumns[col], acc.powerSamples);
+      const rhoVoltage = computeSpearmanRankCorrelation(acc.paramColumns[col], acc.voltageSamples);
+      const rhoCe = computeSpearmanRankCorrelation(acc.paramColumns[col], acc.ceSamples);
+      return {
+        parameterId: param.id,
+        label: param.label,
+        unit: param.unit,
+        range: param.range,
+        status: param.status,
+        source: param.source,
+        rhoPower,
+        rhoVoltage,
+        rhoCe,
+        absRhoPower: Math.abs(rhoPower),
+      };
+    })
+    .sort((a, b) => b.absRhoPower - a.absRhoPower);
+
+  return {
+    ok: true,
+    disclosureEn: UNCERTAINTY_MANDATORY_DISCLOSURE_EN,
+    disclosurePl: UNCERTAINTY_MANDATORY_DISCLOSURE_PL,
+    seed,
+    sampleCount,
+    completedSamples,
+    fidelity: baseConfig.fidelity,
+    topology: baseConfig.topology,
+    sampledParameters: audit.sampled,
+    excludedParameters: audit.excluded,
+    kpis: {
+      powerDensityMWPerM2: summarizeQuantiles(acc.powerSamples, baseOut.powerDensityWpm2 * 1000),
+      peakPowerMWPerM2:
+        includeRibbon && acc.peakPowerSamples.length > 0 && basePeak !== null
+          ? summarizeQuantiles(acc.peakPowerSamples, basePeak)
+          : null,
+      voltageMv: summarizeQuantiles(acc.voltageSamples, baseOut.voltageV * 1000),
+      currentDensityApm2: summarizeQuantiles(acc.currentDensitySamples, baseOut.currentDensityApm2),
+      cePercent: summarizeQuantiles(acc.ceSamples, baseOut.instantaneousCe * 100),
+      ohmicResistanceOhm: summarizeQuantiles(acc.ohmicSamples, baseOut.effectiveInternalResistanceOhm),
+    },
+    polarizationRibbon,
+    spearmanSensitivity,
+    aborted,
+    elapsedMs,
+  };
+}
 
 /**
  * Runs deterministic seeded Latin Hypercube Sampling strictly across catalog-sourced
@@ -902,14 +1170,29 @@ export function runSourcedUncertaintyAnalysis(
 
   const audit = extractSourcedUncertaintyParameters(request.baseConfig);
   const baseState = createDevelopedReferenceState(request.baseConfig);
-  const baseOut = evaluateCircuit(baseState, request.baseConfig);
+  const baseOut = evaluateCircuit(baseState, request.baseConfig, undefined, {
+    includeL2Profile: false,
+  });
   const basePol = includeRibbon
     ? computePolarizationCurve(baseState, request.baseConfig, request.baseConfig.fidelity === 'L2' ? 12 : 24)
     : [];
-  const basePeak =
+  // Refine baseline peak with the same low-load coverage if R_opt lies below 2 Ω
+  let basePeak: number | null =
     includeRibbon && basePol.length > 0
       ? analyzePolarizationCurve(baseState, request.baseConfig, basePol).peakPowerDensityMWpm2
       : null;
+  if (includeRibbon && basePeak !== null) {
+    for (const rLow of LOW_LOAD_EXTENSION_OHM) {
+      const pLow =
+        evaluateCircuit(
+          baseState,
+          { ...request.baseConfig, externalResistanceOhm: rLow },
+          undefined,
+          { includeL2Profile: false }
+        ).powerDensityWpm2 * 1000;
+      if (pLow > basePeak) basePeak = pLow;
+    }
+  }
 
   const emptyKpis = {
     powerDensityMWPerM2: summarizeQuantiles([], baseOut.powerDensityWpm2 * 1000),
@@ -964,139 +1247,38 @@ export function runSourcedUncertaintyAnalysis(
 
   const rng = createMulberry32(seed);
   const lhsUnit = generateLatinHypercube(sampleCount, audit.sampled.length, rng);
-
-  const paramColumns: number[][] = audit.sampled.map(() => []);
-  const powerSamples: number[] = [];
-  const peakPowerSamples: number[] = [];
-  const voltageSamples: number[] = [];
-  const currentDensitySamples: number[] = [];
-  const ceSamples: number[] = [];
-  const ohmicSamples: number[] = [];
-
-  const ribbonJ: number[][] = RIBBON_LOAD_GRID_OHM.map(() => []);
-  const ribbonV: number[][] = RIBBON_LOAD_GRID_OHM.map(() => []);
-  const ribbonP: number[][] = RIBBON_LOAD_GRID_OHM.map(() => []);
+  const acc = createUncertaintySampleAccumulator(audit.sampled.length);
+  const l2Workspace =
+    request.baseConfig.fidelity === 'L2' ? createL2Workspace(DEFAULT_L2_MESH_NODES) : undefined;
 
   let aborted = false;
-
   for (let i = 0; i < sampleCount; i++) {
     if (hooks?.shouldAbort?.()) {
       aborted = true;
       break;
     }
-
-    const drawValues = audit.sampled.map((p, col) => {
-      const [lo, hi] = p.range;
-      return mapUnitToSourcedSample(lhsUnit[i][col], lo, p.nominal, hi);
-    });
-
-    const sampleCfg = buildUncertaintySampleConfig(request.baseConfig, audit.sampled, drawValues);
-    const sampleState = createDevelopedReferenceState(sampleCfg);
-    const out = evaluateCircuit(sampleState, sampleCfg);
-
-    for (let col = 0; col < audit.sampled.length; col++) {
-      paramColumns[col].push(drawValues[col]);
-    }
-    powerSamples.push(out.powerDensityWpm2 * 1000);
-    voltageSamples.push(out.voltageV * 1000);
-    currentDensitySamples.push(out.currentDensityApm2);
-    ceSamples.push(out.instantaneousCe * 100);
-    ohmicSamples.push(out.effectiveInternalResistanceOhm);
-
-    if (includeRibbon) {
-      let maxSamplePower = out.powerDensityWpm2 * 1000;
-      for (let li = 0; li < RIBBON_LOAD_GRID_OHM.length; li++) {
-        const rLoad = RIBBON_LOAD_GRID_OHM[li];
-        const loadOut = evaluateCircuit(sampleState, {
-          ...sampleCfg,
-          externalResistanceOhm: rLoad,
-        });
-        const pMw = loadOut.powerDensityWpm2 * 1000;
-        ribbonJ[li].push(loadOut.currentDensityApm2);
-        ribbonV[li].push(loadOut.voltageV);
-        ribbonP[li].push(pMw);
-        if (pMw > maxSamplePower) maxSamplePower = pMw;
-      }
-      peakPowerSamples.push(maxSamplePower);
-    }
-
+    evaluateUncertaintySampleInto(
+      request.baseConfig,
+      audit.sampled,
+      lhsUnit[i],
+      includeRibbon,
+      acc,
+      l2Workspace
+    );
     hooks?.onProgress?.(i + 1, sampleCount);
   }
 
-  const completedSamples = powerSamples.length;
-  const polarizationRibbon: PolarizationRibbonPoint[] = [];
-
-  if (includeRibbon && completedSamples >= 2) {
-    for (let li = 0; li < RIBBON_LOAD_GRID_OHM.length; li++) {
-      const rLoad = RIBBON_LOAD_GRID_OHM[li];
-      const baseLoadOut = evaluateCircuit(baseState, {
-        ...request.baseConfig,
-        externalResistanceOhm: rLoad,
-      });
-      polarizationRibbon.push({
-        externalResistanceOhm: rLoad,
-        currentDensityP10Apm2: computeQuantile(ribbonJ[li], 0.1),
-        currentDensityP50Apm2: computeQuantile(ribbonJ[li], 0.5),
-        currentDensityP90Apm2: computeQuantile(ribbonJ[li], 0.9),
-        voltageP10V: computeQuantile(ribbonV[li], 0.1),
-        voltageP50V: computeQuantile(ribbonV[li], 0.5),
-        voltageP90V: computeQuantile(ribbonV[li], 0.9),
-        powerDensityP10MWPerM2: computeQuantile(ribbonP[li], 0.1),
-        powerDensityP50MWPerM2: computeQuantile(ribbonP[li], 0.5),
-        powerDensityP90MWPerM2: computeQuantile(ribbonP[li], 0.9),
-        baselineCurrentDensityApm2: baseLoadOut.currentDensityApm2,
-        baselineVoltageV: baseLoadOut.voltageV,
-        baselinePowerDensityMWPerM2: baseLoadOut.powerDensityWpm2 * 1000,
-      });
-    }
-    polarizationRibbon.sort((a, b) => a.currentDensityP50Apm2 - b.currentDensityP50Apm2);
-  }
-
-  const spearmanSensitivity: SpearmanSensitivityEntry[] = audit.sampled
-    .map((param, col) => {
-      const rhoPower = computeSpearmanRankCorrelation(paramColumns[col], powerSamples);
-      const rhoVoltage = computeSpearmanRankCorrelation(paramColumns[col], voltageSamples);
-      const rhoCe = computeSpearmanRankCorrelation(paramColumns[col], ceSamples);
-      return {
-        parameterId: param.id,
-        label: param.label,
-        unit: param.unit,
-        range: param.range,
-        status: param.status,
-        source: param.source,
-        rhoPower,
-        rhoVoltage,
-        rhoCe,
-        absRhoPower: Math.abs(rhoPower),
-      };
-    })
-    .sort((a, b) => b.absRhoPower - a.absRhoPower);
-
-  return {
-    ok: true,
-    disclosureEn: UNCERTAINTY_MANDATORY_DISCLOSURE_EN,
-    disclosurePl: UNCERTAINTY_MANDATORY_DISCLOSURE_PL,
-    seed,
+  return finalizeUncertaintyAnalysis({
+    baseConfig: request.baseConfig,
+    baseState,
+    baseOut,
+    basePeak,
+    audit,
     sampleCount,
-    completedSamples,
-    fidelity: request.baseConfig.fidelity,
-    topology: request.baseConfig.topology,
-    sampledParameters: audit.sampled,
-    excludedParameters: audit.excluded,
-    kpis: {
-      powerDensityMWPerM2: summarizeQuantiles(powerSamples, baseOut.powerDensityWpm2 * 1000),
-      peakPowerMWPerM2:
-        includeRibbon && peakPowerSamples.length > 0 && basePeak !== null
-          ? summarizeQuantiles(peakPowerSamples, basePeak)
-          : null,
-      voltageMv: summarizeQuantiles(voltageSamples, baseOut.voltageV * 1000),
-      currentDensityApm2: summarizeQuantiles(currentDensitySamples, baseOut.currentDensityApm2),
-      cePercent: summarizeQuantiles(ceSamples, baseOut.instantaneousCe * 100),
-      ohmicResistanceOhm: summarizeQuantiles(ohmicSamples, baseOut.effectiveInternalResistanceOhm),
-    },
-    polarizationRibbon,
-    spearmanSensitivity,
+    seed,
+    includeRibbon,
+    acc,
     aborted,
     elapsedMs: Date.now() - t0,
-  };
+  });
 }
