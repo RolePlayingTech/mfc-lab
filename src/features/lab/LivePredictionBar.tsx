@@ -1,5 +1,7 @@
+import { memo, useState } from 'react';
+import { MOBILE_COPY } from '../../app/mobileCopy.ts';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
-import type { TranslationDictionary } from '../../i18n/types.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type {
   DominantLossSummary,
@@ -14,10 +16,12 @@ interface LivePredictionBarProps {
   dominantLoss: DominantLossSummary;
   limitingDiagnosis: LimitingMechanismDiagnosis;
   t: TranslationDictionary;
+  locale?: Locale;
 }
 
 interface KpiRangeSpec {
   id: string;
+  testId: string;
   label: string;
   valueText: string;
   numericValue: number;
@@ -29,13 +33,18 @@ interface KpiRangeSpec {
   formatBand: (v: number) => string;
 }
 
-export function LivePredictionBar({
+export const LivePredictionBar = memo(function LivePredictionBar({
   config,
   snapshot,
   dominantLoss,
   limitingDiagnosis,
   t,
+  locale,
 }: LivePredictionBarProps) {
+  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
+  const effectiveLocale: Locale =
+    locale ?? (t.experiment.daysUnit.toLowerCase() === 'days' ? 'en' : 'pl');
+  const mc = MOBILE_COPY[effectiveLocale];
   const { outputs } = snapshot;
   const voltageV = outputs.voltageV;
   const currentDensity = snapshot.anodeCurrentDensityApm2;
@@ -57,6 +66,7 @@ export function LivePredictionBar({
   const cards: KpiRangeSpec[] = [
     {
       id: 'voltage',
+      testId: 'prediction-card-voltage',
       label: t.metrics.voltage,
       valueText: `${voltageV.toFixed(3)} ${t.units.volts}`,
       numericValue: voltageV,
@@ -69,6 +79,7 @@ export function LivePredictionBar({
     },
     {
       id: 'currentDensity',
+      testId: 'prediction-card-current',
       label: t.metrics.currentDensity,
       valueText: `${currentDensity.toFixed(2)} ${t.units.amperesPerM2}`,
       numericValue: currentDensity,
@@ -81,6 +92,7 @@ export function LivePredictionBar({
     },
     {
       id: 'powerDensity',
+      testId: 'prediction-card-power',
       label: t.metrics.powerDensity,
       valueText: `${powerDensityMw.toFixed(1)} ${t.units.milliwattsPerM2}`,
       numericValue: powerDensityMw,
@@ -93,6 +105,7 @@ export function LivePredictionBar({
     },
     {
       id: 'instantaneousCe',
+      testId: 'prediction-card-ce',
       label: t.metrics.instantaneousCe,
       valueText: `${cePct.toFixed(1)} ${t.units.percent}`,
       numericValue: cePct,
@@ -107,7 +120,9 @@ export function LivePredictionBar({
 
   return (
     <div className="live-prediction-wrapper" data-testid="live-reference-strip">
-      <div className="reference-context-strip">
+      <div
+        className={`reference-context-strip${mobileDetailsOpen ? ' mobile-details-open' : ''}`}
+      >
         <div className="reference-context-primary">
           <span className="pill pill-reference">{t.reference.badge}</span>
           <span className="reference-disclosure">
@@ -117,6 +132,17 @@ export function LivePredictionBar({
                 ? `${t.reference.stateDisclosureL2} (S = ${feedCodMgL.toFixed(0)} ${t.units.mgPerL})`
                 : `${t.reference.stateDisclosureL1} (S = ${feedCodMgL.toFixed(0)} ${t.units.mgPerL})`}
           </span>
+          <button
+            type="button"
+            className={`btn-small reference-details-toggle${mobileDetailsOpen ? ' active' : ''}`}
+            data-testid="reference-details-toggle"
+            aria-expanded={mobileDetailsOpen}
+            aria-label={mc.referenceStrip.detailsAriaLabel}
+            onClick={() => setMobileDetailsOpen((prev) => !prev)}
+          >
+            {mobileDetailsOpen ? mc.referenceStrip.detailsHide : mc.referenceStrip.detailsShow}{' '}
+            {mobileDetailsOpen ? '▴' : '▾'}
+          </button>
         </div>
         <div className="reference-context-meta">
           <span className="meta-chip meta-chip-norm" data-testid="normalization-pill">
@@ -163,7 +189,12 @@ export function LivePredictionBar({
           const inRange = c.numericValue >= c.p10 && c.numericValue <= c.p90;
 
           return (
-            <div className="prediction-card" key={c.id} data-metric-id={c.id}>
+            <div
+              className="prediction-card"
+              key={c.id}
+              data-metric-id={c.id}
+              data-testid={c.testId}
+            >
               <div className="prediction-header">
                 <span className="prediction-label">{c.label}</span>
                 <span
@@ -192,4 +223,4 @@ export function LivePredictionBar({
       </div>
     </div>
   );
-}
+});

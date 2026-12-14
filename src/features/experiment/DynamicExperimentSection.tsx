@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import {
   CATALOG_SCHEMA_VERSION,
   getAnodeMaterial,
@@ -22,6 +22,7 @@ import {
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
 import type { ConfigDiffField, ExperimentManifest, SavedRun } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
+import { triggerFileDownload } from '../shared/exportUtils.ts';
 import {
   EfficiencyEnergyTrajectoryChart,
   ElectricalTrajectoryChart,
@@ -41,14 +42,15 @@ interface DynamicExperimentSectionProps {
   onSaveExperimentTrajectory: () => void;
 }
 
-function downloadBlob(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+const MAX_PROTOCOL_FILE_BYTES = 5 * 1024 * 1024;
+
+function formatPhysicsCheckDetail(detail: string, locale: Locale): string {
+  if (locale !== 'pl') return detail;
+  return detail
+    .replace('|ΔCOD|', '|ΔChZT|')
+    .replace('(open_circuit)', '(obwód otwarty)')
+    .replace('(non_converged)', '(brak zbieżności)')
+    .replace('(infeasible)', '(brak rozwiązania)');
 }
 
 function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
@@ -224,7 +226,7 @@ function formatDiffItem(field: ConfigDiffField, t: TranslationDictionary): strin
   return `${formatDiffFieldLabel(field.key, t)}: ${formatDiffValue(field.key, field.previousValue, t)} → ${formatDiffValue(field.key, field.currentValue, t)}`;
 }
 
-export function DynamicExperimentSection({
+export const DynamicExperimentSection = memo(function DynamicExperimentSection({
   sim,
   t,
   locale,
@@ -255,6 +257,7 @@ export function DynamicExperimentSection({
   } = experiment;
 
   const [compareRunId, setCompareRunId] = useState<string>('');
+  const [mobileScopeOpen, setMobileScopeOpen] = useState(false);
   const [dismissedDriftSig, setDismissedDriftSig] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<{
     manifest: ExperimentProtocolManifest;
@@ -289,8 +292,12 @@ export function DynamicExperimentSection({
   const showDismissedDriftPill = configDiff.hasDiff && dismissedDriftSig === driftSignature;
   const canApplyInterventionNow = isExperimentActive && configDiff.canApplyAsIntervention;
 
-  const anodeName = getAnodeMaterial(expCfg.anodeMaterialId).name;
-  const cathodeName = getCathodeMaterial(expCfg.cathodeMaterialId).name;
+  const anodeName =
+    t.research.materialLabels.anodes[expCfg.anodeMaterialId]?.name ??
+    getAnodeMaterial(expCfg.anodeMaterialId).name;
+  const cathodeName =
+    t.research.materialLabels.cathodes[expCfg.cathodeMaterialId]?.name ??
+    getCathodeMaterial(expCfg.cathodeMaterialId).name;
   const expTempC = UnitConversions.kelvinToCelsius(expCfg.temperatureK);
   const expCodMgL = UnitConversions.kgPerM3ToMgPerL(expCfg.initialCodKgPerM3);
   const expEnergyMwh = UnitConversions.joulesToWh(expSnap.state.cumulativeEnergyJ) * 1000;
@@ -313,7 +320,11 @@ export function DynamicExperimentSection({
           `${h.timeS.toFixed(1)},${(h.timeS / 86400).toFixed(4)},${h.voltageV.toExponential(5)},${h.currentA.toExponential(5)},${h.currentDensityApm2.toExponential(5)},${h.powerW.toExponential(5)},${h.powerDensityWpm2.toExponential(5)},${h.codKgPerM3.toExponential(5)},${h.codRemovalFraction.toFixed(5)},${h.biomassKgPerM3.toExponential(5)},${h.biofilmCoverage.toFixed(5)},${h.biofilmThicknessUm.toFixed(3)},${h.suspendedBiomassMgPerL.toFixed(3)},${h.attachedActiveBiofilmGPerM2.toFixed(4)},${h.attachedInactiveBiofilmGPerM2.toFixed(4)},${h.acclimationFraction.toFixed(4)},${h.substrateCompatibilityFactor.toFixed(3)},${h.codFluxElectrogenicKgPerS.toExponential(5)},${h.codFluxAerobicCrossoverKgPerS.toExponential(5)},${h.codFluxCompetingAnaerobicKgPerS.toExponential(5)},${h.instantaneousYieldFraction.toFixed(5)},${h.coulombicEfficiency.toFixed(5)},${h.instantaneousCe.toFixed(5)},${h.cumulativeChargeC.toExponential(5)},${h.cumulativeEnergyJ.toExponential(5)}`
       )
       .join('\n');
-    downloadBlob(`mfc-lab-${expCfg.topology}-experiment-${durationDays}d.csv`, header + rows, 'text/csv');
+    triggerFileDownload(
+      `mfc-lab-${expCfg.topology}-experiment-${durationDays}d.csv`,
+      header + rows,
+      'text/csv;charset=utf-8'
+    );
   };
 
   const handleExportJson = () => {
@@ -336,10 +347,10 @@ export function DynamicExperimentSection({
       historyPoints: history.length,
       history,
     };
-    downloadBlob(
+    triggerFileDownload(
       `mfc-lab-${expCfg.topology}-experiment-manifest.json`,
       serializeSimulationJson(manifest, 2),
-      'application/json'
+      'application/json;charset=utf-8'
     );
   };
 
@@ -356,10 +367,10 @@ export function DynamicExperimentSection({
       stabilization,
       history,
     });
-    downloadBlob(
+    triggerFileDownload(
       `mfc-lab-${expInitCfg.topology}-protocol-v0.8.json`,
       serializeSimulationJson(protocolManifest, 2),
-      'application/json'
+      'application/json;charset=utf-8'
     );
   };
 
@@ -368,10 +379,20 @@ export function DynamicExperimentSection({
     setProtocolImportErrors([]);
     setProtocolStatusNotice(null);
     setPendingImport(null);
-    const raw = await file.text();
+    if (file.size > MAX_PROTOCOL_FILE_BYTES) {
+      setProtocolImportErrors([pt.importFileTooLarge]);
+      return;
+    }
+    let raw: string;
+    try {
+      raw = await file.text();
+    } catch {
+      setProtocolImportErrors([pt.importFileReadFailed]);
+      return;
+    }
     const res = validateAndMigrateProtocolManifest(raw, sim.liveConfig);
     if (!res.ok || !res.manifest) {
-      setProtocolImportErrors(res.errors.length > 0 ? res.errors : ['Invalid protocol manifest']);
+      setProtocolImportErrors(res.errors.length > 0 ? res.errors : [pt.importInvalidFallback]);
       return;
     }
     setPendingImport({
@@ -543,10 +564,25 @@ export function DynamicExperimentSection({
         </div>
       )}
 
-      {/* L1/L2 Startup Limitations Disclosure */}
+      {/* L1/L2 Startup Limitations Disclosure (expanded on desktop; collapsible 1-line bar on narrow mobile) */}
       {expCfg.fidelity !== 'L0' && (
-        <div className="exp-disclosure" role="note">
-          <strong>{t.experiment.startupDisclosureTitle}</strong> {t.experiment.startupDisclosureBody}
+        <div
+          className={`exp-disclosure${mobileScopeOpen ? ' mobile-scope-open' : ''}`}
+          role="note"
+        >
+          <div className="exp-disclosure-head">
+            <strong>{t.experiment.startupDisclosureTitle}</strong>
+            <button
+              type="button"
+              className="btn-small exp-disclosure-toggle"
+              aria-expanded={mobileScopeOpen}
+              onClick={() => setMobileScopeOpen((prev) => !prev)}
+            >
+              {mobileScopeOpen ? pt.scopeToggleHide : pt.scopeToggleShow}{' '}
+              {mobileScopeOpen ? '▴' : '▾'}
+            </button>
+          </div>
+          <span className="exp-disclosure-body">{t.experiment.startupDisclosureBody}</span>
         </div>
       )}
 
@@ -751,23 +787,17 @@ export function DynamicExperimentSection({
           </div>
         </div>
 
-        {/* Progress Bar + Interactive Scrubber + Neutral Milestones */}
+        {/* Unified Interactive Scrubber + Progress Fill + Neutral Milestones */}
         <div className="exp-seek-row">
-          <div className="exp-scrubber-wrap">
-            <div
-              className="exp-progress-track"
-              role="progressbar"
-              aria-label={t.experiment.controls.progressLabel}
-              aria-valuenow={Math.round(progressPct)}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
+          <div className="exp-scrubber-wrap exp-scrubber-unified">
+            <div className="exp-progress-track" aria-hidden="true">
               <div className="exp-progress-fill" style={{ width: `${progressPct}%` }} />
             </div>
             <input
               type="range"
               className="exp-seek-slider"
               aria-label={t.experiment.controls.seekLabel}
+              aria-valuetext={`${wholeDays}${t.timeline.days} ${remHours.toFixed(1)}${t.timeline.hours} (${progressPct.toFixed(0)}%)`}
               data-testid="exp-seek-slider"
               min={0}
               max={durationDays}
@@ -804,16 +834,16 @@ export function DynamicExperimentSection({
 
       {/* 8-Metric Dynamic Experiment KPI Strip */}
       <div className="exp-kpi-strip" data-testid="exp-kpi-strip">
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-voltage">
           <span className="exp-kpi-label">{t.metrics.voltage}</span>
           <strong>
             {expSnap.outputs.voltageV.toFixed(3)} {t.units.volts}
           </strong>
           <small>
-            OCV {(expSnap.outputs.reversibleVoltageV * 1000).toFixed(0)} {t.units.millivolts}
+            E<sub>emf</sub> {(expSnap.outputs.reversibleVoltageV * 1000).toFixed(0)} {t.units.millivolts}
           </small>
         </div>
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-current">
           <span className="exp-kpi-label">{t.metrics.currentDensity}</span>
           <strong>
             {expSnap.outputs.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
@@ -822,7 +852,7 @@ export function DynamicExperimentSection({
             {(expSnap.outputs.currentA * 1000).toFixed(2)} {t.units.milliamperes}
           </small>
         </div>
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-power">
           <span className="exp-kpi-label">{t.metrics.powerDensity}</span>
           <strong>
             {(expSnap.outputs.powerDensityWpm2 * 1000).toFixed(1)} {t.units.milliwattsPerM2}
@@ -831,7 +861,7 @@ export function DynamicExperimentSection({
             {(expSnap.outputs.powerW * 1000).toFixed(2)} {t.units.milliwatts}
           </small>
         </div>
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-cod">
           <span className="exp-kpi-label">{t.metrics.codRemaining}</span>
           <strong>
             {(expSnap.state.codKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL}
@@ -840,7 +870,7 @@ export function DynamicExperimentSection({
             {t.metrics.codRemoved}: {(expSnap.codRemovalFraction * 100).toFixed(1)} {t.units.percent}
           </small>
         </div>
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-biofilm">
           <span className="exp-kpi-label">{t.metrics.biofilmThickness}</span>
           <strong data-testid="exp-biofilm-thickness">
             {expSnap.biofilmThicknessUm.toFixed(1)} {t.units.micrometers}
@@ -850,7 +880,7 @@ export function DynamicExperimentSection({
             {(expSnap.acclimationFraction * 100).toFixed(0)}%
           </small>
         </div>
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-ce">
           <span className="exp-kpi-label">{t.metrics.cumulativeCe}</span>
           <strong>
             {(expSnap.coulombicEfficiency * 100).toFixed(1)} {t.units.percent}
@@ -859,7 +889,7 @@ export function DynamicExperimentSection({
             {t.metrics.instantaneousCe}: {(expSnap.outputs.instantaneousCe * 100).toFixed(1)}%
           </small>
         </div>
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-energy">
           <span className="exp-kpi-label">{t.metrics.cumulativeEnergy}</span>
           <strong>
             {expEnergyMwh.toFixed(2)} {t.units.milliwattHours}
@@ -868,7 +898,7 @@ export function DynamicExperimentSection({
             {expSnap.state.cumulativeChargeC.toFixed(1)} {t.units.coulombs}
           </small>
         </div>
-        <div className="exp-kpi-card">
+        <div className="exp-kpi-card" data-testid="exp-kpi-stabilization">
           <span className="exp-kpi-label">{t.experiment.stabilization.label}</span>
           <strong>{t.experiment.stabilization[stabilization.status]}</strong>
           <small>
@@ -992,6 +1022,7 @@ export function DynamicExperimentSection({
           compareHistory={comparedRun?.history}
           compareName={comparedRun?.name}
           t={t}
+          locale={effectiveLocale}
         />
         <SubstrateBiologyTrajectoryChart
           history={history}
@@ -999,6 +1030,7 @@ export function DynamicExperimentSection({
           compareHistory={comparedRun?.history}
           compareName={comparedRun?.name}
           t={t}
+          locale={effectiveLocale}
         />
         <EfficiencyEnergyTrajectoryChart
           history={history}
@@ -1006,6 +1038,7 @@ export function DynamicExperimentSection({
           compareHistory={comparedRun?.history}
           compareName={comparedRun?.name}
           t={t}
+          locale={effectiveLocale}
         />
       </div>
 
@@ -1063,7 +1096,11 @@ export function DynamicExperimentSection({
               <div>
                 <span>{t.research.voltageBalanceResidual}</span>
                 <strong>
-                  {(expSnap.voltageBalanceResidualV * 1000).toFixed(2)} {t.units.millivolts}
+                  {(Math.abs(expSnap.voltageBalanceResidualV * 1000) < 0.005
+                    ? 0
+                    : expSnap.voltageBalanceResidualV * 1000
+                  ).toFixed(2)}{' '}
+                  {t.units.millivolts}
                 </strong>
               </div>
               <div>
@@ -1084,7 +1121,7 @@ export function DynamicExperimentSection({
               {sanityChecks.map((chk) => (
                 <li key={chk.id} className={chk.passed ? 'check-pass' : 'check-warn'}>
                   <span>{chk.passed ? '✓' : '!'}</span>
-                  <span>{chk.detail}</span>
+                  <span>{formatPhysicsCheckDetail(chk.detail, effectiveLocale)}</span>
                 </li>
               ))}
             </ul>
@@ -1093,4 +1130,4 @@ export function DynamicExperimentSection({
       </div>
     </section>
   );
-}
+});

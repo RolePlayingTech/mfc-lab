@@ -1,4 +1,13 @@
-import type { TranslationDictionary } from '../../i18n/types.ts';
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react';
+import { MOBILE_COPY } from '../../app/mobileCopy.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import type { ExperimentEvent, HistoryPoint } from '../../simulation/types.ts';
 
@@ -8,6 +17,7 @@ interface ChartProps {
   compareHistory?: HistoryPoint[];
   compareName?: string;
   t: TranslationDictionary;
+  locale?: Locale;
 }
 
 const WIDTH = 420;
@@ -18,6 +28,33 @@ const PAD_T = 20;
 const PAD_B = 26;
 const PLOT_W = WIDTH - PAD_L - PAD_R;
 const PLOT_H = HEIGHT - PAD_T - PAD_B;
+
+const NICE_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
+
+/**
+ * Computes a clean, human-friendly upper axis bound whose midpoint (0.5×)
+ * is also a round publication-grade tick value.
+ */
+function niceAxisMax(rawMax: number, minFloor: number): number {
+  const target = Math.max(minFloor, rawMax * 1.05);
+  if (!Number.isFinite(target) || target <= 0) return minFloor;
+  const exp = Math.floor(Math.log10(target));
+  const magnitude = 10 ** exp;
+  const normalized = target / magnitude;
+  for (const step of NICE_STEPS) {
+    if (normalized <= step + 1e-9) {
+      return step * magnitude;
+    }
+  }
+  return 10 * magnitude;
+}
+
+function formatNiceTick(val: number): string {
+  if (val >= 100) return Math.round(val).toString();
+  if (val >= 10) return Math.abs(val - Math.round(val)) < 1e-6 ? Math.round(val).toString() : val.toFixed(1);
+  if (val >= 1) return Math.abs(val - Math.round(val)) < 1e-6 ? Math.round(val).toString() : val.toFixed(1);
+  return val.toFixed(2);
+}
 
 function buildPath(
   pts: HistoryPoint[],
@@ -42,6 +79,152 @@ function formatDayTick(seconds: number, unit: string): string {
   const days = seconds / 86400;
   if (days < 1) return `${(seconds / 3600).toFixed(0)}h`;
   return `${days >= 10 ? days.toFixed(0) : days.toFixed(1)}${unit}`;
+}
+
+function formatInspectTime(seconds: number, dayShort: string): string {
+  const days = seconds / 86400;
+  if (seconds < 86400) {
+    return `${(seconds / 3600).toFixed(1)} h`;
+  }
+  return `${days.toFixed(2)} ${dayShort}`;
+}
+
+function findNearestIndexByTime(history: HistoryPoint[], targetTimeS: number): number {
+  if (history.length <= 1) return 0;
+  let lo = 0;
+  let hi = history.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (history[mid].timeS < targetTimeS) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0) {
+    const dPrev = Math.abs(history[lo - 1].timeS - targetTimeS);
+    const dCurr = Math.abs(history[lo].timeS - targetTimeS);
+    if (dPrev <= dCurr) return lo - 1;
+  }
+  return lo;
+}
+
+function sampleTablePoints(history: HistoryPoint[], maxRows = 12): HistoryPoint[] {
+  if (history.length <= maxRows) return history;
+  const out: HistoryPoint[] = [];
+  const lastIdx = history.length - 1;
+  const step = lastIdx / (maxRows - 1);
+  let prevIdx = -1;
+  for (let i = 0; i < maxRows; i++) {
+    const idx = i === maxRows - 1 ? lastIdx : Math.round(i * step);
+    if (idx !== prevIdx) {
+      out.push(history[idx]);
+      prevIdx = idx;
+    }
+  }
+  return out;
+}
+
+function resolveChartLocale(t: TranslationDictionary, locale?: Locale): Locale {
+  return locale ?? (t.experiment.daysUnit.toLowerCase() === 'days' ? 'en' : 'pl');
+}
+
+function useTrajectoryInspector(history: HistoryPoint[], maxTimeS: number) {
+  const [selectedTimeS, setSelectedTimeS] = useState<number | null>(null);
+  const [pinned, setPinned] = useState(false);
+
+  const lastHistoryTimeS = history.length > 0 ? history[history.length - 1].timeS : 0;
+  const activeIndex = useMemo(() => {
+    if (selectedTimeS === null || history.length < 2) return null;
+    // Automatically clear stale selection after a reset/shorter trajectory
+    if (selectedTimeS > lastHistoryTimeS + 1) return null;
+    return findNearestIndexByTime(history, selectedTimeS);
+  }, [history, lastHistoryTimeS, selectedTimeS]);
+
+  const inspectFromPointer = useCallback(
+    (svg: SVGSVGElement, clientX: number): number | null => {
+      if (history.length < 2) return null;
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0) return null;
+      const svgX = ((clientX - rect.left) / rect.width) * WIDTH;
+      const frac = Math.max(0, Math.min(1, (svgX - PAD_L) / PLOT_W));
+      const idx = findNearestIndexByTime(history, frac * maxTimeS);
+      return history[idx].timeS;
+    },
+    [history, maxTimeS]
+  );
+
+  const handlePointerDown = useCallback(
+    (e: PointerEvent<SVGSVGElement>) => {
+      const tS = inspectFromPointer(e.currentTarget, e.clientX);
+      if (tS !== null) {
+        setSelectedTimeS(tS);
+        setPinned(true);
+      }
+    },
+    [inspectFromPointer]
+  );
+
+  const handlePointerMove = useCallback(
+    (e: PointerEvent<SVGSVGElement>) => {
+      if (e.pointerType === 'mouse' && pinned && e.buttons === 0) return;
+      if (e.pointerType !== 'mouse' && e.buttons === 0 && !pinned) return;
+      const tS = inspectFromPointer(e.currentTarget, e.clientX);
+      if (tS !== null) {
+        setSelectedTimeS(tS);
+      }
+    },
+    [inspectFromPointer, pinned]
+  );
+
+  const handlePointerLeave = useCallback(() => {
+    if (!pinned) {
+      setSelectedTimeS(null);
+    }
+  }, [pinned]);
+
+  const handleKeyDown = useCallback(
+    (e: KeyboardEvent<SVGSVGElement>) => {
+      if (history.length < 2) return;
+      const current = activeIndex ?? history.length - 1;
+      const step = e.shiftKey ? Math.max(1, Math.round(history.length / 12)) : 1;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedTimeS(history[Math.max(0, current - step)].timeS);
+        setPinned(true);
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedTimeS(history[Math.min(history.length - 1, current + step)].timeS);
+        setPinned(true);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setSelectedTimeS(history[0].timeS);
+        setPinned(true);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setSelectedTimeS(history[history.length - 1].timeS);
+        setPinned(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setSelectedTimeS(null);
+        setPinned(false);
+      }
+    },
+    [activeIndex, history]
+  );
+
+  const resetSelection = useCallback(() => {
+    setSelectedTimeS(null);
+    setPinned(false);
+  }, []);
+
+  return {
+    activeIndex,
+    isInspecting: activeIndex !== null,
+    pinned: pinned && activeIndex !== null,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerLeave,
+    handleKeyDown,
+    resetSelection,
+  };
 }
 
 function EventMarkers({
@@ -203,13 +386,20 @@ function GridAndAxes({
 /**
  * Chart 1: Electrical Output — Voltage (mV), Current Density (A/m²), Power Density (mW/m²)
  */
-export function ElectricalTrajectoryChart({
+export const ElectricalTrajectoryChart = memo(function ElectricalTrajectoryChart({
   history,
   events,
   compareHistory,
   compareName,
   t,
+  locale,
 }: ChartProps) {
+  const effectiveLocale = resolveChartLocale(t, locale);
+  const ci = MOBILE_COPY[effectiveLocale].chartInspect;
+  const maxTimeS = getAxisMaxTimeS(history, compareHistory);
+  const inspector = useTrajectoryInspector(history, maxTimeS);
+  const tableRows = useMemo(() => sampleTablePoints(history), [history]);
+
   if (history.length < 2) {
     return (
       <div className="exp-chart-card">
@@ -222,10 +412,9 @@ export function ElectricalTrajectoryChart({
   }
 
   const allPts = compareHistory && compareHistory.length > 1 ? [...history, ...compareHistory] : history;
-  const maxTimeS = getAxisMaxTimeS(history, compareHistory);
-  const maxV = Math.max(100, ...allPts.map((p) => p.voltageV * 1000)) * 1.05;
-  const maxP = Math.max(10, ...allPts.map((p) => p.powerDensityWpm2 * 1000)) * 1.05;
-  const maxJ = Math.max(0.1, ...allPts.map((p) => p.currentDensityApm2)) * 1.05;
+  const maxV = niceAxisMax(Math.max(...allPts.map((p) => p.voltageV * 1000)), 100);
+  const maxP = niceAxisMax(Math.max(...allPts.map((p) => p.powerDensityWpm2 * 1000)), 10);
+  const maxJ = niceAxisMax(Math.max(...allPts.map((p) => p.currentDensityApm2)), 0.1);
 
   const toX = (timeS: number) => PAD_L + (timeS / maxTimeS) * PLOT_W;
   const toYV = (vMv: number) => PAD_T + PLOT_H - (vMv / maxV) * PLOT_H;
@@ -233,20 +422,22 @@ export function ElectricalTrajectoryChart({
   const toYJ = (j: number) => PAD_T + PLOT_H - (j / maxJ) * PLOT_H;
 
   const latest = history[history.length - 1];
+  const activePt = inspector.activeIndex !== null ? history[inspector.activeIndex] : latest;
+  const inspectX = inspector.activeIndex !== null ? toX(activePt.timeS) : null;
 
   return (
     <div className="exp-chart-card" data-testid="chart-electrical">
       <h4>{t.experiment.charts.electricalTitle}</h4>
       <div className="chart-legend">
         <span className="legend-item">
-          <i className="dot dot-blue" /> V: {(latest.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+          <i className="dot dot-blue" /> V: {(activePt.voltageV * 1000).toFixed(0)} {t.units.millivolts}
         </span>
         <span className="legend-item">
-          <i className="dot dot-amber" /> j: {latest.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2} (0–
-          {maxJ.toFixed(2)})
+          <i className="dot dot-amber" /> j: {activePt.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2} (0–
+          {formatNiceTick(maxJ)})
         </span>
         <span className="legend-item">
-          <i className="dot dot-teal" /> P: {(latest.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+          <i className="dot dot-teal" /> P: {(activePt.powerDensityWpm2 * 1000).toFixed(1)}{' '}
           {t.units.milliwattsPerM2}
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
@@ -258,18 +449,23 @@ export function ElectricalTrajectoryChart({
 
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        className="chart-svg"
+        className="chart-svg chart-svg-interactive"
         role="img"
-        aria-label={t.experiment.charts.electricalTitle}
+        tabIndex={0}
+        aria-label={`${t.experiment.charts.electricalTitle}. ${ci.inspectAriaLabel}`}
+        onPointerDown={inspector.handlePointerDown}
+        onPointerMove={inspector.handlePointerMove}
+        onPointerLeave={inspector.handlePointerLeave}
+        onKeyDown={inspector.handleKeyDown}
       >
         <GridAndAxes
           maxTimeS={maxTimeS}
-          leftTop={maxV.toFixed(0)}
-          leftMid={(maxV * 0.5).toFixed(0)}
+          leftTop={formatNiceTick(maxV)}
+          leftMid={formatNiceTick(maxV * 0.5)}
           leftUnit={t.units.millivolts}
           leftColor="var(--chart-blue)"
-          rightTop={maxP.toFixed(0)}
-          rightMid={(maxP * 0.5).toFixed(0)}
+          rightTop={formatNiceTick(maxP)}
+          rightMid={formatNiceTick(maxP * 0.5)}
           rightUnit={t.units.milliwattsPerM2}
           rightColor="var(--chart-teal)"
           dayUnit={t.experiment.controls.dayShort}
@@ -284,7 +480,7 @@ export function ElectricalTrajectoryChart({
           fontSize="8.8"
           fontWeight="600"
         >
-          j: 0–{maxJ.toFixed(2)} {t.units.amperesPerM2}
+          j: 0–{formatNiceTick(maxJ)} {t.units.amperesPerM2}
         </text>
 
         {/* Saved trajectory overlay: same semantic series colors, dashed */}
@@ -337,22 +533,115 @@ export function ElectricalTrajectoryChart({
         />
 
         <EventMarkers events={events} toX={toX} prefix={t.experiment.charts.eventMarkerPrefix} />
+
+        {inspectX !== null && (
+          <g className="chart-crosshair" pointerEvents="none">
+            <line
+              x1={inspectX}
+              y1={PAD_T}
+              x2={inspectX}
+              y2={PAD_T + PLOT_H}
+              stroke="var(--accent)"
+              strokeWidth="1.3"
+              strokeDasharray="3 2"
+            />
+            <circle
+              cx={inspectX}
+              cy={toYJ(activePt.currentDensityApm2)}
+              r="3.2"
+              fill="var(--chart-amber)"
+              stroke="var(--surface)"
+              strokeWidth="1.4"
+            />
+            <circle
+              cx={inspectX}
+              cy={toYV(activePt.voltageV * 1000)}
+              r="3.6"
+              fill="var(--chart-blue)"
+              stroke="var(--surface)"
+              strokeWidth="1.4"
+            />
+            <circle
+              cx={inspectX}
+              cy={toYP(activePt.powerDensityWpm2 * 1000)}
+              r="3.8"
+              fill="var(--chart-teal)"
+              stroke="var(--surface)"
+              strokeWidth="1.4"
+            />
+          </g>
+        )}
       </svg>
+
+      <div className="chart-inspect-bar" data-testid="chart-electrical-readout" aria-live="polite">
+        {inspector.isInspecting ? (
+          <>
+            <span className="chart-inspect-values">
+              <strong>t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort)}</strong> · V{' '}
+              {(activePt.voltageV * 1000).toFixed(1)} {t.units.millivolts} · j{' '}
+              {activePt.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2} · P{' '}
+              {(activePt.powerDensityWpm2 * 1000).toFixed(1)} {t.units.milliwattsPerM2}
+            </span>
+            {inspector.pinned && (
+              <button type="button" className="btn-small chart-inspect-reset" onClick={inspector.resetSelection}>
+                {ci.resetToLatest}
+              </button>
+            )}
+          </>
+        ) : (
+          <span className="chart-inspect-hint">{ci.tapHint}</span>
+        )}
+      </div>
+
+      <details className="chart-data-table-details">
+        <summary className="chart-data-table-summary">
+          {ci.tableSummary} ({tableRows.length})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ci.dayColumn}</th>
+                <th scope="col">{ci.voltageColumn}</th>
+                <th scope="col">{ci.currentDensityColumn}</th>
+                <th scope="col">{ci.powerDensityColumn}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tableRows.map((pt) => (
+                <tr key={pt.timeS}>
+                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort)}</td>
+                  <td>{(pt.voltageV * 1000).toFixed(1)}</td>
+                  <td>{pt.currentDensityApm2.toFixed(2)}</td>
+                  <td>{(pt.powerDensityWpm2 * 1000).toFixed(1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
-}
+});
 
 /**
  * Chart 2: Substrate & Biology — Bulk COD (mg/L), Physical Biofilm Thickness δ_b (µm),
  * Active/EPS breakdown & Acclimation (%).
  */
-export function SubstrateBiologyTrajectoryChart({
+export const SubstrateBiologyTrajectoryChart = memo(function SubstrateBiologyTrajectoryChart({
   history,
   events,
   compareHistory,
   compareName,
   t,
+  locale,
 }: ChartProps) {
+  const effectiveLocale = resolveChartLocale(t, locale);
+  const ci = MOBILE_COPY[effectiveLocale].chartInspect;
+  const maxTimeS = getAxisMaxTimeS(history, compareHistory);
+  const inspector = useTrajectoryInspector(history, maxTimeS);
+  const tableRows = useMemo(() => sampleTablePoints(history), [history]);
+
   if (history.length < 2) {
     return (
       <div className="exp-chart-card">
@@ -365,32 +654,36 @@ export function SubstrateBiologyTrajectoryChart({
   }
 
   const allPts = compareHistory && compareHistory.length > 1 ? [...history, ...compareHistory] : history;
-  const maxTimeS = getAxisMaxTimeS(history, compareHistory);
-  const maxCod = Math.max(100, ...allPts.map((p) => p.codKgPerM3 * 1000)) * 1.05;
-  const maxThicknessUm = Math.max(80, ...allPts.map((p) => p.biofilmThicknessUm ?? p.biofilmCoverage * 100)) * 1.08;
+  const maxCod = niceAxisMax(Math.max(...allPts.map((p) => p.codKgPerM3 * 1000)), 100);
+  const maxThicknessUm = niceAxisMax(
+    Math.max(...allPts.map((p) => p.biofilmThicknessUm ?? p.biofilmCoverage * 100)),
+    80
+  );
 
   const toX = (timeS: number) => PAD_L + (timeS / maxTimeS) * PLOT_W;
   const toYCod = (codMgL: number) => PAD_T + PLOT_H - (codMgL / maxCod) * PLOT_H;
   const toYBio = (um: number) => PAD_T + PLOT_H - (um / maxThicknessUm) * PLOT_H;
 
   const latest = history[history.length - 1];
-  const latestUm = latest.biofilmThicknessUm ?? latest.biofilmCoverage * 100;
-  const latestAcclimPct = (latest.acclimationFraction ?? 1) * 100;
+  const activePt = inspector.activeIndex !== null ? history[inspector.activeIndex] : latest;
+  const activeUm = activePt.biofilmThicknessUm ?? activePt.biofilmCoverage * 100;
+  const activeAcclimPct = (activePt.acclimationFraction ?? 1) * 100;
+  const inspectX = inspector.activeIndex !== null ? toX(activePt.timeS) : null;
 
   return (
     <div className="exp-chart-card" data-testid="chart-substrate-biology">
       <h4>{t.experiment.charts.substrateBiologyTitle}</h4>
       <div className="chart-legend">
         <span className="legend-item">
-          <i className="dot dot-orange" /> {t.units.codShort}: {(latest.codKgPerM3 * 1000).toFixed(0)}{' '}
+          <i className="dot dot-orange" /> {t.units.codShort}: {(activePt.codKgPerM3 * 1000).toFixed(0)}{' '}
           {t.units.mgPerL}
         </span>
         <span className="legend-item">
           <i className="dot dot-emerald" />{' '}
           <span>
-            δ<sub>b</sub>: {latestUm.toFixed(1)} {t.units.micrometers} (
-            {latest.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2} ·{' '}
-            {latestAcclimPct.toFixed(0)}%)
+            δ<sub>b</sub>: {activeUm.toFixed(1)} {t.units.micrometers} (
+            {activePt.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2} ·{' '}
+            {activeAcclimPct.toFixed(0)}%)
           </span>
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
@@ -402,18 +695,23 @@ export function SubstrateBiologyTrajectoryChart({
 
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        className="chart-svg"
+        className="chart-svg chart-svg-interactive"
         role="img"
-        aria-label={t.experiment.charts.substrateBiologyTitle}
+        tabIndex={0}
+        aria-label={`${t.experiment.charts.substrateBiologyTitle}. ${ci.inspectAriaLabel}`}
+        onPointerDown={inspector.handlePointerDown}
+        onPointerMove={inspector.handlePointerMove}
+        onPointerLeave={inspector.handlePointerLeave}
+        onKeyDown={inspector.handleKeyDown}
       >
         <GridAndAxes
           maxTimeS={maxTimeS}
-          leftTop={maxCod.toFixed(0)}
-          leftMid={(maxCod * 0.5).toFixed(0)}
+          leftTop={formatNiceTick(maxCod)}
+          leftMid={formatNiceTick(maxCod * 0.5)}
           leftUnit={t.units.mgPerL}
           leftColor="var(--chart-orange)"
-          rightTop={maxThicknessUm.toFixed(0)}
-          rightMid={(maxThicknessUm * 0.5).toFixed(0)}
+          rightTop={formatNiceTick(maxThicknessUm)}
+          rightMid={formatNiceTick(maxThicknessUm * 0.5)}
           rightUnit={t.units.micrometers}
           rightColor="var(--chart-emerald)"
           dayUnit={t.experiment.controls.dayShort}
@@ -459,21 +757,105 @@ export function SubstrateBiologyTrajectoryChart({
         />
 
         <EventMarkers events={events} toX={toX} prefix={t.experiment.charts.eventMarkerPrefix} />
+
+        {inspectX !== null && (
+          <g className="chart-crosshair" pointerEvents="none">
+            <line
+              x1={inspectX}
+              y1={PAD_T}
+              x2={inspectX}
+              y2={PAD_T + PLOT_H}
+              stroke="var(--accent)"
+              strokeWidth="1.3"
+              strokeDasharray="3 2"
+            />
+            <circle
+              cx={inspectX}
+              cy={toYCod(activePt.codKgPerM3 * 1000)}
+              r="3.7"
+              fill="var(--chart-orange)"
+              stroke="var(--surface)"
+              strokeWidth="1.4"
+            />
+            <circle
+              cx={inspectX}
+              cy={toYBio(activeUm)}
+              r="3.7"
+              fill="var(--chart-emerald)"
+              stroke="var(--surface)"
+              strokeWidth="1.4"
+            />
+          </g>
+        )}
       </svg>
+
+      <div className="chart-inspect-bar" data-testid="chart-substrate-readout" aria-live="polite">
+        {inspector.isInspecting ? (
+          <>
+            <span className="chart-inspect-values">
+              <strong>t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort)}</strong> ·{' '}
+              {t.units.codShort} {(activePt.codKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL} · δ
+              <sub>b</sub> {activeUm.toFixed(1)} {t.units.micrometers} · {activeAcclimPct.toFixed(0)}%
+            </span>
+            {inspector.pinned && (
+              <button type="button" className="btn-small chart-inspect-reset" onClick={inspector.resetSelection}>
+                {ci.resetToLatest}
+              </button>
+            )}
+          </>
+        ) : (
+          <span className="chart-inspect-hint">{ci.tapHint}</span>
+        )}
+      </div>
+
+      <details className="chart-data-table-details">
+        <summary className="chart-data-table-summary">
+          {ci.tableSummary} ({tableRows.length})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ci.dayColumn}</th>
+                <th scope="col">{ci.codColumn}</th>
+                <th scope="col">{ci.biofilmColumn}</th>
+                <th scope="col">{ci.acclimationColumn}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tableRows.map((pt) => (
+                <tr key={pt.timeS}>
+                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort)}</td>
+                  <td>{(pt.codKgPerM3 * 1000).toFixed(0)}</td>
+                  <td>{(pt.biofilmThicknessUm ?? pt.biofilmCoverage * 100).toFixed(1)}</td>
+                  <td>{((pt.acclimationFraction ?? 1) * 100).toFixed(0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
-}
+});
 
 /**
  * Chart 3: Efficiency & Energy — Cumulative CE (%) and Cumulative Energy (mWh)
  */
-export function EfficiencyEnergyTrajectoryChart({
+export const EfficiencyEnergyTrajectoryChart = memo(function EfficiencyEnergyTrajectoryChart({
   history,
   events,
   compareHistory,
   compareName,
   t,
+  locale,
 }: ChartProps) {
+  const effectiveLocale = resolveChartLocale(t, locale);
+  const ci = MOBILE_COPY[effectiveLocale].chartInspect;
+  const maxTimeS = getAxisMaxTimeS(history, compareHistory);
+  const inspector = useTrajectoryInspector(history, maxTimeS);
+  const tableRows = useMemo(() => sampleTablePoints(history), [history]);
+
   if (history.length < 2) {
     return (
       <div className="exp-chart-card">
@@ -486,9 +868,8 @@ export function EfficiencyEnergyTrajectoryChart({
   }
 
   const allPts = compareHistory && compareHistory.length > 1 ? [...history, ...compareHistory] : history;
-  const maxTimeS = getAxisMaxTimeS(history, compareHistory);
   const toMwh = (j: number) => UnitConversions.joulesToWh(j) * 1000;
-  const maxEnergyMwh = Math.max(0.1, ...allPts.map((p) => toMwh(p.cumulativeEnergyJ))) * 1.08;
+  const maxEnergyMwh = niceAxisMax(Math.max(...allPts.map((p) => toMwh(p.cumulativeEnergyJ))), 0.1);
   const maxCePct = 100;
 
   const toX = (timeS: number) => PAD_L + (timeS / maxTimeS) * PLOT_W;
@@ -496,7 +877,9 @@ export function EfficiencyEnergyTrajectoryChart({
   const toYE = (mWh: number) => PAD_T + PLOT_H - (mWh / maxEnergyMwh) * PLOT_H;
 
   const latest = history[history.length - 1];
-  const latestEnergyMwh = toMwh(latest.cumulativeEnergyJ);
+  const activePt = inspector.activeIndex !== null ? history[inspector.activeIndex] : latest;
+  const activeEnergyMwh = toMwh(activePt.cumulativeEnergyJ);
+  const inspectX = inspector.activeIndex !== null ? toX(activePt.timeS) : null;
 
   return (
     <div className="exp-chart-card" data-testid="chart-efficiency-energy">
@@ -504,10 +887,10 @@ export function EfficiencyEnergyTrajectoryChart({
       <div className="chart-legend">
         <span className="legend-item">
           <i className="dot dot-violet" /> {t.metrics.cumulativeCe}:{' '}
-          {(latest.coulombicEfficiency * 100).toFixed(1)} {t.units.percent}
+          {(activePt.coulombicEfficiency * 100).toFixed(1)} {t.units.percent}
         </span>
         <span className="legend-item">
-          <i className="dot dot-sky" /> E: {latestEnergyMwh.toFixed(2)} {t.units.milliwattHours}
+          <i className="dot dot-sky" /> E: {activeEnergyMwh.toFixed(2)} {t.units.milliwattHours}
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
           <span className="legend-item">
@@ -518,9 +901,14 @@ export function EfficiencyEnergyTrajectoryChart({
 
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        className="chart-svg"
+        className="chart-svg chart-svg-interactive"
         role="img"
-        aria-label={t.experiment.charts.efficiencyEnergyTitle}
+        tabIndex={0}
+        aria-label={`${t.experiment.charts.efficiencyEnergyTitle}. ${ci.inspectAriaLabel}`}
+        onPointerDown={inspector.handlePointerDown}
+        onPointerMove={inspector.handlePointerMove}
+        onPointerLeave={inspector.handlePointerLeave}
+        onKeyDown={inspector.handleKeyDown}
       >
         <GridAndAxes
           maxTimeS={maxTimeS}
@@ -528,8 +916,8 @@ export function EfficiencyEnergyTrajectoryChart({
           leftMid="50"
           leftUnit="%"
           leftColor="var(--chart-violet)"
-          rightTop={maxEnergyMwh >= 10 ? maxEnergyMwh.toFixed(0) : maxEnergyMwh.toFixed(1)}
-          rightMid={maxEnergyMwh >= 10 ? (maxEnergyMwh * 0.5).toFixed(0) : (maxEnergyMwh * 0.5).toFixed(1)}
+          rightTop={formatNiceTick(maxEnergyMwh)}
+          rightMid={formatNiceTick(maxEnergyMwh * 0.5)}
           rightUnit={t.units.milliwattHours}
           rightColor="var(--chart-sky)"
           dayUnit={t.experiment.controls.dayShort}
@@ -571,7 +959,82 @@ export function EfficiencyEnergyTrajectoryChart({
         />
 
         <EventMarkers events={events} toX={toX} prefix={t.experiment.charts.eventMarkerPrefix} />
+
+        {inspectX !== null && (
+          <g className="chart-crosshair" pointerEvents="none">
+            <line
+              x1={inspectX}
+              y1={PAD_T}
+              x2={inspectX}
+              y2={PAD_T + PLOT_H}
+              stroke="var(--accent)"
+              strokeWidth="1.3"
+              strokeDasharray="3 2"
+            />
+            <circle
+              cx={inspectX}
+              cy={toYCe(activePt.coulombicEfficiency * 100)}
+              r="3.7"
+              fill="var(--chart-violet)"
+              stroke="var(--surface)"
+              strokeWidth="1.4"
+            />
+            <circle
+              cx={inspectX}
+              cy={toYE(activeEnergyMwh)}
+              r="3.7"
+              fill="var(--chart-sky)"
+              stroke="var(--surface)"
+              strokeWidth="1.4"
+            />
+          </g>
+        )}
       </svg>
+
+      <div className="chart-inspect-bar" data-testid="chart-efficiency-readout" aria-live="polite">
+        {inspector.isInspecting ? (
+          <>
+            <span className="chart-inspect-values">
+              <strong>t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort)}</strong> · CE{' '}
+              {(activePt.coulombicEfficiency * 100).toFixed(1)}% · E {activeEnergyMwh.toFixed(2)}{' '}
+              {t.units.milliwattHours}
+            </span>
+            {inspector.pinned && (
+              <button type="button" className="btn-small chart-inspect-reset" onClick={inspector.resetSelection}>
+                {ci.resetToLatest}
+              </button>
+            )}
+          </>
+        ) : (
+          <span className="chart-inspect-hint">{ci.tapHint}</span>
+        )}
+      </div>
+
+      <details className="chart-data-table-details">
+        <summary className="chart-data-table-summary">
+          {ci.tableSummary} ({tableRows.length})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ci.dayColumn}</th>
+                <th scope="col">{ci.ceColumn}</th>
+                <th scope="col">{ci.energyColumn}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tableRows.map((pt) => (
+                <tr key={pt.timeS}>
+                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort)}</td>
+                  <td>{(pt.coulombicEfficiency * 100).toFixed(1)}</td>
+                  <td>{toMwh(pt.cumulativeEnergyJ).toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
-}
+});
