@@ -2,12 +2,18 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { L2SpatialProfile, ModelFidelity } from '../../simulation/types.ts';
 import type { L2FieldKey } from '../types.ts';
-import { extractL2FieldMeta, sampleScientificColormap } from './l2Colormaps.ts';
+import {
+  computeL2ActiveZoneMetrics,
+  extractL2FieldMeta,
+  sampleScientificColormap,
+} from './l2Colormaps.ts';
 
 export {
   type ActiveL2FieldKey,
   buildColormapCssGradient,
+  computeL2ActiveZoneMetrics,
   extractL2FieldMeta,
+  type L2ActiveZoneMetrics,
   type L2FieldMeta,
   sampleScientificColormap,
 } from './l2Colormaps.ts';
@@ -126,10 +132,51 @@ export function L2FieldSlice3D({
     };
   }, [borderGeo]);
 
+  const activeZone = useMemo(
+    () => (isActive ? computeL2ActiveZoneMetrics(l2Profile) : null),
+    [isActive, l2Profile]
+  );
+
+  // Computed active-zone depth bracket geometry along x ∈ [0, L_a] (strictly disposed)
+  const bracketGeo = useMemo(() => {
+    if (!activeZone) return null;
+    const x0 = -sliceWidthX * 0.5 + activeZone.startFrac * sliceWidthX;
+    const x1 = -sliceWidthX * 0.5 + activeZone.endFrac * sliceWidthX;
+    const xPeak = -sliceWidthX * 0.5 + activeZone.peakFrac * sliceWidthX;
+    const yBase = -sliceHeightY * 0.5 - 0.036;
+    const tickH = 0.028;
+    const pts = [
+      // Horizontal active-zone span bar
+      x0, yBase, 0, x1, yBase, 0,
+      // Start & end depth ticks
+      x0, yBase - tickH * 0.5, 0, x0, yBase + tickH, 0,
+      x1, yBase - tickH * 0.5, 0, x1, yBase + tickH, 0,
+      // Peak Faradaic reaction depth marker
+      xPeak, yBase - tickH * 0.85, 0, xPeak, yBase + tickH * 1.15, 0,
+    ];
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    return geo;
+  }, [activeZone, sliceWidthX, sliceHeightY]);
+
+  useEffect(() => {
+    return () => {
+      bracketGeo?.dispose();
+    };
+  }, [bracketGeo]);
+
   if (!isActive) return null;
 
+  const peakMarkerX = activeZone
+    ? -sliceWidthX * 0.5 + activeZone.peakFrac * sliceWidthX
+    : 0;
+
   return (
-    <group position={[anodeX, 0, 0]} name="l2_1d_field_slice_overlay">
+    <group
+      position={[anodeX, 0, 0]}
+      name="l2_1d_field_slice_overlay"
+      userData={{ excludeFromCadExport: true }}
+    >
       {/* Primary front (+Z) cross-section face: x ∈ [0, L_a] from -X to +X */}
       <mesh position={[0, 0, frontZ]} renderOrder={4}>
         <planeGeometry args={[sliceWidthX, sliceHeightY]} />
@@ -146,6 +193,19 @@ export function L2FieldSlice3D({
       <lineSegments position={[0, 0, frontZ + 0.002]} geometry={borderGeo} renderOrder={5}>
         <lineBasicMaterial color="#e2e8f0" transparent opacity={0.85} />
       </lineSegments>
+
+      {/* Computed active-zone depth indicator bracket along x ∈ [0, L_a] (L2 computed) */}
+      {bracketGeo && activeZone && (
+        <group position={[0, 0, frontZ + 0.004]} name="l2_active_zone_bracket">
+          <lineSegments geometry={bracketGeo} renderOrder={6}>
+            <lineBasicMaterial color="#2dd4bf" transparent opacity={0.95} />
+          </lineSegments>
+          <mesh position={[peakMarkerX, -sliceHeightY * 0.5 - 0.036, 0.003]} renderOrder={6}>
+            <circleGeometry args={[0.016, 12]} />
+            <meshBasicMaterial color="#38bdf8" toneMapped={false} />
+          </mesh>
+        </group>
+      )}
 
       {/* Top (+Y) cross-section ribbon on porous slabs so 3/4 overview also shows 1D depth profile */}
       {!isBrush && (

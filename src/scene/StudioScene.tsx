@@ -8,11 +8,13 @@ import {
   useRef,
   useState,
   type ComponentRef,
+  type RefObject,
 } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Lightformer, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { getAnodeMaterial } from '../data/catalogs/materials.ts';
+import { getDictionary } from '../i18n/index.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
 import { exportObjectToOBJ, exportObjectToSTL } from './exporters.ts';
 import { ProceduralTexturePool } from './materials/proceduralTextures.ts';
@@ -24,17 +26,21 @@ import {
 import {
   type ActiveL2FieldKey,
   buildColormapCssGradient,
+  computeL2ActiveZoneMetrics,
   extractL2FieldMeta,
 } from './overlays/l2Colormaps.ts';
-import { AirCathodeAssembly } from './reactors/AirCathodeAssembly.tsx';
+import { Reactor2DFallback } from './Reactor2DFallback.tsx';
+import { AirCathodeAssembly, type ExplodeAnimState } from './reactors/AirCathodeAssembly.tsx';
 import { DualChamberAssembly } from './reactors/DualChamberAssembly.tsx';
 import {
   computeAirCathodeLayout,
   computeDualChamberLayout,
 } from './reactors/sharedHardware.tsx';
+import { formatLocaleFixed, SCENE_COPY } from './sceneCopy.ts';
 import type {
   CameraPreset,
   GraphicsQuality,
+  GraphicsQualityPreference,
   L2FieldKey,
   ReactorPartId,
   SceneExportHandle,
@@ -42,6 +48,12 @@ import type {
   ShowcaseDirectorState,
   StudioTheme,
 } from './types.ts';
+import {
+  detectDeviceCapabilities,
+  isSoftwareWebGLRendererString,
+  resolveInitialAutoQuality,
+  stepDownQuality,
+} from './webglLifecycle.ts';
 import './scene-overlays.css';
 
 export interface StudioSceneProps {
@@ -53,8 +65,8 @@ export interface StudioSceneProps {
   selectedPart: ReactorPartId | null;
   onSelectPart: (part: ReactorPartId) => void;
   resetCounter: number;
-  /** Optional controlled graphics quality tier (defaults to internal HQ / Bal / Eco toggle) */
-  graphicsQuality?: GraphicsQuality;
+  /** Optional controlled graphics quality tier (defaults to adaptive Auto / HQ / Bal / Eco) */
+  graphicsQuality?: GraphicsQualityPreference;
   onGraphicsQualityChange?: (quality: GraphicsQuality) => void;
   /** Optional explicit UI locale override (falls back cleanly to <html lang>) */
   locale?: 'en' | 'pl';
@@ -70,15 +82,18 @@ interface CameraPose {
 const L2_FIELD_OPTIONS: readonly { key: L2FieldKey; label: string }[] = [
   { key: 'substrate', label: 'S(x)' },
   { key: 'oxygen', label: 'O₂(x)' },
-  { key: 'current', label: 'j_F(x)' },
+  { key: 'current', label: 'i_v(x)' },
   { key: 'phi_s', label: 'φ_s' },
   { key: 'phi_l', label: 'φ_l' },
   { key: 'off', label: 'Off' },
 ];
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
 /**
  * Computes hero camera pose & OrbitControls target from the shared parametric layout.
- * Tighter framing enabled by low-profile routed benchtop leads so the reactor fills the canvas cleanly.
+ * H-Cell default Overview & Cutaway frame from front-left so the anode & L2 S(x) cross-section
+ * are never occluded by the central membrane clamping flange.
  */
 function computeCameraPose(
   config: SimulationConfig,
@@ -88,7 +103,8 @@ function computeCameraPose(
   if (config.topology === 'air-cathode-mfc') {
     const layout = computeAirCathodeLayout(config, preset, explodeOverride);
     if (preset === 'microscope') {
-      const targetX = layout.anodeX + (layout.isBrush ? layout.anodeHalfX * 0.22 : layout.anodeHalfX + 0.012);
+      const targetX =
+        layout.anodeX + (layout.isBrush ? layout.anodeHalfX * 0.22 : layout.anodeHalfX + 0.012);
       const gap = Math.max(0.2, layout.cathodeX - layout.anodeX);
       const offsetX = THREE.MathUtils.clamp(gap * 0.44, 0.18, 0.29);
       const camZ = THREE.MathUtils.clamp(layout.electrodeSide * 0.62, 0.54, 0.76);
@@ -98,7 +114,6 @@ function computeCameraPose(
       };
     }
     if (preset === 'cutaway') {
-      // 18-deg oblique cutaway reveals BOTH 1D L2 cross-section AND broad electrode PBR texture + full OLED bench
       return { pos: [0.88, 0.62, 4.48], target: [0.02, -0.06, 0.12] };
     }
     if (preset === 'exploded') {
@@ -107,10 +122,11 @@ function computeCameraPose(
     return { pos: [2.72, 1.9, 4.18], target: [0, -0.04, 0.16] };
   }
 
-  // Dual-Chamber H-Cell
+  // Dual-Chamber H-Cell: front-left oblique angle exposes anode + L2 S(x) clearly in front of central flange
   const layout = computeDualChamberLayout(config, preset, explodeOverride);
   if (preset === 'microscope') {
-    const targetX = layout.anodeX + (layout.isBrush ? layout.anodeHalfX * 0.22 : layout.anodeHalfX + 0.012);
+    const targetX =
+      layout.anodeX + (layout.isBrush ? layout.anodeHalfX * 0.22 : layout.anodeHalfX + 0.012);
     const maxOffsetX = Math.max(0.08, -0.14 - targetX);
     const offsetX = Math.min(0.24, maxOffsetX);
     const camZ = THREE.MathUtils.clamp(layout.electrodeSide * 0.64, 0.56, 0.78);
@@ -120,45 +136,214 @@ function computeCameraPose(
     };
   }
   if (preset === 'cutaway') {
-    return { pos: [0.82, 0.62, 4.72], target: [0, -0.06, 0.12] };
+    return { pos: [-0.72, 0.64, 4.76], target: [-0.08, -0.06, 0.12] };
   }
   if (preset === 'exploded') {
-    return { pos: [3.25, 2.38, 6.85], target: [0, -0.02, 0.12] };
+    return { pos: [-3.15, 2.34, 6.85], target: [0, -0.02, 0.12] };
   }
-  return { pos: [2.95, 2.0, 4.55], target: [0, -0.04, 0.16] };
+  return { pos: [-2.18, 1.94, 4.72], target: [0, -0.04, 0.16] };
+}
+
+/**
+ * Demand-driven frame scheduler & GPU-side explode tween driver inside `<Canvas>`.
+ * - Under `frameloop="demand"`, renders ZERO frames when static, reducedMotion, off-screen, or tab hidden.
+ * - Smoothly drives `explodeAnimRef` inside `useFrame` with ZERO React state churn or ContactShadows rebakes.
+ * - Adaptive frame-pacing hysteresis automatically steps down `'auto'` quality (high -> balanced -> eco)
+ *   if sustained active frame times drop below target responsiveness.
+ */
+function DemandFrameScheduler({
+  needsContinuousFrames,
+  targetIntervalMs,
+  isSoftwareRenderer,
+  autoAdaptEnabled,
+  currentQuality,
+  onStepDownQuality,
+  explodeAnimRef,
+  targetExplode,
+  reducedMotion,
+  invalidationKey,
+}: {
+  needsContinuousFrames: boolean;
+  targetIntervalMs: number;
+  isSoftwareRenderer: boolean;
+  autoAdaptEnabled: boolean;
+  currentQuality: GraphicsQuality;
+  onStepDownQuality: () => void;
+  explodeAnimRef: RefObject<ExplodeAnimState>;
+  targetExplode: number;
+  reducedMotion: boolean;
+  invalidationKey: string;
+}) {
+  const { invalidate } = useThree();
+  const slowStreakRef = useRef(0);
+  const lastStepDownTsRef = useRef(0);
+  const lastActiveFrameTsRef = useRef<number | null>(null);
+
+  // Sync explode animation target & trigger immediate redraw on any scene prop update
+  useEffect(() => {
+    if (explodeAnimRef.current) {
+      explodeAnimRef.current.target = targetExplode;
+      if (reducedMotion) {
+        explodeAnimRef.current.current = targetExplode;
+      }
+    }
+    invalidate();
+  }, [invalidationKey, targetExplode, reducedMotion, explodeAnimRef, invalidate]);
+
+  // Controlled continuous frame pump ONLY when animations are genuinely active AND visible
+  useEffect(() => {
+    if (!needsContinuousFrames) {
+      lastActiveFrameTsRef.current = null;
+      slowStreakRef.current = 0;
+      return;
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+    let timerId = 0;
+    let lastDrawTs = 0;
+
+    const tick = (now: number) => {
+      if (cancelled) return;
+      if (targetIntervalMs <= 0 || now - lastDrawTs >= targetIntervalMs) {
+        lastDrawTs = now;
+        invalidate();
+        if (isSoftwareRenderer) {
+          // Yield breathing room on software renderers so UI events, clicks & GC never starve
+          timerId = window.setTimeout(() => {
+            if (!cancelled) {
+              rafId = window.requestAnimationFrame(tick);
+            }
+          }, 34);
+          return;
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+    };
+  }, [needsContinuousFrames, targetIntervalMs, isSoftwareRenderer, invalidate]);
+
+  useFrame((_, delta) => {
+    // 1. GPU-driven smooth explode tween (0 React re-renders!)
+    const anim = explodeAnimRef.current;
+    if (anim) {
+      const diff = anim.target - anim.current;
+      if (Math.abs(diff) > 0.002) {
+        if (reducedMotion) {
+          anim.current = anim.target;
+        } else {
+          anim.current += diff * Math.min(1, delta * 7.2);
+          if (Math.abs(anim.target - anim.current) <= 0.002) {
+            anim.current = anim.target;
+          }
+        }
+        invalidate();
+      }
+    }
+
+    // 2. Adaptive quality frame-pacing hysteresis (high -> balanced -> eco) when preference === 'auto'
+    if (
+      autoAdaptEnabled &&
+      needsContinuousFrames &&
+      !isSoftwareRenderer &&
+      currentQuality !== 'eco'
+    ) {
+      const now = performance.now();
+      const prev = lastActiveFrameTsRef.current;
+      lastActiveFrameTsRef.current = now;
+      if (prev !== null) {
+        const dtMs = now - prev;
+        const slowThreshold = currentQuality === 'high' ? 52 : 68;
+        // Ignore long pauses caused by tab switches (> 400ms)
+        if (dtMs > slowThreshold && dtMs < 400) {
+          slowStreakRef.current += 1;
+          if (slowStreakRef.current >= 18 && now - lastStepDownTsRef.current > 8000) {
+            slowStreakRef.current = 0;
+            lastStepDownTsRef.current = now;
+            onStepDownQuality();
+          }
+        } else if (dtMs <= slowThreshold) {
+          slowStreakRef.current = Math.max(0, slowStreakRef.current - 1);
+        }
+      }
+    }
+  });
+
+  return null;
 }
 
 function CameraRig({
   pose,
-  preset,
-  topology,
-  resetCounter,
+  triggerKey,
   autoOrbitSpeed = 0,
   reducedMotion = false,
+  touchScrollLocked = false,
 }: {
   pose: CameraPose;
-  preset: CameraPreset;
-  topology: SimulationConfig['topology'];
-  resetCounter: number;
+  /** Only changes on preset/topology/reset/director transitions — NEVER on microscope parameter edits! */
+  triggerKey: string;
   autoOrbitSpeed?: number;
   reducedMotion?: boolean;
+  touchScrollLocked?: boolean;
 }) {
-  const { camera } = useThree();
+  const { camera, invalidate } = useThree();
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const goalPos = useRef(new THREE.Vector3(...pose.pos));
   const goalTarget = useRef(new THREE.Vector3(...pose.target));
+  const orbitOffsetScratch = useRef(new THREE.Vector3());
   const animating = useRef(true);
   const userOverrodeOrbit = useRef(false);
+  const lastTriggerKeyRef = useRef(triggerKey);
 
   const [px, py, pz] = pose.pos;
   const [tx, ty, tz] = pose.target;
 
+  // Explicit preset/topology/reset/director transition always flies camera cleanly
   useEffect(() => {
-    goalPos.current.set(px, py, pz);
-    goalTarget.current.set(tx, ty, tz);
-    animating.current = true;
-    userOverrodeOrbit.current = false;
-  }, [preset, topology, resetCounter, px, py, pz, tx, ty, tz]);
+    const isExplicitTransition = lastTriggerKeyRef.current !== triggerKey;
+    lastTriggerKeyRef.current = triggerKey;
+
+    if (isExplicitTransition) {
+      goalPos.current.set(px, py, pz);
+      goalTarget.current.set(tx, ty, tz);
+      animating.current = true;
+      userOverrodeOrbit.current = false;
+      invalidate();
+    } else if (!userOverrodeOrbit.current) {
+      // Gently track microscope electrode position ONLY if user hasn't manually orbited
+      goalPos.current.set(px, py, pz);
+      goalTarget.current.set(tx, ty, tz);
+      animating.current = true;
+      invalidate();
+    }
+  }, [triggerKey, px, py, pz, tx, ty, tz, invalidate]);
+
+  const touchesConfig = useMemo<Partial<{ ONE: THREE.TOUCH; TWO: THREE.TOUCH }>>(
+    () =>
+      touchScrollLocked
+        ? { ONE: undefined, TWO: THREE.TOUCH.DOLLY_ROTATE }
+        : { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN },
+    [touchScrollLocked]
+  );
+
+  // Explicitly sync controls.touches on lock/unlock because R3F merges props without clearing omitted keys
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    if (touchScrollLocked) {
+      controls.touches.ONE = undefined;
+      controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+    } else {
+      controls.touches.ONE = THREE.TOUCH.ROTATE;
+      controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+    }
+  }, [touchScrollLocked]);
 
   useFrame((_, delta) => {
     const controls = controlsRef.current;
@@ -178,13 +363,15 @@ function CameraRig({
           controls.update();
         }
         animating.current = false;
+      } else {
+        invalidate();
       }
       return;
     }
 
     if (autoOrbitSpeed !== 0 && !reducedMotion && !userOverrodeOrbit.current && controls) {
-      const offset = camera.position.clone().sub(controls.target);
-      offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), autoOrbitSpeed * delta);
+      const offset = orbitOffsetScratch.current.copy(camera.position).sub(controls.target);
+      offset.applyAxisAngle(UP_AXIS, autoOrbitSpeed * delta);
       camera.position.copy(controls.target).add(offset);
       controls.update();
     }
@@ -197,6 +384,7 @@ function CameraRig({
       minDistance={0.42}
       maxDistance={12}
       enableDamping
+      touches={touchesConfig}
       onStart={() => {
         animating.current = false;
         userOverrodeOrbit.current = true;
@@ -231,7 +419,7 @@ const StudioEnvironment = memo(function StudioEnvironment({
       />
       <Lightformer
         form="rect"
-        intensity={theme === 'dark' ? 1.8 : 1.5}
+        intensity={theme === 'dark' ? 1.85 : 1.5}
         position={[-6, 2.4, 4.5]}
         rotation={[0, Math.PI / 3, 0]}
         scale={[6.5, 4.2, 1]}
@@ -239,7 +427,7 @@ const StudioEnvironment = memo(function StudioEnvironment({
       />
       <Lightformer
         form="rect"
-        intensity={theme === 'dark' ? 1.45 : 1.25}
+        intensity={theme === 'dark' ? 1.5 : 1.25}
         position={[6, 3, -3]}
         rotation={[0, -Math.PI / 3, 0]}
         scale={[6.5, 4.2, 1]}
@@ -247,7 +435,7 @@ const StudioEnvironment = memo(function StudioEnvironment({
       />
       <Lightformer
         form="ring"
-        intensity={theme === 'dark' ? 1.0 : 0.85}
+        intensity={theme === 'dark' ? 1.1 : 0.85}
         position={[0, 1.5, 6.5]}
         rotation={[0, Math.PI, 0]}
         scale={[4.5, 4.5, 1]}
@@ -272,7 +460,7 @@ const StudioContactShadows = memo(function StudioContactShadows({
       name={`contact_shadows_${layoutKey}`}
       frames={1}
       position={position}
-      opacity={isLight ? 0.34 : 0.48}
+      opacity={isLight ? 0.34 : 0.44}
       scale={11}
       blur={2.1}
       far={4.5}
@@ -297,6 +485,29 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
+function useTouchViewport(): boolean {
+  const [isTouch, setIsTouch] = useState<boolean>(() => {
+    const caps = detectDeviceCapabilities();
+    return caps.isCoarsePointer || caps.isNarrowViewport;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mqCoarse = window.matchMedia('(pointer: coarse)');
+    const mqNarrow = window.matchMedia('(max-width: 899px)');
+    const update = () => setIsTouch(mqCoarse.matches || mqNarrow.matches);
+    update();
+    mqCoarse.addEventListener('change', update);
+    mqNarrow.addEventListener('change', update);
+    return () => {
+      mqCoarse.removeEventListener('change', update);
+      mqNarrow.removeEventListener('change', update);
+    };
+  }, []);
+
+  return isTouch;
+}
+
 function useDetectedLocale(explicitLocale?: 'en' | 'pl'): 'en' | 'pl' {
   const [docLang, setDocLang] = useState<'en' | 'pl'>(() => {
     if (typeof document === 'undefined') return 'en';
@@ -304,7 +515,11 @@ function useDetectedLocale(explicitLocale?: 'en' | 'pl'): 'en' | 'pl' {
   });
 
   useEffect(() => {
-    if (explicitLocale || typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    if (
+      explicitLocale ||
+      typeof document === 'undefined' ||
+      typeof MutationObserver === 'undefined'
+    ) {
       return;
     }
     const readLang = () =>
@@ -335,56 +550,140 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   },
   ref
 ) {
+  const rootContainerRef = useRef<HTMLDivElement>(null);
   const exportGroupRef = useRef<THREE.Group>(null);
-  const [internalResetCount, setInternalResetCount] = useState(0);
-  const reducedMotion = usePrefersReducedMotion();
-  const activeLocale = useDetectedLocale(locale);
-  const isPl = activeLocale === 'pl';
+  const contextCleanupRef = useRef<(() => void) | null>(null);
 
-  const [internalQuality, setInternalQuality] = useState<GraphicsQuality>('high');
-  const userPickedQualityRef = useRef(false);
-  const effectiveQuality = graphicsQuality ?? internalQuality;
-  const handleQualityChange = useCallback(
-    (q: GraphicsQuality) => {
-      userPickedQualityRef.current = true;
-      if (onGraphicsQualityChange) onGraphicsQualityChange(q);
-      else setInternalQuality(q);
-    },
-    [onGraphicsQualityChange]
+  const [internalResetCount, setInternalResetCount] = useState(0);
+  const [hoveredPart, setHoveredPart] = useState<ReactorPartId | null>(null);
+  const [contextLost, setContextLost] = useState(false);
+  const [canvasRemountKey, setCanvasRemountKey] = useState(0);
+  const [isCanvasVisible, setIsCanvasVisible] = useState(true);
+  const [isTabVisible, setIsTabVisible] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? !document.hidden : true
+  );
+  const [isSoftwareRenderer, setIsSoftwareRenderer] = useState(false);
+
+  const reducedMotion = usePrefersReducedMotion();
+  const isTouchViewport = useTouchViewport();
+  const [touchOrbitUnlocked, setTouchOrbitUnlocked] = useState(false);
+
+  const activeLocale = useDetectedLocale(locale);
+  const copy = SCENE_COPY[activeLocale];
+  const dict = useMemo(() => getDictionary(activeLocale), [activeLocale]);
+
+  // Adaptive 'auto' quality preference as smart default (manual HQ/Bal/Eco/Auto override preserved)
+  const [qualityPref, setQualityPref] = useState<GraphicsQualityPreference>('auto');
+  const [autoResolvedQuality, setAutoResolvedQuality] = useState<GraphicsQuality>(() =>
+    resolveInitialAutoQuality(detectDeviceCapabilities())
   );
 
-  // Auto-adapt default quality on software WebGL renderers (SwiftShader / llvmpipe)
-  // while keeping real Hardware GPUs (Radeon / NVIDIA / Intel / Metal) at full HQ.
+  const activePref: GraphicsQualityPreference = graphicsQuality ?? qualityPref;
+  const effectiveQuality: GraphicsQuality =
+    activePref === 'auto' ? autoResolvedQuality : activePref;
+
+  const handleQualityChange = useCallback(
+    (pref: GraphicsQualityPreference) => {
+      setQualityPref(pref);
+      if (onGraphicsQualityChange) {
+        onGraphicsQualityChange(pref === 'auto' ? autoResolvedQuality : pref);
+      }
+    },
+    [onGraphicsQualityChange, autoResolvedQuality]
+  );
+
+  const handleStepDownQuality = useCallback(() => {
+    setAutoResolvedQuality((prev) => stepDownQuality(prev));
+  }, []);
+
+  // Track viewport visibility & browser tab visibility to pause WebGL completely off-screen / hidden
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisChange = () => setIsTabVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, []);
+
+  useEffect(() => {
+    const el = rootContainerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) {
+          setIsCanvasVisible(entry.isIntersecting);
+        }
+      },
+      { threshold: 0.01 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Clean up WebGL context event listeners on unmount
+  useEffect(() => {
+    return () => {
+      contextCleanupRef.current?.();
+      contextCleanupRef.current = null;
+    };
+  }, []);
+
+  // Detect software WebGL renderers & register explicit webglcontextlost / webglcontextrestored handlers
   const handleCanvasCreated = useCallback(
     ({ gl }: { gl: THREE.WebGLRenderer }) => {
-      if (graphicsQuality !== undefined || userPickedQualityRef.current) return;
+      contextCleanupRef.current?.();
+
+      const canvas = gl.domElement;
+      const onContextLost = (ev: Event) => {
+        ev.preventDefault();
+        // Release detached canvas listeners immediately before <Canvas> unmounts into 2D fallback
+        contextCleanupRef.current?.();
+        contextCleanupRef.current = null;
+        setContextLost(true);
+      };
+      const onContextRestored = () => {
+        setContextLost(false);
+      };
+      canvas.addEventListener('webglcontextlost', onContextLost, false);
+      canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+      contextCleanupRef.current = () => {
+        canvas.removeEventListener('webglcontextlost', onContextLost, false);
+        canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
+      };
+
       try {
         const ctx = gl.getContext();
         const ext = ctx.getExtension('WEBGL_debug_renderer_info');
         const rendererStr = String(
-          (ext ? ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER)) ?? ''
-        ).toLowerCase();
-        if (
-          rendererStr.includes('swiftshader') ||
-          rendererStr.includes('llvmpipe') ||
-          rendererStr.includes('software') ||
-          rendererStr.includes('microsoft basic render')
-        ) {
-          setInternalQuality('eco');
+          (ext ? ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER)) ??
+            ''
+        );
+        if (isSoftwareWebGLRendererString(rendererStr)) {
+          setIsSoftwareRenderer(true);
+          setAutoResolvedQuality('eco');
         }
       } catch {
         // Ignore restricted WebGL debug queries
       }
     },
-    [graphicsQuality]
+    []
   );
+
+  const handleRetryWebGL = useCallback(() => {
+    setContextLost(false);
+    setCanvasRemountKey((k) => k + 1);
+  }, []);
 
   // Active L2 1D porous-anode cross-section field (defaults to S(x) when L2 is active)
   const [selectedL2Field, setSelectedL2Field] = useState<L2FieldKey>('substrate');
   const activeL2Field: L2FieldKey = showcaseDirector?.l2Field ?? selectedL2Field;
 
   // Bounded procedural PBR texture pool scoped strictly to this <StudioScene> lifecycle
-  const texturePool = useMemo(() => new ProceduralTexturePool(effectiveQuality, 28), [effectiveQuality]);
+  // Texture resolution automatically capped <= 256px on eco/mobile vs 512px on desktop HQ
+  const texturePool = useMemo(
+    () => new ProceduralTexturePool(effectiveQuality, 28, isTouchViewport),
+    [effectiveQuality, isTouchViewport]
+  );
   useEffect(() => {
     return () => {
       texturePool.disposeAll();
@@ -416,14 +715,28 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   );
 
   const isLight = studioTheme === 'light';
-  const bgColor = isLight ? '#e8eff7' : '#0a111e';
-  const gridCellColor = isLight ? '#cad8e8' : '#1b2638';
-  const gridSectionColor = isLight ? '#9bb4d1' : '#31435c';
+  const bgColor = isLight ? '#e8eff7' : '#0c1424';
+  const gridCellColor = isLight ? '#cad8e8' : '#1e2c42';
+  const gridSectionColor = isLight ? '#9bb4d1' : '#354a68';
 
   const explodeOverride = showcaseDirector?.explodeAmount;
   const cutawayOverride = showcaseDirector?.cutaway;
   const directorCamPos = showcaseDirector?.cameraPos;
   const directorCamTarget = showcaseDirector?.cameraTarget;
+  const overrideMicroEet = showcaseDirector?.overrideMicroEet === true;
+  const hideDefaultHud = showcaseDirector?.hideDefaultHud === true;
+
+  // GPU-driven smooth explode tween ref (0 React re-renders during Exploded/Cutaway animation!)
+  const targetExplodeFactor =
+    explodeOverride !== undefined
+      ? THREE.MathUtils.clamp(explodeOverride, 0, 1.5)
+      : cameraPreset === 'exploded'
+        ? 1
+        : 0;
+  const explodeAnimRef = useRef<ExplodeAnimState>({
+    current: targetExplodeFactor,
+    target: targetExplodeFactor,
+  });
 
   const { floorY, reactorScale } = useMemo(() => {
     const layout =
@@ -444,10 +757,13 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     return base;
   }, [config, cameraPreset, explodeOverride, directorCamPos, directorCamTarget]);
 
+  const directorCamKey = `${directorCamPos ? directorCamPos.join(',') : ''}|${directorCamTarget ? directorCamTarget.join(',') : ''}`;
+  const cameraTriggerKey = `${cameraPreset}|${config.topology}|${resetCounter + internalResetCount}|${directorCamKey}`;
+
+  // Discrete settled shadow layout key (NEVER busted at 60 Hz during explode transitions!)
   const shadowLayoutKey = [
     config.topology,
     cameraPreset,
-    visualMode,
     config.anodeMaterialId,
     config.geometry.shape,
     config.geometry.widthM,
@@ -460,7 +776,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     config.anodeCollectorGeometry,
     config.electrodeSpacingM,
     studioTheme,
-    explodeOverride ?? '',
+    targetExplodeFactor > 0.05 ? 'exp' : 'std',
   ].join('|');
 
   const dprRange: [number, number] =
@@ -468,118 +784,224 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   const shadowSize = effectiveQuality === 'balanced' ? 512 : 1024;
   const envResolution = effectiveQuality === 'eco' ? 64 : 128;
 
+  // Demand-driven animation gate: ZERO GPU frames rendered when static/off-screen/hidden/reducedMotion
+  const autoOrbitSpeed = showcaseDirector?.autoOrbitSpeed ?? 0;
+  const hasLiveSceneAnimation =
+    overrideMicroEet
+      ? snapshot.outputs.currentDensityApm2 > 1e-6 || autoOrbitSpeed !== 0
+      : visualMode === 'flow' || autoOrbitSpeed !== 0;
+  const needsContinuousFrames =
+    !contextLost && isCanvasVisible && isTabVisible && !reducedMotion && hasLiveSceneAnimation;
+  const targetFrameIntervalMs =
+    isSoftwareRenderer
+      ? 65
+      : effectiveQuality === 'eco'
+        ? 33
+        : effectiveQuality === 'balanced'
+          ? 24
+          : 0;
+
+  // Single invalidation signature to wake demand-driven rendering whenever any visual state updates
+  const invalidationKey = [
+    config.topology,
+    config.fidelity,
+    config.anodeMaterialId,
+    config.cathodeMaterialId,
+    config.membraneMaterialId,
+    config.membraneThicknessM ?? '',
+    config.gdlId,
+    config.anodeThicknessM,
+    config.electrodeSpacingM,
+    config.anodeAreaM2,
+    config.cathodeAreaM2,
+    config.externalResistanceOhm,
+    config.flowRateM3PerS,
+    snapshot.state.timeS,
+    snapshot.outputs.voltageV.toFixed(4),
+    snapshot.biofilmCoverage.toFixed(3),
+    cameraPreset,
+    visualMode,
+    studioTheme,
+    selectedPart ?? '',
+    hoveredPart ?? '',
+    activeL2Field,
+    effectiveQuality,
+    overrideMicroEet ? 1 : 0,
+    cutawayOverride === undefined ? '' : cutawayOverride ? 1 : 0,
+    targetExplodeFactor.toFixed(2),
+    activeLocale,
+  ].join('|');
+
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const localizedAnodeName =
+    dict.research.materialLabels.anodes[config.anodeMaterialId]?.name ?? anodeMat.name;
   const hasL2Profile = config.fidelity === 'L2' && snapshot.l2Profile !== null;
   const activeFieldMeta = useMemo(() => {
     if (!hasL2Profile || !snapshot.l2Profile || activeL2Field === 'off') return null;
     return extractL2FieldMeta(snapshot.l2Profile, activeL2Field as ActiveL2FieldKey);
   }, [hasL2Profile, snapshot.l2Profile, activeL2Field]);
 
-  // Accurate top-left badge reflecting L2 1D Porous / L1 / L0 instead of stale hardcoded "65% X_max"
+  const activeZoneMetrics = useMemo(
+    () => (hasL2Profile ? computeL2ActiveZoneMetrics(snapshot.l2Profile) : null),
+    [hasL2Profile, snapshot.l2Profile]
+  );
+
+  // Accurate top-left badge reflecting live fidelity, state, and localized anode material
   const fidelityBadgeText = useMemo(() => {
     const fidLabel =
       config.fidelity === 'L2'
-        ? isPl
-          ? `L2 Porowata 1D (N=${snapshot.l2Profile?.meshNodes ?? 40})`
-          : `L2 1D Porous (N=${snapshot.l2Profile?.meshNodes ?? 40})`
+        ? `${copy.fidelityL2Prefix} (N=${snapshot.l2Profile?.meshNodes ?? 40})`
         : config.fidelity === 'L0'
-          ? isPl
-            ? 'L0 Obwód'
-            : 'L0 Circuit'
-          : isPl
-            ? 'L1 Sprzężony'
-            : 'L1 Coupled';
+          ? copy.fidelityL0
+          : copy.fidelityL1;
 
     if (snapshot.snapshotKind === 'experiment') {
       const days = snapshot.state.timeS / 86400;
-      const prefix = isPl ? `Eksperyment · Dzień ${days.toFixed(1)}` : `Experiment · Day ${days.toFixed(1)}`;
-      return `${prefix} · ${fidLabel} (${(snapshot.biofilmCoverage * 100).toFixed(0)}%)`;
+      return `${copy.experimentDayPrefix} ${formatLocaleFixed(days, 1, activeLocale)} · ${fidLabel} (${(snapshot.biofilmCoverage * 100).toFixed(0)}%)`;
     }
 
-    const prefix = isPl ? 'Referencja na żywo' : 'Live Reference';
     if (config.fidelity === 'L0') {
-      return `${prefix} · ${fidLabel}`;
+      return `${copy.liveReference} · ${fidLabel}`;
     }
-    return `${prefix} · ${fidLabel} · ${anodeMat.name}`;
-  }, [config.fidelity, snapshot.snapshotKind, snapshot.state.timeS, snapshot.biofilmCoverage, snapshot.l2Profile?.meshNodes, anodeMat.name, isPl]);
+    return `${copy.liveReference} · ${fidLabel} · ${localizedAnodeName}`;
+  }, [
+    config.fidelity,
+    snapshot.snapshotKind,
+    snapshot.state.timeS,
+    snapshot.biofilmCoverage,
+    snapshot.l2Profile?.meshNodes,
+    copy,
+    activeLocale,
+    localizedAnodeName,
+  ]);
 
-  const hideDefaultHud = showcaseDirector?.hideDefaultHud === true;
+  const touchScrollLocked = isTouchViewport && !hideDefaultHud && !touchOrbitUnlocked;
+  const ecoLightBoost = effectiveQuality === 'eco' ? 0.22 : 0;
+
+  const qualityOptions: ReadonlyArray<{ id: GraphicsQualityPreference; label: string }> = [
+    { id: 'auto', label: copy.qualityAuto },
+    { id: 'high', label: copy.qualityHigh },
+    { id: 'balanced', label: copy.qualityBalanced },
+    { id: 'eco', label: copy.qualityEco },
+  ];
+
+  const resolvedTierLabel =
+    effectiveQuality === 'high'
+      ? copy.qualityHigh
+      : effectiveQuality === 'balanced'
+        ? copy.qualityBalanced
+        : copy.qualityEco;
+
+  const hoveredLabel = hoveredPart ? dict.reactorParts[hoveredPart] : null;
+
+  // Sync canvas touch-action attribute alongside CSS class (overrides OrbitControls connect default cleanly)
+  useEffect(() => {
+    const canvas = rootContainerRef.current?.querySelector('canvas');
+    if (canvas) {
+      canvas.style.setProperty('touch-action', touchScrollLocked ? 'pan-y' : 'none');
+    }
+  }, [touchScrollLocked, canvasRemountKey, contextLost]);
 
   return (
-    <div className={`studio-scene-root ${isLight ? 'theme-light' : 'theme-dark'}`}>
-      {/* Accurate Fidelity & State Top-Left Viewport Badge */}
+    <div
+      ref={rootContainerRef}
+      className={[
+        'studio-scene-root',
+        isLight ? 'theme-light' : 'theme-dark',
+        hoveredPart ? 'is-part-hovered' : '',
+        touchScrollLocked ? 'touch-scroll-locked' : '',
+        effectiveQuality === 'eco' || isSoftwareRenderer ? 'is-eco-mode' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      {/* Responsive Non-Colliding Top HUD Row (wraps cleanly on narrow mobile, zero clipping!) */}
       {!hideDefaultHud && (
-        <div className="studio-top-badge" data-testid="studio-fidelity-badge">
-          <span className={`studio-fidelity-dot fidelity-${config.fidelity}`} aria-hidden="true" />
-          <span>{fidelityBadgeText}</span>
-        </div>
-      )}
+        <div className="studio-top-bar">
+          <div className="studio-top-badge" data-testid="studio-fidelity-badge">
+            <span className={`studio-fidelity-dot fidelity-${config.fidelity}`} aria-hidden="true" />
+            <span className="studio-top-badge-text">{fidelityBadgeText}</span>
+          </div>
 
-      {/* Top-Right Compact Graphics Quality Toggle + Honest L0/L1 Field Indicator */}
-      {!hideDefaultHud && (
-        <div className="studio-topright-hud">
-          {!hasL2Profile && (
-            <span
-              className="studio-l2-unavailable-chip"
-              data-testid="l2-field-unavailable-chip"
-              title={
-                isPl
-                  ? 'Przekrój 1D w 3D wymaga modelu L2 (Porowata anoda 1D). L0 i L1 nigdy nie fabrykują gradientów przestrzennych.'
-                  : '3D 1D cross-section field requires L2 (1D Porous Anode). L0 and L1 never fabricate spatial gradients.'
-              }
-            >
-              {config.fidelity === 'L2'
-                ? isPl
-                  ? 'Obliczanie profilu 1D L2…'
-                  : 'Computing 1D L2 profile…'
-                : isPl
-                  ? `Pole 1D: tylko L2 (${config.fidelity})`
-                  : `1D Field: L2 only (${config.fidelity})`}
-            </span>
-          )}
-          <div
-            className="studio-quality-group"
-            role="group"
-            aria-label={isPl ? 'Jakość grafiki 3D' : '3D graphics quality'}
-            data-testid="graphics-quality-toggle"
-          >
-            {(
-              [
-                { id: 'high', label: 'HQ' },
-                { id: 'balanced', label: 'Bal' },
-                { id: 'eco', label: 'Eco' },
-              ] as const
-            ).map((q) => (
-              <button
-                key={q.id}
-                type="button"
-                className={`studio-quality-btn ${effectiveQuality === q.id ? 'active' : ''}`}
-                aria-pressed={effectiveQuality === q.id}
-                onClick={() => handleQualityChange(q.id)}
+          <div className="studio-topright-hud">
+            {!hasL2Profile && (
+              <span
+                className="studio-l2-unavailable-chip"
+                data-testid="l2-field-unavailable-chip"
+                title={copy.l2UnavailableTooltip}
               >
-                {q.label}
-              </button>
-            ))}
+                {config.fidelity === 'L2'
+                  ? copy.l2Computing
+                  : `${copy.l2OnlyPrefix} (${config.fidelity})`}
+              </span>
+            )}
+            <div
+              className="studio-quality-group"
+              role="group"
+              aria-label={copy.qualityGroupAria}
+              data-testid="graphics-quality-toggle"
+            >
+              {qualityOptions.map((q) => {
+                const isActive = activePref === q.id;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    className={`studio-quality-btn ${isActive ? 'active' : ''}`}
+                    aria-pressed={isActive}
+                    title={
+                      q.id === 'auto'
+                        ? `${copy.qualityAutoTooltipPrefix}: ${resolvedTierLabel}`
+                        : undefined
+                    }
+                    onClick={() => handleQualityChange(q.id)}
+                  >
+                    {q.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
 
+      {/* Lightweight Floating 3D Part Hover Discovery Chip */}
+      {!hideDefaultHud && !contextLost && hoveredLabel && (
+        <div className="studio-hover-chip" data-testid="studio-hover-chip" role="status">
+          <strong>{hoveredLabel}</strong>
+          <span>· {copy.hoverInspectHint}</span>
+        </div>
+      )}
+
+      {/* Mobile Touch 3D Orbit vs Vertical Page Scroll Toggle (coarse pointer / <= 899px only) */}
+      {!hideDefaultHud && !contextLost && isTouchViewport && (
+        <button
+          type="button"
+          className={`studio-touch-orbit-btn ${touchOrbitUnlocked ? 'is-unlocked' : ''}`}
+          data-testid="mobile-3d-orbit-toggle"
+          aria-pressed={touchOrbitUnlocked}
+          aria-label={copy.touchOrbitAria}
+          onClick={() => setTouchOrbitUnlocked((prev) => !prev)}
+        >
+          <span aria-hidden="true">{touchOrbitUnlocked ? '↕' : '↻'}</span>
+          <span>{touchOrbitUnlocked ? copy.touchScrollEnable : copy.touchOrbitEnable}</span>
+        </button>
+      )}
+
       {/* Bottom-Left Stack: Live Computed L2 Field HUD (L2 only!) + Dynamic Physical Scale Bar */}
-      {!hideDefaultHud && (
+      {!hideDefaultHud && !contextLost && (
         <div className="studio-bottomleft-stack">
           {hasL2Profile && snapshot.l2Profile && (
             <div className="studio-l2-hud" data-testid="l2-field-hud">
               <div className="studio-l2-header">
-                <span className="studio-l2-badge">
-                  {isPl ? 'Obliczony profil 1D L2' : '1D Computed L2 Profile'}
-                </span>
+                <span className="studio-l2-badge">{copy.l2HudTitle}</span>
                 <span className="studio-l2-nodes">N={snapshot.l2Profile.meshNodes}</span>
               </div>
 
               <div
                 className="studio-l2-pills"
                 role="group"
-                aria-label={isPl ? 'Wybór pola L2 1D' : 'L2 1D field selector'}
+                aria-label={copy.l2FieldSelectorAria}
               >
                 {L2_FIELD_OPTIONS.map((opt) => (
                   <button
@@ -590,7 +1012,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                     data-l2-field={opt.key}
                     onClick={() => setSelectedL2Field(opt.key)}
                   >
-                    {opt.key === 'off' && isPl ? 'Wył.' : opt.label}
+                    {opt.key === 'off' ? copy.l2Off : opt.label}
                   </button>
                 ))}
               </div>
@@ -604,16 +1026,30 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                   <div className="studio-l2-scale-row">
                     <span>{activeFieldMeta.formatValue(activeFieldMeta.min)}</span>
                     <span className="studio-l2-field-name">
-                      {isPl ? activeFieldMeta.titlePl : activeFieldMeta.titleEn} [{activeFieldMeta.unit}]
+                      {activeLocale === 'pl' ? activeFieldMeta.titlePl : activeFieldMeta.titleEn} [
+                      {activeFieldMeta.unit}]
                     </span>
                     <span>{activeFieldMeta.formatValue(activeFieldMeta.max)}</span>
                   </div>
                   <div className="studio-l2-axis-hint">
-                    <span>x=0 ({isPl ? 'kolektor' : 'collector'})</span>
+                    <span>x=0 ({copy.l2Collector})</span>
                     <span>
-                      x=L<sub>a</sub> ({(config.anodeThicknessM * 1000).toFixed(1)} mm)
+                      x=L<sub>a</sub> ({formatLocaleFixed(config.anodeThicknessM * 1000, 1, activeLocale)} mm)
                     </span>
                   </div>
+                  {activeZoneMetrics && (
+                    <div className="studio-l2-active-zone" data-testid="l2-active-zone-readout">
+                      <span className="studio-l2-zone-dot" aria-hidden="true" />
+                      <span>
+                        {copy.l2ActiveZoneLabel}:{' '}
+                        <strong>
+                          {formatLocaleFixed(activeZoneMetrics.activeDepthMm, 2, activeLocale)} mm
+                        </strong>{' '}
+                        · {copy.l2AnoxicLabel}{' '}
+                        <strong>{(activeZoneMetrics.anoxicFraction * 100).toFixed(0)}%</strong>
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -630,125 +1066,180 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         </div>
       )}
 
-      <Canvas
-        shadows={effectiveQuality !== 'eco'}
-        dpr={dprRange}
-        onCreated={handleCanvasCreated}
-        gl={{
-          antialias: effectiveQuality !== 'eco',
-          preserveDrawingBuffer: true,
-          toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: isLight ? 1.1 : 1.06,
-        }}
-        camera={{ position: INITIAL_CAMERA_POS, fov: 39 }}
-      >
-        <color attach="background" args={[bgColor]} />
-        <fog attach="fog" args={[bgColor, 11.5, 24]} />
+      {/* Graceful Automatic 2D Fallback + Retry 3D Button on WebGL Context Loss */}
+      {contextLost ? (
+        <div className="studio-context-lost-wrap" data-testid="webgl-context-lost-fallback">
+          <div className="studio-context-lost-banner" role="alert">
+            <div className="studio-context-lost-text">
+              <strong>{copy.contextLostTitle}</strong>
+              <span>{copy.contextLostBody}</span>
+            </div>
+            <button
+              type="button"
+              className="studio-retry-btn"
+              data-testid="retry-webgl-btn"
+              onClick={handleRetryWebGL}
+            >
+              {copy.retry3dBtn}
+            </button>
+          </div>
+          <Reactor2DFallback
+            config={config}
+            snapshot={snapshot}
+            studioTheme={studioTheme}
+            selectedPart={selectedPart}
+            onSelectPart={onSelectPart}
+            t={dict}
+            visualMode={visualMode}
+          />
+        </div>
+      ) : (
+        <Canvas
+          key={canvasRemountKey}
+          frameloop="demand"
+          shadows={effectiveQuality !== 'eco'}
+          dpr={dprRange}
+          onCreated={handleCanvasCreated}
+          gl={{
+            antialias: effectiveQuality !== 'eco',
+            powerPreference: effectiveQuality === 'eco' ? 'low-power' : 'high-performance',
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: isLight ? 1.12 : 1.1,
+          }}
+          camera={{ position: INITIAL_CAMERA_POS, fov: 39 }}
+        >
+          <color attach="background" args={[bgColor]} />
+          <fog attach="fog" args={[bgColor, 11.5, 24]} />
 
-        {/* Calibrated 3-point museum studio lighting so carbon textures never crush to flat black */}
-        <ambientLight intensity={isLight ? 0.56 : 0.42} />
-        <hemisphereLight
-          args={[isLight ? '#f8fbff' : '#cbd5e1', isLight ? '#b8c7d9' : '#1e293b', isLight ? 0.55 : 0.45]}
-        />
-        <directionalLight
-          position={[5.2, 7.8, 5.4]}
-          intensity={isLight ? 1.5 : 1.4}
-          color="#fffdf8"
-          castShadow={effectiveQuality !== 'eco'}
-          shadow-mapSize-width={shadowSize}
-          shadow-mapSize-height={shadowSize}
-          shadow-bias={-0.0004}
-        />
-        <directionalLight
-          position={[-4.8, 4.2, -3.6]}
-          intensity={isLight ? 0.65 : 0.58}
-          color="#cfe5ff"
-        />
-        <directionalLight
-          position={[0.5, 1.8, 6.2]}
-          intensity={isLight ? 0.42 : 0.38}
-          color="#e8f1fb"
-        />
+          {/* Calibrated 3-point museum studio lighting (boosted cleanly in Eco when PMREM Env is off) */}
+          <ambientLight intensity={(isLight ? 0.58 : 0.48) + ecoLightBoost} />
+          <hemisphereLight
+            args={[
+              isLight ? '#f8fbff' : '#dbe7f5',
+              isLight ? '#b8c7d9' : '#26344a',
+              (isLight ? 0.58 : 0.52) + ecoLightBoost * 0.9,
+            ]}
+          />
+          <directionalLight
+            position={[5.2, 7.8, 5.4]}
+            intensity={(isLight ? 1.52 : 1.48) + ecoLightBoost * 0.6}
+            color="#fffdf8"
+            castShadow={effectiveQuality !== 'eco'}
+            shadow-mapSize-width={shadowSize}
+            shadow-mapSize-height={shadowSize}
+            shadow-bias={-0.0004}
+          />
+          <directionalLight
+            position={[-4.8, 4.2, -3.6]}
+            intensity={(isLight ? 0.68 : 0.66) + ecoLightBoost * 0.5}
+            color="#cfe5ff"
+          />
+          <directionalLight
+            position={[0.5, 1.8, 6.2]}
+            intensity={(isLight ? 0.46 : 0.48) + ecoLightBoost * 0.5}
+            color="#e8f1fb"
+          />
 
-        {/* Offline procedural HDRI softbox environment (skipped in Eco / SwiftShader for fast CPU rendering) */}
-        {effectiveQuality !== 'eco' && (
-          <StudioEnvironment theme={studioTheme} resolution={envResolution} />
-        )}
-
-        {/* Exportable Parametric Reactor Hardware Group */}
-        <group ref={exportGroupRef}>
-          {config.topology === 'air-cathode-mfc' ? (
-            <AirCathodeAssembly
-              config={config}
-              snapshot={snapshot}
-              cameraPreset={cameraPreset}
-              visualMode={visualMode}
-              studioTheme={studioTheme}
-              selectedPart={selectedPart}
-              onSelectPart={onSelectPart}
-              texturePool={texturePool}
-              quality={effectiveQuality}
-              activeL2Field={activeL2Field}
-              explodeOverride={explodeOverride}
-              cutawayOverride={cutawayOverride}
-              reducedMotion={reducedMotion}
-            />
-          ) : (
-            <DualChamberAssembly
-              config={config}
-              snapshot={snapshot}
-              cameraPreset={cameraPreset}
-              visualMode={visualMode}
-              studioTheme={studioTheme}
-              selectedPart={selectedPart}
-              onSelectPart={onSelectPart}
-              texturePool={texturePool}
-              quality={effectiveQuality}
-              activeL2Field={activeL2Field}
-              explodeOverride={explodeOverride}
-              cutawayOverride={cutawayOverride}
-              reducedMotion={reducedMotion}
-            />
+          {/* Offline procedural HDRI softbox environment (skipped in Eco / Software for fast CPU rendering) */}
+          {effectiveQuality !== 'eco' && (
+            <StudioEnvironment theme={studioTheme} resolution={envResolution} />
           )}
-        </group>
 
-        {/* Optional Wave 2 Showcase Mode 3D annotations/callouts rendered in the exact same <Canvas> */}
-        {showcaseDirector?.extraSceneChildren ?? null}
+          {/* Exportable Parametric Reactor Hardware Group (declaratively hidden during Micro-EET view!) */}
+          <group ref={exportGroupRef} visible={!overrideMicroEet}>
+            {config.topology === 'air-cathode-mfc' ? (
+              <AirCathodeAssembly
+                config={config}
+                snapshot={snapshot}
+                cameraPreset={cameraPreset}
+                visualMode={visualMode}
+                studioTheme={studioTheme}
+                selectedPart={selectedPart}
+                hoveredPart={hoveredPart}
+                onSelectPart={onSelectPart}
+                onHoverPart={setHoveredPart}
+                texturePool={texturePool}
+                quality={effectiveQuality}
+                activeL2Field={activeL2Field}
+                explodeOverride={explodeOverride}
+                explodeAnimRef={explodeAnimRef}
+                cutawayOverride={cutawayOverride}
+                reducedMotion={reducedMotion}
+                locale={activeLocale}
+              />
+            ) : (
+              <DualChamberAssembly
+                config={config}
+                snapshot={snapshot}
+                cameraPreset={cameraPreset}
+                visualMode={visualMode}
+                studioTheme={studioTheme}
+                selectedPart={selectedPart}
+                hoveredPart={hoveredPart}
+                onSelectPart={onSelectPart}
+                onHoverPart={setHoveredPart}
+                texturePool={texturePool}
+                quality={effectiveQuality}
+                activeL2Field={activeL2Field}
+                explodeOverride={explodeOverride}
+                explodeAnimRef={explodeAnimRef}
+                cutawayOverride={cutawayOverride}
+                reducedMotion={reducedMotion}
+                locale={activeLocale}
+              />
+            )}
+          </group>
 
-        {/* Studio benchtop calibration grid + contact shadows */}
-        <Grid
-          position={[0, floorY, 0]}
-          args={[20, 20]}
-          cellSize={0.5}
-          cellThickness={0.55}
-          cellColor={gridCellColor}
-          sectionSize={2.0}
-          sectionThickness={1.0}
-          sectionColor={gridSectionColor}
-          fadeDistance={16}
-          fadeStrength={1.2}
-        />
-        {effectiveQuality !== 'eco' && (
-          <StudioContactShadows floorY={floorY} isLight={isLight} layoutKey={shadowLayoutKey} />
-        )}
+          {/* Optional Wave 2 Showcase Mode 3D annotations/callouts rendered in the exact same <Canvas> */}
+          {showcaseDirector?.extraSceneChildren ?? null}
 
-        <CameraScaleProbe
-          reactorScaleUnitsPerM={reactorScale}
-          targetVec={cameraPose.target}
-          cameraPreset={cameraPreset}
-          biofilmThicknessUm={snapshot.biofilmThicknessUm}
-          onScaleChange={setScaleMetrics}
-        />
+          {/* Studio benchtop calibration grid + contact shadows */}
+          <Grid
+            position={[0, floorY, 0]}
+            args={[20, 20]}
+            cellSize={0.5}
+            cellThickness={0.55}
+            cellColor={gridCellColor}
+            sectionSize={2.0}
+            sectionThickness={1.0}
+            sectionColor={gridSectionColor}
+            fadeDistance={16}
+            fadeStrength={1.2}
+          />
+          {effectiveQuality !== 'eco' && !overrideMicroEet && (
+            <StudioContactShadows floorY={floorY} isLight={isLight} layoutKey={shadowLayoutKey} />
+          )}
 
-        <CameraRig
-          pose={cameraPose}
-          preset={cameraPreset}
-          topology={config.topology}
-          resetCounter={resetCounter + internalResetCount}
-          autoOrbitSpeed={showcaseDirector?.autoOrbitSpeed ?? 0}
-          reducedMotion={reducedMotion}
-        />
-      </Canvas>
+          <DemandFrameScheduler
+            needsContinuousFrames={needsContinuousFrames}
+            targetIntervalMs={targetFrameIntervalMs}
+            isSoftwareRenderer={isSoftwareRenderer}
+            autoAdaptEnabled={activePref === 'auto'}
+            currentQuality={effectiveQuality}
+            onStepDownQuality={handleStepDownQuality}
+            explodeAnimRef={explodeAnimRef}
+            targetExplode={targetExplodeFactor}
+            reducedMotion={reducedMotion}
+            invalidationKey={invalidationKey}
+          />
+
+          <CameraScaleProbe
+            reactorScaleUnitsPerM={reactorScale}
+            targetVec={cameraPose.target}
+            cameraPreset={cameraPreset}
+            biofilmThicknessUm={snapshot.biofilmThicknessUm}
+            onScaleChange={setScaleMetrics}
+          />
+
+          <CameraRig
+            pose={cameraPose}
+            triggerKey={cameraTriggerKey}
+            autoOrbitSpeed={autoOrbitSpeed}
+            reducedMotion={reducedMotion}
+            touchScrollLocked={touchScrollLocked}
+          />
+        </Canvas>
+      )}
     </div>
   );
 });

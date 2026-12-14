@@ -104,7 +104,7 @@ export function extractL2FieldMeta(
       values = profile.substrateKgPerM3.map((v) => v * 1000);
       shortLabel = 'S(x)';
       titleEn = 'Pore substrate COD';
-      titlePl = 'Substrat COD w porach';
+      titlePl = 'Substrat ChZT w porach';
       unit = 'mg/L';
       formatValue = (v) => v.toFixed(0);
       break;
@@ -118,9 +118,9 @@ export function extractL2FieldMeta(
       break;
     case 'current':
       values = [...profile.localFaradaicCurrentDensityApm3];
-      shortLabel = 'j_F(x)';
-      titleEn = 'Volumetric Faradaic current';
-      titlePl = 'Gęstość prądu j_F(x)';
+      shortLabel = 'i_v(x)';
+      titleEn = 'Volumetric Faradaic current i_v(x)';
+      titlePl = 'Objętościowa gęstość prądu i_v(x)';
       unit = 'A/m³';
       formatValue = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
       break;
@@ -165,5 +165,76 @@ export function extractL2FieldMeta(
     max,
     values,
     formatValue,
+  };
+}
+
+export interface L2ActiveZoneMetrics {
+  /** Normalized x/L_a where the 10% cumulative Faradaic current threshold begins [0..1] */
+  readonly startFrac: number;
+  /** Normalized x/L_a where the 90% cumulative Faradaic current threshold ends [0..1] */
+  readonly endFrac: number;
+  /** Normalized x/L_a of maximum volumetric Faradaic current i_v(x) [0..1] */
+  readonly peakFrac: number;
+  /** Physical span of the computed 80% Faradaic reaction zone [mm] */
+  readonly activeDepthMm: number;
+  /** Fraction of porous anode volume under anoxic conditions [0..1] */
+  readonly anoxicFraction: number;
+}
+
+/**
+ * Computes the exact Faradaic active reaction-zone bracket along x ∈ [0, L_a]
+ * strictly from the L2 finite-volume solver array `localFaradaicCurrentDensityApm3`.
+ * Returns null if there is no measurable Faradaic current (e.g. OCV).
+ */
+export function computeL2ActiveZoneMetrics(
+  profile: L2SpatialProfile | null
+): L2ActiveZoneMetrics | null {
+  if (!profile) return null;
+  const iv = profile.localFaradaicCurrentDensityApm3;
+  const n = iv.length;
+  if (n < 2) return null;
+
+  let total = 0;
+  let peakVal = -Infinity;
+  let peakIdx = n - 1;
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, Number.isFinite(iv[i]) ? iv[i] : 0);
+    total += v;
+    if (v > peakVal) {
+      peakVal = v;
+      peakIdx = i;
+    }
+  }
+  if (total <= 1e-6) return null;
+
+  let cum = 0;
+  let startIdx = 0;
+  let endIdx = n - 1;
+  let foundStart = false;
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, Number.isFinite(iv[i]) ? iv[i] : 0);
+    cum += v;
+    const frac = cum / total;
+    if (!foundStart && frac >= 0.1) {
+      startIdx = i;
+      foundStart = true;
+    }
+    if (frac >= 0.9) {
+      endIdx = i;
+      break;
+    }
+  }
+
+  const startFrac = Math.max(0, Math.min(1, startIdx / Math.max(1, n - 1)));
+  const endFrac = Math.max(startFrac + 0.04, Math.min(1, endIdx / Math.max(1, n - 1)));
+  const peakFrac = Math.max(0, Math.min(1, peakIdx / Math.max(1, n - 1)));
+  const activeDepthMm = (endFrac - startFrac) * profile.anodeThicknessM * 1000;
+
+  return {
+    startFrac,
+    endFrac,
+    peakFrac,
+    activeDepthMm,
+    anoxicFraction: profile.anoxicFraction,
   };
 }

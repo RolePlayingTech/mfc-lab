@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type { SimulationConfig } from '../../simulation/types.ts';
 import type { ProceduralTexturePool } from '../materials/proceduralTextures.ts';
+import { formatLocaleFixed, SCENE_COPY } from '../sceneCopy.ts';
 import type {
   CameraPreset,
   GraphicsQuality,
@@ -243,9 +244,16 @@ const SELECTION_SCRATCH_COLOR = new THREE.Color();
 export function getSelectionMaterialProps(
   selected: boolean,
   baseColor: string,
-  kind: 'solid' | 'acrylic' | 'membrane' = 'solid'
+  kind: 'solid' | 'acrylic' | 'membrane' = 'solid',
+  hovered = false
 ): { color: string; emissive: string; emissiveIntensity: number } {
   if (!selected) {
+    if (hovered) {
+      if (kind === 'acrylic') {
+        return { color: '#d8f0ff', emissive: '#0ea5e9', emissiveIntensity: 0.14 };
+      }
+      return { color: baseColor, emissive: '#0ea5e9', emissiveIntensity: 0.24 };
+    }
     return { color: baseColor, emissive: '#000000', emissiveIntensity: 0 };
   }
   if (kind === 'acrylic') {
@@ -277,23 +285,29 @@ export function AcrylicPanel({
   position = [0, 0, 0],
   opacity = 0.2,
   selected = false,
+  hovered = false,
   studioTheme = 'light',
   quality = 'high',
   castShadow = false,
   nonBlocking = false,
   name,
   onClick,
+  onPointerOver,
+  onPointerOut,
 }: {
   size: [number, number, number];
   position?: [number, number, number];
   opacity?: number;
   selected?: boolean;
+  hovered?: boolean;
   studioTheme?: StudioTheme;
   quality?: GraphicsQuality;
   castShadow?: boolean;
   nonBlocking?: boolean;
   name?: string;
   onClick?: (e: ThreeEvent<MouseEvent>) => void;
+  onPointerOver?: (e: ThreeEvent<PointerEvent>) => void;
+  onPointerOut?: (e: ThreeEvent<PointerEvent>) => void;
 }) {
   const [sx, sy, sz] = size;
   const { boxGeo, edgesGeo } = useMemo(() => {
@@ -309,14 +323,16 @@ export function AcrylicPanel({
     };
   }, [boxGeo, edgesGeo]);
 
-  const baseTint = studioTheme === 'dark' ? '#c8e2f8' : '#e6f2fc';
-  const style = getSelectionMaterialProps(selected, baseTint, 'acrylic');
+  const baseTint = studioTheme === 'dark' ? '#cfe6fa' : '#e6f2fc';
+  const style = getSelectionMaterialProps(selected, baseTint, 'acrylic', hovered);
   const edgeColor = selected
     ? '#38bdf8'
-    : studioTheme === 'dark'
-      ? '#93c5fd'
-      : '#64748b';
-  const edgeOpacity = selected ? 0.85 : studioTheme === 'dark' ? 0.46 : 0.38;
+    : hovered
+      ? '#7dd3fc'
+      : studioTheme === 'dark'
+        ? '#93c5fd'
+        : '#64748b';
+  const edgeOpacity = selected ? 0.85 : hovered ? 0.72 : studioTheme === 'dark' ? 0.52 : 0.4;
 
   return (
     <group position={position} name={name}>
@@ -325,6 +341,8 @@ export function AcrylicPanel({
         castShadow={castShadow}
         raycast={nonBlocking ? NO_RAYCAST_FN : undefined}
         onClick={nonBlocking ? undefined : onClick}
+        onPointerOver={nonBlocking ? undefined : onPointerOver}
+        onPointerOut={nonBlocking ? undefined : onPointerOut}
       >
         {quality === 'eco' ? (
           <meshStandardMaterial
@@ -344,12 +362,13 @@ export function AcrylicPanel({
             emissiveIntensity={style.emissiveIntensity}
             transparent
             opacity={selected ? Math.min(0.45, opacity + 0.14) : opacity}
-            roughness={0.05}
+            roughness={0.04}
             metalness={0.02}
+            ior={1.49}
             clearcoat={1.0}
-            clearcoatRoughness={0.05}
-            reflectivity={0.92}
-            envMapIntensity={1.55}
+            clearcoatRoughness={0.04}
+            reflectivity={0.94}
+            envMapIntensity={1.65}
             depthWrite={false}
           />
         )}
@@ -375,12 +394,15 @@ export function HollowFramePlate({
   position = [0, 0, 0],
   variant,
   selected = false,
+  hovered = false,
   studioTheme = 'light',
   quality = 'high',
   texturePool,
   castShadow = false,
   name,
   onClick,
+  onPointerOver,
+  onPointerOut,
 }: {
   outerY: number;
   outerZ: number;
@@ -390,12 +412,15 @@ export function HollowFramePlate({
   position?: [number, number, number];
   variant: 'epdm' | 'acrylic';
   selected?: boolean;
+  hovered?: boolean;
   studioTheme?: StudioTheme;
   quality?: GraphicsQuality;
   texturePool?: ProceduralTexturePool;
   castShadow?: boolean;
   name?: string;
   onClick?: (e: ThreeEvent<MouseEvent>) => void;
+  onPointerOver?: (e: ThreeEvent<PointerEvent>) => void;
+  onPointerOut?: (e: ThreeEvent<PointerEvent>) => void;
 }) {
   const { geometry, edgesGeo } = useMemo(() => {
     const safeOuterZ = Math.max(0.24, outerZ);
@@ -451,26 +476,38 @@ export function HollowFramePlate({
   }, [geometry, edgesGeo]);
 
   const epdmPbr = useMemo(
-    () => (variant === 'epdm' && texturePool ? texturePool.get('epdm-rubber', '#17191e') : null),
+    () => (variant === 'epdm' && texturePool ? texturePool.get('epdm-rubber', '#1f242c') : null),
     [variant, texturePool]
   );
 
-  const acrylicTint = studioTheme === 'dark' ? '#c8e2f8' : '#e6f2fc';
-  const acrylicStyle = getSelectionMaterialProps(selected, acrylicTint, 'acrylic');
-  const edgeColor = selected ? '#38bdf8' : studioTheme === 'dark' ? '#93c5fd' : '#64748b';
+  const acrylicTint = studioTheme === 'dark' ? '#cfe6fa' : '#e6f2fc';
+  const acrylicStyle = getSelectionMaterialProps(selected, acrylicTint, 'acrylic', hovered);
+  const edgeColor = selected
+    ? '#38bdf8'
+    : hovered
+      ? '#7dd3fc'
+      : studioTheme === 'dark'
+        ? '#93c5fd'
+        : '#64748b';
 
   return (
     <group position={position} name={name}>
-      <mesh geometry={geometry} castShadow={castShadow} onClick={onClick}>
+      <mesh
+        geometry={geometry}
+        castShadow={castShadow}
+        onClick={onClick}
+        onPointerOver={onPointerOver}
+        onPointerOut={onPointerOut}
+      >
         {variant === 'epdm' ? (
           <meshStandardMaterial
             map={epdmPbr?.map}
             bumpMap={epdmPbr?.bumpMap}
             bumpScale={0.008}
             roughnessMap={epdmPbr?.roughnessMap}
-            color={epdmPbr ? '#ffffff' : '#16181d'}
-            roughness={0.88}
-            metalness={0.04}
+            color={epdmPbr ? '#ffffff' : '#1f242c'}
+            roughness={0.86}
+            metalness={0.06}
           />
         ) : quality === 'eco' ? (
           <meshStandardMaterial
@@ -490,12 +527,13 @@ export function HollowFramePlate({
             emissiveIntensity={acrylicStyle.emissiveIntensity}
             transparent
             opacity={selected ? 0.44 : 0.28}
-            roughness={0.05}
+            roughness={0.04}
             metalness={0.02}
+            ior={1.49}
             clearcoat={1.0}
-            clearcoatRoughness={0.05}
-            reflectivity={0.92}
-            envMapIntensity={1.6}
+            clearcoatRoughness={0.04}
+            reflectivity={0.94}
+            envMapIntensity={1.68}
             depthWrite={false}
           />
         )}
@@ -505,114 +543,10 @@ export function HollowFramePlate({
           <lineBasicMaterial
             color={edgeColor}
             transparent
-            opacity={selected ? 0.85 : studioTheme === 'dark' ? 0.48 : 0.4}
+            opacity={selected ? 0.85 : hovered ? 0.72 : studioTheme === 'dark' ? 0.52 : 0.42}
           />
         </lineSegments>
       )}
-    </group>
-  );
-}
-
-/**
- * Legacy-compatible GraphiteBrushAnode wrapper retained for external callers.
- */
-export function GraphiteBrushAnode({
-  electrodeSide,
-  brushRadius,
-  halfH,
-  baseColor,
-  seed,
-  selected,
-}: {
-  electrodeSide: number;
-  brushRadius: number;
-  halfH: number;
-  baseColor: string;
-  seed: number;
-  selected: boolean;
-}) {
-  const bristleCount = 264;
-  const bristleRef = useRef<THREE.InstancedMesh>(null);
-  const scratch = useMemo(() => new THREE.Object3D(), []);
-  const upAxis = useMemo(() => new THREE.Vector3(0, 1, 0), []);
-  const dirVec = useMemo(() => new THREE.Vector3(), []);
-
-  const brushHeight = electrodeSide * 0.92;
-  const bristles = useMemo(() => {
-    const rng = createSeededRng(seed + 5151);
-    return Array.from({ length: bristleCount }, (_, idx) => {
-      const frac = idx / Math.max(1, bristleCount - 1);
-      const y = (frac - 0.5) * brushHeight * 0.96 + (rng() - 0.5) * 0.012;
-      const theta = idx * 2.39996323 + (rng() - 0.5) * 0.24;
-      const pitch = (rng() - 0.5) * 0.3;
-      const length = brushRadius * (0.84 + rng() * 0.24);
-      const thickness = 0.0046 + rng() * 0.0028;
-      return { y, theta, pitch, length, thickness };
-    });
-  }, [seed, brushHeight, brushRadius]);
-
-  useEffect(() => {
-    const mesh = bristleRef.current;
-    if (!mesh) return;
-    for (let i = 0; i < bristleCount; i++) {
-      const b = bristles[i];
-      const cosP = Math.cos(b.pitch);
-      dirVec.set(Math.cos(b.theta) * cosP, Math.sin(b.pitch), Math.sin(b.theta) * cosP).normalize();
-      scratch.position.set(
-        dirVec.x * (b.length * 0.5 + 0.016),
-        b.y + dirVec.y * (b.length * 0.5),
-        dirVec.z * (b.length * 0.5 + 0.016)
-      );
-      scratch.quaternion.setFromUnitVectors(upAxis, dirVec);
-      scratch.scale.set(b.thickness, b.length, b.thickness);
-      scratch.updateMatrix();
-      mesh.setMatrixAt(i, scratch.matrix);
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-  }, [bristles, scratch, upAxis, dirVec]);
-
-  const fiberStyle = getSelectionMaterialProps(selected, baseColor, 'solid');
-  const coreSpan = brushHeight + 0.24;
-
-  return (
-    <group name="graphite_brush_anode">
-      <mesh position={[-0.012, 0, -0.008]} castShadow>
-        <cylinderGeometry args={[0.017, 0.017, coreSpan, 10]} />
-        <meshStandardMaterial color="#94a3b8" metalness={0.86} roughness={0.24} />
-      </mesh>
-      <mesh position={[0.012, 0, 0.008]} castShadow>
-        <cylinderGeometry args={[0.017, 0.017, coreSpan, 10]} />
-        <meshStandardMaterial color="#cbd5e1" metalness={0.86} roughness={0.24} />
-      </mesh>
-      <mesh castShadow>
-        <cylinderGeometry args={[brushRadius * 0.42, brushRadius * 0.42, brushHeight, 16]} />
-        <meshStandardMaterial
-          color={fiberStyle.color}
-          emissive={fiberStyle.emissive}
-          emissiveIntensity={fiberStyle.emissiveIntensity}
-          roughness={0.92}
-          metalness={0.1}
-        />
-      </mesh>
-      <instancedMesh
-        ref={bristleRef}
-        name="graphite_brush_bristles"
-        args={[undefined, undefined, bristleCount]}
-        castShadow
-      >
-        <cylinderGeometry args={[0.72, 1.0, 1.0, 6]} />
-        <meshStandardMaterial
-          color={fiberStyle.color}
-          emissive={fiberStyle.emissive}
-          emissiveIntensity={fiberStyle.emissiveIntensity}
-          roughness={0.88}
-          metalness={0.14}
-        />
-      </instancedMesh>
-      <mesh position={[0, halfH * 0.5 + 0.14, 0]} castShadow>
-        <cylinderGeometry args={[0.02, 0.02, halfH + 0.16, 12]} />
-        <meshStandardMaterial color="#64748b" metalness={0.88} roughness={0.22} />
-      </mesh>
     </group>
   );
 }
@@ -626,14 +560,18 @@ export function TieRodFrame({
   halfY,
   halfZ,
   selected,
+  hovered = false,
   onSelect,
+  onHoverChange,
   texturePool,
 }: {
   halfX: number;
   halfY: number;
   halfZ: number;
   selected: boolean;
+  hovered?: boolean;
   onSelect: () => void;
+  onHoverChange?: (hovered: boolean) => void;
   texturePool?: ProceduralTexturePool;
 }) {
   const rodLength = halfX * 2 + 0.56;
@@ -705,7 +643,7 @@ export function TieRodFrame({
     if (nuts) nuts.instanceMatrix.needsUpdate = true;
   }, [halfX, halfY, halfZ, rodLength, scratch]);
 
-  const steelStyle = getSelectionMaterialProps(selected, '#cbd5e1', 'solid');
+  const steelStyle = getSelectionMaterialProps(selected, '#cbd5e1', 'solid', hovered);
 
   return (
     <group
@@ -713,6 +651,14 @@ export function TieRodFrame({
       onClick={(e) => {
         e.stopPropagation();
         onSelect();
+      }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(true);
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(false);
       }}
     >
       <instancedMesh ref={rodRef} args={[undefined, undefined, 4]} castShadow frustumCulled={false}>
@@ -812,7 +758,13 @@ export function ExplodedAlignmentGuides({
   if (!visible) return null;
 
   return (
-    <lineSegments ref={lineRef} geometry={geometry} name="exploded_alignment_guides" raycast={NO_RAYCAST_FN}>
+    <lineSegments
+      ref={lineRef}
+      geometry={geometry}
+      name="exploded_alignment_guides"
+      raycast={NO_RAYCAST_FN}
+      userData={{ excludeFromCadExport: true }}
+    >
       <lineDashedMaterial
         color={studioTheme === 'dark' ? '#38bdf8' : '#0284c7'}
         dashSize={0.08}
@@ -824,19 +776,18 @@ export function ExplodedAlignmentGuides({
   );
 }
 
-function formatLoadOhms(rOhm: number | undefined): string {
+function formatLoadOhms(rOhm: number | undefined, locale: 'en' | 'pl'): string {
   if (rOhm === undefined) return 'LOAD';
-  if (!Number.isFinite(rOhm)) return 'OCV  ∞ Ω';
-  if (rOhm >= 1000) return `${(rOhm / 1000).toFixed(2)} kΩ`;
+  if (!Number.isFinite(rOhm)) return SCENE_COPY[locale].oledOcv;
+  if (rOhm >= 1000) return `${formatLocaleFixed(rOhm / 1000, 2, locale)} kΩ`;
   return `${Math.round(rOhm)} Ω`;
 }
 
 /**
  * Sleek Anodized Brushed-Aluminum Benchtop Precision Load Module with live CanvasTexture OLED
- * telemetry readout (`V_term`, `R_ext`, `P/A`), 4 mm metallic banana-plug terminals,
- * low-profile routed silicone-insulated leads, and strictly-wire-bound electron pulses.
- *
- * Replaces the old toy green PCB block and sky-high cartoon wire arcs.
+ * telemetry readout (`V_term`, `R_ext`, `P/A`, mini power bar), current-scaled LED status dome,
+ * 4 mm metallic banana-plug terminals, low-profile routed silicone-insulated leads,
+ * and strictly-wire-bound electron pulses.
  */
 export function ExternalResistorAssembly({
   anodeLeadTop,
@@ -846,13 +797,16 @@ export function ExternalResistorAssembly({
   currentA,
   visualMode,
   selected,
+  hovered = false,
   onSelect,
+  onHoverChange,
   voltageV,
   externalResistanceOhm,
   powerDensityMWPerM2,
   studioTheme = 'light',
   texturePool,
   reducedMotion = false,
+  locale = 'en',
 }: {
   anodeLeadTop: [number, number, number];
   cathodeLeadTop: [number, number, number];
@@ -861,53 +815,69 @@ export function ExternalResistorAssembly({
   currentA: number;
   visualMode: SceneVisualMode;
   selected: boolean;
+  hovered?: boolean;
   onSelect: () => void;
+  onHoverChange?: (hovered: boolean) => void;
   voltageV?: number;
   externalResistanceOhm?: number;
   powerDensityMWPerM2?: number;
   studioTheme?: StudioTheme;
   texturePool?: ProceduralTexturePool;
   reducedMotion?: boolean;
+  locale?: 'en' | 'pl';
 }) {
-  const blockX = (anodeLeadTop[0] + cathodeLeadTop[0]) * 0.5;
+  // Scalar coordinate destructuring eliminates 10 Hz TubeGeometry GPU churn from fresh array literals!
+  const [ax, ay, az] = anodeLeadTop;
+  const [cx, cy, cz] = cathodeLeadTop;
+
+  const blockX = (ax + cx) * 0.5;
   const blockY = baseY + 0.145;
   const blockZ = frontZ + 0.52;
 
-  const leftTerm = useMemo(() => new THREE.Vector3(blockX - 0.46, blockY + 0.16, blockZ - 0.06), [blockX, blockY, blockZ]);
-  const rightTerm = useMemo(() => new THREE.Vector3(blockX + 0.46, blockY + 0.16, blockZ - 0.06), [blockX, blockY, blockZ]);
+  const anodeTopPos = useMemo<[number, number, number]>(() => [ax, ay, az], [ax, ay, az]);
+  const cathodeTopPos = useMemo<[number, number, number]>(() => [cx, cy, cz], [cx, cy, cz]);
 
-  // Low-profile centripetal Catmull-Rom silicone leads (zero upward spline overshoot!)
+  const leftTerm = useMemo(
+    () => new THREE.Vector3(blockX - 0.46, blockY + 0.16, blockZ - 0.06),
+    [blockX, blockY, blockZ]
+  );
+  const rightTerm = useMemo(
+    () => new THREE.Vector3(blockX + 0.46, blockY + 0.16, blockZ - 0.06),
+    [blockX, blockY, blockZ]
+  );
+
+  // Low-profile centripetal Catmull-Rom silicone leads (zero upward spline overshoot, scalar deps only!)
   const blackWireCurve = useMemo(() => {
-    const a = new THREE.Vector3(...anodeLeadTop);
-    const archY = a.y + 0.1;
+    const a = new THREE.Vector3(ax, ay, az);
+    const archY = ay + 0.1;
     const midZ = frontZ + 0.14;
     const curve = new THREE.CatmullRomCurve3([
       a,
-      new THREE.Vector3(a.x - 0.05, archY, a.z + 0.08),
-      new THREE.Vector3(THREE.MathUtils.lerp(a.x, leftTerm.x, 0.52) - 0.12, archY - 0.04, midZ),
+      new THREE.Vector3(ax - 0.05, archY, az + 0.08),
+      new THREE.Vector3(THREE.MathUtils.lerp(ax, leftTerm.x, 0.52) - 0.12, archY - 0.04, midZ),
       new THREE.Vector3(leftTerm.x - 0.06, leftTerm.y + 0.34, leftTerm.z - 0.08),
       new THREE.Vector3(leftTerm.x, leftTerm.y + 0.1, leftTerm.z),
       leftTerm,
     ]);
     curve.curveType = 'centripetal';
     return curve;
-  }, [anodeLeadTop, frontZ, leftTerm]);
+  }, [ax, ay, az, frontZ, leftTerm]);
 
   const redWireCurve = useMemo(() => {
-    const c = new THREE.Vector3(...cathodeLeadTop);
-    const archY = c.y + 0.1;
+    const c = new THREE.Vector3(cx, cy, cz);
+    const archY = cy + 0.1;
     const midZ = frontZ + 0.14;
     const curve = new THREE.CatmullRomCurve3([
       rightTerm,
       new THREE.Vector3(rightTerm.x, rightTerm.y + 0.1, rightTerm.z),
       new THREE.Vector3(rightTerm.x + 0.06, rightTerm.y + 0.34, rightTerm.z - 0.08),
-      new THREE.Vector3(THREE.MathUtils.lerp(c.x, rightTerm.x, 0.52) + 0.12, archY - 0.04, midZ),
-      new THREE.Vector3(c.x + 0.05, archY, c.z + 0.08),
+      new THREE.Vector3(THREE.MathUtils.lerp(cx, rightTerm.x, 0.52) + 0.12, archY - 0.04, midZ),
+      new THREE.Vector3(cx + 0.05, archY, cz + 0.08),
       c,
     ]);
     curve.curveType = 'centripetal';
     return curve;
-  }, [cathodeLeadTop, frontZ, rightTerm]);
+  }, [cx, cy, cz, frontZ, rightTerm]);
 
   const electronPathPoints = useMemo(() => {
     const ptsA = blackWireCurve.getPoints(26);
@@ -915,8 +885,14 @@ export function ExternalResistorAssembly({
     return new THREE.CatmullRomCurve3([...ptsA, ...ptsC]);
   }, [blackWireCurve, redWireCurve]);
 
-  const blackWireGeo = useMemo(() => new THREE.TubeGeometry(blackWireCurve, 44, 0.02, 10, false), [blackWireCurve]);
-  const redWireGeo = useMemo(() => new THREE.TubeGeometry(redWireCurve, 44, 0.02, 10, false), [redWireCurve]);
+  const blackWireGeo = useMemo(
+    () => new THREE.TubeGeometry(blackWireCurve, 44, 0.02, 10, false),
+    [blackWireCurve]
+  );
+  const redWireGeo = useMemo(
+    () => new THREE.TubeGeometry(redWireCurve, 44, 0.02, 10, false),
+    [redWireCurve]
+  );
 
   useEffect(() => {
     return () => {
@@ -956,15 +932,23 @@ export function ExternalResistorAssembly({
     };
   }, []);
 
+  const copy = SCENE_COPY[locale];
   const vText = voltageV !== undefined ? `${(voltageV * 1000).toFixed(0)} mV` : '--- mV';
-  const rText = formatLoadOhms(externalResistanceOhm);
+  const rText = formatLoadOhms(externalResistanceOhm, locale);
   const pText =
     powerDensityMWPerM2 !== undefined ? `${powerDensityMWPerM2.toFixed(0)} mW/m²` : '--- mW/m²';
+  const iText = `${formatLocaleFixed(currentA * 1000, 2, locale)} mA`;
+  const powerBarFrac =
+    powerDensityMWPerM2 !== undefined && Number.isFinite(powerDensityMWPerM2)
+      ? Math.max(0, Math.min(1, Math.log10(1 + Math.max(0, powerDensityMWPerM2) / 35) / Math.log10(1 + 2500 / 35)))
+      : 0;
+  const isDeliveringCurrent = currentA > 1e-6;
 
   useEffect(() => {
     const state = oledRef.current;
     if (!state) return;
-    const key = `${vText}|${rText}|${pText}|${studioTheme}`;
+    const barKey = Math.round(powerBarFrac * 40);
+    const key = `${locale}|${vText}|${rText}|${pText}|${iText}|${barKey}|${isDeliveringCurrent ? 1 : 0}|${studioTheme}`;
     if (state.lastKey === key) return;
     state.lastKey = key;
 
@@ -982,78 +966,124 @@ export function ExternalResistorAssembly({
     ctx.lineWidth = 4;
     ctx.strokeRect(4, 4, w - 8, h - 8);
 
-    // Header label
-    ctx.fillStyle = '#64748b';
-    ctx.font = '600 20px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('PRECISION LOAD MODULE', 22, 32);
+    // Localized Header label
+    ctx.fillStyle = '#7c93b0';
+    ctx.font = '700 19px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(copy.oledHeader, 22, 31);
 
     // Status LED dot
-    ctx.fillStyle = currentA > 1e-6 ? '#10b981' : '#f59e0b';
+    ctx.fillStyle = isDeliveringCurrent ? '#10b981' : '#f59e0b';
     ctx.beginPath();
     ctx.arc(w - 28, 25, 8, 0, Math.PI * 2);
     ctx.fill();
 
     // Primary telemetry row: Voltage + Load resistance
     ctx.fillStyle = '#38bdf8';
-    ctx.font = '700 50px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(vText, 22, 102);
+    ctx.font = '700 48px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(vText, 22, 92);
 
     ctx.fillStyle = '#e2e8f0';
-    ctx.font = '700 36px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.font = '700 32px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(rText, w - 22, 98);
+    ctx.fillText(rText, w - 22, 88);
     ctx.textAlign = 'left';
 
     // Divider line
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(20, 124);
-    ctx.lineTo(w - 20, 124);
+    ctx.moveTo(20, 108);
+    ctx.lineTo(w - 20, 108);
     ctx.stroke();
 
-    // Bottom row: Power density
+    // Secondary row: Localized Power & Current telemetry
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 22px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('P / A_a', 22, 166);
+    ctx.font = '600 19px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(`${copy.oledPowerLabel} · ${iText}`, 22, 138);
 
     ctx.fillStyle = '#34d399';
-    ctx.font = '700 32px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.font = '700 28px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(pText, w - 22, 168);
+    ctx.fillText(pText, w - 22, 140);
     ctx.textAlign = 'left';
 
+    // Live mini power-vs-load segmented gauge bar along bottom edge
+    const barX = 22;
+    const barY = 156;
+    const barW = w - 44;
+    const barH = 16;
+    const segs = 24;
+    const segGap = 4;
+    const segW = (barW - segGap * (segs - 1)) / segs;
+    const litSegs = isDeliveringCurrent ? Math.max(1, Math.round(powerBarFrac * segs)) : 0;
+
+    for (let s = 0; s < segs; s++) {
+      const sx = barX + s * (segW + segGap);
+      if (s < litSegs) {
+        const frac = s / Math.max(1, segs - 1);
+        ctx.fillStyle = frac > 0.72 ? '#38bdf8' : frac > 0.35 ? '#34d399' : '#0d9488';
+      } else {
+        ctx.fillStyle = '#152235';
+      }
+      ctx.fillRect(sx, barY, segW, barH);
+    }
+
     state.tex.needsUpdate = true;
-  }, [vText, rText, pText, studioTheme, currentA]);
+  }, [copy.oledHeader, copy.oledPowerLabel, locale, vText, rText, pText, iText, powerBarFrac, isDeliveringCurrent, studioTheme]);
 
   const aluPbr = useMemo(
-    () => (texturePool ? texturePool.get('brushed-aluminum', '#333b48') : null),
+    () => (texturePool ? texturePool.get('brushed-aluminum', '#424e61') : null),
     [texturePool]
   );
 
   // Animated cyan electron pulses strictly following the external conductor
   const pulseCount = 12;
   const pulseMeshRef = useRef<THREE.InstancedMesh>(null);
+  const statusLedMatRef = useRef<THREE.MeshStandardMaterial>(null);
   const pulsePhaseRef = useRef(0);
+  const staticPlacedRef = useRef(false);
   const scratchObj = useMemo(() => new THREE.Object3D(), []);
   const scratchPos = useMemo(() => new THREE.Vector3(), []);
 
+  useEffect(() => {
+    staticPlacedRef.current = false;
+  }, [electronPathPoints, visualMode, currentA, reducedMotion]);
+
   useFrame((_, delta) => {
     const mesh = pulseMeshRef.current;
-    if (!mesh) return;
     const showPulses = visualMode === 'flow' && currentA > 1e-6;
     const speed = Math.min(0.6, 0.08 + Math.sqrt(Math.max(0, currentA * 1000)) * 0.11);
-    if (showPulses && !reducedMotion) {
+
+    // Subtle current-scaled pulse on the physical status LED dome
+    const ledMat = statusLedMatRef.current;
+    if (ledMat) {
+      if (currentA > 1e-6) {
+        const baseGlow = THREE.MathUtils.clamp(0.75 + Math.sqrt(currentA * 1000) * 0.45, 0.8, 2.2);
+        const mod =
+          visualMode === 'flow' && !reducedMotion
+            ? 0.85 + 0.15 * Math.sin(pulsePhaseRef.current * Math.PI * 6)
+            : 1;
+        ledMat.emissiveIntensity = baseGlow * mod;
+      } else {
+        ledMat.emissiveIntensity = 0.55;
+      }
+    }
+
+    if (!mesh) return;
+    if (!showPulses) {
+      if (mesh.visible) mesh.visible = false;
+      return;
+    }
+    if (!mesh.visible) mesh.visible = true;
+
+    if (reducedMotion) {
+      if (staticPlacedRef.current) return;
+      staticPlacedRef.current = true;
+    } else {
       pulsePhaseRef.current = (pulsePhaseRef.current + delta * speed) % 1;
     }
 
     for (let i = 0; i < pulseCount; i++) {
-      if (!showPulses) {
-        scratchObj.scale.setScalar(0.0001);
-        scratchObj.updateMatrix();
-        mesh.setMatrixAt(i, scratchObj.matrix);
-        continue;
-      }
       const u = (i / pulseCount + pulsePhaseRef.current) % 1;
       electronPathPoints.getPointAt(u, scratchPos);
       scratchObj.position.copy(scratchPos);
@@ -1064,9 +1094,9 @@ export function ExternalResistorAssembly({
     mesh.instanceMatrix.needsUpdate = true;
   });
 
-  const chassisStyle = getSelectionMaterialProps(selected, '#252c36', 'solid');
-  const blackWireStyle = getSelectionMaterialProps(selected, '#18181b', 'solid');
-  const redWireStyle = getSelectionMaterialProps(selected, '#b91c1c', 'solid');
+  const chassisStyle = getSelectionMaterialProps(selected, '#313b4b', 'solid', hovered);
+  const blackWireStyle = getSelectionMaterialProps(selected, '#1f232a', 'solid', hovered);
+  const redWireStyle = getSelectionMaterialProps(selected, '#b91c1c', 'solid', hovered);
 
   return (
     <group
@@ -1075,10 +1105,18 @@ export function ExternalResistorAssembly({
         e.stopPropagation();
         onSelect();
       }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(true);
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(false);
+      }}
     >
       {/* Anodized Brushed-Aluminum Benchtop Precision Load Module (slanted instrument console) */}
       <group position={[blockX, blockY, blockZ]}>
-        {/* Rear machined dark-anodized chassis body */}
+        {/* Rear machined anodized chassis body */}
         <mesh position={[0, 0, -0.04]} castShadow receiveShadow>
           <boxGeometry args={[1.22, 0.24, 0.36]} />
           <meshStandardMaterial
@@ -1086,25 +1124,25 @@ export function ExternalResistorAssembly({
             bumpMap={aluPbr?.bumpMap}
             bumpScale={0.006}
             roughnessMap={aluPbr?.roughnessMap}
-            color={aluPbr ? (selected ? '#7dd3fc' : '#ffffff') : chassisStyle.color}
+            color={aluPbr ? (selected ? '#7dd3fc' : hovered ? '#e2e8f0' : '#ffffff') : chassisStyle.color}
             emissive={chassisStyle.emissive}
             emissiveIntensity={chassisStyle.emissiveIntensity}
-            roughness={0.38}
-            metalness={0.74}
+            roughness={0.36}
+            metalness={0.72}
           />
         </mesh>
 
         {/* Brushed silver top trim plate */}
         <mesh position={[0, 0.124, -0.04]} castShadow>
           <boxGeometry args={[1.18, 0.012, 0.32]} />
-          <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.26} />
+          <meshStandardMaterial color="#a6b5c8" metalness={0.86} roughness={0.24} />
         </mesh>
 
-        {/* Slanted 38-deg benchtop instrument console carrying ONE crisp OLED readout (readable from both Overview & Cutaway!) */}
+        {/* Slanted 38-deg benchtop instrument console carrying ONE crisp OLED readout */}
         <group position={[0, -0.008, 0.165]} rotation={[-0.64, 0, 0]}>
           <mesh castShadow>
             <boxGeometry args={[1.2, 0.28, 0.08]} />
-            <meshStandardMaterial color="#181f2a" roughness={0.35} metalness={0.65} />
+            <meshStandardMaterial color="#212b3b" roughness={0.34} metalness={0.62} />
           </mesh>
           <mesh position={[-0.08, 0, 0.044]}>
             <boxGeometry args={[0.8, 0.24, 0.01]} />
@@ -1114,15 +1152,26 @@ export function ExternalResistorAssembly({
             <planeGeometry args={[0.76, 0.215]} />
             <meshBasicMaterial ref={oledFrontMatRef} toneMapped={false} />
           </mesh>
+          {/* Current-scaled physical status LED dome beside decade dial */}
+          <mesh position={[0.45, 0.095, 0.045]}>
+            <sphereGeometry args={[0.018, 10, 10]} />
+            <meshStandardMaterial
+              ref={statusLedMatRef}
+              color={isDeliveringCurrent ? '#34d399' : '#fbbf24'}
+              emissive={isDeliveringCurrent ? '#10b981' : '#f59e0b'}
+              emissiveIntensity={isDeliveringCurrent ? 1.2 : 0.55}
+              roughness={0.18}
+            />
+          </mesh>
           {/* Knurled decade resistance dial mounted cleanly on slanted console */}
-          <group position={[0.45, 0, 0.055]} rotation={[Math.PI / 2, 0, 0]}>
+          <group position={[0.45, -0.015, 0.055]} rotation={[Math.PI / 2, 0, 0]}>
             <mesh castShadow>
               <cylinderGeometry args={[0.056, 0.062, 0.048, 20]} />
-              <meshStandardMaterial color="#334155" metalness={0.82} roughness={0.3} />
+              <meshStandardMaterial color="#3b495e" metalness={0.82} roughness={0.28} />
             </mesh>
             <mesh position={[0, 0.026, 0]}>
               <cylinderGeometry args={[0.042, 0.042, 0.01, 16]} />
-              <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.2} />
+              <meshStandardMaterial color="#dbe4ef" metalness={0.9} roughness={0.18} />
             </mesh>
           </group>
         </group>
@@ -1157,17 +1206,17 @@ export function ExternalResistorAssembly({
         ].map(([fx, fy, fz], idx) => (
           <mesh key={idx} position={[fx, fy, fz]}>
             <cylinderGeometry args={[0.04, 0.044, 0.024, 12]} />
-            <meshStandardMaterial color="#111318" roughness={0.92} />
+            <meshStandardMaterial color="#181d25" roughness={0.9} />
           </mesh>
         ))}
       </group>
 
       {/* Banana-plug top connectors seated directly on anode & cathode stems */}
-      <mesh position={anodeLeadTop} castShadow>
+      <mesh position={anodeTopPos} castShadow>
         <cylinderGeometry args={[0.032, 0.028, 0.068, 12]} />
         <meshStandardMaterial color="#18181b" roughness={0.45} />
       </mesh>
-      <mesh position={cathodeLeadTop} castShadow>
+      <mesh position={cathodeTopPos} castShadow>
         <cylinderGeometry args={[0.032, 0.028, 0.068, 12]} />
         <meshStandardMaterial color="#b91c1c" roughness={0.45} />
       </mesh>
@@ -1192,8 +1241,13 @@ export function ExternalResistorAssembly({
         />
       </mesh>
 
-      {/* Cyan electron flow pulses strictly on external conductor */}
-      <instancedMesh ref={pulseMeshRef} args={[undefined, undefined, pulseCount]} frustumCulled={false}>
+      {/* Cyan electron flow pulses strictly on external conductor (excluded from CAD export) */}
+      <instancedMesh
+        ref={pulseMeshRef}
+        args={[undefined, undefined, pulseCount]}
+        frustumCulled={false}
+        userData={{ excludeFromCadExport: true }}
+      >
         <sphereGeometry args={[0.032, 10, 10]} />
         <meshStandardMaterial
           color="#22d3ee"
@@ -1217,7 +1271,10 @@ export function SiliconeTubingPort({
   flowRateM3PerS,
   visualMode,
   selected,
+  hovered = false,
   onSelect,
+  onHoverChange,
+  quality = 'high',
   reducedMotion = false,
 }: {
   portPosition: [number, number, number];
@@ -1226,20 +1283,30 @@ export function SiliconeTubingPort({
   flowRateM3PerS: number;
   visualMode: SceneVisualMode;
   selected: boolean;
+  hovered?: boolean;
   onSelect: () => void;
+  onHoverChange?: (hovered: boolean) => void;
+  quality?: GraphicsQuality;
   reducedMotion?: boolean;
 }) {
+  // Scalar coordinate destructuring eliminates 10 Hz TubeGeometry GPU churn!
+  const [px, py, pz] = portPosition;
+  const portPosTuple = useMemo<[number, number, number]>(() => [px, py, pz], [px, py, pz]);
+  const collarPosTuple = useMemo<[number, number, number]>(
+    () => [px + outletDirection * 0.08, py, pz],
+    [px, py, pz, outletDirection]
+  );
+
   const curve = useMemo(() => {
-    const p = new THREE.Vector3(...portPosition);
     const d = outletDirection;
     return new THREE.CatmullRomCurve3([
-      p,
-      new THREE.Vector3(p.x + d * 0.22, p.y, p.z),
-      new THREE.Vector3(p.x + d * 0.52, p.y - 0.16, p.z + 0.08),
-      new THREE.Vector3(p.x + d * 0.68, baseY + 0.08, p.z + 0.2),
-      new THREE.Vector3(p.x + d * 0.98, baseY + 0.055, p.z + 0.28),
+      new THREE.Vector3(px, py, pz),
+      new THREE.Vector3(px + d * 0.22, py, pz),
+      new THREE.Vector3(px + d * 0.52, py - 0.16, pz + 0.08),
+      new THREE.Vector3(px + d * 0.68, baseY + 0.08, pz + 0.2),
+      new THREE.Vector3(px + d * 0.98, baseY + 0.055, pz + 0.28),
     ]);
-  }, [portPosition, outletDirection, baseY]);
+  }, [px, py, pz, outletDirection, baseY]);
 
   const tubeGeo = useMemo(() => new THREE.TubeGeometry(curve, 32, 0.042, 12, false), [curve]);
 
@@ -1252,23 +1319,31 @@ export function SiliconeTubingPort({
   const tracerCount = 6;
   const tracerRef = useRef<THREE.InstancedMesh>(null);
   const phaseRef = useRef(0);
+  const staticPlacedRef = useRef(false);
   const scratchObj = useMemo(() => new THREE.Object3D(), []);
   const scratchPos = useMemo(() => new THREE.Vector3(), []);
+
+  useEffect(() => {
+    staticPlacedRef.current = false;
+  }, [curve, visualMode, flowRateM3PerS, reducedMotion]);
 
   useFrame((_, delta) => {
     const mesh = tracerRef.current;
     if (!mesh) return;
     const active = visualMode === 'flow' && flowRateM3PerS > 1e-12;
-    if (active && !reducedMotion) {
+    if (!active) {
+      if (mesh.visible) mesh.visible = false;
+      return;
+    }
+    if (!mesh.visible) mesh.visible = true;
+
+    if (reducedMotion) {
+      if (staticPlacedRef.current) return;
+      staticPlacedRef.current = true;
+    } else {
       phaseRef.current = (phaseRef.current + delta * 0.35) % 1;
     }
     for (let i = 0; i < tracerCount; i++) {
-      if (!active) {
-        scratchObj.scale.setScalar(0.0001);
-        scratchObj.updateMatrix();
-        mesh.setMatrixAt(i, scratchObj.matrix);
-        continue;
-      }
       const u = (i / tracerCount + phaseRef.current) % 1;
       curve.getPointAt(u, scratchPos);
       scratchObj.position.copy(scratchPos);
@@ -1279,8 +1354,8 @@ export function SiliconeTubingPort({
     mesh.instanceMatrix.needsUpdate = true;
   });
 
-  const fittingStyle = getSelectionMaterialProps(selected, '#1f2937', 'solid');
-  const hoseStyle = getSelectionMaterialProps(selected, '#d8cfc0', 'solid');
+  const fittingStyle = getSelectionMaterialProps(selected, '#2b3544', 'solid', hovered);
+  const hoseStyle = getSelectionMaterialProps(selected, '#ded5c6', 'solid', hovered);
 
   return (
     <group
@@ -1289,9 +1364,17 @@ export function SiliconeTubingPort({
         e.stopPropagation();
         onSelect();
       }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(true);
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(false);
+      }}
     >
-      {/* Polypropylene bulkhead bulkhead nut + stainless collar */}
-      <mesh position={portPosition} rotation={[0, 0, Math.PI / 2]} castShadow>
+      {/* Polypropylene bulkhead nut + stainless collar */}
+      <mesh position={portPosTuple} rotation={[0, 0, Math.PI / 2]} castShadow>
         <cylinderGeometry args={[0.072, 0.064, 0.13, 14]} />
         <meshStandardMaterial
           color={fittingStyle.color}
@@ -1301,25 +1384,37 @@ export function SiliconeTubingPort({
           metalness={0.22}
         />
       </mesh>
-      <mesh
-        position={[portPosition[0] + outletDirection * 0.08, portPosition[1], portPosition[2]]}
-        rotation={[0, 0, Math.PI / 2]}
-      >
+      <mesh position={collarPosTuple} rotation={[0, 0, Math.PI / 2]}>
         <cylinderGeometry args={[0.052, 0.052, 0.036, 14]} />
         <meshStandardMaterial color="#cbd5e1" metalness={0.88} roughness={0.22} />
       </mesh>
       {/* Translucent medical-grade silicone hose */}
       <mesh geometry={tubeGeo} castShadow>
-        <meshPhysicalMaterial
-          color={hoseStyle.color}
-          emissive={hoseStyle.emissive}
-          emissiveIntensity={hoseStyle.emissiveIntensity}
-          roughness={0.34}
-          metalness={0.04}
-          clearcoat={0.35}
-        />
+        {quality === 'eco' ? (
+          <meshStandardMaterial
+            color={hoseStyle.color}
+            emissive={hoseStyle.emissive}
+            emissiveIntensity={hoseStyle.emissiveIntensity}
+            roughness={0.38}
+            metalness={0.04}
+          />
+        ) : (
+          <meshPhysicalMaterial
+            color={hoseStyle.color}
+            emissive={hoseStyle.emissive}
+            emissiveIntensity={hoseStyle.emissiveIntensity}
+            roughness={0.34}
+            metalness={0.04}
+            clearcoat={0.35}
+          />
+        )}
       </mesh>
-      <instancedMesh ref={tracerRef} args={[undefined, undefined, tracerCount]} frustumCulled={false}>
+      <instancedMesh
+        ref={tracerRef}
+        args={[undefined, undefined, tracerCount]}
+        frustumCulled={false}
+        userData={{ excludeFromCadExport: true }}
+      >
         <sphereGeometry args={[0.026, 10, 10]} />
         <meshStandardMaterial color="#0284c7" emissive="#0369a1" emissiveIntensity={0.65} />
       </instancedMesh>
@@ -1333,13 +1428,19 @@ export function SiliconeTubingPort({
 export function ReferenceProbeHardware({
   position,
   selected,
+  hovered = false,
   onSelect,
+  onHoverChange,
+  quality = 'high',
 }: {
   position: [number, number, number];
   selected: boolean;
+  hovered?: boolean;
   onSelect: () => void;
+  onHoverChange?: (hovered: boolean) => void;
+  quality?: GraphicsQuality;
 }) {
-  const capStyle = getSelectionMaterialProps(selected, '#b91c1c', 'solid');
+  const capStyle = getSelectionMaterialProps(selected, '#b91c1c', 'solid', hovered);
   return (
     <group
       name="reference_electrode_probe"
@@ -1348,17 +1449,34 @@ export function ReferenceProbeHardware({
         e.stopPropagation();
         onSelect();
       }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(true);
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(false);
+      }}
     >
       {/* Borosilicate glass sleeve */}
       <mesh position={[0, -0.18, 0]}>
         <cylinderGeometry args={[0.026, 0.021, 0.72, 14]} />
-        <meshPhysicalMaterial
-          color="#e2e8f0"
-          transparent
-          opacity={0.55}
-          roughness={0.08}
-          clearcoat={1}
-        />
+        {quality === 'eco' ? (
+          <meshStandardMaterial
+            color="#e2e8f0"
+            transparent
+            opacity={0.55}
+            roughness={0.14}
+          />
+        ) : (
+          <meshPhysicalMaterial
+            color="#e2e8f0"
+            transparent
+            opacity={0.55}
+            roughness={0.08}
+            clearcoat={1}
+          />
+        )}
       </mesh>
       {/* Internal Ag/AgCl wire core */}
       <mesh position={[0, -0.16, 0]}>
@@ -1410,7 +1528,9 @@ export function BiofilmColonies({
   seed,
   visualMode,
   selected,
+  hovered = false,
   onSelect,
+  onHoverChange,
   shape = 'plate',
   brushRadius = 0.14,
   biofilmThicknessUm = 65,
@@ -1424,7 +1544,9 @@ export function BiofilmColonies({
   seed: number;
   visualMode: SceneVisualMode;
   selected: boolean;
+  hovered?: boolean;
   onSelect: () => void;
+  onHoverChange?: (hovered: boolean) => void;
   shape?: 'plate' | 'brush';
   brushRadius?: number;
   biofilmThicknessUm?: number;
@@ -1599,51 +1721,85 @@ export function BiofilmColonies({
         e.stopPropagation();
         onSelect();
       }}
+      onPointerOver={(e) => {
+        if (coverage <= 0) return;
+        e.stopPropagation();
+        onHoverChange?.(true);
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        onHoverChange?.(false);
+      }}
     >
-      {/* Translucent EPS hydrogel matrix hugging electrode surface (distinct from anode thickness L_a) */}
+      {/* Translucent EPS hydrogel matrix hugging electrode surface (unit geometry + scale -> 0 10Hz buffer churn!) */}
       {epsThicknessScene > 0 &&
         (shape === 'brush' ? (
-          <mesh position={[centerX, 0, 0]} name="eps_hydrogel_film">
-            <cylinderGeometry
-              args={[
-                brushRadius + epsThicknessScene * 0.55,
-                brushRadius + epsThicknessScene * 0.55,
-                widthY * 0.9,
-                20,
-                1,
-                true,
-              ]}
-            />
-            <meshPhysicalMaterial
-              color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
-              emissive={selected ? '#0284c7' : '#2d3f0d'}
-              emissiveIntensity={selected ? 0.45 : biofilmBoost ? 0.28 : 0.1}
-              transparent
-              opacity={epsOpacity}
-              roughness={0.28}
-              clearcoat={0.75}
-              clearcoatRoughness={0.2}
-              side={THREE.DoubleSide}
-              depthWrite={false}
-            />
+          <mesh
+            position={[centerX, 0, 0]}
+            scale={[
+              brushRadius + epsThicknessScene * 0.55,
+              widthY * 0.9,
+              brushRadius + epsThicknessScene * 0.55,
+            ]}
+            name="eps_hydrogel_film"
+          >
+            <cylinderGeometry args={[1, 1, 1, 20, 1, true]} />
+            {quality === 'eco' ? (
+              <meshStandardMaterial
+                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                transparent
+                opacity={epsOpacity}
+                roughness={0.32}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            ) : (
+              <meshPhysicalMaterial
+                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                transparent
+                opacity={epsOpacity}
+                roughness={0.28}
+                clearcoat={0.75}
+                clearcoatRoughness={0.2}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            )}
           </mesh>
         ) : (
           <mesh
             position={[centerX + epsThicknessScene * 0.5, 0, 0]}
+            scale={[epsThicknessScene, widthY * 0.94, widthZ * 0.94]}
             name="eps_hydrogel_film"
           >
-            <boxGeometry args={[epsThicknessScene, widthY * 0.94, widthZ * 0.94]} />
-            <meshPhysicalMaterial
-              color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
-              emissive={selected ? '#0284c7' : '#2d3f0d'}
-              emissiveIntensity={selected ? 0.45 : biofilmBoost ? 0.28 : 0.1}
-              transparent
-              opacity={epsOpacity}
-              roughness={0.26}
-              clearcoat={0.8}
-              clearcoatRoughness={0.18}
-              depthWrite={false}
-            />
+            <boxGeometry args={[1, 1, 1]} />
+            {quality === 'eco' ? (
+              <meshStandardMaterial
+                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                transparent
+                opacity={epsOpacity}
+                roughness={0.32}
+                depthWrite={false}
+              />
+            ) : (
+              <meshPhysicalMaterial
+                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                transparent
+                opacity={epsOpacity}
+                roughness={0.26}
+                clearcoat={0.8}
+                clearcoatRoughness={0.18}
+                depthWrite={false}
+              />
+            )}
           </mesh>
         ))}
 
@@ -1672,8 +1828,8 @@ export function BiofilmColonies({
         <capsuleGeometry args={[0.45, 0.95, 5, 8]} />
         <meshStandardMaterial
           color="#ffffff"
-          emissive={selected ? '#0284c7' : biofilmBoost ? '#365314' : '#1a2e05'}
-          emissiveIntensity={selected ? 0.5 : biofilmBoost ? 0.32 : 0.12}
+          emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : biofilmBoost ? '#365314' : '#1a2e05'}
+          emissiveIntensity={selected ? 0.5 : hovered ? 0.28 : biofilmBoost ? 0.32 : 0.12}
           roughness={0.44}
           metalness={0.05}
         />
@@ -1707,6 +1863,7 @@ export function IonTransportStream({
   const count = 16;
   const ref = useRef<THREE.InstancedMesh>(null);
   const phaseRef = useRef(0);
+  const staticPlacedRef = useRef(false);
   const scratch = useMemo(() => new THREE.Object3D(), []);
   const lanes = useMemo(() => {
     const rng = createSeededRng(seed + 7919);
@@ -1717,21 +1874,28 @@ export function IonTransportStream({
     }));
   }, [seed, spanY, spanZ]);
 
+  useEffect(() => {
+    staticPlacedRef.current = false;
+  }, [startX, endX, lanes, visualMode, currentA, reducedMotion]);
+
   useFrame((_, delta) => {
     const mesh = ref.current;
     if (!mesh) return;
     const show = visualMode === 'flow' && currentA > 1e-6;
+    if (!show) {
+      if (mesh.visible) mesh.visible = false;
+      return;
+    }
+    if (!mesh.visible) mesh.visible = true;
+
     const speed = Math.min(0.45, 0.08 + Math.sqrt(Math.max(0, currentA * 1000)) * 0.09);
-    if (show && !reducedMotion) {
+    if (reducedMotion) {
+      if (staticPlacedRef.current) return;
+      staticPlacedRef.current = true;
+    } else {
       phaseRef.current = (phaseRef.current + delta * speed) % 1;
     }
     for (let i = 0; i < count; i++) {
-      if (!show) {
-        scratch.scale.setScalar(0.0001);
-        scratch.updateMatrix();
-        mesh.setMatrixAt(i, scratch.matrix);
-        continue;
-      }
       const lane = lanes[i];
       const u = (lane.offset + phaseRef.current) % 1;
       const x = THREE.MathUtils.lerp(startX, endX, u);
@@ -1744,8 +1908,14 @@ export function IonTransportStream({
   });
 
   return (
-    <instancedMesh ref={ref} name="ionic_transport_markers" args={[undefined, undefined, count]} frustumCulled={false}>
-      <sphereGeometry args={[0.032, 10, 10]} />
+    <instancedMesh
+      ref={ref}
+      name="ionic_transport_markers"
+      args={[undefined, undefined, count]}
+      frustumCulled={false}
+      userData={{ excludeFromCadExport: true }}
+    >
+      <sphereGeometry args={[0.03, 10, 10]} />
       <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.48} roughness={0.28} />
     </instancedMesh>
   );

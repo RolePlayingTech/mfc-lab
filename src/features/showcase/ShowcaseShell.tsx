@@ -1,17 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPresetForTopology } from '../../data/presets.ts';
 import type { Locale } from '../../i18n/types.ts';
-import type {
-  L2FieldKey,
-  ShowcaseDirectorState,
-  StudioTheme,
-} from '../../scene/types.ts';
+import type { L2FieldKey, ShowcaseDirectorState, StudioTheme } from '../../scene/types.ts';
+import { detectDeviceCapabilities } from '../../scene/webglLifecycle.ts';
+import {
+  buildProtocolManifest,
+  type ExperimentProtocolManifest,
+} from '../../simulation/protocolManifest.ts';
 import type { ModelFidelity, ReactorTopology, SubstrateType } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
-import {
-  getShowcaseCameraPose,
-  SHOWCASE_CHAPTERS,
-} from './ShowcaseChapters.ts';
+import { getShowcaseCameraPose, SHOWCASE_CHAPTERS } from './ShowcaseChapters.ts';
 import { ShowcaseHud } from './ShowcaseHud.tsx';
 import './showcase.css';
 
@@ -39,6 +37,12 @@ export interface ShowcaseShellProps {
 
 const AUTO_LOOP_INTERVAL_MS = 14_000;
 
+interface PreservedBand2Backup {
+  readonly manifest: ExperimentProtocolManifest;
+  readonly savedTimeS: number;
+  readonly savedSpeedMultiplier: number;
+}
+
 function usePrefersReducedMotion(): boolean {
   const [reduced, setReduced] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -61,8 +65,10 @@ function usePrefersReducedMotion(): boolean {
  *
  * Shares the EXACT SAME `useSimulationWorker` state/commands and the EXACT SAME
  * `<StudioScene>` WebGL `<Canvas>` via `onDirectorChange(ShowcaseDirectorState)`.
- * Zero duplicate WebGL contexts, zero duplicate physics equations, and zero 3D
- * chunks fetched when `use2D === true`.
+ * - Zero 60 Hz React re-renders: explode separation tweens strictly inside StudioScene R3F `useFrame`.
+ * - Zero Auto-Loop timer re-render churn: CSS `@keyframes` progress bar + single `setTimeout`.
+ * - Non-destructive Band 2 protection: entering Ch 6 NEVER silently wipes an in-progress Band 2 run
+ *   or logged interventions; explicit demo runs snapshot & restore Band 2 automatically on exit.
  */
 export function ShowcaseShell({
   sim,
@@ -82,14 +88,27 @@ export function ShowcaseShell({
   const [activeL2Field, setActiveL2Field] = useState<Exclude<L2FieldKey, 'off'>>('substrate');
   const [cleanMode, setCleanMode] = useState(false);
   const [autoLoop, setAutoLoop] = useState(false);
-  const [autoLoopProgress, setAutoLoopProgress] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
   );
+  const [hadPreexistingBand2Run] = useState<boolean>(
+    () =>
+      sim.experiment.history.length > 1 ||
+      sim.experiment.events.length > 0 ||
+      sim.experiment.snapshot.state.timeS > 1e-6
+  );
+  const [band2DemoRestorePending, setBand2DemoRestorePending] = useState(false);
 
-  // Smoothly interpolated explode separation [0 .. 1.05] for Chapter 2 transitions
-  const [explodeAmount, setExplodeAmount] = useState(0);
-  const explodeValueRef = useRef(0);
+  // Soften heavy frosted backdrop blur on coarse/compact/low-memory/reduced-motion environments
+  const lowBlur = useMemo(() => {
+    if (reducedMotion || use2D) return true;
+    const caps = detectDeviceCapabilities();
+    return (
+      caps.isCoarsePointer ||
+      caps.isNarrowViewport ||
+      (caps.hardwareConcurrency !== null && caps.hardwareConcurrency <= 2)
+    );
+  }, [reducedMotion, use2D]);
 
   // Remember prior state so entering Ch 5 (L2) or Ch 6 (Experiment) restores cleanly on exit
   const priorSceneSourceRef = useRef<'reference' | 'experiment'>(sceneSource);
@@ -98,6 +117,8 @@ export function ShowcaseShell({
     anodeMaterialId: string;
     anodeThicknessM: number;
   } | null>(null);
+  const preservedBand2Ref = useRef<PreservedBand2Backup | null>(null);
+  const startedCleanDemoRef = useRef(false);
   const lastNonOcvResistanceRef = useRef<number>(
     Number.isFinite(sim.liveConfig.externalResistanceOhm)
       ? sim.liveConfig.externalResistanceOhm
@@ -112,21 +133,19 @@ export function ShowcaseShell({
     expPause,
     expSeek,
     expSetSpeed,
+    expLoadProtocolManifest,
   } = sim;
 
-  const expRunningRef = useRef(sim.experiment.running);
-  const expSpeedRef = useRef(sim.experiment.speedMultiplier);
+  const expStateRef = useRef(sim.experiment);
   const rOptRef = useRef(sim.reference.polarizationAnalysis.optimalResistanceOhm);
   const liveConfigRef = useRef(sim.liveConfig);
 
   useEffect(() => {
-    expRunningRef.current = sim.experiment.running;
-    expSpeedRef.current = sim.experiment.speedMultiplier;
+    expStateRef.current = sim.experiment;
     rOptRef.current = sim.reference.polarizationAnalysis.optimalResistanceOhm;
     liveConfigRef.current = sim.liveConfig;
   }, [
-    sim.experiment.running,
-    sim.experiment.speedMultiplier,
+    sim.experiment,
     sim.reference.polarizationAnalysis.optimalResistanceOhm,
     sim.liveConfig,
   ]);
@@ -141,38 +160,49 @@ export function ShowcaseShell({
     }
   }, [sim.liveConfig.externalResistanceOhm]);
 
-  // Smoothly animate explodeAmount toward target (1.05 in Ch 2 Exploded, 0 otherwise)
+  // Discrete explode target only — StudioScene smoothly tweens in R3F `useFrame` (0 React re-renders!)
   const targetExplode = chapterId === 'anatomy' && anatomyView === 'exploded' ? 1.05 : 0;
-  const effectiveExplodeAmount = reducedMotion ? targetExplode : explodeAmount;
-  useEffect(() => {
-    if (reducedMotion) {
-      explodeValueRef.current = targetExplode;
-      return;
-    }
 
-    let rafId = 0;
-    let lastTs = performance.now();
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
-      lastTs = now;
-      const cur = explodeValueRef.current;
-      const diff = targetExplode - cur;
-      if (Math.abs(diff) < 0.005) {
-        explodeValueRef.current = targetExplode;
-        setExplodeAmount(targetExplode);
-        return;
-      }
-      const next = cur + diff * Math.min(1, dt * 6.5);
-      explodeValueRef.current = next;
-      setExplodeAmount(next);
-      rafId = requestAnimationFrame(tick);
+  // Snapshot helper for preserving pre-Showcase Band 2 state (both t=0 custom configs and active runs)
+  const captureBand2BackupIfNeeded = useCallback(() => {
+    if (preservedBand2Ref.current) return;
+    const exp = expStateRef.current;
+
+    const manifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: exp.initialConfig,
+      finalConfig: exp.config,
+      initialCondition: exp.initialCondition,
+      initialState: exp.initialState,
+      durationDays: exp.durationDays,
+      interventions: exp.events,
+      latestSnapshot: exp.snapshot,
+      stabilization: exp.stabilization,
+      history: exp.history,
+    });
+    preservedBand2Ref.current = {
+      manifest,
+      savedTimeS: exp.snapshot.state.timeS,
+      savedSpeedMultiplier: exp.speedMultiplier,
     };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [targetExplode, reducedMotion]);
+  }, []);
+
+  const restorePreservedBand2WorkerState = useCallback(() => {
+    const backup = preservedBand2Ref.current;
+    if (!backup) return;
+    preservedBand2Ref.current = null;
+    startedCleanDemoRef.current = false;
+    expLoadProtocolManifest(backup.manifest, { replayToEnd: false, autoPlay: false });
+    expSetSpeed(backup.savedSpeedMultiplier);
+    if (backup.savedTimeS > 1e-6) {
+      expSeek(backup.savedTimeS);
+    }
+  }, [expLoadProtocolManifest, expSetSpeed, expSeek]);
+
+  const band2PreservedNotice =
+    chapterId === 'timelapse' && hadPreexistingBand2Run && !band2DemoRestorePending;
 
   // Chapter 5: Automatically engage L2 porous-anode solver on entry and restore cleanly on exit from Ch 5
-
   useEffect(() => {
     if (chapterId === 'porous-l2') {
       const cfg = liveConfigRef.current;
@@ -199,10 +229,24 @@ export function ShowcaseShell({
     }
   }, [chapterId, updateLiveConfig]);
 
-  // Chapter 6: Switch sceneSource to 'experiment' and start real 30-day fresh startup timelapse
+  // Chapter 6: Switch sceneSource to 'experiment' WITHOUT wiping an in-progress Band 2 run or interventions!
   useEffect(() => {
     if (chapterId === 'timelapse') {
       onSceneSourceChange('experiment');
+      const exp = expStateRef.current;
+      const hasExistingUserRun =
+        hadPreexistingBand2Run ||
+        (!startedCleanDemoRef.current &&
+          (exp.history.length > 1 || exp.events.length > 0 || exp.snapshot.state.timeS > 1e-6));
+
+      if (hasExistingUserRun || startedCleanDemoRef.current) {
+        // NEVER silently destroy user's in-progress Band 2 run or logged interventions!
+        return;
+      }
+
+      // Back up user's pre-Showcase Band 2 setup (even at t=0, e.g. mature/60d) so Showcase exit restores cleanly
+      captureBand2BackupIfNeeded();
+      startedCleanDemoRef.current = true;
       expReset({
         syncFromLive: true,
         initialCondition: 'fresh',
@@ -216,15 +260,29 @@ export function ShowcaseShell({
     } else {
       onSceneSourceChange('reference');
       expPause();
+      if (preservedBand2Ref.current) {
+        restorePreservedBand2WorkerState();
+      }
     }
-  }, [chapterId, onSceneSourceChange, reducedMotion, expReset, expPause, expSeek]);
+  }, [
+    chapterId,
+    hadPreexistingBand2Run,
+    captureBand2BackupIfNeeded,
+    onSceneSourceChange,
+    reducedMotion,
+    expReset,
+    expPause,
+    expSeek,
+    restorePreservedBand2WorkerState,
+  ]);
 
-  // Cleanup on unmount of ShowcaseShell: clear director, pause timelapse, restore sceneSource & fidelity
+  // Cleanup on unmount of ShowcaseShell: clear director, pause timelapse, restore sceneSource, fidelity & Band 2
   useEffect(() => {
     const initialSource = priorSceneSourceRef.current;
     return () => {
       onDirectorChange(null);
       expPause();
+      restorePreservedBand2WorkerState();
       onSceneSourceChange(initialSource);
       if (preL2StateRef.current) {
         const restore = preL2StateRef.current;
@@ -236,12 +294,17 @@ export function ShowcaseShell({
         });
       }
     };
-  }, [onDirectorChange, onSceneSourceChange, expPause, updateLiveConfig]);
+  }, [
+    onDirectorChange,
+    onSceneSourceChange,
+    expPause,
+    updateLiveConfig,
+    restorePreservedBand2WorkerState,
+  ]);
 
   // Stop exhibition Auto-Loop immediately on any deliberate user interaction
   const cancelAutoLoop = useCallback(() => {
     setAutoLoop(false);
-    setAutoLoopProgress(0);
   }, []);
 
   // Cancel Auto-Loop if the presenter drags/clicks the 3D viewport directly
@@ -258,21 +321,21 @@ export function ShowcaseShell({
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [autoLoop, cancelAutoLoop]);
 
-  // Exhibition Auto-Loop timer (OFF by default; disabled when prefers-reduced-motion)
+  // Exhibition Auto-Loop single-shot timer (0 intermediate React re-renders; progress animated in CSS!)
   useEffect(() => {
     if (!autoLoop || reducedMotion) {
       return;
     }
-    const startTs = performance.now();
-    const timer = window.setInterval(() => {
-      const elapsed = performance.now() - startTs;
-      const frac = Math.min(1, elapsed / AUTO_LOOP_INTERVAL_MS);
-      setAutoLoopProgress(frac);
-      if (elapsed >= AUTO_LOOP_INTERVAL_MS) {
-        setChapterIndex((prev) => (prev + 1) % SHOWCASE_CHAPTERS.length);
-      }
-    }, 150);
-    return () => window.clearInterval(timer);
+    const timer = window.setTimeout(() => {
+      setChapterIndex((prev) => {
+        const next = (prev + 1) % SHOWCASE_CHAPTERS.length;
+        if (SHOWCASE_CHAPTERS[next]?.id !== 'timelapse') {
+          setBand2DemoRestorePending(false);
+        }
+        return next;
+      });
+    }, AUTO_LOOP_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
   }, [autoLoop, chapterIndex, reducedMotion]);
 
   // Fullscreen state sync
@@ -295,24 +358,39 @@ export function ShowcaseShell({
   const handleSelectChapter = useCallback(
     (index: number) => {
       cancelAutoLoop();
-      setChapterIndex(Math.max(0, Math.min(SHOWCASE_CHAPTERS.length - 1, index)));
+      const clamped = Math.max(0, Math.min(SHOWCASE_CHAPTERS.length - 1, index));
+      if (SHOWCASE_CHAPTERS[clamped]?.id !== 'timelapse') {
+        setBand2DemoRestorePending(false);
+      }
+      setChapterIndex(clamped);
     },
     [cancelAutoLoop]
   );
 
   const handlePrevChapter = useCallback(() => {
     cancelAutoLoop();
-    setChapterIndex((prev) => Math.max(0, prev - 1));
+    setChapterIndex((prev) => {
+      const next = Math.max(0, prev - 1);
+      if (SHOWCASE_CHAPTERS[next]?.id !== 'timelapse') {
+        setBand2DemoRestorePending(false);
+      }
+      return next;
+    });
   }, [cancelAutoLoop]);
 
   const handleNextChapter = useCallback(() => {
     cancelAutoLoop();
-    setChapterIndex((prev) => Math.min(SHOWCASE_CHAPTERS.length - 1, prev + 1));
+    setChapterIndex((prev) => {
+      const next = Math.min(SHOWCASE_CHAPTERS.length - 1, prev + 1);
+      if (SHOWCASE_CHAPTERS[next]?.id !== 'timelapse') {
+        setBand2DemoRestorePending(false);
+      }
+      return next;
+    });
   }, [cancelAutoLoop]);
 
   const handleToggleAutoLoop = useCallback(() => {
     if (reducedMotion) return;
-    setAutoLoopProgress(0);
     setAutoLoop((prev) => !prev);
   }, [reducedMotion]);
 
@@ -361,7 +439,11 @@ export function ShowcaseShell({
       } else if (e.key === ' ' && tag !== 'button') {
         e.preventDefault();
         if (chapterId === 'timelapse') {
-          if (expRunningRef.current) expPause();
+          if (hadPreexistingBand2Run) {
+            captureBand2BackupIfNeeded();
+            setBand2DemoRestorePending(true);
+          }
+          if (expStateRef.current.running) expPause();
           else expPlay();
         } else {
           handleToggleAutoLoop();
@@ -372,6 +454,8 @@ export function ShowcaseShell({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     chapterId,
+    hadPreexistingBand2Run,
+    captureBand2BackupIfNeeded,
     handleExit,
     handleNextChapter,
     handlePrevChapter,
@@ -439,42 +523,65 @@ export function ShowcaseShell({
     [cancelAutoLoop, updateLiveConfig]
   );
 
+  const ensureBand2ProtectedBeforeMutation = useCallback(() => {
+    if (hadPreexistingBand2Run) {
+      captureBand2BackupIfNeeded();
+      setBand2DemoRestorePending(true);
+    }
+  }, [hadPreexistingBand2Run, captureBand2BackupIfNeeded]);
+
   const handleTimelapsePlayPause = useCallback(() => {
     cancelAutoLoop();
-    if (expRunningRef.current) expPause();
+    ensureBand2ProtectedBeforeMutation();
+    if (expStateRef.current.running) expPause();
     else expPlay();
-  }, [cancelAutoLoop, expPause, expPlay]);
+  }, [cancelAutoLoop, ensureBand2ProtectedBeforeMutation, expPause, expPlay]);
 
   const handleTimelapseRestart = useCallback(() => {
     cancelAutoLoop();
+    // Always preserve any active user Band 2 run before resetting for Showcase demo
+    ensureBand2ProtectedBeforeMutation();
+    startedCleanDemoRef.current = true;
     expReset({
       syncFromLive: true,
       initialCondition: 'fresh',
       durationDays: 30,
-      speedMultiplier: expSpeedRef.current,
-      autoPlay: true,
+      speedMultiplier: expStateRef.current.speedMultiplier || 172800,
+      autoPlay: !reducedMotion,
     });
-  }, [cancelAutoLoop, expReset]);
+    if (reducedMotion) {
+      expSeek(18 * 86400);
+    }
+  }, [
+    cancelAutoLoop,
+    ensureBand2ProtectedBeforeMutation,
+    expReset,
+    reducedMotion,
+    expSeek,
+  ]);
 
   const handleTimelapseSeekDay = useCallback(
     (day: number) => {
       cancelAutoLoop();
+      ensureBand2ProtectedBeforeMutation();
       expSeek(day * 86400);
     },
-    [cancelAutoLoop, expSeek]
+    [cancelAutoLoop, ensureBand2ProtectedBeforeMutation, expSeek]
   );
 
   const handleTimelapseSpeedChange = useCallback(
     (multiplier: number) => {
       cancelAutoLoop();
+      ensureBand2ProtectedBeforeMutation();
       expSetSpeed(multiplier);
     },
-    [cancelAutoLoop, expSetSpeed]
+    [cancelAutoLoop, ensureBand2ProtectedBeforeMutation, expSetSpeed]
   );
 
   // Build authoritative ShowcaseDirectorState consumed by the single shared StudioScene <Canvas>
   const activeConfig = chapterId === 'timelapse' ? sim.experiment.config : sim.liveConfig;
-  const activeSnapshot = chapterId === 'timelapse' ? sim.experiment.snapshot : sim.reference.snapshot;
+  const activeSnapshot =
+    chapterId === 'timelapse' ? sim.experiment.snapshot : sim.reference.snapshot;
 
   const extraSceneChildren = useMemo(() => {
     if (use2D) return null;
@@ -539,7 +646,7 @@ export function ShowcaseShell({
     const director: ShowcaseDirectorState = {
       cameraPos: cameraSpec.pos,
       cameraTarget: cameraSpec.target,
-      explodeAmount: effectiveExplodeAmount,
+      explodeAmount: targetExplode,
       cutaway,
       l2Field: chapterId === 'porous-l2' ? activeL2Field : 'off',
       hideDefaultHud: true,
@@ -553,7 +660,7 @@ export function ShowcaseShell({
     chapterId,
     anatomyView,
     cameraSpec,
-    effectiveExplodeAmount,
+    targetExplode,
     activeL2Field,
     reducedMotion,
     chapter.defaultAutoOrbitSpeed,
@@ -568,9 +675,9 @@ export function ShowcaseShell({
       locale={locale}
       studioTheme={studioTheme}
       use2D={use2D}
+      lowBlur={lowBlur}
       cleanMode={cleanMode}
-      autoLoop={autoLoop}
-      autoLoopProgress={autoLoop && !reducedMotion ? autoLoopProgress : 0}
+      autoLoop={autoLoop && !reducedMotion}
       isFullscreen={isFullscreen}
       anatomyView={anatomyView}
       activeL2Field={activeL2Field}
@@ -579,6 +686,8 @@ export function ShowcaseShell({
       limitingDiagnosis={sim.reference.limitingDiagnosis}
       optimalResistanceOhm={sim.reference.polarizationAnalysis.optimalResistanceOhm}
       experiment={sim.experiment}
+      band2PreservedNotice={band2PreservedNotice}
+      band2DemoRestorePending={band2DemoRestorePending}
       onSelectChapter={handleSelectChapter}
       onPrevChapter={handlePrevChapter}
       onNextChapter={handleNextChapter}
