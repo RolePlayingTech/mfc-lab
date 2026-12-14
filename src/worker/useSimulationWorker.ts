@@ -464,6 +464,7 @@ export function useSimulationWorker(
     };
 
     const flushPendingLiveConfigIfReady = () => {
+      if (inFlightLiveReqIdRef.current !== null) return false;
       const queued = pendingLiveConfigRef.current;
       if (!queued || !workerRef.current) return false;
       pendingLiveConfigRef.current = null;
@@ -495,7 +496,10 @@ export function useSimulationWorker(
 
         // Stale-snapshot race guard: never let an intermediate slider reply overwrite newer pending edits
         const isAuthoritativeForLatest =
-          msg.requestId === 0 ||
+          (msg.requestId === 0 &&
+            !flushedNewer &&
+            pendingLiveConfigRef.current === null &&
+            inFlightLiveReqIdRef.current === null) ||
           (!flushedNewer &&
             pendingLiveConfigRef.current === null &&
             msg.requestId >= latestLiveReqIdRef.current);

@@ -107,6 +107,11 @@ describe('Phase 2 Scientific & Numerical Audit Regressions (A1–A10)', () => {
     expect(ambigCaps.resistanceUnit).toBeUndefined();
     expect(ambigCaps.ambiguousUnitColumns).toContain('R_MOHM');
 
+    // Mixed-case "mOHM" MUST also be flagged ambiguous (never silently leak into bare 'ohm' -> 1000x error!)
+    const ambigMixed = inferCsvColumnMapping(['R_ext (mOHM)', 'V (mV)', 'I (mA)']);
+    expect(ambigMixed.resistanceUnit).toBeUndefined();
+    expect(ambigMixed.ambiguousUnitColumns).toContain('R_ext (mOHM)');
+
     // End-to-end parseObservationCsv verifies 100 mOhm -> 0.1 Ohm vs 1 MOhm -> 1e6 Ohm (10^9x ratio per unit)
     const csvMilli = 'R_ext (mOhm),V_cell (mV)\n100,10\n200,20\n';
     const mapMilli = inferCsvColumnMapping(['R_ext (mOhm)', 'V_cell (mV)']);
@@ -183,6 +188,25 @@ describe('Phase 2 Scientific & Numerical Audit Regressions (A1–A10)', () => {
 
     const diagL2 = diagnoseLimitingMechanism(supCfgL2, supStateL2, supSnapL2);
     expect(diagL2.primaryMechanism).toBe('bio_or_cod_supply_limited');
+
+    // Adversarial fresh low-COD Geobacter sulfurreducens L2 case with pore substrate depletion
+    // (S_min << S_bulk, bioSupplyRelief10Pct >> anodePorousTransportRelief10Pct): MUST flag supply_limited
+    // and diagnose primary = bio_or_cod_supply_limited (never misclassify as anode_porous_transport_limited!)
+    const advGeoL2 = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L2' as const,
+      microbeId: 'geobacter_sulfurreducens_pca',
+      gdlId: 'ptfe-0dl',
+      initialCodKgPerM3: 0.08,
+      influentCodKgPerM3: 0.08,
+      externalResistanceOhm: 50,
+    };
+    const advGeoSt = createExperimentInitialState(advGeoL2, 'fresh');
+    const advGeoSnap = buildSnapshot(advGeoSt, advGeoL2, 'experiment');
+    expect(advGeoSnap.outputs.solverStatus).toBe('supply_limited');
+    const advGeoDiag = diagnoseLimitingMechanism(advGeoL2, advGeoSt, advGeoSnap);
+    expect(advGeoDiag.primaryMechanism).toBe('bio_or_cod_supply_limited');
+    expect(advGeoDiag.secondaryMechanism).not.toBe('anode_activation_or_biofilm_limited');
 
     // Compare O2-inhibited supply bound vs lower-O2 ptfe-8dl: ptfe-0dl has strictly lower supply bound due to O2 inhibition
     const supLowO2Cfg = { ...cloneConfig(supCfgL2), gdlId: 'ptfe-8dl' };

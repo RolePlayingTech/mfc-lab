@@ -376,16 +376,10 @@ export interface L2Workspace {
   readonly rO2MaxCell: Float64Array;
   /** Pre-allocated per-cell reaction rates & analytical Jacobian scratch (16 floats/cell, zero GC) */
   readonly cellRates: Float64Array;
-  readonly A: Float64Array[];
-  readonly B: Float64Array[];
-  readonly C: Float64Array[];
-  readonly D: Float64Array[];
   readonly invBC: Float64Array[];
   readonly invBD: Float64Array[];
   readonly Bmod: Float64Array;
   readonly Dmod: Float64Array;
-  readonly rhsCol: Float64Array;
-  readonly solCol: Float64Array;
   readonly aug4x9: Float64Array;
   hasWarmSolution: boolean;
   lastPhilL: number;
@@ -406,16 +400,10 @@ export function createL2Workspace(N: number = DEFAULT_L2_MESH_NODES): L2Workspac
     ivMaxCell: new Float64Array(nSafe),
     rO2MaxCell: new Float64Array(nSafe),
     cellRates: new Float64Array(16 * nSafe),
-    A: Array.from({ length: nSafe }, () => new Float64Array(16)),
-    B: Array.from({ length: nSafe }, () => new Float64Array(16)),
-    C: Array.from({ length: nSafe }, () => new Float64Array(16)),
-    D: Array.from({ length: nSafe }, () => new Float64Array(4)),
     invBC: Array.from({ length: nSafe }, () => new Float64Array(16)),
     invBD: Array.from({ length: nSafe }, () => new Float64Array(4)),
     Bmod: new Float64Array(16),
     Dmod: new Float64Array(4),
-    rhsCol: new Float64Array(4),
-    solCol: new Float64Array(4),
     aug4x9: new Float64Array(36),
     hasWarmSolution: false,
     lastPhilL: 0,
@@ -903,7 +891,9 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const hasElectroActivity =
     hasBiologicalCapacity && i0ProjCheck > 0 && jBioMaxProjApm2 > 0 && sBulk > 1e-9 && eRev > 1e-9;
 
-  // Biofilm-weighted O2-inhibited biological electron supply bound [A] evaluated at solved local O2(x)
+  // Biofilm-weighted O2-inhibited biological electron supply bound [A]:
+  //   computeO2InhSupplyBoundA() uses bulk feed Monod(S_bulk) (reported as electronSupplyBoundA)
+  //   computeLocalO2InhSupplyCapA() uses local pore Monod(S_i) to detect biofilm saturation under pore depletion
   const monodSBulk = sBulk > 1e-12 ? sBulk / (ks + sBulk) : 0;
   const computeO2InhSupplyBoundA = (): number => {
     if (!hasElectroActivity || monodSBulk <= 0) return 0;
@@ -911,6 +901,18 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const dxArea = dx * anodeArea;
     for (let i = 0; i < N; i++) {
       sum += ws.cellRates[16 * i + 4] * ivMaxCell[i] * monodSBulk * dxArea;
+    }
+    return sum;
+  };
+  const computeLocalO2InhSupplyCapA = (): number => {
+    if (!hasElectroActivity) return 0;
+    let sum = 0;
+    const dxArea = dx * anodeArea;
+    for (let i = 0; i < N; i++) {
+      const sPos = u[4 * i] > 0 ? u[4 * i] : 0;
+      if (sPos <= 1e-12) continue;
+      const monodSi = sPos / (ks + sPos);
+      sum += ws.cellRates[16 * i + 4] * ivMaxCell[i] * monodSi * dxArea;
     }
     return sum;
   };
@@ -1927,6 +1929,11 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     } else if (capSolved.inner.converged && !best.inner.converged) {
       // Unconstrained root lies in (capSolved.philL, philHi] without hitting iTransportMaxA
       best = solvePhilGivenO2(o2Cap.cO2Face, o2Cap.kmO2, capSolved.philL + 0.01, 1e-11, 1e-11, true);
+    } else if (best.inner.converged) {
+      // capSolved mutated ws.u and ws.cellRates in place but was rejected; re-sync workspace to best
+      const o2Best = computeCO2Face(best.I);
+      const syncedInner = solveInnerSafe(best.philL, best.cO2Face, o2Best.kmO2, 28, 1e-11);
+      best = { ...best, inner: syncedInner };
     }
   }
 
@@ -1961,9 +1968,13 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   ws.hasWarmSolution = finalConverged;
 
   const iSupplyO2InhA = computeO2InhSupplyBoundA();
+  const iSupplyLocalCapA = computeLocalO2InhSupplyCapA();
   const electronSupplyBoundA = Math.max(solvedI, iSupplyO2InhA);
   const isSupplyLimited =
-    finalConverged && !isTransportLimited && iSupplyO2InhA > 1e-12 && solvedI >= 0.95 * iSupplyO2InhA;
+    finalConverged &&
+    !isTransportLimited &&
+    ((iSupplyO2InhA > 1e-12 && solvedI >= 0.95 * iSupplyO2InhA) ||
+      (iSupplyLocalCapA > 1e-12 && solvedI >= 0.95 * iSupplyLocalCapA));
 
   const solverStatus: SolverStatus = !finalConverged
     ? 'no_feasible_solution'

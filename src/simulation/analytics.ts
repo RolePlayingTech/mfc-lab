@@ -1068,14 +1068,27 @@ export function diagnoseLimitingMechanism(
       lossV: outputs.l2Profile.solidOhmicDropV + outputs.l2Profile.poreIonicDropV,
     });
   }
+  if (!isL0 && Number.isFinite(sensitivities.bioSupplyRelief10PctDeltaPct)) {
+    internalCandidates.push({
+      regime: 'bio_or_cod_supply_limited',
+      deltaPct: sensitivities.bioSupplyRelief10PctDeltaPct ?? 0,
+      lossV: 0,
+    });
+  }
   internalCandidates.sort((a, b) => {
     if (Math.abs(b.deltaPct - a.deltaPct) > 1e-4) return b.deltaPct - a.deltaPct;
     return b.lossV - a.lossV;
   });
 
   const nonTransportLosses = internalCandidates
-    .filter((c) => c.regime !== 'cathode_o2_transport_limited')
-    .sort((a, b) => b.lossV - a.lossV);
+    .filter(
+      (c) =>
+        c.regime !== 'cathode_o2_transport_limited' && c.regime !== 'bio_or_cod_supply_limited'
+    )
+    .sort((a, b) => {
+      if (Math.abs(b.deltaPct - a.deltaPct) > 0.25) return b.deltaPct - a.deltaPct;
+      return b.lossV - a.lossV;
+    });
 
   let primaryMechanism: LimitingRegimeId;
   let secondaryMechanism: LimitingRegimeId | null = null;
@@ -1119,7 +1132,10 @@ export function diagnoseLimitingMechanism(
       analysis.loadMatchingFraction < 0.8
     ) {
       secondaryMechanism = 'external_load_dominated';
-    } else if (nonTransportLosses[0] && nonTransportLosses[0].lossV > 0.01) {
+    } else if (
+      nonTransportLosses[0] &&
+      (nonTransportLosses[0].deltaPct > 0.25 || nonTransportLosses[0].lossV > 0.01)
+    ) {
       secondaryMechanism = nonTransportLosses[0].regime;
     }
   } else if (

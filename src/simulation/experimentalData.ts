@@ -584,8 +584,8 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
         /milli[_-]?ohm/i.test(raw)
       ) {
         resistanceUnit = 'mohm';
-      } else if (/(?:^|[\s_([/])(?:m[_-]?ohm|M[_-]?OHM|MOHM)(?:$|[\s_)\]/])/.test(raw)) {
-        // Lowercase "mohm" or all-caps "MOHM" is genuinely ambiguous between mΩ and MΩ: never guess 10^9x!
+      } else if (/(?:^|[\s_([/])[mM][_-]?(?:[oO][hH][mM])(?:$|[\s_)\]/])/.test(raw)) {
+        // Any remaining m/M-prefixed ohm casing (e.g. "mohm", "MOHM", "mOHM") is ambiguous between mΩ and MΩ: never guess 10^9x or leak to Ω!
         ambiguous.push(h);
       } else if (/(kohm|k_ohm|kω)/.test(norm)) {
         resistanceUnit = 'kohm';
