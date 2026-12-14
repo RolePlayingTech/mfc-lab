@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
 import type { ReactorTopology } from '../../simulation/types.ts';
@@ -17,7 +17,7 @@ interface LegendItem {
   label: string;
 }
 
-export function ViewportLegend({
+export const ViewportLegend = memo(function ViewportLegend({
   topology,
   membraneMaterialId,
   selectedPart,
@@ -45,7 +45,7 @@ export function ViewportLegend({
       ? [{ part: 'membrane' as const, color: '#a5b4fc', label: t.reactorParts.membrane }]
       : []),
     { part: 'anodeChamber', color: '#8c6b3f', label: t.reactorParts.anodeChamber },
-    { part: 'externalCircuit', color: '#166534', label: t.reactorParts.externalCircuit },
+    { part: 'externalCircuit', color: '#334155', label: t.reactorParts.externalCircuit },
     { part: 'tieRods', color: '#94a3b8', label: t.reactorParts.tieRods },
     { part: 'tubing', color: '#cfc5b4', label: t.reactorParts.tubing },
     { part: 'referenceProbe', color: '#b91c1c', label: t.reactorParts.referenceProbe },
@@ -94,4 +94,4 @@ export function ViewportLegend({
       )}
     </div>
   );
-}
+});

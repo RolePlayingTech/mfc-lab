@@ -8,14 +8,20 @@ import type {
 import { SWEEP_PARAMETER_SPECS } from '../../simulation/sweeps.ts';
 import type { UncertaintyAnalysisResult } from '../../simulation/uncertainty.ts';
 
+const BLOB_REVOKE_DELAY_MS = 2000;
+
 export function triggerFileDownload(filename: string, content: string, mime: string): void {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
   a.click();
-  URL.revokeObjectURL(url);
+  // Defer revocation so Safari/WebKit finishes initiating the download before URL disposal
+  globalThis.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, BLOB_REVOKE_DELAY_MS);
 }
 
 function escapeXml(text: string): string {
@@ -26,12 +32,79 @@ function escapeXml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function resolveCssVarColor(raw: string, rootStyles: CSSStyleDeclaration | null): string {
+/**
+ * Authoritative light-background publication ink palette (WCAG AA/AAA on #ffffff).
+ * Used whenever publication SVGs are composited onto a light sheet so dark-mode
+ * UI CSS variables (pale text / dark surfaces) never produce illegible exports.
+ */
+const PUBLICATION_LIGHT_PALETTE: Readonly<Record<string, string>> = {
+  '--bg': '#ffffff',
+  '--surface': '#ffffff',
+  '--surface-elevated': '#f1f5f9',
+  '--surface-subtle': '#f8fafc',
+  '--border': '#cbd5e1',
+  '--text': '#0f172a',
+  '--muted': '#475569',
+  '--accent': '#0f766e',
+  '--accent-strong': '#115e59',
+  '--on-accent': '#ffffff',
+  '--accent-text': '#0f766e',
+  '--accent-soft': 'rgba(15, 118, 110, 0.11)',
+  '--chart-axis': '#94a3b8',
+  '--warning-bg': '#fef3c7',
+  '--warning-text': '#92400e',
+  '--warning-border': '#fcd34d',
+  '--danger-bg': '#fee2e2',
+  '--danger-text': '#991b1b',
+  '--success-bg': 'rgba(16, 185, 129, 0.12)',
+  '--success-text': '#065f46',
+  '--slot-a-bg': '#0f766e',
+  '--slot-a-text': '#ffffff',
+  '--slot-a-pill': '#0f766e',
+  '--slot-b-bg': '#6d28d9',
+  '--slot-b-text': '#ffffff',
+  '--slot-b-pill': '#6d28d9',
+  '--chart-blue': '#1d4ed8',
+  '--chart-teal': '#0f766e',
+  '--chart-amber': '#b45309',
+  '--chart-orange': '#c2410c',
+  '--chart-emerald': '#166534',
+  '--chart-violet': '#6d28d9',
+  '--chart-sky': '#0369a1',
+  '--chart-magenta': '#be185d',
+  '--chart-red': '#b91c1c',
+};
+
+function isLightHexColor(color: string): boolean {
+  const hex = color.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(hex)) return true;
+  const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luma >= 140;
+}
+
+function resolveCssVarColor(
+  raw: string,
+  rootStyles: CSSStyleDeclaration | null,
+  preferLightPublicationPalette: boolean
+): string {
   if (!raw || !raw.includes('var(')) return raw;
-  return raw.replace(/var\((--[a-zA-Z0-9_-]+)\)/g, (_, name: string) => {
-    const resolved = rootStyles?.getPropertyValue(name).trim();
-    return resolved && resolved.length > 0 ? resolved : '#334155';
-  });
+  return raw.replace(
+    /var\(\s*(--[a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)/g,
+    (_, name: string, fallback?: string) => {
+      if (preferLightPublicationPalette && name in PUBLICATION_LIGHT_PALETTE) {
+        return PUBLICATION_LIGHT_PALETTE[name];
+      }
+      const resolved = rootStyles?.getPropertyValue(name).trim();
+      if (resolved && resolved.length > 0) return resolved;
+      if (name in PUBLICATION_LIGHT_PALETTE) return PUBLICATION_LIGHT_PALETTE[name];
+      const cleanedFallback = fallback?.trim();
+      return cleanedFallback && cleanedFallback.length > 0 ? cleanedFallback : '#334155';
+    }
+  );
 }
 
 export interface PublicationSvgOptions {
@@ -53,25 +126,30 @@ export function buildPublicationSvg(
   options: PublicationSvgOptions
 ): string {
   const clone = svgElement.cloneNode(true) as SVGSVGElement;
+  const bg = options.backgroundColor ?? '#ffffff';
+  const useLightInkPalette = isLightHexColor(bg);
   const themedRoot =
     (svgElement.closest('.lab-shell') as HTMLElement | null) ??
     (typeof document !== 'undefined' ? document.documentElement : null);
+  const isDarkUiRoot = themedRoot?.classList.contains('theme-dark') ?? false;
   const computed =
-    typeof window !== 'undefined' && themedRoot ? window.getComputedStyle(themedRoot) : null;
+    typeof window !== 'undefined' && themedRoot && !(useLightInkPalette && isDarkUiRoot)
+      ? window.getComputedStyle(themedRoot)
+      : null;
 
-  // Resolve all CSS custom properties in attributes & inline styles
+  // Resolve all CSS custom properties in attributes & inline styles using publication-safe ink
   const colorAttrs = ['stroke', 'fill', 'stop-color', 'color'];
   const allNodes = [clone, ...Array.from(clone.querySelectorAll('*'))];
   for (const node of allNodes) {
     for (const attr of colorAttrs) {
       const val = node.getAttribute(attr);
       if (val && val.includes('var(')) {
-        node.setAttribute(attr, resolveCssVarColor(val, computed));
+        node.setAttribute(attr, resolveCssVarColor(val, computed, useLightInkPalette));
       }
     }
     const styleAttr = node.getAttribute('style');
     if (styleAttr && styleAttr.includes('var(')) {
-      node.setAttribute('style', resolveCssVarColor(styleAttr, computed));
+      node.setAttribute('style', resolveCssVarColor(styleAttr, computed, useLightInkPalette));
     }
   }
 
@@ -90,16 +168,16 @@ export function buildPublicationSvg(
   const scaledH = innerH * scale;
   const totalH = options.height ?? Math.round(headerH + scaledH + footerH + 12);
 
-  const bg = options.backgroundColor ?? '#ffffff';
-  const titleColor = '#0f172a';
-  const mutedColor = '#475569';
-  const borderColor = '#e2e8f0';
+  const titleColor = useLightInkPalette ? '#0f172a' : '#f1f5f9';
+  const mutedColor = useLightInkPalette ? '#475569' : '#94a3b8';
+  const borderColor = useLightInkPalette ? '#e2e8f0' : '#334155';
 
   const innerContent = clone.innerHTML;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}">
+<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}" color="${titleColor}">
   <style>
+    svg { color: ${titleColor}; }
     text { font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; }
   </style>
   <rect x="0" y="0" width="${totalW}" height="${totalH}" fill="${bg}" />

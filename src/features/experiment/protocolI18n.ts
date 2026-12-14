@@ -21,6 +21,11 @@ export interface ProtocolI18nDictionary {
   readonly applyInitialToLive: string;
   readonly dismissImport: string;
   readonly importInvalidTitle: string;
+  readonly importInvalidFallback: string;
+  readonly importFileTooLarge: string;
+  readonly importFileReadFailed: string;
+  readonly scopeToggleShow: string;
+  readonly scopeToggleHide: string;
   readonly loadedBand2Notice: string;
   readonly appliedLiveNotice: string;
 }
@@ -50,6 +55,11 @@ export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
     applyInitialToLive: 'Apply Initial Settings to Live Lab',
     dismissImport: 'Cancel',
     importInvalidTitle: 'Protocol manifest validation failed',
+    importInvalidFallback: 'Invalid protocol manifest',
+    importFileTooLarge: 'Protocol file exceeds the 5 MB safety limit.',
+    importFileReadFailed: 'Could not read the selected protocol file.',
+    scopeToggleShow: 'Show scope',
+    scopeToggleHide: 'Hide scope',
     loadedBand2Notice:
       'Protocol loaded into Band 2 at t = 0 (Band 1 Live Lab settings left untouched).',
     appliedLiveNotice: 'Initial protocol settings applied to Band 1 Live Lab.',
@@ -73,11 +83,16 @@ export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
     importDuration: 'Czas trwania',
     importInterventions: 'Interwencje',
     importSeed: 'Ziarno',
-    importFidelity: 'Wierność',
+    importFidelity: 'Poziom modelu',
     loadBand2Replay: 'Załaduj do Pasma 2 jako odtwarzanie protokołu',
     applyInitialToLive: 'Zastosuj ustawienia początkowe w Live Lab',
     dismissImport: 'Anuluj',
     importInvalidTitle: 'Błąd walidacji manifestu protokołu',
+    importInvalidFallback: 'Nieprawidłowy manifest protokołu',
+    importFileTooLarge: 'Plik protokołu przekracza limit bezpieczeństwa 5 MB.',
+    importFileReadFailed: 'Nie udało się odczytać wybranego pliku protokołu.',
+    scopeToggleShow: 'Pokaż zakres',
+    scopeToggleHide: 'Ukryj zakres',
     loadedBand2Notice:
       'Protokół załadowany do Pasma 2 w t = 0 (ustawienia Live Lab w Paśmie 1 bez zmian).',
     appliedLiveNotice: 'Początkowe ustawienia protokołu zastosowane w Paśmie 1 (Live Lab).',

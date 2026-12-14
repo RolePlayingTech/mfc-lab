@@ -1,3 +1,5 @@
+import { memo } from 'react';
+import { MOBILE_COPY } from '../../app/mobileCopy.ts';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
   DEFAULT_MFC_CONFIG,
@@ -20,7 +22,7 @@ interface ExplorePanelProps {
   onScrollToExperiment: () => void;
 }
 
-export function ExplorePanel({
+export const ExplorePanel = memo(function ExplorePanel({
   sim,
   t,
   locale,
@@ -33,19 +35,14 @@ export function ExplorePanel({
   const powerDensityMwM2 = snapshot.outputs.powerDensityWpm2 * 1000;
   const tempC = UnitConversions.kelvinToCelsius(config.temperatureK);
   const codMgL = UnitConversions.kgPerM3ToMgPerL(config.initialCodKgPerM3);
+  const analogies = MOBILE_COPY[locale].exploreAnalogies;
 
   const powerAnalogy =
     powerDensityMwM2 < 80
-      ? locale === 'pl'
-        ? 'Skala mikro-czujnika środowiskowego'
-        : 'Micro environmental sensor scale'
+      ? analogies.low
       : powerDensityMwM2 < 450
-        ? locale === 'pl'
-          ? 'Typowy wynik laboratoryjnego ogniwa MFC'
-          : 'Typical benchtop MFC lab performance'
-        : locale === 'pl'
-          ? 'Wysoka gęstość mocy (zasilanie czujnika IoT)'
-          : 'High power density (IoT sensor / low-power LED)';
+        ? analogies.mid
+        : analogies.high;
 
   const applyScenario = (scenarioId: (typeof EXPLORE_SCENARIOS)[number]['id']) => {
     const scenario = EXPLORE_SCENARIOS.find((s) => s.id === scenarioId);
@@ -213,4 +210,4 @@ export function ExplorePanel({
       )}
     </div>
   );
-}
+});

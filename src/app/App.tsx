@@ -1,8 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
-import { DynamicExperimentSection } from '../features/experiment/DynamicExperimentSection.tsx';
 import { ExplorePanel } from '../features/explore/ExplorePanel.tsx';
 import { LivePredictionBar } from '../features/lab/LivePredictionBar.tsx';
+import { PART_EXPLANATIONS } from '../features/lab/partExplanations.ts';
 import { ViewportLegend } from '../features/lab/ViewportLegend.tsx';
 import { ResearchPanel, type ResearchTabId } from '../features/research/ResearchPanel.tsx';
 import { detectInitialLocale, getDictionary } from '../i18n/index.ts';
@@ -17,12 +17,18 @@ import type {
   ShowcaseDirectorState,
   StudioTheme,
 } from '../scene/types.ts';
-import { cloneConfig } from '../simulation/engine.ts';
-import { parseSimulationJson, serializeSimulationJson } from '../simulation/serialization.ts';
-import type { ReactorTopology, SavedRun } from '../simulation/types.ts';
+import { cloneConfig, validateConfig } from '../simulation/engine.ts';
+import {
+  migrateSimulationConfig,
+  parseSimulationJson,
+  serializeSimulationJson,
+} from '../simulation/serialization.ts';
+import type { ReactorTopology, SavedRun, SimulationConfig } from '../simulation/types.ts';
 import { useSimulationWorker } from '../worker/useSimulationWorker.ts';
+import { MOBILE_COPY } from './mobileCopy.ts';
 
 type WorkspaceMode = AppMode | 'showcase';
+type MobileSection = 'reactor' | 'lab' | 'experiment';
 
 const LazyStudioScene = lazy(() =>
   import('../scene/StudioScene.tsx').then((m) => ({ default: m.StudioScene }))
@@ -30,6 +36,12 @@ const LazyStudioScene = lazy(() =>
 
 const LazyShowcaseShell = lazy(() =>
   import('../features/showcase/ShowcaseShell.tsx').then((m) => ({ default: m.ShowcaseShell }))
+);
+
+const LazyDynamicExperimentSection = lazy(() =>
+  import('../features/experiment/DynamicExperimentSection.tsx').then((m) => ({
+    default: m.DynamicExperimentSection,
+  }))
 );
 
 function detectInitialMode(): WorkspaceMode {
@@ -79,6 +91,7 @@ function formatWarningMessage(code: string, t: TranslationDictionary): string {
 }
 
 const RUNS_STORAGE_KEY = 'mfc-lab-saved-runs-v3';
+const MAX_STORED_RUNS = 20;
 
 function isWebGLAvailable(): boolean {
   try {
@@ -93,15 +106,122 @@ function isWebGLAvailable(): boolean {
   }
 }
 
+function sanitizeStoredRun(raw: unknown): SavedRun | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  if (typeof item.id !== 'string' || item.id.trim().length === 0) return null;
+  if (typeof item.name !== 'string' || item.name.trim().length === 0) return null;
+  if (item.kind !== 'reference' && item.kind !== 'experiment') return null;
+  if (!item.config || typeof item.config !== 'object') return null;
+  if (!item.snapshot || typeof item.snapshot !== 'object') return null;
+
+  const snap = item.snapshot as Record<string, unknown>;
+  const outputs = snap.outputs as Record<string, unknown> | undefined;
+  const state = snap.state as Record<string, unknown> | undefined;
+  const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  if (
+    !outputs ||
+    typeof outputs !== 'object' ||
+    !isFiniteNum(outputs.voltageV) ||
+    !isFiniteNum(outputs.currentDensityApm2) ||
+    !isFiniteNum(outputs.powerDensityWpm2) ||
+    !isFiniteNum(outputs.instantaneousCe) ||
+    !isFiniteNum(snap.coulombicEfficiency) ||
+    !state ||
+    typeof state !== 'object' ||
+    !isFiniteNum(state.timeS)
+  ) {
+    return null;
+  }
+
+  const rawCfg = item.config as Partial<SimulationConfig>;
+  const fallbackTopology: ReactorTopology =
+    rawCfg.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc';
+  const migratedCfg = migrateSimulationConfig(rawCfg, getPresetForTopology(fallbackTopology));
+  if (!validateConfig(migratedCfg).valid) return null;
+
+  const polarization = Array.isArray(item.polarization) ? item.polarization : [];
+  const createdAt =
+    typeof item.createdAt === 'string' && item.createdAt.length > 0
+      ? item.createdAt
+      : new Date().toISOString();
+  const safeHistory = Array.isArray(item.history)
+    ? (item.history as SavedRun['history'])
+    : undefined;
+  const safeEvents = Array.isArray(item.events)
+    ? (item.events as SavedRun['events'])
+    : undefined;
+
+  return {
+    ...(item as unknown as SavedRun),
+    id: item.id,
+    name: item.name,
+    createdAt,
+    kind: item.kind,
+    config: migratedCfg,
+    polarization: polarization as SavedRun['polarization'],
+    ...(safeHistory !== undefined ? { history: safeHistory } : { history: undefined }),
+    ...(safeEvents !== undefined ? { events: safeEvents } : { events: undefined }),
+  };
+}
+
 function loadStoredRuns(): SavedRun[] {
   try {
     const raw = window.localStorage.getItem(RUNS_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = parseSimulationJson<SavedRun[]>(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+    const parsed = parseSimulationJson<unknown>(raw);
+    if (!Array.isArray(parsed)) return [];
+    const validRuns: SavedRun[] = [];
+    for (const entry of parsed) {
+      if (validRuns.length >= MAX_STORED_RUNS) break;
+      const clean = sanitizeStoredRun(entry);
+      if (clean) validRuns.push(clean);
+    }
+    return validRuns;
   } catch {
     return [];
   }
+}
+
+function persistStoredRuns(runs: SavedRun[]): void {
+  const capped = runs.slice(0, MAX_STORED_RUNS);
+  try {
+    window.localStorage.setItem(RUNS_STORAGE_KEY, serializeSimulationJson(capped));
+  } catch {
+    // Storage quota guard: retry without heavy trajectory histories on older saved runs
+    try {
+      const compact = capped.map((run, idx) =>
+        idx >= 3 && run.history ? { ...run, history: run.history.slice(-2) } : run
+      );
+      window.localStorage.setItem(RUNS_STORAGE_KEY, serializeSimulationJson(compact));
+    } catch {
+      // Ignore storage quota errors in restricted browsing modes
+    }
+  }
+}
+
+const COMPACT_VIEWPORT_QUERY = '(max-width: 899px)';
+
+function subscribeCompactViewport(onStoreChange: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mq = window.matchMedia(COMPACT_VIEWPORT_QUERY);
+  mq.addEventListener('change', onStoreChange);
+  return () => mq.removeEventListener('change', onStoreChange);
+}
+
+function getCompactViewportSnapshot(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia(COMPACT_VIEWPORT_QUERY).matches;
+}
+
+function useIsCompactViewport(): boolean {
+  return useSyncExternalStore(
+    subscribeCompactViewport,
+    getCompactViewportSnapshot,
+    () => false
+  );
 }
 
 export function App() {
@@ -112,6 +232,8 @@ export function App() {
   const lastLabModeRef = useRef<AppMode>('research');
   const [showcaseDirector, setShowcaseDirector] = useState<ShowcaseDirectorState | null>(null);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileSection, setMobileSection] = useState<MobileSection>('reactor');
+  const [mobilePeek3D, setMobilePeek3D] = useState(false);
   const [researchTab, setResearchTab] = useState<ResearchTabId>('parameters');
   const [studioTheme, setStudioTheme] = useState<StudioTheme>('light');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('overview');
@@ -122,22 +244,31 @@ export function App() {
   const [use2D, setUse2D] = useState<boolean>(() => !webglSupported);
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
 
+  const isCompactViewport = useIsCompactViewport();
   const isShowcase = mode === 'showcase';
 
-  const handleSelectMode = useCallback((nextMode: WorkspaceMode) => {
-    if (nextMode !== 'showcase') {
-      lastLabModeRef.current = nextMode;
-      setShowcaseDirector(null);
-      if (typeof window !== 'undefined') {
-        const url = new URL(window.location.href);
-        if (url.searchParams.get('mode') === 'showcase') {
-          url.searchParams.delete('mode');
-          window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  const handleSelectMode = useCallback(
+    (nextMode: WorkspaceMode) => {
+      if (nextMode !== 'showcase') {
+        lastLabModeRef.current = nextMode;
+        setShowcaseDirector(null);
+        if (typeof window !== 'undefined') {
+          const url = new URL(window.location.href);
+          if (url.searchParams.get('mode') === 'showcase') {
+            url.searchParams.delete('mode');
+            window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+          }
+        }
+        if (isCompactViewport && mode !== 'showcase' && nextMode !== mode) {
+          setMobileSection('lab');
+          // Keep live reactor preview visible above the switched Explore/Research workbench
+          setMobilePeek3D(true);
         }
       }
-    }
-    setMode(nextMode);
-  }, []);
+      setMode(nextMode);
+    },
+    [isCompactViewport, mode]
+  );
 
   const handleExitShowcase = useCallback(() => {
     handleSelectMode(lastLabModeRef.current);
@@ -163,14 +294,11 @@ export function App() {
   }, [mode, researchTab]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(RUNS_STORAGE_KEY, serializeSimulationJson(runs.slice(0, 20)));
-    } catch {
-      // Ignore storage quota errors in restricted browsing modes
-    }
+    persistStoredRuns(runs);
   }, [runs]);
 
   const t = getDictionary(locale);
+  const mc = MOBILE_COPY[locale];
   const sim = useSimulationWorker(DEFAULT_MFC_CONFIG);
 
   const liveCfg = sim.liveConfig;
@@ -182,15 +310,33 @@ export function App() {
   const sceneConfig = sceneSource === 'experiment' ? expState.config : liveCfg;
   const sceneSnapshot = sceneSource === 'experiment' ? expState.snapshot : refSnap;
 
-  const scrollToExperiment = () => {
-    const el = document.getElementById('dynamic-experiment');
-    if (el) {
-      const reducedMotion =
-        typeof window !== 'undefined' &&
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+  const scrollToExperiment = useCallback(() => {
+    if (isCompactViewport) {
+      setMobileSection('experiment');
+      setMobilePeek3D(false);
     }
-  };
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const scrollNow = () => {
+      const el = document.getElementById('dynamic-experiment');
+      if (el) {
+        el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+      }
+    };
+    if (isCompactViewport) {
+      window.requestAnimationFrame(scrollNow);
+    } else {
+      scrollNow();
+    }
+  }, [isCompactViewport]);
+
+  const handleSelectMobileSection = useCallback((next: MobileSection) => {
+    setMobileSection(next);
+    if (next !== 'lab') {
+      setMobilePeek3D(false);
+    }
+  }, []);
 
   const handleTopologySwitch = (topology: ReactorTopology) => {
     if (liveCfg.topology === topology) return;
@@ -198,27 +344,29 @@ export function App() {
     setSelectedPart(null);
   };
 
-  const handleSaveReferenceRun = () => {
+  // Pair reference.config (not ahead liveConfig) with reference snapshot & polarization
+  const handleSaveReferenceRun = useCallback(() => {
+    const refCfg = sim.reference.config;
     const id = `ref-${Date.now()}`;
-    const name = `${t.topologies[liveCfg.topology].shortName} (${t.research.runs.kindReference})`;
+    const name = `${t.topologies[refCfg.topology].shortName} (${t.research.runs.kindReference})`;
     const saved: SavedRun = {
       id,
       name,
       createdAt: new Date().toISOString(),
       kind: 'reference',
-      config: cloneConfig(liveCfg),
-      snapshot: refSnap,
+      config: cloneConfig(refCfg),
+      snapshot: sim.reference.snapshot,
       polarization: sim.reference.polarization,
     };
-    setRuns((prev) => [saved, ...prev].slice(0, 20));
+    setRuns((prev) => [saved, ...prev].slice(0, MAX_STORED_RUNS));
     if (!slotAId) setSlotAId(id);
     else if (!slotBId) setSlotBId(id);
-  };
+  }, [sim.reference, slotAId, slotBId, t]);
 
-  const handleSaveExperimentTrajectory = () => {
+  const handleSaveExperimentTrajectory = useCallback(() => {
     const id = `exp-${Date.now()}`;
     const condLabel = t.experiment.inoculum[expState.initialCondition];
-    const name = `${t.topologies[expState.config.topology].shortName} · ${condLabel} (${expDays.toFixed(1)}d)`;
+    const name = `${t.topologies[expState.config.topology].shortName} · ${condLabel} (${expDays.toFixed(1)}${t.experiment.controls.dayShort})`;
     const saved: SavedRun = {
       id,
       name,
@@ -233,10 +381,10 @@ export function App() {
       events: [...expState.events],
       stabilization: expState.stabilization,
     };
-    setRuns((prev) => [saved, ...prev].slice(0, 20));
+    setRuns((prev) => [saved, ...prev].slice(0, MAX_STORED_RUNS));
     if (!slotAId) setSlotAId(id);
     else if (!slotBId) setSlotBId(id);
-  };
+  }, [expDays, expState, slotAId, slotBId, t]);
 
   const handleQuickPairCompare = () => {
     sim.runQuickPairCompare(
@@ -263,11 +411,14 @@ export function App() {
           polarization: res.airPolarization,
         };
 
-        setRuns((prev) => [runB, runA, ...prev].slice(0, 20));
+        setRuns((prev) => [runB, runA, ...prev].slice(0, MAX_STORED_RUNS));
         setSlotAId(runA.id);
         setSlotBId(runB.id);
         setMode('research');
         setResearchTab('runs');
+        if (isCompactViewport) {
+          setMobileSection('lab');
+        }
       },
       { mode: 'reference' }
     );
@@ -288,8 +439,24 @@ export function App() {
       ? t.experiment.runState.ready
       : `${t.experiment.runState[expState.runState]} · ${expDays.toFixed(1)}${t.experiment.controls.dayShort}`;
 
+  // On mobile Reactor view, render Part Inspector right beneath the reactor viewport
+  // so 3D/2D part taps give immediate feedback without duplicating data-testid="part-inspector-card".
+  const showMobileViewportPartInspector =
+    isCompactViewport && !isShowcase && mobileSection === 'reactor' && selectedPart !== null;
+  const sidePanelSelectedPart = showMobileViewportPartInspector ? null : selectedPart;
+
+  const shellClasses = [
+    'lab-shell',
+    `theme-${studioTheme}`,
+    isShowcase ? 'is-showcase-mode' : '',
+    `mobile-section-${mobileSection}`,
+    mobilePeek3D && mobileSection === 'lab' ? 'mobile-peek-3d' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className={`lab-shell theme-${studioTheme}${isShowcase ? ' is-showcase-mode' : ''}`}>
+    <div className={shellClasses} data-mobile-section={mobileSection}>
       {/* Primary Top Bar */}
       <header className="top-bar">
         <div className="brand-group">
@@ -305,9 +472,14 @@ export function App() {
                 type="button"
                 className={liveCfg.topology === topo ? 'active' : ''}
                 aria-pressed={liveCfg.topology === topo}
+                aria-label={t.topologies[topo].shortName}
+                data-testid={`topology-${topo}`}
                 onClick={() => handleTopologySwitch(topo)}
               >
-                {t.topologies[topo].shortName}
+                <span className="topo-label-full">{t.topologies[topo].shortName}</span>
+                <span className="topo-label-compact" aria-hidden="true">
+                  {mc.topologyCompact[topo]}
+                </span>
               </button>
             ))}
           </div>
@@ -338,7 +510,7 @@ export function App() {
               data-testid="mode-showcase-pill"
               onClick={() => handleSelectMode('showcase')}
             >
-              {locale === 'pl' ? 'Pokaz' : 'Showcase'}
+              {mc.showcasePill}
             </button>
           </div>
 
@@ -425,6 +597,103 @@ export function App() {
         </div>
       </header>
 
+      {/* Mobile & Portrait-Tablet Sticky Dock: Workspace Switcher + Live-KPI Mini-Bar (hidden on desktop >= 900px) */}
+      {!isShowcase && (
+        <nav
+          className="mobile-sticky-dock"
+          aria-label={mc.mobileTabs.navAriaLabel}
+          data-testid="mobile-sticky-dock"
+        >
+          <div
+            className="segmented mobile-workspace-nav"
+            role="group"
+            aria-label={mc.mobileTabs.navAriaLabel}
+            data-testid="mobile-workspace-nav"
+          >
+            <button
+              type="button"
+              className={mobileSection === 'reactor' ? 'active' : ''}
+              aria-pressed={mobileSection === 'reactor'}
+              data-testid="mobile-nav-reactor"
+              onClick={() => handleSelectMobileSection('reactor')}
+            >
+              {mc.mobileTabs.reactor}
+            </button>
+            <button
+              type="button"
+              className={mobileSection === 'lab' ? 'active' : ''}
+              aria-pressed={mobileSection === 'lab'}
+              data-testid="mobile-nav-lab"
+              onClick={() => handleSelectMobileSection('lab')}
+            >
+              {mc.mobileTabs.lab}
+            </button>
+            <button
+              type="button"
+              className={mobileSection === 'experiment' ? 'active' : ''}
+              aria-pressed={mobileSection === 'experiment'}
+              data-testid="mobile-nav-experiment"
+              onClick={() => handleSelectMobileSection('experiment')}
+            >
+              <span>{mc.mobileTabs.experiment}</span>
+              {expState.runState !== 'ready' && (
+                <span className="mobile-nav-badge">
+                  {expDays.toFixed(0)}
+                  {t.experiment.controls.dayShort}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {mobileSection === 'lab' && (
+            <div
+              className="mobile-live-kpi-strip"
+              role="region"
+              aria-label={mc.stickyKpi.regionAriaLabel}
+              data-testid="mobile-sticky-kpi-bar"
+            >
+              <div className="mobile-live-kpi-metrics">
+                <span className="mobile-kpi-item" data-testid="mobile-kpi-voltage">
+                  <span className="mobile-kpi-key">V</span>
+                  <strong>
+                    {(refSnap.outputs.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+                  </strong>
+                </span>
+                <span className="mobile-kpi-item" data-testid="mobile-kpi-current">
+                  <span className="mobile-kpi-key">j</span>
+                  <strong>
+                    {refSnap.anodeCurrentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                  </strong>
+                </span>
+                <span className="mobile-kpi-item" data-testid="mobile-kpi-power">
+                  <span className="mobile-kpi-key">P</span>
+                  <strong>
+                    {refSnap.powerDensityMWPerM2.toFixed(1)} {t.units.milliwattsPerM2}
+                  </strong>
+                </span>
+                <span
+                  className="mobile-kpi-regime"
+                  data-testid="mobile-kpi-regime"
+                  data-regime-id={sim.reference.limitingDiagnosis.primaryMechanism}
+                >
+                  {t.research.diagnostics.regimes[sim.reference.limitingDiagnosis.primaryMechanism]}
+                </span>
+              </div>
+              <button
+                type="button"
+                className={`btn-small mobile-peek-btn${mobilePeek3D ? ' active' : ''}`}
+                data-testid="mobile-peek-3d-btn"
+                aria-pressed={mobilePeek3D}
+                aria-label={mobilePeek3D ? mc.stickyKpi.peekAriaHide : mc.stickyKpi.peekAriaShow}
+                onClick={() => setMobilePeek3D((prev) => !prev)}
+              >
+                {mobilePeek3D ? mc.stickyKpi.hide3d : mc.stickyKpi.peek3d}
+              </button>
+            </div>
+          )}
+        </nav>
+      )}
+
       {/* Band 1: Primary Live-Reference Laboratory */}
       <main className="workspace" aria-label={t.reference.badge}>
         <section className="viewport-area">
@@ -441,6 +710,7 @@ export function App() {
                   type="button"
                   className={sceneSource === 'reference' ? 'active' : ''}
                   aria-pressed={sceneSource === 'reference'}
+                  data-testid="scene-source-reference"
                   onClick={() => setSceneSource('reference')}
                 >
                   {t.visualModes.sceneLiveReference}
@@ -449,6 +719,7 @@ export function App() {
                   type="button"
                   className={sceneSource === 'experiment' ? 'active' : ''}
                   aria-pressed={sceneSource === 'experiment'}
+                  data-testid="scene-source-experiment"
                   onClick={() => setSceneSource('experiment')}
                 >
                   {t.visualModes.sceneExperiment} ({expDays.toFixed(1)}
@@ -463,7 +734,7 @@ export function App() {
                 aria-expanded={mobileToolsOpen}
                 onClick={() => setMobileToolsOpen((prev) => !prev)}
               >
-                {locale === 'pl' ? 'Narzędzia' : 'Tools'} {mobileToolsOpen ? '▴' : '▾'}
+                {mc.mobileTools} {mobileToolsOpen ? '▴' : '▾'}
               </button>
             </div>
 
@@ -540,8 +811,8 @@ export function App() {
           <div className="canvas-frame">
             <div className="scene-source-overlay" data-testid="scene-source-overlay">
               {sceneSource === 'experiment'
-                ? `${t.visualModes.sceneExperiment} · ${t.experiment.events.appliedAtDay} ${expDays.toFixed(1)} (${(sceneSnapshot.biofilmCoverage * 100).toFixed(0)}% ${t.metrics.biofilmProxy})`
-                : `${t.visualModes.sceneLiveReference} · ${sceneConfig.fidelity === 'L0' ? 'L0' : '65% X_max'}`}
+                ? `${t.visualModes.sceneExperiment} · ${sceneConfig.fidelity} · ${t.experiment.events.appliedAtDay} ${expDays.toFixed(1)} (${(sceneSnapshot.biofilmCoverage * 100).toFixed(0)}% ${t.metrics.biofilmProxy})`
+                : `${t.visualModes.sceneLiveReference} · ${sceneConfig.fidelity}${sceneConfig.fidelity === 'L0' ? '' : ' · 65% X_max'}`}
             </div>
 
             {use2D ? (
@@ -605,7 +876,13 @@ export function App() {
 
             {/* Lazy-Loaded Dedicated Showcase / Presentation Mode Overlay (zero bundle cost outside Showcase) */}
             {isShowcase && (
-              <Suspense fallback={null}>
+              <Suspense
+                fallback={
+                  <div className="showcase-loading-fallback" role="status">
+                    {mc.loading.showcaseMode}
+                  </div>
+                }
+              >
                 <LazyShowcaseShell
                   sim={sim}
                   locale={locale}
@@ -622,81 +899,128 @@ export function App() {
             )}
           </div>
 
-          {sim.error && (
-            <div className="banner-error" role="alert">
-              {sim.error}
-            </div>
-          )}
-          {!webglSupported && (
-            <div className="banner-warning" role="status" data-warning-code="webgl_fallback_active">
-              {t.warnings.webglFallbackActive}
-            </div>
-          )}
-          {refSnap.warnings.length > 0 && (
-            <div className="banner-warning" role="status">
-              {refSnap.warnings.map((code) => (
-                <div key={code} data-warning-code={code}>
-                  {formatWarningMessage(code, t)}
-                </div>
-              ))}
-            </div>
+          {showMobileViewportPartInspector && selectedPart && (
+            <section
+              className="card card-accent part-inspector-card mobile-part-inspector"
+              data-testid="part-inspector-card"
+            >
+              <div className="row-between">
+                <h4>{t.reactorParts[selectedPart]}</h4>
+                <button
+                  type="button"
+                  className="btn-small"
+                  aria-label={t.reactorParts.closeInspector}
+                  onClick={() => setSelectedPart(null)}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="anatomy-text">{PART_EXPLANATIONS[locale][selectedPart]}</p>
+            </section>
           )}
 
-          {/* Live Developed-Biofilm Reference KPI Strip with Literature p10-p90 Overlays */}
-          <LivePredictionBar
-            config={liveCfg}
-            snapshot={refSnap}
-            dominantLoss={sim.reference.dominantLoss}
-            limitingDiagnosis={sim.reference.limitingDiagnosis}
-            t={t}
-          />
+          {!isShowcase && (
+            <>
+              {sim.error && (
+                <div className="banner-error" role="alert">
+                  {sim.error}
+                </div>
+              )}
+              {!webglSupported && (
+                <div
+                  className="banner-warning"
+                  role="status"
+                  data-warning-code="webgl_fallback_active"
+                >
+                  {t.warnings.webglFallbackActive}
+                </div>
+              )}
+              {refSnap.warnings.length > 0 && (
+                <div className="banner-warning" role="status">
+                  {refSnap.warnings.map((code) => (
+                    <div key={code} data-warning-code={code}>
+                      {formatWarningMessage(code, t)}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Live Developed-Biofilm Reference KPI Strip with Literature p10-p90 Overlays */}
+              <LivePredictionBar
+                config={sim.reference.config}
+                snapshot={refSnap}
+                dominantLoss={sim.reference.dominantLoss}
+                limitingDiagnosis={sim.reference.limitingDiagnosis}
+                t={t}
+                locale={locale}
+              />
+            </>
+          )}
         </section>
 
-        {/* Right Workbench Side Panel */}
-        <aside className="side-panel" ref={sidePanelRef}>
-          {mode === 'explore' ? (
-            <ExplorePanel
-              sim={sim}
-              t={t}
-              locale={locale}
-              selectedPart={selectedPart}
-              onClearSelectedPart={() => setSelectedPart(null)}
-              onScrollToExperiment={scrollToExperiment}
-            />
-          ) : (
-            <ResearchPanel
-              sim={sim}
-              t={t}
-              locale={locale}
-              activeTab={researchTab}
-              onTabChange={setResearchTab}
-              selectedPart={selectedPart}
-              onClearSelectedPart={() => setSelectedPart(null)}
-              onScrollToExperiment={scrollToExperiment}
-              runs={runs}
-              slotAId={slotAId}
-              slotBId={slotBId}
-              onSaveCurrentRun={handleSaveReferenceRun}
-              onQuickPairCompare={handleQuickPairCompare}
-              onAssignA={setSlotAId}
-              onAssignB={setSlotBId}
-              onLoadRun={handleLoadRun}
-              onDeleteRun={handleDeleteRun}
-            />
-          )}
-        </aside>
+        {/* Right Workbench Side Panel (unmounted during Showcase to eliminate hidden re-renders) */}
+        {!isShowcase && (
+          <aside className="side-panel" ref={sidePanelRef}>
+            {mode === 'explore' ? (
+              <ExplorePanel
+                sim={sim}
+                t={t}
+                locale={locale}
+                selectedPart={sidePanelSelectedPart}
+                onClearSelectedPart={() => setSelectedPart(null)}
+                onScrollToExperiment={scrollToExperiment}
+              />
+            ) : (
+              <ResearchPanel
+                sim={sim}
+                t={t}
+                locale={locale}
+                activeTab={researchTab}
+                onTabChange={setResearchTab}
+                selectedPart={sidePanelSelectedPart}
+                onClearSelectedPart={() => setSelectedPart(null)}
+                onScrollToExperiment={scrollToExperiment}
+                runs={runs}
+                slotAId={slotAId}
+                slotBId={slotBId}
+                onSaveCurrentRun={handleSaveReferenceRun}
+                onQuickPairCompare={handleQuickPairCompare}
+                onAssignA={setSlotAId}
+                onAssignB={setSlotBId}
+                onLoadRun={handleLoadRun}
+                onDeleteRun={handleDeleteRun}
+              />
+            )}
+          </aside>
+        )}
       </main>
 
-      {/* Band 2: Separate Optional Time-Dependent Experiment Section */}
-      <DynamicExperimentSection
-        sim={sim}
-        t={t}
-        locale={locale}
-        sceneSource={sceneSource}
-        onSceneSourceChange={setSceneSource}
-        savedRuns={runs}
-        onSaveExperimentTrajectory={handleSaveExperimentTrajectory}
-      />
+      {/* Band 2: Separate Optional Time-Dependent Experiment Section (lazy-loaded & unmounted during Showcase) */}
+      {!isShowcase && (
+        <Suspense
+          fallback={
+            <section
+              id="dynamic-experiment"
+              className="experiment-band experiment-loading-skeleton"
+              role="status"
+            >
+              <div className="card">
+                <p className="muted">{mc.loading.experimentBand}</p>
+              </div>
+            </section>
+          }
+        >
+          <LazyDynamicExperimentSection
+            sim={sim}
+            t={t}
+            locale={locale}
+            sceneSource={sceneSource}
+            onSceneSourceChange={setSceneSource}
+            savedRuns={runs}
+            onSaveExperimentTrajectory={handleSaveExperimentTrajectory}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
