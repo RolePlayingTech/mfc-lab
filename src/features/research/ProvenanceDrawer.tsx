@@ -1,16 +1,11 @@
 import type { ProvenancedQuantity } from '../../data/catalogs/provenance.ts';
 import { CATALOG_SCHEMA_VERSION } from '../../data/catalogs/materials.ts';
-import type { TranslationDictionary } from '../../i18n/types.ts';
+import { formatCompactLocaleNumber } from '../../i18n/format.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 
 /** Shared collapsible provenance inspector for catalogue quantities (value, range, status, basis). */
-export function formatCompactNumber(v: number): string {
-  if (!Number.isFinite(v)) return '—';
-  if (v === 0) return '0';
-  const abs = Math.abs(v);
-  if (abs < 1e-2 || abs >= 1e5) return v.toExponential(2);
-  if (abs >= 100) return v.toFixed(0);
-  if (abs >= 10) return v.toFixed(1);
-  return String(Number(v.toPrecision(3)));
+export function formatCompactNumber(v: number, locale: Locale = 'en'): string {
+  return formatCompactLocaleNumber(v, locale);
 }
 
 export interface ProvenanceRowItem {
@@ -23,6 +18,7 @@ export interface ProvenanceRowItem {
 interface ProvenanceDrawerProps {
   testId: string;
   t: TranslationDictionary;
+  locale?: Locale;
   badgeText?: string;
   metaItems?: readonly { label: string; value: string }[];
   rows: readonly ProvenanceRowItem[];
@@ -34,6 +30,7 @@ interface ProvenanceDrawerProps {
 export function ProvenanceDrawer({
   testId,
   t,
+  locale = 'en',
   badgeText,
   metaItems,
   rows,
@@ -70,10 +67,10 @@ export function ProvenanceDrawer({
             const unitSuffix = quantity.unit === '1' ? '[-]' : quantity.unit;
             const valueDisplay = isUnknown
               ? pi.unknownValue
-              : `${formatCompactNumber(quantity.value!)} ${unitSuffix}`;
+              : `${formatCompactNumber(quantity.value!, locale)} ${unitSuffix}`;
             const rangeDisplay =
               quantity.range !== undefined
-                ? `[${formatCompactNumber(quantity.range[0])}–${formatCompactNumber(quantity.range[1])}]`
+                ? `[${formatCompactNumber(quantity.range[0], locale)}–${formatCompactNumber(quantity.range[1], locale)}]`
                 : null;
             const isInfoOnly = !quantity.contextOnly && quantity.basis === 'BET_N2';
             return (

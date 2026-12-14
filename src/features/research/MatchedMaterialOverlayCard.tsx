@@ -1,5 +1,7 @@
+import { memo } from 'react';
 import { ANODE_MATERIALS, CATHODE_MATERIALS } from '../../data/catalogs/materials.ts';
-import type { TranslationDictionary } from '../../i18n/types.ts';
+import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type {
   MatchedMaterialCompareKind,
   MatchedMaterialCompareResult,
@@ -18,12 +20,7 @@ interface MatchedMaterialOverlayCardProps {
   onAxisChange: (nextAxis: MatchedOverlayAxis) => void;
   onCompareMaterialChange: (nextId: string) => void;
   t: TranslationDictionary;
-}
-
-function fmtSigned(val: number, digits = 1, unit = ''): string {
-  const prefix = val > 0 ? '+' : '';
-  const suffix = unit === '%' ? '%' : unit ? ` ${unit}` : '';
-  return `${prefix}${val.toFixed(digits)}${suffix}`;
+  locale?: Locale;
 }
 
 function formatOverlayBadgeName(
@@ -31,22 +28,23 @@ function formatOverlayBadgeName(
   kind: MatchedMaterialCompareKind,
   loadingMgPerCm2: number | null,
   mgPerCm2Unit: string,
-  bareTag: string
+  bareTag: string,
+  locale: Locale
 ): string {
   if (kind !== 'cathode') return materialName;
   const cleanName = materialName.replace(/\s*\([^)]*mg\/cm²\)\s*$/i, '').trim();
   if (loadingMgPerCm2 === null) {
     return `${cleanName} (${bareTag})`;
   }
-  return `${cleanName} (${loadingMgPerCm2.toFixed(1)} ${mgPerCm2Unit})`;
+  return `${cleanName} (${formatFixedLocale(loadingMgPerCm2, 1, locale)} ${mgPerCm2Unit})`;
 }
 
-function fmtResistance(rOhm: number | null, unit: string): string {
+function fmtResistance(rOhm: number | null, unit: string, locale: Locale): string {
   if (rOhm === null || !Number.isFinite(rOhm)) return '—';
-  return `${rOhm >= 100 ? rOhm.toFixed(0) : rOhm.toFixed(1)} ${unit}`;
+  return `${formatFixedLocale(rOhm, rOhm >= 100 ? 0 : 1, locale)} ${unit}`;
 }
 
-export function MatchedMaterialOverlayCard({
+export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCard({
   config,
   axis,
   compareMaterialId,
@@ -56,6 +54,7 @@ export function MatchedMaterialOverlayCard({
   onAxisChange,
   onCompareMaterialChange,
   t,
+  locale = 'en',
 }: MatchedMaterialOverlayCardProps) {
   const mc = t.research.diagnostics.matchedCompare;
   const regimes = t.research.diagnostics.regimes;
@@ -138,7 +137,8 @@ export function MatchedMaterialOverlayCard({
                     result.kind,
                     result.sideA.catalystLoadingMgPerCm2,
                     t.units.mgPerCm2,
-                    mc.bareCatalystTag
+                    mc.bareCatalystTag,
+                    locale
                   )}
                 </span>
                 <span className="pill pill-b">
@@ -148,7 +148,8 @@ export function MatchedMaterialOverlayCard({
                     result.kind,
                     result.sideB.catalystLoadingMgPerCm2,
                     t.units.mgPerCm2,
-                    mc.bareCatalystTag
+                    mc.bareCatalystTag,
+                    locale
                   )}
                 </span>
               </div>
@@ -166,34 +167,50 @@ export function MatchedMaterialOverlayCard({
                   <tr>
                     <td>{mc.fixedLoadPowerRow}</td>
                     <td>
-                      {result.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2.toFixed(1)}{' '}
+                      {formatFixedLocale(
+                        result.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
+                        1,
+                        locale
+                      )}{' '}
                       {t.units.milliwattsPerM2}
                     </td>
                     <td>
-                      {result.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2.toFixed(1)}{' '}
+                      {formatFixedLocale(
+                        result.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
+                        1,
+                        locale
+                      )}{' '}
                       {t.units.milliwattsPerM2}
                     </td>
                     <td className={result.deltaFixedLoadPowerMWpm2 >= 0 ? 'delta-pos' : 'delta-neg'}>
-                      {fmtSigned(result.deltaFixedLoadPowerMWpm2, 1)}
+                      {formatSignedLocale(result.deltaFixedLoadPowerMWpm2, 1, locale)}
                       {result.deltaFixedLoadPowerPct !== null
-                        ? ` (${fmtSigned(result.deltaFixedLoadPowerPct, 0, '%')})`
+                        ? ` (${formatSignedLocale(result.deltaFixedLoadPowerPct, 0, locale, '%')})`
                         : ''}
                     </td>
                   </tr>
                   <tr>
                     <td>{mc.peakPowerRow}</td>
                     <td>
-                      {result.sideA.polarizationAnalysis.peakPowerDensityMWpm2.toFixed(1)}{' '}
+                      {formatFixedLocale(
+                        result.sideA.polarizationAnalysis.peakPowerDensityMWpm2,
+                        1,
+                        locale
+                      )}{' '}
                       {t.units.milliwattsPerM2}
                     </td>
                     <td>
-                      {result.sideB.polarizationAnalysis.peakPowerDensityMWpm2.toFixed(1)}{' '}
+                      {formatFixedLocale(
+                        result.sideB.polarizationAnalysis.peakPowerDensityMWpm2,
+                        1,
+                        locale
+                      )}{' '}
                       {t.units.milliwattsPerM2}
                     </td>
                     <td className={result.deltaPeakPowerMWpm2 >= 0 ? 'delta-pos' : 'delta-neg'}>
-                      {fmtSigned(result.deltaPeakPowerMWpm2, 1)}
+                      {formatSignedLocale(result.deltaPeakPowerMWpm2, 1, locale)}
                       {result.deltaPeakPowerPct !== null
-                        ? ` (${fmtSigned(result.deltaPeakPowerPct, 0, '%')})`
+                        ? ` (${formatSignedLocale(result.deltaPeakPowerPct, 0, locale, '%')})`
                         : ''}
                     </td>
                   </tr>
@@ -202,33 +219,35 @@ export function MatchedMaterialOverlayCard({
                     <td>
                       {fmtResistance(
                         result.sideA.polarizationAnalysis.optimalResistanceOhm,
-                        t.units.ohms
+                        t.units.ohms,
+                        locale
                       )}
                     </td>
                     <td>
                       {fmtResistance(
                         result.sideB.polarizationAnalysis.optimalResistanceOhm,
-                        t.units.ohms
+                        t.units.ohms,
+                        locale
                       )}
                     </td>
                     <td>
                       {result.deltaOptimalResistanceOhm !== null
-                        ? fmtSigned(result.deltaOptimalResistanceOhm, 1, t.units.ohms)
+                        ? formatSignedLocale(result.deltaOptimalResistanceOhm, 1, locale, t.units.ohms)
                         : '—'}
                     </td>
                   </tr>
                   <tr>
                     <td>{mc.fixedLoadVoltageRow}</td>
                     <td>
-                      {(result.sideA.snapshot.outputs.voltageV * 1000).toFixed(0)}{' '}
+                      {formatFixedLocale(result.sideA.snapshot.outputs.voltageV * 1000, 0, locale)}{' '}
                       {t.units.millivolts}
                     </td>
                     <td>
-                      {(result.sideB.snapshot.outputs.voltageV * 1000).toFixed(0)}{' '}
+                      {formatFixedLocale(result.sideB.snapshot.outputs.voltageV * 1000, 0, locale)}{' '}
                       {t.units.millivolts}
                     </td>
                     <td className={result.deltaFixedLoadVoltageMv >= 0 ? 'delta-pos' : 'delta-neg'}>
-                      {fmtSigned(result.deltaFixedLoadVoltageMv, 0, t.units.millivolts)}
+                      {formatSignedLocale(result.deltaFixedLoadVoltageMv, 0, locale, t.units.millivolts)}
                     </td>
                   </tr>
                   <tr>
@@ -247,4 +266,4 @@ export function MatchedMaterialOverlayCard({
       )}
     </section>
   );
-}
+});

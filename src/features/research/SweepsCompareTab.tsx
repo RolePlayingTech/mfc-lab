@@ -1,4 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getMicrobe } from '../../data/catalogs/microbes.ts';
+import { formatCompactLocaleNumber, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
   type BatchMatrixCategory,
@@ -15,7 +17,12 @@ import {
   type SweepMode,
   type SweepParameterId,
 } from '../../simulation/sweeps.ts';
-import type { InoculumConditionId, SavedRun, SimulationConfig } from '../../simulation/types.ts';
+import type {
+  InoculumConditionId,
+  SavedRun,
+  SimulationConfig,
+  SubstrateType,
+} from '../../simulation/types.ts';
 import type { UncertaintyAnalysisResult } from '../../simulation/uncertainty.ts';
 import { useComputeWorker } from '../../worker/useComputeWorker.ts';
 import {
@@ -27,6 +34,10 @@ import {
   formatUncertaintyCsv,
   triggerFileDownload,
 } from '../shared/exportUtils.ts';
+import {
+  localizeMatrixBaselineDisclosure,
+  localizeUncertaintyParamLabel,
+} from './researchI18n.ts';
 import { RunsCompareTab } from './RunsCompareTab.tsx';
 import {
   ControlledMatrixChart,
@@ -58,17 +69,88 @@ export interface SweepsCompareTabProps {
   locale: Locale;
 }
 
-const DEFAULT_MATRIX_SELECTIONS: Readonly<Record<BatchMatrixCategory, readonly string[]>> = {
+export const DEFAULT_MATRIX_SELECTIONS: Readonly<Record<BatchMatrixCategory, readonly string[]>> = {
   anode: ['carbon-cloth', 'graphite-brush', 'carbon-felt', 'graphite-plate', 'biochar'],
   cathode: ['pt-c', 'fe-n-c', 'mno2', 'activated-carbon', 'plain-carbon'],
   microbe: [
     'mixed-wastewater-consortium',
     'geobacter_sulfurreducens_pca',
     'shewanella_oneidensis_mr1',
-    'rhodoferax_ferrireducens',
+    'rhodoferax_ferrireducens_t118',
   ],
   substrate: ['acetate', 'lactate', 'glucose', 'wastewater'],
 };
+
+interface SweepsSessionStore {
+  subTab: SweepsSubTabId;
+  param1D: SweepParameterId;
+  min1DText: string;
+  max1DText: string;
+  steps1D: number;
+  spacing1D: 'linear' | 'log';
+  mode1D: SweepMode;
+  horizon1D: SweepDynamicHorizonDays;
+  inoculum1D: InoculumConditionId;
+  includePeak1D: boolean;
+  sweep1DResult: Sweep1DResult | null;
+  activePreset2D: Sweep2DPresetId;
+  xParam2D: SweepParameterId;
+  yParam2D: SweepParameterId;
+  metric2D: Sweep2DMetricId;
+  gridSize2D: number;
+  palette2D: HeatmapPalette;
+  sweep2DResult: Sweep2DResult | null;
+  matrixCategory: BatchMatrixCategory;
+  selectedMatrixIds: string[];
+  matrixIncludeDynamic: boolean;
+  matrixHorizon: SweepDynamicHorizonDays;
+  matrixSortBy: MatrixSortKey;
+  matrixResult: ControlledMatrixResult | null;
+  uncSamples: number;
+  uncSeed: number;
+  uncIncludeRibbon: boolean;
+  uncResult: UncertaintyAnalysisResult | null;
+}
+
+function createInitialSweepsStore(): SweepsSessionStore {
+  const defaultSpec = SWEEP_PARAMETER_SPECS.electrodeSpacingM;
+  return {
+    subTab: 'ab-runs',
+    param1D: 'electrodeSpacingM',
+    min1DText: String(Number(defaultSpec.toDisplay(defaultSpec.defaultMin).toPrecision(4))),
+    max1DText: String(Number(defaultSpec.toDisplay(defaultSpec.defaultMax).toPrecision(4))),
+    steps1D: 17,
+    spacing1D: 'linear',
+    mode1D: 'reference',
+    horizon1D: 14,
+    inoculum1D: 'fresh',
+    includePeak1D: true,
+    sweep1DResult: null,
+    activePreset2D: 'spacing_x_anode_thickness',
+    xParam2D: 'electrodeSpacingM',
+    yParam2D: 'anodeThicknessM',
+    metric2D: 'powerDensityMWPerM2',
+    gridSize2D: 9,
+    palette2D: 'viridis',
+    sweep2DResult: null,
+    matrixCategory: 'anode',
+    selectedMatrixIds: [...DEFAULT_MATRIX_SELECTIONS.anode],
+    matrixIncludeDynamic: false,
+    matrixHorizon: 30,
+    matrixSortBy: 'fixedPower',
+    matrixResult: null,
+    uncSamples: 64,
+    uncSeed: 42,
+    uncIncludeRibbon: true,
+    uncResult: null,
+  };
+}
+
+let sweepsSessionStore: SweepsSessionStore = createInitialSweepsStore();
+
+export function resetSweepsSessionStore(): void {
+  sweepsSessionStore = createInitialSweepsStore();
+}
 
 export function SweepsCompareTab({
   liveConfig,
@@ -89,73 +171,199 @@ export function SweepsCompareTab({
   const matrixItemName = (category: BatchMatrixCategory, id: string, fallback: string): string => {
     if (category === 'anode') return t.research.materialLabels.anodes[id]?.name ?? fallback;
     if (category === 'cathode') return t.research.materialLabels.cathodes[id]?.name ?? fallback;
+    if (category === 'substrate') {
+      return t.parameters.substrates[id as SubstrateType] ?? fallback;
+    }
     return fallback;
   };
   const compute = useComputeWorker();
-  const [subTab, setSubTab] = useState<SweepsSubTabId>('ab-runs');
+  const [subTab, setSubTab] = useState<SweepsSubTabId>(() => sweepsSessionStore.subTab);
 
-  // --- 1D Sweep State ---
-  const [param1D, setParam1D] = useState<SweepParameterId>('electrodeSpacingM');
-  const [min1DDisplay, setMin1DDisplay] = useState<number>(() =>
-    SWEEP_PARAMETER_SPECS.electrodeSpacingM.toDisplay(SWEEP_PARAMETER_SPECS.electrodeSpacingM.defaultMin)
+  // --- 1D Sweep State (persisted in session store across Research tab switches) ---
+  const [param1D, setParam1D] = useState<SweepParameterId>(() => sweepsSessionStore.param1D);
+  const [min1DText, setMin1DText] = useState<string>(() => sweepsSessionStore.min1DText);
+  const [max1DText, setMax1DText] = useState<string>(() => sweepsSessionStore.max1DText);
+  const [steps1D, setSteps1D] = useState<number>(() => sweepsSessionStore.steps1D);
+  const [spacing1D, setSpacing1D] = useState<'linear' | 'log'>(() => sweepsSessionStore.spacing1D);
+  const [mode1D, setMode1D] = useState<SweepMode>(() => sweepsSessionStore.mode1D);
+  const [horizon1D, setHorizon1D] = useState<SweepDynamicHorizonDays>(
+    () => sweepsSessionStore.horizon1D
   );
-  const [max1DDisplay, setMax1DDisplay] = useState<number>(() =>
-    SWEEP_PARAMETER_SPECS.electrodeSpacingM.toDisplay(SWEEP_PARAMETER_SPECS.electrodeSpacingM.defaultMax)
+  const [inoculum1D, setInoculum1D] = useState<InoculumConditionId>(
+    () => sweepsSessionStore.inoculum1D
   );
-  const [steps1D, setSteps1D] = useState<number>(17);
-  const [spacing1D, setSpacing1D] = useState<'linear' | 'log'>('linear');
-  const [mode1D, setMode1D] = useState<SweepMode>('reference');
-  const [horizon1D, setHorizon1D] = useState<SweepDynamicHorizonDays>(14);
-  const [inoculum1D, setInoculum1D] = useState<InoculumConditionId>('fresh');
-  const [includePeak1D, setIncludePeak1D] = useState<boolean>(true);
-  const [sweep1DResult, setSweep1DResult] = useState<Sweep1DResult | null>(null);
+  const [includePeak1D, setIncludePeak1D] = useState<boolean>(
+    () => sweepsSessionStore.includePeak1D
+  );
+  const [sweep1DResult, setSweep1DResult] = useState<Sweep1DResult | null>(
+    () => sweepsSessionStore.sweep1DResult
+  );
   const svg1DRef = useRef<SVGSVGElement>(null);
 
   // --- 2D Heatmap State ---
-  const [activePreset2D, setActivePreset2D] = useState<Sweep2DPresetId>('spacing_x_anode_thickness');
-  const [xParam2D, setXParam2D] = useState<SweepParameterId>('electrodeSpacingM');
-  const [yParam2D, setYParam2D] = useState<SweepParameterId>('anodeThicknessM');
-  const [metric2D, setMetric2D] = useState<Sweep2DMetricId>('powerDensityMWPerM2');
-  const [gridSize2D, setGridSize2D] = useState<number>(9);
-  const [palette2D, setPalette2D] = useState<HeatmapPalette>('viridis');
-  const [sweep2DResult, setSweep2DResult] = useState<Sweep2DResult | null>(null);
+  const [activePreset2D, setActivePreset2D] = useState<Sweep2DPresetId>(
+    () => sweepsSessionStore.activePreset2D
+  );
+  const [xParam2D, setXParam2D] = useState<SweepParameterId>(() => sweepsSessionStore.xParam2D);
+  const [yParam2D, setYParam2D] = useState<SweepParameterId>(() => sweepsSessionStore.yParam2D);
+  const [metric2D, setMetric2D] = useState<Sweep2DMetricId>(() => sweepsSessionStore.metric2D);
+  const [gridSize2D, setGridSize2D] = useState<number>(() => sweepsSessionStore.gridSize2D);
+  const [palette2D, setPalette2D] = useState<HeatmapPalette>(() => sweepsSessionStore.palette2D);
+  const [sweep2DResult, setSweep2DResult] = useState<Sweep2DResult | null>(
+    () => sweepsSessionStore.sweep2DResult
+  );
   const svg2DRef = useRef<SVGSVGElement>(null);
 
   // --- Controlled Batch Matrix State ---
-  const [matrixCategory, setMatrixCategory] = useState<BatchMatrixCategory>('anode');
-  const [selectedMatrixIds, setSelectedMatrixIds] = useState<string[]>([
-    ...DEFAULT_MATRIX_SELECTIONS.anode,
+  const [matrixCategory, setMatrixCategory] = useState<BatchMatrixCategory>(
+    () => sweepsSessionStore.matrixCategory
+  );
+  const [selectedMatrixIds, setSelectedMatrixIds] = useState<string[]>(() => [
+    ...sweepsSessionStore.selectedMatrixIds,
   ]);
-  const [matrixIncludeDynamic, setMatrixIncludeDynamic] = useState<boolean>(false);
-  const [matrixHorizon, setMatrixHorizon] = useState<SweepDynamicHorizonDays>(30);
-  const [matrixSortBy, setMatrixSortBy] = useState<MatrixSortKey>('fixedPower');
-  const [matrixResult, setMatrixResult] = useState<ControlledMatrixResult | null>(null);
+  const [matrixIncludeDynamic, setMatrixIncludeDynamic] = useState<boolean>(
+    () => sweepsSessionStore.matrixIncludeDynamic
+  );
+  const [matrixHorizon, setMatrixHorizon] = useState<SweepDynamicHorizonDays>(
+    () => sweepsSessionStore.matrixHorizon
+  );
+  const [matrixSortBy, setMatrixSortBy] = useState<MatrixSortKey>(
+    () => sweepsSessionStore.matrixSortBy
+  );
+  const [matrixResult, setMatrixResult] = useState<ControlledMatrixResult | null>(
+    () => sweepsSessionStore.matrixResult
+  );
   const svgMatrixRef = useRef<SVGSVGElement>(null);
 
   // --- Sourced Uncertainty State ---
-  const [uncSamples, setUncSamples] = useState<number>(64);
-  const [uncSeed, setUncSeed] = useState<number>(42);
-  const [uncIncludeRibbon, setUncIncludeRibbon] = useState<boolean>(true);
-  const [uncResult, setUncResult] = useState<UncertaintyAnalysisResult | null>(null);
+  const [uncSamples, setUncSamples] = useState<number>(() => sweepsSessionStore.uncSamples);
+  const [uncSeed, setUncSeed] = useState<number>(() => sweepsSessionStore.uncSeed);
+  const [uncIncludeRibbon, setUncIncludeRibbon] = useState<boolean>(
+    () => sweepsSessionStore.uncIncludeRibbon
+  );
+  const [uncResult, setUncResult] = useState<UncertaintyAnalysisResult | null>(
+    () => sweepsSessionStore.uncResult
+  );
   const svgRibbonRef = useRef<SVGSVGElement>(null);
   const svgSpearmanRef = useRef<SVGSVGElement>(null);
+
+  useEffect(() => {
+    sweepsSessionStore = {
+      subTab,
+      param1D,
+      min1DText,
+      max1DText,
+      steps1D,
+      spacing1D,
+      mode1D,
+      horizon1D,
+      inoculum1D,
+      includePeak1D,
+      sweep1DResult,
+      activePreset2D,
+      xParam2D,
+      yParam2D,
+      metric2D,
+      gridSize2D,
+      palette2D,
+      sweep2DResult,
+      matrixCategory,
+      selectedMatrixIds,
+      matrixIncludeDynamic,
+      matrixHorizon,
+      matrixSortBy,
+      matrixResult,
+      uncSamples,
+      uncSeed,
+      uncIncludeRibbon,
+      uncResult,
+    };
+  }, [
+    subTab,
+    param1D,
+    min1DText,
+    max1DText,
+    steps1D,
+    spacing1D,
+    mode1D,
+    horizon1D,
+    inoculum1D,
+    includePeak1D,
+    sweep1DResult,
+    activePreset2D,
+    xParam2D,
+    yParam2D,
+    metric2D,
+    gridSize2D,
+    palette2D,
+    sweep2DResult,
+    matrixCategory,
+    selectedMatrixIds,
+    matrixIncludeDynamic,
+    matrixHorizon,
+    matrixSortBy,
+    matrixResult,
+    uncSamples,
+    uncSeed,
+    uncIncludeRibbon,
+    uncResult,
+  ]);
+
+  const spec1D = SWEEP_PARAMETER_SPECS[param1D];
+
+  const sweep1DBoundsCheck = useMemo(() => {
+    const minStr = min1DText.trim().replace(',', '.');
+    const maxStr = max1DText.trim().replace(',', '.');
+    if (minStr.length === 0 || maxStr.length === 0) {
+      return { valid: false, minVal: Number.NaN, maxVal: Number.NaN, error: dict.common.invalidBoundsEmpty };
+    }
+    const minVal = Number(minStr);
+    const maxVal = Number(maxStr);
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+      return { valid: false, minVal, maxVal, error: dict.common.invalidBoundsEmpty };
+    }
+    if (minVal >= maxVal) {
+      return { valid: false, minVal, maxVal, error: dict.common.invalidBoundsOrder };
+    }
+    if (spacing1D === 'log' && (minVal <= 0 || maxVal <= 0)) {
+      return { valid: false, minVal, maxVal, error: dict.common.invalidBoundsLog };
+    }
+    const minSi = spec1D.fromDisplay(minVal);
+    const maxSi = spec1D.fromDisplay(maxVal);
+    const tol = Math.max(1e-9, Math.abs(spec1D.hardMax - spec1D.hardMin) * 1e-6);
+    if (minSi < spec1D.hardMin - tol || maxSi > spec1D.hardMax + tol) {
+      const loDisp = formatCompactLocaleNumber(spec1D.toDisplay(spec1D.hardMin), locale);
+      const hiDisp = formatCompactLocaleNumber(spec1D.toDisplay(spec1D.hardMax), locale);
+      return {
+        valid: false,
+        minVal,
+        maxVal,
+        error: dict.common.invalidBoundsDomain
+          .replace('{min}', loDisp)
+          .replace('{max}', hiDisp)
+          .replace('{unit}', spec1D.displayUnit),
+      };
+    }
+    return { valid: true, minVal, maxVal, error: null };
+  }, [min1DText, max1DText, spacing1D, spec1D, dict.common, locale]);
 
   const handleParam1DChange = (nextId: SweepParameterId) => {
     const spec = SWEEP_PARAMETER_SPECS[nextId];
     setParam1D(nextId);
-    setMin1DDisplay(Number(spec.toDisplay(spec.defaultMin).toPrecision(4)));
-    setMax1DDisplay(Number(spec.toDisplay(spec.defaultMax).toPrecision(4)));
+    setMin1DText(String(Number(spec.toDisplay(spec.defaultMin).toPrecision(4))));
+    setMax1DText(String(Number(spec.toDisplay(spec.defaultMax).toPrecision(4))));
     setSpacing1D(spec.recommendedSpacing);
   };
 
   const handleRunSweep1D = () => {
+    if (!sweep1DBoundsCheck.valid) return;
     const spec = SWEEP_PARAMETER_SPECS[param1D];
     compute.runSweep1D(
       {
         baseConfig: liveConfig,
         parameterId: param1D,
-        min: spec.fromDisplay(min1DDisplay),
-        max: spec.fromDisplay(max1DDisplay),
+        min: spec.fromDisplay(sweep1DBoundsCheck.minVal),
+        max: spec.fromDisplay(sweep1DBoundsCheck.maxVal),
         steps: Math.max(2, Math.min(41, steps1D)),
         spacing: spacing1D,
         mode: mode1D,
@@ -268,7 +476,23 @@ export function SweepsCompareTab({
     );
   };
 
-  const spec1D = SWEEP_PARAMETER_SPECS[param1D];
+  const uncLabelContext = useMemo(
+    () => ({
+      anodeId: liveConfig.anodeMaterialId,
+      cathodeId: liveConfig.cathodeMaterialId,
+      gdlId: liveConfig.gdlId,
+      membraneId: liveConfig.membraneMaterialId,
+      microbeName: getMicrobe(liveConfig.microbeId).scientificName,
+    }),
+    [
+      liveConfig.anodeMaterialId,
+      liveConfig.cathodeMaterialId,
+      liveConfig.gdlId,
+      liveConfig.membraneMaterialId,
+      liveConfig.microbeId,
+    ]
+  );
+
   const progressPct = compute.progress
     ? Math.min(100, Math.round((compute.progress.completed / Math.max(1, compute.progress.total)) * 100))
     : 0;
@@ -276,7 +500,7 @@ export function SweepsCompareTab({
   return (
     <div className="panel-stack" data-testid="sweeps-compare-workbench">
       {/* Sub-tabs inside Runs & A/B (defaulting to A/B Runs to preserve 100% E2E behavior) */}
-      <div className="sweeps-subtabs" role="tablist" aria-label="Research comparison tools">
+      <div className="sweeps-subtabs" role="tablist" aria-label={dict.common.toolsTablistAria}>
         {(
           [
             ['ab-runs', dict.subTabs.abRuns],
@@ -337,6 +561,7 @@ export function SweepsCompareTab({
           onLoadRun={onLoadRun}
           onDeleteRun={onDeleteRun}
           t={t}
+          locale={locale}
         />
       )}
 
@@ -367,7 +592,7 @@ export function SweepsCompareTab({
               </label>
 
               <label className="sweeps-field">
-                <span>Mode</span>
+                <span>{dict.common.modeLabel}</span>
                 <select value={mode1D} onChange={(e) => setMode1D(e.target.value as SweepMode)}>
                   <option value="reference">{dict.common.referenceMode}</option>
                   <option value="dynamic">{dict.common.dynamicMode}</option>
@@ -383,8 +608,9 @@ export function SweepsCompareTab({
                 <input
                   type="number"
                   step="any"
-                  value={min1DDisplay}
-                  onChange={(e) => setMin1DDisplay(Number(e.target.value))}
+                  data-testid="sweep-1d-min-input"
+                  value={min1DText}
+                  onChange={(e) => setMin1DText(e.target.value)}
                 />
               </label>
               <label className="sweeps-field">
@@ -394,8 +620,9 @@ export function SweepsCompareTab({
                 <input
                   type="number"
                   step="any"
-                  value={max1DDisplay}
-                  onChange={(e) => setMax1DDisplay(Number(e.target.value))}
+                  data-testid="sweep-1d-max-input"
+                  value={max1DText}
+                  onChange={(e) => setMax1DText(e.target.value)}
                 />
               </label>
               <label className="sweeps-field">
@@ -409,6 +636,11 @@ export function SweepsCompareTab({
                 />
               </label>
             </div>
+            {sweep1DBoundsCheck.error && (
+              <div className="inline-warn" role="alert" style={{ marginTop: 6 }} data-testid="sweep-1d-bounds-error">
+                {sweep1DBoundsCheck.error}
+              </div>
+            )}
 
             <div className="sweeps-form-grid">
               <label className="sweeps-field">
@@ -426,9 +658,9 @@ export function SweepsCompareTab({
                       value={horizon1D}
                       onChange={(e) => setHorizon1D(Number(e.target.value) as SweepDynamicHorizonDays)}
                     >
-                      <option value={7}>7 d</option>
-                      <option value={14}>14 d</option>
-                      <option value={30}>30 d</option>
+                      <option value={7}>7 {t.experiment.daysUnit}</option>
+                      <option value={14}>14 {t.experiment.daysUnit}</option>
+                      <option value={30}>30 {t.experiment.daysUnit}</option>
                     </select>
                     <select
                       value={inoculum1D}
@@ -456,7 +688,7 @@ export function SweepsCompareTab({
               <button
                 type="button"
                 className="btn-primary"
-                disabled={compute.busy}
+                disabled={compute.busy || !sweep1DBoundsCheck.valid}
                 onClick={handleRunSweep1D}
                 data-testid="run-sweep-1d-btn"
               >
@@ -466,7 +698,7 @@ export function SweepsCompareTab({
 
             {sweep1DResult && (
               <>
-                <Sweep1DChart result={sweep1DResult} dict={dict} svgRef={svg1DRef} />
+                <Sweep1DChart result={sweep1DResult} dict={dict} locale={locale} t={t} svgRef={svg1DRef} />
                 <div className="sweeps-export-strip">
                   <span className="muted" style={{ fontSize: '0.7rem' }}>
                     {dict.common.elapsedPrefix} {sweep1DResult.elapsedMs} ms
@@ -482,7 +714,10 @@ export function SweepsCompareTab({
                           {
                             title: `${dict.sweep1d.title}: ${dict.params[sweep1DResult.parameterId]}`,
                             subtitle: `${sweep1DResult.topology} · ${sweep1DResult.fidelity} · ${sweep1DResult.mode} (${sweep1DResult.points.length} pts)`,
-                            provenanceFooter: `MFC Lab · Normalized to projected anode area A_a · ${new Date().toISOString().slice(0, 10)}`,
+                            provenanceFooter:
+                              locale === 'pl'
+                                ? `MFC Lab · Normalizacja do rzutowanej powierzchni anody A_a · ${new Date().toISOString().slice(0, 10)}`
+                                : `MFC Lab · Normalized to projected anode area A_a · ${new Date().toISOString().slice(0, 10)}`,
                           }
                         )
                       }
@@ -618,7 +853,14 @@ export function SweepsCompareTab({
 
             {sweep2DResult && (
               <>
-                <Sweep2DHeatmap result={sweep2DResult} palette={palette2D} dict={dict} svgRef={svg2DRef} />
+                <Sweep2DHeatmap
+                  result={sweep2DResult}
+                  palette={palette2D}
+                  dict={dict}
+                  locale={locale}
+                  t={t}
+                  svgRef={svg2DRef}
+                />
                 <div className="sweeps-export-strip">
                   <span className="muted" style={{ fontSize: '0.7rem' }}>
                     {sweep2DResult.xValues.length}×{sweep2DResult.yValues.length} · {dict.common.elapsedPrefix}{' '}
@@ -635,7 +877,10 @@ export function SweepsCompareTab({
                           {
                             title: `${dict.params[sweep2DResult.xParam]} × ${dict.params[sweep2DResult.yParam]}`,
                             subtitle: `${dict.metrics2D[sweep2DResult.metric]} · ${sweep2DResult.topology} (${sweep2DResult.fidelity})`,
-                            provenanceFooter: `MFC Lab 2D Sweep · Palette: ${palette2D}`,
+                            provenanceFooter:
+                              locale === 'pl'
+                                ? `MFC Lab · Przemiatanie 2D · Paleta: ${palette2D}`
+                                : `MFC Lab 2D Sweep · Palette: ${palette2D}`,
                           }
                         )
                       }
@@ -752,9 +997,9 @@ export function SweepsCompareTab({
                 onChange={(e) => setMatrixHorizon(Number(e.target.value) as SweepDynamicHorizonDays)}
                 style={{ fontSize: '0.75rem', padding: '3px 6px' }}
               >
-                <option value={7}>7 d</option>
-                <option value={14}>14 d</option>
-                <option value={30}>30 d</option>
+                <option value={7}>7 {t.experiment.daysUnit}</option>
+                <option value={14}>14 {t.experiment.daysUnit}</option>
+                <option value={30}>30 {t.experiment.daysUnit}</option>
               </select>
             )}
           </div>
@@ -774,10 +1019,20 @@ export function SweepsCompareTab({
           {matrixResult && (
             <>
               <div className="inline-info" style={{ marginTop: 8 }}>
-                <strong>{dict.matrix.heldConstantTitle}:</strong> {matrixResult.controlledConditionsNotice}
+                <strong>{dict.matrix.heldConstantTitle}:</strong>{' '}
+                {matrixResult.category === 'cathode'
+                  ? dict.matrix.controlledNoticeCathode
+                  : dict.matrix.controlledNoticeGeneral}
               </div>
 
-              <ControlledMatrixChart rows={sortedMatrixRows} sortBy={matrixSortBy} svgRef={svgMatrixRef} />
+              <ControlledMatrixChart
+                rows={sortedMatrixRows}
+                sortBy={matrixSortBy}
+                dict={dict}
+                locale={locale}
+                getRowName={(row) => matrixItemName(matrixResult.category, row.id, row.name)}
+                svgRef={svgMatrixRef}
+              />
 
               <div className="sweeps-table-scroll">
                 <table className="sweeps-data-table" data-testid="controlled-matrix-table">
@@ -801,40 +1056,75 @@ export function SweepsCompareTab({
                     </tr>
                   </thead>
                   <tbody>
-                    {sortedMatrixRows.map((row) => (
-                      <tr key={row.id}>
-                        <td title={row.baselineDisclosure}>
-                          <strong>{matrixItemName(matrixResult.category, row.id, row.name)}</strong>
-                        </td>
-                        <td>{row.fixedLoadPowerMWPerM2.toFixed(1)}</td>
-                        <td>{row.peakPowerMWPerM2.toFixed(1)}</td>
-                        <td>{row.optimalResistanceOhm !== null ? `${row.optimalResistanceOhm.toFixed(0)} Ω` : '—'}</td>
-                        <td>{(row.voltageV * 1000).toFixed(0)}</td>
-                        <td>{row.cePercent.toFixed(1)}%</td>
-                        <td>{row.ohmicResistanceOhm.toFixed(1)} Ω</td>
-                        <td>{dict.limitingRegimes[row.limitingMechanism]}</td>
-                        {matrixResult.includeDynamic && (
-                          <>
-                            <td>{row.dynamicEnergyMWh !== null ? row.dynamicEnergyMWh.toFixed(2) : '—'}</td>
-                            <td>
-                              {row.dynamicCodRemovalPct !== null ? `${row.dynamicCodRemovalPct.toFixed(1)}%` : '—'}
-                            </td>
-                            <td>
-                              {row.stabilizationTimeDays !== null
-                                ? `${row.stabilizationTimeDays.toFixed(1)} d`
-                                : (row.stabilizationStatus ?? '—')}
-                            </td>
-                          </>
-                        )}
-                      </tr>
-                    ))}
+                    {sortedMatrixRows.map((row) => {
+                      const localizedDisclosure = localizeMatrixBaselineDisclosure(
+                        row.baselineDisclosure,
+                        locale,
+                        t,
+                        {
+                          category: matrixResult.category,
+                          anodeThicknessMm: matrixResult.heldConstant.anodeThicknessM * 1000,
+                          anodeAreaCm2: matrixResult.heldConstant.anodeAreaM2 * 1e4,
+                          surfaceTreatmentId: matrixResult.heldConstant.surfaceTreatmentId,
+                          gdlId: matrixResult.heldConstant.gdlId,
+                          substrateType: liveConfig.substrateType,
+                        }
+                      );
+                      const stabLabel =
+                        row.stabilizationStatus &&
+                        row.stabilizationStatus in t.experiment.stabilization
+                          ? t.experiment.stabilization[
+                              row.stabilizationStatus as keyof typeof t.experiment.stabilization
+                            ]
+                          : (row.stabilizationStatus ?? '—');
+                      return (
+                        <tr key={row.id}>
+                          <td title={localizedDisclosure}>
+                            <strong>{matrixItemName(matrixResult.category, row.id, row.name)}</strong>
+                          </td>
+                          <td>{formatFixedLocale(row.fixedLoadPowerMWPerM2, 1, locale)}</td>
+                          <td>{formatFixedLocale(row.peakPowerMWPerM2, 1, locale)}</td>
+                          <td>
+                            {row.optimalResistanceOhm !== null
+                              ? `${formatFixedLocale(row.optimalResistanceOhm, 0, locale)} ${t.units.ohms}`
+                              : '—'}
+                          </td>
+                          <td>{formatFixedLocale(row.voltageV * 1000, 0, locale)}</td>
+                          <td>{formatFixedLocale(row.cePercent, 1, locale)}%</td>
+                          <td>
+                            {formatFixedLocale(row.ohmicResistanceOhm, 1, locale)} {t.units.ohms}
+                          </td>
+                          <td>{dict.limitingRegimes[row.limitingMechanism]}</td>
+                          {matrixResult.includeDynamic && (
+                            <>
+                              <td>
+                                {row.dynamicEnergyMWh !== null
+                                  ? formatFixedLocale(row.dynamicEnergyMWh, 2, locale)
+                                  : '—'}
+                              </td>
+                              <td>
+                                {row.dynamicCodRemovalPct !== null
+                                  ? `${formatFixedLocale(row.dynamicCodRemovalPct, 1, locale)}%`
+                                  : '—'}
+                              </td>
+                              <td>
+                                {row.stabilizationTimeDays !== null
+                                  ? `${formatFixedLocale(row.stabilizationTimeDays, 1, locale)} ${t.experiment.daysUnit}`
+                                  : stabLabel}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
               <div className="sweeps-export-strip">
                 <span className="muted" style={{ fontSize: '0.7rem' }}>
-                  {matrixResult.rows.length} candidates · {dict.common.elapsedPrefix} {matrixResult.elapsedMs} ms
+                  {matrixResult.rows.length} {dict.matrix.candidatesCountSuffix} ·{' '}
+                  {dict.common.elapsedPrefix} {matrixResult.elapsedMs} ms
                 </span>
                 <div className="sweeps-export-btns">
                   <button
@@ -847,7 +1137,12 @@ export function SweepsCompareTab({
                         {
                           title: `${dict.matrix.title}: ${dict.matrix.categories[matrixResult.category]}`,
                           subtitle: `${matrixResult.heldConstant.topology} · ${matrixResult.heldConstant.fidelity} · R_ext=${matrixResult.heldConstant.externalResistanceOhm} Ω`,
-                          provenanceFooter: matrixResult.controlledConditionsNotice,
+                          provenanceFooter:
+                            locale === 'pl'
+                              ? matrixResult.category === 'cathode'
+                                ? dict.matrix.controlledNoticeCathode
+                                : dict.matrix.controlledNoticeGeneral
+                              : matrixResult.controlledConditionsNotice,
                         }
                       )
                     }
@@ -956,35 +1251,50 @@ export function SweepsCompareTab({
                       <div className="sweeps-kpi-grid" data-testid="uncertainty-kpi-grid">
                         <div className="sweeps-kpi-card">
                           <span>{dict.uncertainty.kpiPowerLabel}</span>
-                          <strong>{uncResult.kpis.powerDensityMWPerM2.p50.toFixed(1)} mW/m²</strong>
+                          <strong>
+                            {formatFixedLocale(uncResult.kpis.powerDensityMWPerM2.p50, 1, locale)}{' '}
+                            {t.units.milliwattsPerM2}
+                          </strong>
                           <small>
-                            p10–p90: {uncResult.kpis.powerDensityMWPerM2.p10.toFixed(1)} –{' '}
-                            {uncResult.kpis.powerDensityMWPerM2.p90.toFixed(1)} (base{' '}
-                            {uncResult.kpis.powerDensityMWPerM2.baseline.toFixed(1)})
+                            p10–p90:{' '}
+                            {formatFixedLocale(uncResult.kpis.powerDensityMWPerM2.p10, 1, locale)} –{' '}
+                            {formatFixedLocale(uncResult.kpis.powerDensityMWPerM2.p90, 1, locale)} (
+                            {dict.uncertainty.baselineShort}{' '}
+                            {formatFixedLocale(uncResult.kpis.powerDensityMWPerM2.baseline, 1, locale)}
+                            )
                           </small>
                         </div>
                         <div className="sweeps-kpi-card">
                           <span>{dict.uncertainty.kpiVoltageLabel}</span>
-                          <strong>{uncResult.kpis.voltageMv.p50.toFixed(0)} mV</strong>
+                          <strong>
+                            {formatFixedLocale(uncResult.kpis.voltageMv.p50, 0, locale)}{' '}
+                            {t.units.millivolts}
+                          </strong>
                           <small>
-                            p10–p90: {uncResult.kpis.voltageMv.p10.toFixed(0)} –{' '}
-                            {uncResult.kpis.voltageMv.p90.toFixed(0)} mV
+                            p10–p90: {formatFixedLocale(uncResult.kpis.voltageMv.p10, 0, locale)} –{' '}
+                            {formatFixedLocale(uncResult.kpis.voltageMv.p90, 0, locale)}{' '}
+                            {t.units.millivolts}
                           </small>
                         </div>
                         <div className="sweeps-kpi-card">
                           <span>{dict.uncertainty.kpiCeLabel}</span>
-                          <strong>{uncResult.kpis.cePercent.p50.toFixed(1)}%</strong>
+                          <strong>{formatFixedLocale(uncResult.kpis.cePercent.p50, 1, locale)}%</strong>
                           <small>
-                            p10–p90: {uncResult.kpis.cePercent.p10.toFixed(1)}% –{' '}
-                            {uncResult.kpis.cePercent.p90.toFixed(1)}%
+                            p10–p90: {formatFixedLocale(uncResult.kpis.cePercent.p10, 1, locale)}% –{' '}
+                            {formatFixedLocale(uncResult.kpis.cePercent.p90, 1, locale)}%
                           </small>
                         </div>
                         <div className="sweeps-kpi-card">
                           <span>{dict.uncertainty.kpiOhmicLabel}</span>
-                          <strong>{uncResult.kpis.ohmicResistanceOhm.p50.toFixed(1)} Ω</strong>
+                          <strong>
+                            {formatFixedLocale(uncResult.kpis.ohmicResistanceOhm.p50, 1, locale)}{' '}
+                            {t.units.ohms}
+                          </strong>
                           <small>
-                            p10–p90: {uncResult.kpis.ohmicResistanceOhm.p10.toFixed(1)} –{' '}
-                            {uncResult.kpis.ohmicResistanceOhm.p90.toFixed(1)} Ω
+                            p10–p90:{' '}
+                            {formatFixedLocale(uncResult.kpis.ohmicResistanceOhm.p10, 1, locale)} –{' '}
+                            {formatFixedLocale(uncResult.kpis.ohmicResistanceOhm.p90, 1, locale)}{' '}
+                            {t.units.ohms}
                           </small>
                         </div>
                       </div>
@@ -998,6 +1308,7 @@ export function SweepsCompareTab({
                           <UncertaintyRibbonChart
                             ribbon={uncResult.polarizationRibbon}
                             dict={dict}
+                            locale={locale}
                             svgRef={svgRibbonRef}
                           />
                         </>
@@ -1014,6 +1325,17 @@ export function SweepsCompareTab({
                           </p>
                           <SpearmanTornadoChart
                             entries={uncResult.spearmanSensitivity}
+                            dict={dict}
+                            locale={locale}
+                            formatEntryLabel={(entry) =>
+                              localizeUncertaintyParamLabel(
+                                entry.parameterId,
+                                entry.label,
+                                locale,
+                                t,
+                                uncLabelContext
+                              )
+                            }
                             svgRef={svgSpearmanRef}
                           />
                         </>
@@ -1022,7 +1344,8 @@ export function SweepsCompareTab({
                       {/* Export buttons */}
                       <div className="sweeps-export-strip">
                         <span className="muted" style={{ fontSize: '0.7rem' }}>
-                          N={uncResult.completedSamples} · seed={uncResult.seed} · {uncResult.elapsedMs} ms
+                          N={uncResult.completedSamples} · {dict.uncertainty.seedShort}=
+                          {uncResult.seed} · {uncResult.elapsedMs} ms
                         </span>
                         <div className="sweeps-export-btns">
                           {uncResult.polarizationRibbon.length >= 2 && (
@@ -1032,8 +1355,11 @@ export function SweepsCompareTab({
                               onClick={() =>
                                 exportPublicationSvg(svgRibbonRef.current, 'mfc-lab-uncertainty-ribbon.svg', {
                                   title: dict.uncertainty.ribbonTitle,
-                                  subtitle: `LHS N=${uncResult.completedSamples}, seed=${uncResult.seed} · ${uncResult.topology} (${uncResult.fidelity})`,
-                                  provenanceFooter: uncResult.disclosureEn,
+                                  subtitle: `LHS N=${uncResult.completedSamples}, ${dict.uncertainty.seedShort}=${uncResult.seed} · ${uncResult.topology} (${uncResult.fidelity})`,
+                                  provenanceFooter:
+                                    locale === 'pl'
+                                      ? dict.uncertainty.subtitle
+                                      : uncResult.disclosureEn,
                                 })
                               }
                             >
@@ -1076,13 +1402,22 @@ export function SweepsCompareTab({
                           {uncResult.sampledParameters.map((p) => (
                             <li key={p.id} className="sweeps-audit-item">
                               <div className="sweeps-audit-head">
-                                <span>{p.label}</span>
                                 <span>
-                                  [{p.range[0].toPrecision(3)} – {p.range[1].toPrecision(3)}] {p.unit}
+                                  {localizeUncertaintyParamLabel(
+                                    p.id,
+                                    p.label,
+                                    locale,
+                                    t,
+                                    uncLabelContext
+                                  )}
+                                </span>
+                                <span>
+                                  [{formatCompactLocaleNumber(p.range[0], locale)} –{' '}
+                                  {formatCompactLocaleNumber(p.range[1], locale)}] {p.unit}
                                 </span>
                               </div>
                               <div className="sweeps-audit-meta">
-                                {p.status} · {p.source}
+                                {t.research.provenanceInspector.statuses[p.status]} · {p.source}
                               </div>
                             </li>
                           ))}
@@ -1099,8 +1434,18 @@ export function SweepsCompareTab({
                           {uncResult.excludedParameters.map((p) => (
                             <li key={p.id} className="sweeps-audit-item">
                               <div className="sweeps-audit-head">
-                                <span>{p.label}</span>
-                                <span className={`prov-status-badge prov-status-${p.status}`}>{p.status}</span>
+                                <span>
+                                  {localizeUncertaintyParamLabel(
+                                    p.id,
+                                    p.label,
+                                    locale,
+                                    t,
+                                    uncLabelContext
+                                  )}
+                                </span>
+                                <span className={`prov-status-badge prov-status-${p.status}`}>
+                                  {t.research.provenanceInspector.statuses[p.status]}
+                                </span>
                               </div>
                               <div className="sweeps-audit-meta">
                                 {dict.uncertainty.exclusionReasons[p.reason]} · {p.source}

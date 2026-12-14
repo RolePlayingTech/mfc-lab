@@ -21,7 +21,7 @@ export const pl: TranslationDictionary = {
   topologies: {
     'air-cathode-mfc': {
       shortName: 'MFC katoda powietrzna',
-      name: 'Air-Cathode',
+      name: 'Katoda powietrzna (Air-Cathode)',
       tagline: 'Jednokomorowe MFC z katodą powietrzną, z opcjonalną membraną lub separatorem.',
     },
     'dual-chamber-hcell': {
@@ -73,7 +73,7 @@ export const pl: TranslationDictionary = {
     anodeElectrode: 'Elektroda anodowa (anoda)',
     cathodeElectrode: 'Elektroda katodowa (katoda)',
     membrane: 'Membrana / separator',
-    biofilm: 'Biofilm elektrogeniczny',
+    biofilm: 'Biofilm elektrogenny',
     externalCircuit: 'Obwód zewnętrzny i rezystor',
     airCathodeWindow: 'Okno katody powietrznej (GDL)',
     tieRods: 'Śruby ściągające i rama',
@@ -110,6 +110,14 @@ export const pl: TranslationDictionary = {
     anodeThicknessBadgeL0: 'Nieaktywne w L0',
     anodeThicknessBadgeL1: 'Tylko geometria w L1 · Sprzężony 1D FVM w L2',
     anodeThicknessBadgeL2: 'Sprzężony 1D FVM (N=40)',
+    anodeThicknessFixedNotes: {
+      carbonCloth:
+        'Handlowa tkanina węglowa (grubość referencyjna ≈ 0,35 mm, w stanie dostawy): wartość informacyjna — brak udokumentowanego zakresu regulacji grubości.',
+      carbonPaper:
+        'Handlowy papier węglowy Toray (grubość referencyjna ≈ 0,19 mm, w stanie dostawy; próg solwera 0,20 mm): wartość informacyjna — brak zakresu regulacji grubości.',
+      graphitePlate:
+        'Lita, nieprzepuszczalna płyta grafitowa (grubość referencyjna 3,0 mm, sucha nominalna; porowatość otwarta ε = 0, nieściśliwa): wartość informacyjna — prawo porowatego ściskania nie dotyczy.',
+    },
     anodeThicknessStateLabel: 'Stan ściśnięcia anody',
     anodeThicknessStates: {
       dry_nominal: 'Sucha nominalna',
@@ -150,7 +158,7 @@ export const pl: TranslationDictionary = {
     catholytePh: 'Odczyn pH katolitu (pH_c)',
     matchAnolytePh: 'Wyrównaj pH_a',
     singleChamberPhNote:
-      'Wspólny elektrolit (pH_a = pH_c): oba półogniwa przesuwają się razem o ≈ −59 mV/pH bez sztucznej kary napięciowej; czułość wynika z aktywności mikrobiologicznej f_bio(pH).',
+      'Wspólny elektrolit (pH_a = pH_c): przy stechiometrii wodorowęglanowej HCO₃⁻ (H⁺/e⁻ = 9/8 octan, 14/12 mleczan, 30/24 bezpośrednia glukoza wobec 1,0 na katodzie) równomierne pH przesuwa E_emf łagodnie o +7,4 do +14,8 mV/pH w domenie wodorowęglanowej (pH ~6,5–9,0; specjacja CO₂(aq) poniżej pK_a1 ≈ 6,35 nie jest modelowana w L1/L2), a szybkość biologiczna zależy od f_bio(pH).',
     hcellPhGradientPrefix: 'Gradient przezmembranowy ΔpH',
     flowRate: 'Natężenie przepływu dopływu',
     anodeMaterial: 'Materiał anody (19)',
@@ -178,7 +186,7 @@ export const pl: TranslationDictionary = {
     overrideGdlPorosity: 'Porowatość otwarta GDL (ε_gdl)',
     overrideGdlSaturation: 'Nasycenie wodą GDL (s_w, zalanie)',
     overrideCathodeContactR: 'Opór stykowy katody i kolektora',
-    overrideFloodPreset: 'Zalanie 0.85',
+    overrideFloodPreset: 'Zalanie 0,85',
     overrideUserBadge: 'Nadpisanie użytkownika',
     overrideCatalogRefPrefix: 'Katalog',
     surfaceTreatment: 'Obróbka powierzchni anody (7)',
@@ -304,12 +312,12 @@ export const pl: TranslationDictionary = {
     suspendedBiomass: 'Zawiesina X_susp',
     acclimation: 'Aklimatyzacja',
     codPathwaysTitle: 'Podział ChZT (3 ścieżki)',
-    pathwayEet: 'Elektrogeniczna (EET)',
+    pathwayEet: 'Elektrogenna (EET)',
     pathwayAerobic: 'Przenikanie O₂ (tlen.)',
     pathwayNonEet: 'Konkurencyjna bez-EET',
     electronYieldClosure: 'Domknięcie CE + Y',
     oxygenInhibition: 'Inhibicja tlenowa f_O2',
-    openCircuitVoltage: 'SEM odwracalna (E_emf)',
+    openCircuitVoltage: 'Siła elektromotoryczna (E_emf)',
     thermodynamicEmf: 'SEM termodynamiczna (E_emf)',
     anodeEqPotential: 'Potencjał równowagowy anody (E_an,eq)',
     cathodeEqPotential: 'Potencjał równowagowy katody (E_cat,eq)',
@@ -353,7 +361,7 @@ export const pl: TranslationDictionary = {
       'Zredukowany 4-stanowy model rozruchu L1 (biomasa zawieszona, grubość aktywnego i nieaktywnego biofilmu/EPS δ_b, opóźnienie aklimatyzacji τ_lag oraz 3-ścieżkowe domknięcie bilansu ChZT). Świeża inokulacja (~2,5 µm, 15% aklimatyzacji) zachowuje dodatnie OCV Nernsta, a prąd pod obciążeniem startuje z limitu podaży aż do rozwoju biofilmu. Przestrzenna stratyfikacja biofilmu i krzyżowe żywienie gildii pozostają dla L2/L4.',
     initialConditionLabel: 'Stan początkowy',
     inoculum: {
-      fresh: 'Świeża (~2,5 µm)',
+      fresh: 'Świeży (~2,5 µm)',
       partial: 'Częściowy (~28 µm)',
       mature: 'Dojrzały (~65 µm)',
     },
@@ -476,10 +484,11 @@ export const pl: TranslationDictionary = {
     sections: {
       operating: 'Warunki pracy',
       materials: 'Elektrody, obróbka i separator',
-      biology: 'Mikrobiologia elektrogeniczna',
+      biology: 'Mikrobiologia elektrogenna',
       geometry: 'Geometria komory i rozstawu',
     },
     fidelitySelector: 'Poziom modelu',
+    loadingTabLabel: 'Wczytywanie modułu laboratorium…',
     provenanceLabel: 'Pochodzenie',
     materialLabels: {
       anodes: {
@@ -630,7 +639,7 @@ export const pl: TranslationDictionary = {
         },
         'plain-carbon': {
           name: 'Węgiel bez katalizatora',
-          description: 'Niepowlekana katoda z tkaniny węglowej. Ma niską aktywność ORR i sprzyja głównie dwu-elektronowej ścieżce prowadzącej do nadtlenku; ważna jako punkt odniesienia bez katalizatora.',
+          description: 'Niepowlekana katoda z tkaniny węglowej. Ma niską aktywność ORR i sprzyja głównie dwuelektronowej ścieżce prowadzącej do nadtlenku; ważna jako punkt odniesienia bez katalizatora.',
           warnings: [],
           formulationName: 'Niepowlekana katoda z tkaniny węglowej (bazowe podłoże bez katalizatora)',
           supportMaterial: 'Lita tkanina węglowa',
@@ -1019,14 +1028,14 @@ export const pl: TranslationDictionary = {
         computedBadge: 'Obliczone pole 1D FVM (N=40)',
         unavailableTitle: 'Profile przestrzenne porowatej anody wymagają poziomu L2',
         unavailableBody:
-          'Poziomy L0 i L1 nigdy nie generują zmyślonych gradientów. Przełącz poziom modelu na L2 – Przestrzenny model anody 1D, aby rozwiązać S(x), O₂(x), φ_s(x), φ_l(x) oraz lokalne j_F(x) w głąb elektrody.',
+          'Poziomy L0 i L1 nigdy nie generują zmyślonych gradientów. Przełącz poziom modelu na L2 – Przestrzenny model anody 1D, aby rozwiązać S(x), O₂(x), φ_s(x), φ_l(x) oraz lokalną gęstość objętościową prądu i_v(x) = a_s·j_F(x) w głąb elektrody.',
         xAxisLabel: 'Głębokość od kolektora x (mm)',
         collectorTag: 'Kolektor (x=0)',
         anolyteFaceTag: 'Strona roztworu (x=L_a)',
         substrateSeries: 'Substrat S(x) [mg/L]',
         oxygenSeries: 'Rozpuszczony O₂(x) [mg/L]',
-        currentSeries: 'Lokalne j_F(x) [A/m³]',
-        solidDropLabel: 'Spadek stały Δφ_s',
+        currentSeries: 'Objętościowe i_v(x) = a_s·j_F(x) [A/m³]',
+        solidDropLabel: 'Spadek w matrycy Δφ_s',
         poreIonicDropLabel: 'Spadek jonowy Δφ_l',
         anoxicFractionLabel: 'Strefa beztlenowa',
         effPorosityLabel: 'Pory ε_l',
@@ -1060,7 +1069,7 @@ export const pl: TranslationDictionary = {
         ohmic_dominance_masking_kinetics:
           'Spadek omowy ({ohmicMv} mV na {totalOhmicOhm} Ω) przewyższa łączne straty aktywacji ({totalActMv} mV), osłabiając efekt wymiany katalizatora bez zmniejszenia rozstawu lub wzrostu przewodności.',
         single_chamber_shared_ph:
-          'Wspólne pH elektrolitu ({ph}) przesuwa oba półogniwa jednakowo (−59 mV/pH) bez kary dla E_emf; pH działa głównie przez f_bio(pH) = {bioPhActivityPct}% przy ograniczeniu podaży.',
+          'Wspólne pH elektrolitu ({ph}) przesuwa E_emf tylko łagodnie (+7,4 do +14,8 mV/pH ze stechiometrii HCO₃⁻ w domenie wodorowęglanowej pH ~6,5–9,0); pH działa głównie przez f_bio(pH) = {bioPhActivityPct}% przy ograniczeniu podaży.',
       },
       matchedCompare: {
         title: 'Porównanie materiałów / katalizatorów w identycznych warunkach',
@@ -1130,10 +1139,10 @@ export const pl: TranslationDictionary = {
       refElectrodeLabel: 'Elektroda odniesienia',
       refElectrodes: {
         none: 'Brak (tylko całe ogniwo)',
-        Ag_AgCl_sat_KCl: 'Ag/AgCl (nas. KCl, +0.197 V)',
-        Ag_AgCl_3M_KCl: 'Ag/AgCl (3 M KCl, +0.209 V)',
-        SCE: 'SCE (+0.241 V)',
-        SHE: 'SHE (0.000 V)',
+        Ag_AgCl_sat_KCl: 'Ag/AgCl (nas. KCl, +0,197 V)',
+        Ag_AgCl_3M_KCl: 'Ag/AgCl (3 M KCl, +0,209 V)',
+        SCE: 'SCE (+0,241 V)',
+        SHE: 'SHE (0,000 V)',
       },
       voltageUnitLabel: 'Jednostka napięcia',
       resistanceUnitLabel: 'Jednostka oporu R',
@@ -1186,7 +1195,7 @@ export const pl: TranslationDictionary = {
       tier1bUnavailableHint: 'Wymaga zmapowanych potencjałów anody i katody względem elektrody odniesienia.',
       splitLabel: 'Podział walidacyjny',
       splitAlternatingLabel: 'Naprzemienne obciążenia (~35% walid.)',
-      splitHoldoutCondLabel: 'Odkładaj 2. warunek',
+      splitHoldoutCondLabel: 'Wydziel co 2. warunek (walidacja)',
       runCalibrationBtn: 'Uruchom kalibrację',
       runningCalibrationBtn: 'Kalibrowanie…',
       cancelCalibrationBtn: 'Anuluj',
@@ -1236,6 +1245,13 @@ export const pl: TranslationDictionary = {
       includeRawRowsLabel: 'Dołącz surowe wiersze CSV do eksportu (domyślnie wyłączone dla prywatności)',
       emptyStatePrompt:
         'Zaimportuj lokalny plik CSV z krzywą polaryzacji lub wybierz powyżej cytowany benchmark literaturowy / test syntetyczny.',
+      previewComputingNote: 'Przeliczanie podglądu walidacji w wątku roboczym…',
+      staleWarning:
+        'Raport kalibracji jest nieaktualny — zmieniono topologię, poziom modelu (L1/L2) lub konfigurację bazową. Uruchom kalibrację ponownie przed zastosowaniem nadpisań.',
+      lmNonConvergedNote:
+        'Optymalizator LM nie osiągnął zbieżności — zastosowanie nadpisań zablokowane.',
+      csvTooLargeError: 'Wybrany plik przekracza limit bezpieczeństwa przeglądarki (5 MB).',
+      csvReadFailedError: 'Nie udało się odczytać lub przetworzyć wybranego pliku CSV.',
     },
   },
   warnings: {
@@ -1245,7 +1261,7 @@ export const pl: TranslationDictionary = {
     temperatureOutOfRange: 'Temperatura pracy wykracza poza udokumentowany zakres wzrostu wybranego mikroorganizmu.',
     phOutOfRange: 'Odczyn pH anolitu wykracza poza udokumentowany zakres tolerancji wybranego mikroorganizmu.',
     substrateMicrobeIncompatible:
-      'Wybrany mikroorganizm nie utlenia bezpośrednio tego substratu jako beztlenowego donora elektronów (0% zgodności) — prąd elektrogeniczny i wzrost biofilmu wynoszą zero.',
+      'Wybrany mikroorganizm nie utlenia bezpośrednio tego substratu jako beztlenowego donora elektronów (0% zgodności) — prąd elektrogenny i wzrost biofilmu wynoszą zero.',
     substrateMicrobeLowCompatibility:
       'Niska zgodność mikroorganizm–substrat — tylko niewielka część tego podłoża jest bezpośrednio dostępna bez syntroficznych fermentorów.',
     glucoseFermentationMediatedCouple:
@@ -1255,7 +1271,7 @@ export const pl: TranslationDictionary = {
     catalystLoadingOutOfRange:
       'Wybrane obciążenie katalizatorem wykracza poza udokumentowany zakres badawczy tej formulacji.',
     gdlFloodingRisk:
-      'Wysokie nasycenie wodą GDL (s_w ≥ 0.70) silnie ogranicza dyfuzję gazową O₂ i wywołuje polaryzację stężeniową katody.',
+      'Wysokie nasycenie wodą GDL (s_w ≥ 0,70) silnie ogranicza dyfuzję gazową O₂ i wywołuje polaryzację stężeniową katody.',
     supplyLimited:
       'Prąd roboczy jest ograniczony biologiczną podażą elektronów (pobór ChZT / biomasa); bilans napięcia wykazuje nadwyżkę.',
     transportLimited:

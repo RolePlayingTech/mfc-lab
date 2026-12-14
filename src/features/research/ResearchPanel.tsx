@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
-  CATALOG_SCHEMA_VERSION,
   CATHODE_MATERIALS,
   getAnodeMaterial,
   getAnodeSurfaceTreatment,
@@ -20,35 +19,30 @@ import {
   deriveTafelSlopeMvPerDecade,
   type ExperimentParameterOverride,
 } from '../../data/catalogs/provenance.ts';
+import {
+  formatCompactLocaleNumber,
+  formatExponentialLocale,
+  formatFixedLocale,
+  formatLocaleNumber,
+} from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
-import { formatPolarizationCsv } from '../../simulation/analytics.ts';
+import { Kinetics, UnitConversions } from '../../simulation/constants.ts';
 import {
-  Kinetics,
-  PHYSICAL_CONSTANTS,
-  sheToAgAgClV,
-  UnitConversions,
-} from '../../simulation/constants.ts';
-import {
-  buildManifestCatalogProvenance,
   CATHODE_RESEARCH_OVERRIDE_SPECS,
   type CathodeResearchOverridePath,
   computeCathodeO2Transport,
   computeEffectiveElectrolyteConductivitySPerM,
+  computeHalfCellThermodynamics,
+  resolveAnodeElectrodeCouple,
   resolveAnodePorousProperties,
   resolveCanonicalOverridePath,
   resolveElectrodeAreas,
   resolveResearchOverrides,
 } from '../../simulation/engine.ts';
 import {
-  parseImportedManifestConfig,
-  serializeSimulationJson,
-} from '../../simulation/serialization.ts';
-import {
   ANODE_COLLECTOR_GEOMETRIES,
   ANODE_THICKNESS_STATES,
-  CURRENT_SCHEMA_VERSION,
-  type ExperimentManifest,
   type MatchedMaterialCompareResult,
   type ModelFidelity,
   type SavedRun,
@@ -56,29 +50,66 @@ import {
 } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
-import { LimitingMechanismPanel } from './LimitingMechanismPanel.tsx';
-import { formatLocaleNumber } from '../../i18n/format.ts';
+import { CorpusRangeHint } from './CorpusRangeHint.tsx';
+import type { MatchedOverlayAxis } from './MatchedMaterialOverlayCard.tsx';
 import { ProvenanceDrawer } from './ProvenanceDrawer.tsx';
 import { SeparatorSelector } from './SeparatorSelector.tsx';
 import {
-  MatchedMaterialOverlayCard,
-  type MatchedOverlayAxis,
-} from './MatchedMaterialOverlayCard.tsx';
-import {
-  CathodeTafelChart,
-  CorpusRangeHint,
-  HalfCellPolarizationChart,
-  L2PorousAnodeProfileChart,
-  LossBreakdownChart,
-  PolarizationChart,
-  SensitivityTornadoChart,
-} from './MiniCharts.tsx';
-import { SweepsCompareTab } from './SweepsCompareTab.tsx';
-import {
   INITIAL_VALIDATION_SESSION_STATE,
-  ValidationCalibrationTab,
   type ValidationSessionState,
-} from './ValidationCalibrationTab.tsx';
+} from './validationSession.ts';
+import './research.css';
+
+const LazyResearchAnalyzeTab = lazy(() =>
+  import('./ResearchAnalyzeTab.tsx').then((m) => ({ default: m.ResearchAnalyzeTab }))
+);
+const LazyValidationCalibrationTab = lazy(() =>
+  import('./ValidationCalibrationTab.tsx').then((m) => ({ default: m.ValidationCalibrationTab }))
+);
+const LazySweepsCompareTab = lazy(() =>
+  import('./SweepsCompareTab.tsx').then((m) => ({ default: m.SweepsCompareTab }))
+);
+
+/**
+ * Planar / commercial thin-sheet anode materials without an evidence-backed adjustable thickness
+ * domain (AGENTS.md §3): shown with documented reference thickness & basis instead of a free slider.
+ */
+const FIXED_THICKNESS_ANODES: Readonly<
+  Record<
+    string,
+    {
+      readonly displayThicknessMm: number;
+      readonly solverThicknessM: number;
+      readonly fixedState: 'dry_nominal' | 'wet_uncompressed';
+      readonly noteKey: 'carbonCloth' | 'carbonPaper' | 'graphitePlate';
+    }
+  >
+> = {
+  'carbon-cloth': {
+    displayThicknessMm: 0.35,
+    solverThicknessM: 0.00035,
+    fixedState: 'wet_uncompressed',
+    noteKey: 'carbonCloth',
+  },
+  'carbon-paper': {
+    displayThicknessMm: 0.19,
+    solverThicknessM: 0.0002,
+    fixedState: 'wet_uncompressed',
+    noteKey: 'carbonPaper',
+  },
+  'graphite-plate': {
+    displayThicknessMm: 3.0,
+    solverThicknessM: 0.003,
+    fixedState: 'dry_nominal',
+    noteKey: 'graphitePlate',
+  },
+};
+
+function formatMaterialLicense(license: string, reference: string): string {
+  return /materials project/i.test(reference)
+    ? `${license} (Materials Project: Jain et al. 2013)`
+    : license;
+}
 
 export type ResearchTabId = 'parameters' | 'analyze' | 'validate' | 'runs';
 
@@ -119,16 +150,6 @@ function formatMicrobeNumber(value: number, locale: Locale): string {
   return new Intl.NumberFormat(locale === 'pl' ? 'pl-PL' : 'en-US', {
     maximumFractionDigits: 2,
   }).format(value);
-}
-
-function downloadBlob(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function upsertResearchOverride(
@@ -183,20 +204,11 @@ export function ResearchPanel({
   onDeleteRun,
 }: ResearchPanelProps) {
   const { liveConfig: config, reference, runMatchedMaterialCompare } = sim;
-  const {
-    snapshot,
-    polarization,
-    polarizationAnalysis,
-    sensitivity,
-    limitingDiagnosis,
-    sanityChecks,
-  } = reference;
+  const { snapshot } = reference;
 
-  const [importError, setImportError] = useState<string | null>(null);
   const [validationSession, setValidationSession] = useState<ValidationSessionState>(
     INITIAL_VALIDATION_SESSION_STATE
   );
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [refScale, setRefScale] = useState<'SHE' | 'AgAgCl'>('SHE');
   const [compareAxis, setCompareAxis] = useState<MatchedOverlayAxis>('none');
   const [compareMaterialId, setCompareMaterialId] = useState<string>('plain-carbon');
@@ -234,7 +246,7 @@ export function ResearchPanel({
   };
 
   useEffect(() => {
-    if (compareAxis === 'none' || isL0) {
+    if (activeTab !== 'analyze' || compareAxis === 'none' || isL0) {
       latestCompareReqRef.current += 1;
       return;
     }
@@ -258,7 +270,7 @@ export function ResearchPanel({
       cancelled = true;
       latestCompareReqRef.current += 1;
     };
-  }, [compareAxis, compareMaterialId, isL0, reference.generation, runMatchedMaterialCompare]);
+  }, [activeTab, compareAxis, compareMaterialId, isL0, reference.generation, runMatchedMaterialCompare]);
 
   const activeMatchedCompare =
     compareAxis !== 'none' &&
@@ -269,27 +281,53 @@ export function ResearchPanel({
       ? matchedCompareResult
       : null;
   const matchedCompareLoading =
+    activeTab === 'analyze' &&
     compareAxis !== 'none' &&
     !isL0 &&
     matchedCompareError === null &&
     (activeMatchedCompare === null || activeMatchedCompare.baseGeneration !== reference.generation);
   const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
-  const nernstSlopeMvPerPh =
-    ((Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) /
-      PHYSICAL_CONSTANTS.FARADAY) *
-    1000;
+  const o2Transport = computeCathodeO2Transport(config);
+  const electrodeCouple = resolveAnodeElectrodeCouple(config).couple;
   const hcellDeltaPh = isHCell ? config.catholytePh - config.ph : 0;
-  const hcellNernstShiftMv = -nernstSlopeMvPerPh * hcellDeltaPh;
-
-  const formatHalfCellPotential = (eSheV: number): string => {
-    const val = refScale === 'SHE' ? eSheV : sheToAgAgClV(eSheV, config.temperatureK);
-    const sign = val >= 0 ? '+' : '−';
-    const unitLabel =
-      refScale === 'SHE'
-        ? t.research.electrochemistryLedger.scaleShe
-        : t.research.electrochemistryLedger.scaleAgAgCl;
-    return `${sign}${Math.abs(val).toFixed(3)} ${t.units.volts} ${unitLabel}`;
-  };
+  // Route all pH-EMF thermodynamics through the single canonical solver function (no duplicate Nernst).
+  const hcellNernstShiftMv = isHCell
+    ? (computeHalfCellThermodynamics({
+        temperatureK: config.temperatureK,
+        anolytePh: config.ph,
+        catholytePh: config.catholytePh,
+        codKgPerM3: config.initialCodKgPerM3,
+        pO2Pa: o2Transport.pO2Pa,
+        substrateType: electrodeCouple,
+      }).thermodynamicEmfV -
+        computeHalfCellThermodynamics({
+          temperatureK: config.temperatureK,
+          anolytePh: config.ph,
+          catholytePh: config.ph,
+          codKgPerM3: config.initialCodKgPerM3,
+          pO2Pa: o2Transport.pO2Pa,
+          substrateType: electrodeCouple,
+        }).thermodynamicEmfV) *
+      1000
+    : 0;
+  const uniformPhEmfSlopeMvPerPh =
+    (computeHalfCellThermodynamics({
+      temperatureK: config.temperatureK,
+      anolytePh: config.ph + 0.5,
+      catholytePh: config.ph + 0.5,
+      codKgPerM3: config.initialCodKgPerM3,
+      pO2Pa: o2Transport.pO2Pa,
+      substrateType: electrodeCouple,
+    }).thermodynamicEmfV -
+      computeHalfCellThermodynamics({
+        temperatureK: config.temperatureK,
+        anolytePh: config.ph - 0.5,
+        catholytePh: config.ph - 0.5,
+        codKgPerM3: config.initialCodKgPerM3,
+        pO2Pa: o2Transport.pO2Pa,
+        substrateType: electrodeCouple,
+      }).thermodynamicEmfV) *
+    1000;
 
   const tempC = UnitConversions.kelvinToCelsius(config.temperatureK);
   const roundedKelvin = Math.round(config.temperatureK * 10) / 10;
@@ -332,8 +370,11 @@ export function ResearchPanel({
     : getDefaultGdlForTopology(config.topology);
   const topologyGdls = getGdlsForTopology(config.topology);
   const topologyCathodePresets = getCathodeAssemblyPresetsForTopology(config.topology);
-  const o2Transport = computeCathodeO2Transport(config);
   const resolvedOverrides = resolveResearchOverrides(config.researchOverrides);
+  const fixedAnodeThicknessSpec = FIXED_THICKNESS_ANODES[anodeMat.id] ?? null;
+  const contactRRange = CATHODE_RESEARCH_OVERRIDE_SPECS['cathode.contactResistanceOhm'].validRange;
+  const volAreaRange = CATHODE_RESEARCH_OVERRIDE_SPECS['anode.volumetricAreaM2PerM3'].validRange;
+  const effCondRange = CATHODE_RESEARCH_OVERRIDE_SPECS['anode.effectiveConductivitySPerM'].validRange;
   const activeOverrideCount = config.researchOverrides?.length ?? 0;
   const porousProps = resolveAnodePorousProperties(config, resolvedOverrides);
   const anodeOverridePaths: readonly CathodeResearchOverridePath[] = [
@@ -426,6 +467,19 @@ export function ResearchPanel({
     sim.updateLiveConfig({ fidelity });
   };
 
+  const handleAnodeMaterialChange = (nextId: string) => {
+    const fixedSpec = FIXED_THICKNESS_ANODES[nextId];
+    if (fixedSpec) {
+      sim.updateLiveConfig({
+        anodeMaterialId: nextId,
+        anodeThicknessState: fixedSpec.fixedState,
+        anodeThicknessM: fixedSpec.solverThicknessM,
+      });
+    } else {
+      sim.updateLiveConfig({ anodeMaterialId: nextId });
+    }
+  };
+
   const handleToggleOcv = () => {
     if (isOpenCircuit) {
       sim.updateLiveConfig({ externalResistanceOhm: lastFiniteResistanceOhm });
@@ -435,50 +489,6 @@ export function ResearchPanel({
       }
       sim.updateLiveConfig({ externalResistanceOhm: Number.POSITIVE_INFINITY });
     }
-  };
-
-  const handleExportJson = () => {
-    const manifest: ExperimentManifest = {
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
-      exportedAt: new Date().toISOString(),
-      kind: 'reference',
-      config,
-      catalogProvenance: buildManifestCatalogProvenance(config),
-      ...(config.researchOverrides && config.researchOverrides.length > 0
-        ? { parameterOverrides: config.researchOverrides }
-        : {}),
-      latestSnapshot: snapshot,
-      polarization,
-    };
-    downloadBlob(
-      `mfc-lab-${config.topology}-manifest.json`,
-      serializeSimulationJson(manifest, 2),
-      'application/json'
-    );
-  };
-
-  const handleExportPolarizationCsv = () => {
-    downloadBlob(
-      `mfc-lab-${config.topology}-polarization.csv`,
-      formatPolarizationCsv(polarization, config, refScale),
-      'text/csv'
-    );
-  };
-
-  const handleImportManifest = async (file: File | undefined) => {
-    if (!file) return;
-    setImportError(null);
-    const result = parseImportedManifestConfig(await file.text(), config);
-    if (!result.ok || !result.config) {
-      setImportError(
-        result.errors.length > 0
-          ? `${t.warnings.invalidManifest} (${result.errors.join('; ')})`
-          : t.warnings.invalidManifest
-      );
-      return;
-    }
-    sim.setLiveConfig(result.config);
   };
 
   return (
@@ -639,6 +649,7 @@ export function ResearchPanel({
               <CorpusRangeHint
                 range={CORPUS_RANGES.externalResistanceOhm}
                 snapLabel={t.parameters.snapMedian}
+                locale={locale}
                 onSnapMedian={() => {
                   const median = CORPUS_RANGES.externalResistanceOhm.p50;
                   setLastFiniteResistanceOhm(median);
@@ -673,7 +684,8 @@ export function ResearchPanel({
               <div className="slider-header">
                 <span>{t.parameters.temperature}</span>
                 <strong>
-                  {tempC.toFixed(1)} {t.units.celsius} ({roundedKelvin.toFixed(1)} {t.units.kelvin})
+                  {formatFixedLocale(tempC, 1, locale)} {t.units.celsius} (
+                  {formatFixedLocale(roundedKelvin, 1, locale)} {t.units.kelvin})
                 </strong>
               </div>
               <input
@@ -693,6 +705,7 @@ export function ResearchPanel({
                 range={CORPUS_RANGES.temperatureC}
                 snapLabel={t.parameters.snapMedian}
                 disabled={isL0}
+                locale={locale}
                 onSnapMedian={() =>
                   sim.updateLiveConfig({
                     temperatureK: UnitConversions.celsiusToKelvin(CORPUS_RANGES.temperatureC.p50),
@@ -704,7 +717,7 @@ export function ResearchPanel({
             <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
                 <span>{isHCell ? t.parameters.ph : t.parameters.bulkPh}</span>
-                <strong>{config.ph.toFixed(1)}</strong>
+                <strong>{formatFixedLocale(config.ph, 1, locale)}</strong>
               </div>
               <input
                 type="range"
@@ -721,12 +734,17 @@ export function ResearchPanel({
                 range={CORPUS_RANGES.ph}
                 snapLabel={t.parameters.snapMedian}
                 disabled={isL0}
+                locale={locale}
                 onSnapMedian={() => sim.updateLiveConfig({ ph: CORPUS_RANGES.ph.p50 })}
               />
               {!isHCell && !isL0 && (
                 <small className="catalog-note" data-testid="single-chamber-ph-note">
-                  {t.parameters.singleChamberPhNote} (f<sub>bio</sub>=
-                  {(snapshot.biologicalPhActivityFactor * 100).toFixed(0)}%)
+                  {t.parameters.singleChamberPhNote} (dE<sub>emf</sub>/dpH ≈{' '}
+                  {uniformPhEmfSlopeMvPerPh >= 0 ? '+' : '−'}
+                  {formatFixedLocale(Math.abs(uniformPhEmfSlopeMvPerPh), 1, locale)}{' '}
+                  {t.units.millivolts}/pH; f
+                  <sub>bio</sub>={formatFixedLocale(snapshot.biologicalPhActivityFactor * 100, 0, locale)}
+                  %)
                 </small>
               )}
             </label>
@@ -739,7 +757,7 @@ export function ResearchPanel({
                 <div className="slider-header">
                   <span>{t.parameters.catholytePh}</span>
                   <div className="header-right-inline">
-                    <strong>{config.catholytePh.toFixed(1)}</strong>
+                    <strong>{formatFixedLocale(config.catholytePh, 1, locale)}</strong>
                     <button
                       type="button"
                       className="btn-snap"
@@ -766,14 +784,16 @@ export function ResearchPanel({
                   <span className="corpus-hint-text">
                     {t.parameters.hcellPhGradientPrefix} (pH<sub>c</sub> − pH<sub>a</sub>):{' '}
                     <strong>
-                      {hcellDeltaPh >= 0 ? `+${hcellDeltaPh.toFixed(1)}` : hcellDeltaPh.toFixed(1)}
+                      {hcellDeltaPh >= 0
+                        ? `+${formatFixedLocale(hcellDeltaPh, 1, locale)}`
+                        : formatFixedLocale(hcellDeltaPh, 1, locale)}
                     </strong>
                   </span>
                   <span className="prov-chip">
                     ΔE<sub>emf</sub>{' '}
                     {hcellNernstShiftMv >= 0
-                      ? `+${hcellNernstShiftMv.toFixed(1)}`
-                      : hcellNernstShiftMv.toFixed(1)}{' '}
+                      ? `+${formatFixedLocale(hcellNernstShiftMv, 1, locale)}`
+                      : formatFixedLocale(hcellNernstShiftMv, 1, locale)}{' '}
                     {t.units.millivolts}
                   </span>
                 </div>
@@ -807,6 +827,7 @@ export function ResearchPanel({
                 range={CORPUS_RANGES.codMgL}
                 snapLabel={t.parameters.snapMedian}
                 disabled={isL0}
+                locale={locale}
                 onSnapMedian={() => {
                   const kgPerM3 = UnitConversions.mgPerLToKgPerM3(CORPUS_RANGES.codMgL.p50);
                   sim.updateLiveConfig({
@@ -847,7 +868,8 @@ export function ResearchPanel({
               <div className="slider-header">
                 <span>{t.parameters.electrolyteConductivity}</span>
                 <strong>
-                  {config.electrolyteConductivitySPerM.toFixed(2)} {t.units.siemensPerM}
+                  {formatFixedLocale(config.electrolyteConductivitySPerM, 2, locale)}{' '}
+                  {t.units.siemensPerM}
                 </strong>
               </div>
               <input
@@ -899,7 +921,7 @@ export function ResearchPanel({
                   <span className="corpus-hint-text">
                     {t.parameters.effectiveConductivityLabel}:{' '}
                     <strong>
-                      {effectiveConductivity.toFixed(3)} {t.units.siemensPerM}
+                      {formatFixedLocale(effectiveConductivity, 3, locale)} {t.units.siemensPerM}
                     </strong>{' '}
                     (
                     {config.conductivityBasis === 'reference_25C'
@@ -941,7 +963,7 @@ export function ResearchPanel({
                 id="select-anode-material"
                 disabled={isL0}
                 value={config.anodeMaterialId}
-                onChange={(e) => sim.updateLiveConfig({ anodeMaterialId: e.target.value })}
+                onChange={(e) => handleAnodeMaterialChange(e.target.value)}
               >
                 {ANODE_MATERIALS.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -958,6 +980,7 @@ export function ResearchPanel({
               <ProvenanceDrawer
                 testId="provenance-drawer-anode"
                 t={t}
+                locale={locale}
                 badgeText={t.research.provenanceInspector.structureClasses[anodeMat.structureClass]}
                 metaItems={[
                   {
@@ -1028,7 +1051,7 @@ export function ResearchPanel({
                   },
                 ]}
                 footerSource={anodeMat.reference}
-                footerLicense={`${anodeMat.license} (Materials Project: Jain et al. 2013)`}
+                footerLicense={formatMaterialLicense(anodeMat.license, anodeMat.reference)}
               />
             </div>
 
@@ -1058,6 +1081,7 @@ export function ResearchPanel({
               <ProvenanceDrawer
                 testId="provenance-drawer-treatment"
                 t={t}
+                locale={locale}
                 badgeText={t.research.provenanceInspector.scopes[treatment.scope]}
                 metaItems={[
                   {
@@ -1116,11 +1140,12 @@ export function ResearchPanel({
                     <span>{t.parameters.catalystLoading}</span>
                     <div className="header-right-inline">
                       <strong>
-                        {activeLoading.toFixed(loadingSliderStep < 0.1 ? 2 : 1)} {t.units.mgPerCm2}
+                        {formatFixedLocale(activeLoading, loadingSliderStep < 0.1 ? 2 : 1, locale)}{' '}
+                        {t.units.mgPerCm2}
                       </strong>
                       {loadingFactor !== null && (
                         <span className="prov-chip" data-testid="loading-factor-chip">
-                          f={loadingFactor.toFixed(2)}
+                          f={formatFixedLocale(loadingFactor, 2, locale)}
                         </span>
                       )}
                       <button
@@ -1157,9 +1182,10 @@ export function ResearchPanel({
                   {cathodeMat.validLoadingRangeMgPerCm2 && (
                     <div className="corpus-hint-row">
                       <span className="corpus-hint-text">
-                        {t.research.provenanceInspector.fields.catalystLoading}: {refLoading}{' '}
-                        {t.units.mgPerCm2} [{cathodeMat.validLoadingRangeMgPerCm2[0]}–
-                        {cathodeMat.validLoadingRangeMgPerCm2[1]}]
+                        {t.research.provenanceInspector.fields.catalystLoading}:{' '}
+                        {formatCompactLocaleNumber(refLoading, locale)} {t.units.mgPerCm2} [
+                        {formatCompactLocaleNumber(cathodeMat.validLoadingRangeMgPerCm2[0], locale)}–
+                        {formatCompactLocaleNumber(cathodeMat.validLoadingRangeMgPerCm2[1], locale)}]
                       </span>
                       <span
                         className={`prov-status-badge prov-status-${cathodeMat.referenceLoadingMgPerCm2.status}`}
@@ -1186,6 +1212,7 @@ export function ResearchPanel({
               <ProvenanceDrawer
                 testId="provenance-drawer-cathode"
                 t={t}
+                locale={locale}
                 badgeText={t.research.provenanceInspector.chemistryClasses[cathodeMat.chemistryClass]}
                 metaItems={[
                   {
@@ -1213,7 +1240,7 @@ export function ResearchPanel({
                     ? [
                         {
                           label: t.research.provenanceInspector.utilizationFactorLabel,
-                          value: `f_load = ${loadingFactor.toFixed(3)}`,
+                          value: `f_load = ${formatFixedLocale(loadingFactor, 3, locale)}`,
                         },
                       ]
                     : []),
@@ -1252,7 +1279,7 @@ export function ResearchPanel({
                     key: 'transferCoefficientAlpha',
                     label: t.research.provenanceInspector.fields.alphaCathodic,
                     quantity: cathodeMat.transferCoefficientAlpha,
-                    extraNote: `${t.research.provenanceInspector.tafelImpliedNotePrefix}: ${cathodeDerivedTafelMv.toFixed(1)} ${t.units.mvPerDec}`,
+                    extraNote: `${t.research.provenanceInspector.tafelImpliedNotePrefix}: ${formatFixedLocale(cathodeDerivedTafelMv, 1, locale)} ${t.units.mvPerDec}`,
                   },
                   {
                     key: 'areaSpecificResistanceOhmM2',
@@ -1271,7 +1298,7 @@ export function ResearchPanel({
                   },
                 ]}
                 footerSource={cathodeMat.reference}
-                footerLicense={`${cathodeMat.license} (Materials Project: Jain et al. 2013)`}
+                footerLicense={formatMaterialLicense(cathodeMat.license, cathodeMat.reference)}
               />
             </div>
 
@@ -1326,6 +1353,7 @@ export function ResearchPanel({
               <ProvenanceDrawer
                 testId="provenance-drawer-gdl"
                 t={t}
+                locale={locale}
                 badgeText={
                   config.topology === 'air-cathode-mfc'
                     ? `${activeGdl.ptfeDiffusionLayers} DL`
@@ -1342,11 +1370,11 @@ export function ResearchPanel({
                   },
                   {
                     label: t.research.provenanceInspector.gdlDerivedJLimLabel,
-                    value: `${o2Transport.jLimO2Apm2.toFixed(2)} ${t.units.amperesPerM2}`,
+                    value: `${formatFixedLocale(o2Transport.jLimO2Apm2, 2, locale)} ${t.units.amperesPerM2}`,
                   },
                   {
                     label: t.research.provenanceInspector.gdlDerivedKCrossLabel,
-                    value: `${o2Transport.kCrossoverMPerS.toExponential(2)} m/s`,
+                    value: `${formatExponentialLocale(o2Transport.kCrossoverMPerS, 2, locale)} m/s`,
                   },
                 ]}
                 rows={[
@@ -1399,7 +1427,8 @@ export function ResearchPanel({
                     <span>{t.parameters.airSideOxygen}</span>
                     <div className="header-right-inline">
                       <strong>
-                        {(config.airSideOxygenMoleFraction * 100).toFixed(1)} {t.units.percent}
+                        {formatFixedLocale(config.airSideOxygenMoleFraction * 100, 1, locale)}{' '}
+                        {t.units.percent}
                       </strong>
                       <button
                         type="button"
@@ -1507,10 +1536,13 @@ export function ResearchPanel({
                   </div>
                   <div className="slider-header">
                     <span className="muted">
-                      {t.parameters.overrideCatalogRefPrefix}: {catalogAlphaC.toFixed(2)} [0.15–0.85]
+                      {t.parameters.overrideCatalogRefPrefix}:{' '}
+                      {formatFixedLocale(catalogAlphaC, 2, locale)} [
+                      {formatFixedLocale(0.15, 2, locale)}–{formatFixedLocale(0.85, 2, locale)}]
                     </span>
                     <strong>
-                      {activeAlphaC.toFixed(2)} ({cathodeDerivedTafelMv.toFixed(1)} {t.units.mvPerDec})
+                      {formatFixedLocale(activeAlphaC, 2, locale)} (
+                      {formatFixedLocale(cathodeDerivedTafelMv, 1, locale)} {t.units.mvPerDec})
                     </strong>
                   </div>
                   <input
@@ -1554,9 +1586,11 @@ export function ResearchPanel({
                       </div>
                       <div className="slider-header">
                         <span className="muted">
-                          {t.parameters.overrideCatalogRefPrefix}: {catalogGdlPorosity.toFixed(2)} [0.10–0.95]
+                          {t.parameters.overrideCatalogRefPrefix}:{' '}
+                          {formatFixedLocale(catalogGdlPorosity, 2, locale)} [
+                          {formatFixedLocale(0.1, 2, locale)}–{formatFixedLocale(0.95, 2, locale)}]
                         </span>
-                        <strong>{activeGdlPorosity.toFixed(2)} [-]</strong>
+                        <strong>{formatFixedLocale(activeGdlPorosity, 2, locale)} [-]</strong>
                       </div>
                       <input
                         type="range"
@@ -1605,10 +1639,13 @@ export function ResearchPanel({
                       </div>
                       <div className="slider-header">
                         <span className="muted">
-                          {t.parameters.overrideCatalogRefPrefix}: {catalogGdlSat.toFixed(2)} [0.00–0.95]
+                          {t.parameters.overrideCatalogRefPrefix}:{' '}
+                          {formatFixedLocale(catalogGdlSat, 2, locale)} [
+                          {formatFixedLocale(0, 2, locale)}–{formatFixedLocale(0.95, 2, locale)}]
                         </span>
                         <strong>
-                          {activeGdlSat.toFixed(2)} (j<sub>lim</sub>={o2Transport.jLimO2Apm2.toFixed(2)}{' '}
+                          {formatFixedLocale(activeGdlSat, 2, locale)} (j<sub>lim</sub>=
+                          {formatFixedLocale(o2Transport.jLimO2Apm2, 2, locale)}{' '}
                           {t.units.amperesPerM2})
                         </strong>
                       </div>
@@ -1653,19 +1690,19 @@ export function ResearchPanel({
                   </div>
                   <div className="slider-header">
                     <span className="muted">
-                      {t.parameters.overrideCatalogRefPrefix}: {catalogContactR} {t.units.ohms} [0–100{' '}
-                      {t.units.ohms}]
+                      {t.parameters.overrideCatalogRefPrefix}: {catalogContactR} {t.units.ohms} [
+                      {contactRRange[0]}–{contactRRange[1]} {t.units.ohms}]
                     </span>
                     <strong>
-                      {activeContactR.toFixed(0)} {t.units.ohms}
+                      {formatFixedLocale(activeContactR, 0, locale)} {t.units.ohms}
                     </strong>
                   </div>
                   <input
                     type="range"
                     aria-label={t.parameters.overrideCathodeContactR}
                     data-testid="override-contact-r-slider"
-                    min={0}
-                    max={200}
+                    min={contactRRange[0]}
+                    max={contactRRange[1]}
                     step={1}
                     disabled={isL0}
                     value={activeContactR}
@@ -1792,6 +1829,7 @@ export function ResearchPanel({
               <ProvenanceDrawer
                 testId="provenance-drawer-microbe"
                 t={t}
+                locale={locale}
                 badgeText={t.research.provenanceInspector.inoculumTypes[microbe.inoculumType]}
                 metaItems={[
                   {
@@ -1892,8 +1930,8 @@ export function ResearchPanel({
             <div className="row-between">
               <h3>{t.research.sections.geometry}</h3>
               <span className="pill">
-                {volumeMl.toFixed(0)} {t.units.milliliters} · A/V {snapshot.areaToVolumeRatioPerM.toFixed(1)}{' '}
-                {t.units.perMeter}
+                {formatFixedLocale(volumeMl, 0, locale)} {t.units.milliliters} · A/V{' '}
+                {formatFixedLocale(snapshot.areaToVolumeRatioPerM, 1, locale)} {t.units.perMeter}
               </span>
             </div>
 
@@ -1901,7 +1939,7 @@ export function ResearchPanel({
               <div className="slider-header">
                 <span>{t.parameters.electrodeSpacing}</span>
                 <strong>
-                  {spacingCm.toFixed(1)} {t.units.centimeters}
+                  {formatFixedLocale(spacingCm, 1, locale)} {t.units.centimeters}
                 </strong>
               </div>
               <input
@@ -1917,6 +1955,7 @@ export function ResearchPanel({
                 range={CORPUS_RANGES.electrodeSpacingCm}
                 snapLabel={t.parameters.snapMedian}
                 disabled={isL0}
+                locale={locale}
                 onSnapMedian={() =>
                   sim.updateLiveConfig({ electrodeSpacingM: CORPUS_RANGES.electrodeSpacingCm.p50 / 100 })
                 }
@@ -1927,7 +1966,7 @@ export function ResearchPanel({
               <div className="slider-header">
                 <span>{t.parameters.anodeArea}</span>
                 <strong>
-                  {anodeAreaCm2.toFixed(0)} {t.units.squareCm}
+                  {formatFixedLocale(anodeAreaCm2, 0, locale)} {t.units.squareCm}
                 </strong>
               </div>
               <input
@@ -1943,6 +1982,7 @@ export function ResearchPanel({
               <CorpusRangeHint
                 range={CORPUS_RANGES.electrodeAreaCm2}
                 snapLabel={t.parameters.snapMedian}
+                locale={locale}
                 onSnapMedian={() =>
                   sim.updateLiveConfig({ anodeAreaM2: CORPUS_RANGES.electrodeAreaCm2.p50 / 10000 })
                 }
@@ -1954,10 +1994,10 @@ export function ResearchPanel({
                 <span>{t.parameters.cathodeArea}</span>
                 <div className="header-right-inline">
                   <strong>
-                    {cathodeAreaCm2.toFixed(0)} {t.units.squareCm}
+                    {formatFixedLocale(cathodeAreaCm2, 0, locale)} {t.units.squareCm}
                   </strong>
                   <span className="prov-chip" data-testid="area-ratio-chip">
-                    A<sub>c</sub>/A<sub>a</sub>={areaRatioAcToAa.toFixed(2)}
+                    A<sub>c</sub>/A<sub>a</sub>={formatFixedLocale(areaRatioAcToAa, 2, locale)}
                   </span>
                   <button
                     type="button"
@@ -1983,40 +2023,70 @@ export function ResearchPanel({
               />
             </div>
 
-            {/* Independent Porous Anode Geometry (Stage 4A/4B) */}
-            <div className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
-              <div className="slider-header">
-                <span>{t.parameters.anodeThickness}</span>
-                <strong>
-                  {anodeThicknessMm.toFixed(1)} {t.units.millimeters}
-                </strong>
+            {/* Independent Porous Anode Geometry (AGENTS.md §3 adjustable-domain contract) */}
+            {fixedAnodeThicknessSpec ? (
+              <div
+                className={`anode-fixed-thickness-box ${isL0 ? 'control-disabled' : ''}`}
+                data-testid="anode-thickness-fixed-readout"
+              >
+                <div className="slider-header">
+                  <span>{t.parameters.anodeThickness}</span>
+                  <strong>
+                    {formatFixedLocale(fixedAnodeThicknessSpec.displayThicknessMm, 2, locale)}{' '}
+                    {t.units.millimeters}
+                  </strong>
+                </div>
+                <small className="catalog-note" style={{ margin: 0 }}>
+                  {t.parameters.anodeThicknessFixedNotes[fixedAnodeThicknessSpec.noteKey]}
+                </small>
+                <div className="porous-badge-row">
+                  <span
+                    className={`l2-mode-badge ${isL2 ? 'l2-mode-active' : 'l2-mode-geom-only'}`}
+                    data-testid="anode-thickness-mode-badge"
+                  >
+                    {isL0
+                      ? t.parameters.anodeThicknessBadgeL0
+                      : isL2
+                        ? t.parameters.anodeThicknessBadgeL2
+                        : t.parameters.anodeThicknessBadgeL1}
+                  </span>
+                </div>
               </div>
-              <input
-                type="range"
-                aria-label={t.parameters.anodeThickness}
-                data-testid="anode-thickness-slider"
-                min={0.2}
-                max={30.0}
-                step={0.2}
-                disabled={isL0}
-                value={anodeThicknessMm}
-                onChange={(e) =>
-                  sim.updateLiveConfig({ anodeThicknessM: Number(e.target.value) / 1000 })
-                }
-              />
-              <div className="porous-badge-row">
-                <span
-                  className={`l2-mode-badge ${isL2 ? 'l2-mode-active' : 'l2-mode-geom-only'}`}
-                  data-testid="anode-thickness-mode-badge"
-                >
-                  {isL0
-                    ? t.parameters.anodeThicknessBadgeL0
-                    : isL2
-                      ? t.parameters.anodeThicknessBadgeL2
-                      : t.parameters.anodeThicknessBadgeL1}
-                </span>
+            ) : (
+              <div className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
+                <div className="slider-header">
+                  <span>{t.parameters.anodeThickness}</span>
+                  <strong>
+                    {formatFixedLocale(anodeThicknessMm, 1, locale)} {t.units.millimeters}
+                  </strong>
+                </div>
+                <input
+                  type="range"
+                  aria-label={t.parameters.anodeThickness}
+                  data-testid="anode-thickness-slider"
+                  min={0.2}
+                  max={30.0}
+                  step={0.2}
+                  disabled={isL0}
+                  value={anodeThicknessMm}
+                  onChange={(e) =>
+                    sim.updateLiveConfig({ anodeThicknessM: Number(e.target.value) / 1000 })
+                  }
+                />
+                <div className="porous-badge-row">
+                  <span
+                    className={`l2-mode-badge ${isL2 ? 'l2-mode-active' : 'l2-mode-geom-only'}`}
+                    data-testid="anode-thickness-mode-badge"
+                  >
+                    {isL0
+                      ? t.parameters.anodeThicknessBadgeL0
+                      : isL2
+                        ? t.parameters.anodeThicknessBadgeL2
+                        : t.parameters.anodeThicknessBadgeL1}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className={`porous-control-block ${isL0 ? 'control-disabled' : ''}`}>
               <span className="field-sub-label">{t.parameters.gapConventionLabel}</span>
@@ -2103,7 +2173,9 @@ export function ResearchPanel({
               </div>
             </div>
 
-            <div className={`porous-control-block ${isL0 ? 'control-disabled' : ''}`}>
+            <div
+              className={`porous-control-block ${isL0 || fixedAnodeThicknessSpec ? 'control-disabled' : ''}`}
+            >
               <span className="field-sub-label">{t.parameters.anodeThicknessStateLabel}</span>
               <div
                 className="segmented full-width segmented-three"
@@ -2115,7 +2187,7 @@ export function ResearchPanel({
                   <button
                     key={st}
                     type="button"
-                    disabled={isL0}
+                    disabled={isL0 || Boolean(fixedAnodeThicknessSpec)}
                     className={config.anodeThicknessState === st ? 'active' : ''}
                     aria-pressed={config.anodeThicknessState === st}
                     onClick={() => sim.updateLiveConfig({ anodeThicknessState: st })}
@@ -2128,16 +2200,17 @@ export function ResearchPanel({
 
             <div className="porous-meta-strip" data-testid="porous-volume-readout">
               <span>
-                {t.parameters.liquidVolumeShort}: <strong>{liquidVolumeMl.toFixed(1)}</strong>{' '}
+                {t.parameters.liquidVolumeShort}:{' '}
+                <strong>{formatFixedLocale(liquidVolumeMl, 1, locale)}</strong> {t.units.milliliters}
+              </span>
+              <span>
+                {t.parameters.materialVolumeShort}:{' '}
+                <strong>{formatFixedLocale(materialVolumeMl, 2, locale)}</strong>{' '}
                 {t.units.milliliters}
               </span>
               <span>
-                {t.parameters.materialVolumeShort}: <strong>{materialVolumeMl.toFixed(2)}</strong>{' '}
-                {t.units.milliliters}
-              </span>
-              <span>
-                {t.parameters.effectiveGapShort}: <strong>{effectiveGapMm.toFixed(1)}</strong>{' '}
-                {t.units.millimeters}
+                {t.parameters.effectiveGapShort}:{' '}
+                <strong>{formatFixedLocale(effectiveGapMm, 1, locale)}</strong> {t.units.millimeters}
               </span>
             </div>
 
@@ -2169,7 +2242,7 @@ export function ResearchPanel({
                   <div className="slider-header">
                     <span>{t.parameters.overrideAnodePorosity}</span>
                     <div className="header-right-inline">
-                      <strong>{porousProps.porosity.toFixed(2)}</strong>
+                      <strong>{formatFixedLocale(porousProps.porosity, 2, locale)}</strong>
                       {resolvedOverrides.anodePorosity !== undefined && (
                         <button
                           type="button"
@@ -2200,7 +2273,7 @@ export function ResearchPanel({
                   <div className="slider-header">
                     <span>{t.parameters.overrideAnodeTortuosity}</span>
                     <div className="header-right-inline">
-                      <strong>{porousProps.tortuosity.toFixed(2)}</strong>
+                      <strong>{formatFixedLocale(porousProps.tortuosity, 2, locale)}</strong>
                       {resolvedOverrides.anodeTortuosity !== undefined && (
                         <button
                           type="button"
@@ -2226,13 +2299,14 @@ export function ResearchPanel({
                   />
                 </div>
 
-                {/* Anode volumetric surface area */}
+                {/* Anode volumetric surface area (log-scale full CATHODE_RESEARCH_OVERRIDE_SPECS domain) */}
                 <div className="slider-field compact-subcontrol">
                   <div className="slider-header">
                     <span>{t.parameters.overrideAnodeVolArea}</span>
                     <div className="header-right-inline">
                       <strong>
-                        {Math.round(porousProps.volumetricAreaM2PerM3)} {t.units.perMeter}
+                        {formatCompactLocaleNumber(Math.round(porousProps.volumetricAreaM2PerM3), locale)}{' '}
+                        {t.units.perMeter}
                       </strong>
                       {resolvedOverrides.anodeVolumetricAreaM2PerM3 !== undefined && (
                         <button
@@ -2246,28 +2320,45 @@ export function ResearchPanel({
                       )}
                     </div>
                   </div>
+                  <div className="slider-header">
+                    <span className="muted">
+                      [{formatCompactLocaleNumber(volAreaRange[0], locale)}–
+                      {formatCompactLocaleNumber(volAreaRange[1], locale)} {t.units.perMeter}, log]
+                    </span>
+                  </div>
                   <input
                     type="range"
                     aria-label={t.parameters.overrideAnodeVolArea}
+                    aria-valuetext={`${Math.round(porousProps.volumetricAreaM2PerM3)} ${t.units.perMeter}`}
                     data-testid="override-anode-vol-area"
-                    min={500}
-                    max={30000}
-                    step={500}
+                    min={Math.log10(volAreaRange[0])}
+                    max={Math.log10(volAreaRange[1])}
+                    step={0.02}
                     disabled={isL0}
-                    value={Math.min(30000, Math.max(500, porousProps.volumetricAreaM2PerM3))}
-                    onChange={(e) =>
-                      handleSetOverride('anode.volumetricAreaM2PerM3', Number(e.target.value))
-                    }
+                    value={Math.log10(
+                      Math.min(
+                        volAreaRange[1],
+                        Math.max(volAreaRange[0], porousProps.volumetricAreaM2PerM3)
+                      )
+                    )}
+                    onChange={(e) => {
+                      const val = Math.min(
+                        volAreaRange[1],
+                        Math.max(volAreaRange[0], Math.round(Math.pow(10, Number(e.target.value))))
+                      );
+                      handleSetOverride('anode.volumetricAreaM2PerM3', val);
+                    }}
                   />
                 </div>
 
-                {/* Effective solid conductivity */}
+                {/* Effective solid conductivity (log-scale full CATHODE_RESEARCH_OVERRIDE_SPECS domain) */}
                 <div className="slider-field compact-subcontrol">
                   <div className="slider-header">
                     <span>{t.parameters.overrideAnodeConductivity}</span>
                     <div className="header-right-inline">
                       <strong>
-                        {porousProps.effectiveConductivitySPerM.toFixed(2)} {t.units.siemensPerM}
+                        {formatCompactLocaleNumber(porousProps.effectiveConductivitySPerM, locale)}{' '}
+                        {t.units.siemensPerM}
                       </strong>
                       {resolvedOverrides.anodeEffectiveConductivitySPerM !== undefined && (
                         <button
@@ -2281,18 +2372,33 @@ export function ResearchPanel({
                       )}
                     </div>
                   </div>
+                  <div className="slider-header">
+                    <span className="muted">
+                      [{formatCompactLocaleNumber(effCondRange[0], locale)}–
+                      {formatCompactLocaleNumber(effCondRange[1], locale)} {t.units.siemensPerM}, log]
+                    </span>
+                  </div>
                   <input
                     type="range"
                     aria-label={t.parameters.overrideAnodeConductivity}
+                    aria-valuetext={`${formatCompactLocaleNumber(porousProps.effectiveConductivitySPerM, locale)} ${t.units.siemensPerM}`}
                     data-testid="override-anode-conductivity"
-                    min={0.1}
-                    max={250}
-                    step={0.1}
+                    min={Math.log10(effCondRange[0])}
+                    max={Math.log10(effCondRange[1])}
+                    step={0.02}
                     disabled={isL0}
-                    value={Math.min(250, Math.max(0.1, porousProps.effectiveConductivitySPerM))}
-                    onChange={(e) =>
-                      handleSetOverride('anode.effectiveConductivitySPerM', Number(e.target.value))
-                    }
+                    value={Math.log10(
+                      Math.min(
+                        effCondRange[1],
+                        Math.max(effCondRange[0], porousProps.effectiveConductivitySPerM)
+                      )
+                    )}
+                    onChange={(e) => {
+                      const raw = Math.pow(10, Number(e.target.value));
+                      const rounded = Number(raw.toPrecision(3));
+                      const val = Math.min(effCondRange[1], Math.max(effCondRange[0], rounded));
+                      handleSetOverride('anode.effectiveConductivitySPerM', val);
+                    }}
                   />
                 </div>
 
@@ -2302,7 +2408,8 @@ export function ResearchPanel({
                     <span>{t.parameters.overrideAnodeDiffusivity}</span>
                     <div className="header-right-inline">
                       <strong>
-                        {(porousProps.substrateDiffusivityM2PerS * 1e9).toFixed(2)} ×10⁻⁹ m²/s
+                        {formatFixedLocale(porousProps.substrateDiffusivityM2PerS * 1e9, 2, locale)}{' '}
+                        ×10⁻⁹ m²/s
                       </strong>
                       {resolvedOverrides.anodeSubstrateDiffusivityM2PerS !== undefined && (
                         <button
@@ -2340,7 +2447,9 @@ export function ResearchPanel({
               <label className="slider-field">
                 <div className="slider-header">
                   <span>{t.parameters.chamberWidth}</span>
-                  <strong>{(config.geometry.widthM * 100).toFixed(1)} cm</strong>
+                  <strong>
+                    {formatFixedLocale(config.geometry.widthM * 100, 1, locale)} {t.units.centimeters}
+                  </strong>
                 </div>
                 <input
                   type="range"
@@ -2360,7 +2469,9 @@ export function ResearchPanel({
               <label className="slider-field">
                 <div className="slider-header">
                   <span>{t.parameters.chamberHeight}</span>
-                  <strong>{(config.geometry.heightM * 100).toFixed(1)} cm</strong>
+                  <strong>
+                    {formatFixedLocale(config.geometry.heightM * 100, 1, locale)} {t.units.centimeters}
+                  </strong>
                 </div>
                 <input
                   type="range"
@@ -2380,7 +2491,9 @@ export function ResearchPanel({
               <label className="slider-field">
                 <div className="slider-header">
                   <span>{t.parameters.chamberDepth}</span>
-                  <strong>{(config.geometry.depthM * 100).toFixed(1)} cm</strong>
+                  <strong>
+                    {formatFixedLocale(config.geometry.depthM * 100, 1, locale)} {t.units.centimeters}
+                  </strong>
                 </div>
                 <input
                   type="range"
@@ -2407,7 +2520,8 @@ export function ResearchPanel({
                 onChange={(e) => sim.updateLiveConfig({ deriveInternalResistance: e.target.checked })}
               />
               <span>
-                {t.parameters.deriveResistance} ({snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)}{' '}
+                {t.parameters.deriveResistance} (
+                {formatFixedLocale(snapshot.outputs.effectiveInternalResistanceOhm, 1, locale)}{' '}
                 {t.units.ohms})
               </span>
             </label>
@@ -2438,447 +2552,72 @@ export function ResearchPanel({
       )}
 
       {activeTab === 'analyze' && (
-        <>
-          <div className="inline-info row-between">
-            <span>{t.reference.analysisTitle}</span>
-            <button type="button" className="btn-snap" onClick={onScrollToExperiment}>
-              ↓ {t.app.jumpToExperiment}
-            </button>
-          </div>
-
-          <LimitingMechanismPanel diagnosis={limitingDiagnosis} t={t} />
-
-          <section className="card" data-testid="l2-profile-card">
-            <h3>{t.research.diagnostics.l2Profile.title}</h3>
-            <L2PorousAnodeProfileChart profile={snapshot.l2Profile} t={t} />
-          </section>
-
-          <MatchedMaterialOverlayCard
-            config={config}
-            axis={compareAxis}
-            compareMaterialId={compareMaterialId}
-            result={activeMatchedCompare}
-            loading={matchedCompareLoading}
-            error={matchedCompareError}
-            onAxisChange={handleCompareAxisChange}
-            onCompareMaterialChange={handleCompareMaterialChange}
+        <Suspense
+          fallback={
+            <div className="research-tab-loading" role="status">
+              {t.research.loadingTabLabel}
+            </div>
+          }
+        >
+          <LazyResearchAnalyzeTab
+            sim={sim}
             t={t}
+            locale={locale}
+            refScale={refScale}
+            onRefScaleChange={setRefScale}
+            compareAxis={compareAxis}
+            compareMaterialId={compareMaterialId}
+            activeMatchedCompare={activeMatchedCompare}
+            matchedCompareLoading={matchedCompareLoading}
+            matchedCompareError={matchedCompareError}
+            onCompareAxisChange={handleCompareAxisChange}
+            onCompareMaterialChange={handleCompareMaterialChange}
+            onScrollToExperiment={onScrollToExperiment}
           />
-
-          <section className="card">
-            <div className="row-between">
-              <h3>{t.research.polarizationSweep}</h3>
-              <button
-                type="button"
-                className="btn-small"
-                aria-label={t.research.refreshAnalyticsAria}
-                title={t.research.refreshAnalyticsAria}
-                onClick={() => sim.refreshReferenceAnalytics()}
-              >
-                ↻
-              </button>
-            </div>
-            <PolarizationChart
-              points={polarization}
-              comparePoints={activeMatchedCompare?.sideB.polarization}
-              compareLabel={activeMatchedCompare?.sideB.materialName}
-              comparePeakPowerPoint={
-                activeMatchedCompare
-                  ? {
-                      currentDensityApm2:
-                        activeMatchedCompare.sideB.polarizationAnalysis.peakPowerPoint
-                          .currentDensityApm2,
-                      voltageV:
-                        activeMatchedCompare.sideB.polarizationAnalysis.peakPowerPoint.voltageV,
-                      powerDensityWpm2:
-                        activeMatchedCompare.sideB.polarizationAnalysis.peakPowerPoint
-                          .powerDensityWpm2,
-                      externalResistanceOhm:
-                        activeMatchedCompare.sideB.polarizationAnalysis.optimalResistanceOhm,
-                    }
-                  : undefined
-              }
-              voltageLabel={t.metrics.voltage}
-              powerLabel={t.metrics.powerDensity}
-              operatingPoint={{
-                currentDensityApm2: polarizationAnalysis.fixedLoadPoint.currentDensityApm2,
-                voltageV: polarizationAnalysis.fixedLoadPoint.voltageV,
-                powerDensityWpm2: polarizationAnalysis.fixedLoadPoint.powerDensityWpm2,
-                externalResistanceOhm: config.externalResistanceOhm,
-              }}
-              peakPowerPoint={{
-                currentDensityApm2: polarizationAnalysis.peakPowerPoint.currentDensityApm2,
-                voltageV: polarizationAnalysis.peakPowerPoint.voltageV,
-                powerDensityWpm2: polarizationAnalysis.peakPowerPoint.powerDensityWpm2,
-                externalResistanceOhm: polarizationAnalysis.optimalResistanceOhm,
-              }}
-              anodeAreaCm2={anodeAreaCm2}
-              cathodeAreaCm2={cathodeAreaCm2}
-              frozenStateCaption
-              t={t}
-            />
-          </section>
-
-          <section className="card" data-testid="half-cell-polarization-card">
-            <div className="row-between">
-              <h3>{t.research.diagnostics.halfCellChartTitle}</h3>
-              {!isL0 && (
-                <div
-                  className="segmented compact-ref-toggle"
-                  role="group"
-                  aria-label={t.research.electrochemistryLedger.referenceScaleLabel}
-                  data-testid="half-cell-ref-scale-toggle"
-                >
-                  <button
-                    type="button"
-                    className={refScale === 'SHE' ? 'active' : ''}
-                    aria-pressed={refScale === 'SHE'}
-                    onClick={() => setRefScale('SHE')}
-                  >
-                    SHE
-                  </button>
-                  <button
-                    type="button"
-                    className={refScale === 'AgAgCl' ? 'active' : ''}
-                    aria-pressed={refScale === 'AgAgCl'}
-                    onClick={() => setRefScale('AgAgCl')}
-                  >
-                    Ag/AgCl
-                  </button>
-                </div>
-              )}
-            </div>
-            <HalfCellPolarizationChart
-              points={polarization}
-              comparePoints={activeMatchedCompare?.sideB.polarization}
-              compareLabel={activeMatchedCompare?.sideB.materialName}
-              operatingPoint={polarizationAnalysis.fixedLoadPoint}
-              peakPowerPoint={polarizationAnalysis.peakPowerPoint}
-              refScale={refScale}
-              temperatureK={config.temperatureK}
-              isL0={isL0}
-              anodeAreaCm2={anodeAreaCm2}
-              cathodeAreaCm2={cathodeAreaCm2}
-              t={t}
-            />
-          </section>
-
-          <section className="card" data-testid="cathode-tafel-card">
-            <h3>{t.research.diagnostics.tafelChartTitle}</h3>
-            <CathodeTafelChart
-              tafel={polarizationAnalysis.cathodeTafel}
-              compareTafel={
-                activeMatchedCompare?.kind === 'cathode'
-                  ? activeMatchedCompare.sideB.polarizationAnalysis.cathodeTafel
-                  : undefined
-              }
-              compareLabel={
-                activeMatchedCompare?.kind === 'cathode'
-                  ? activeMatchedCompare.sideB.materialName
-                  : undefined
-              }
-              t={t}
-            />
-          </section>
-
-          <section className="card">
-            <h3>{t.research.lossBreakdown}</h3>
-            <LossBreakdownChart
-              lossBreakdown={snapshot.outputs.lossBreakdown}
-              ohmicBreakdown={snapshot.outputs.ohmicBreakdown}
-              solverStatus={snapshot.outputs.solverStatus}
-              t={t}
-            />
-          </section>
-
-          <section className="card">
-            <h3>{t.research.sensitivityTornado}</h3>
-            <SensitivityTornadoChart bars={sensitivity} t={t} />
-          </section>
-
-          <section className="card">
-            <h3>{t.research.physicsChecks}</h3>
-            <ul className="checks-list" data-testid="ref-physics-checks">
-              {sanityChecks.map((chk) => (
-                <li key={chk.id} className={chk.passed ? 'check-pass' : 'check-warn'}>
-                  <span>{chk.passed ? '✓' : '!'}</span>
-                  <span>{chk.detail}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <section className="card" data-testid="electrochemistry-ph-t-ledger">
-            <div className="row-between">
-              <h3>{t.research.electrochemistryLedger.title}</h3>
-              {!isL0 && (
-                <div
-                  className="segmented compact-ref-toggle"
-                  role="group"
-                  aria-label={t.research.electrochemistryLedger.referenceScaleLabel}
-                  data-testid="reference-electrode-toggle"
-                >
-                  <button
-                    type="button"
-                    className={refScale === 'SHE' ? 'active' : ''}
-                    aria-pressed={refScale === 'SHE'}
-                    onClick={() => setRefScale('SHE')}
-                  >
-                    SHE
-                  </button>
-                  <button
-                    type="button"
-                    className={refScale === 'AgAgCl' ? 'active' : ''}
-                    aria-pressed={refScale === 'AgAgCl'}
-                    onClick={() => setRefScale('AgAgCl')}
-                  >
-                    Ag/AgCl
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {isL0 ? (
-              <p className="catalog-note" style={{ margin: 0 }}>
-                {t.research.electrochemistryLedger.l0InactiveNote}
-              </p>
-            ) : (
-              <>
-                <div className="metrics-table">
-                  <div>
-                    <span>{t.metrics.anodeEqPotential}</span>
-                    <strong data-testid="ledger-e-an-eq">
-                      {formatHalfCellPotential(snapshot.anodeEquilibriumPotentialSheV)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.cathodeEqPotential}</span>
-                    <strong data-testid="ledger-e-cat-eq">
-                      {formatHalfCellPotential(snapshot.cathodeEquilibriumPotentialSheV)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.thermodynamicEmf}</span>
-                    <strong data-testid="ledger-e-emf">
-                      {snapshot.outputs.reversibleVoltageV.toFixed(3)} {t.units.volts}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.anodeOpPotential}</span>
-                    <strong data-testid="ledger-e-an-op">
-                      {formatHalfCellPotential(snapshot.anodeOperatingPotentialSheV)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.cathodeOpPotential}</span>
-                    <strong data-testid="ledger-e-cat-op">
-                      {formatHalfCellPotential(snapshot.cathodeOperatingPotentialSheV)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.referenceElectrodeOffset}</span>
-                    <strong>
-                      +{snapshot.referenceElectrodeAgAgClSheV.toFixed(4)} {t.units.volts}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.effectiveConductivity}</span>
-                    <strong data-testid="ledger-sigma-t">
-                      {snapshot.effectiveElectrolyteConductivitySPerM.toFixed(3)}{' '}
-                      {t.units.siemensPerM}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.bioTempActivity}</span>
-                    <strong data-testid="ledger-fbio-t">
-                      {(snapshot.biologicalTempActivityFactor * 100).toFixed(1)} {t.units.percent}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.bioPhActivity}</span>
-                    <strong data-testid="ledger-fbio-ph">
-                      {(snapshot.biologicalPhActivityFactor * 100).toFixed(1)} {t.units.percent}
-                    </strong>
-                  </div>
-                </div>
-                <div className="electrochem-scope-box" data-testid="electrochemistry-scope-note">
-                  <p>{t.research.electrochemistryLedger.ocvConventionNote}</p>
-                  <p>
-                    <strong>{t.research.electrochemistryLedger.scopeNoteTitle}</strong>{' '}
-                    {t.research.electrochemistryLedger.scopeNoteBody}
-                  </p>
-                </div>
-              </>
-            )}
-          </section>
-
-          <section className="card" data-testid="cathode-orr-diagnostics">
-            <h3>{t.research.conservationLedger}</h3>
-            <div className="metrics-table">
-              <div>
-                <span>{t.metrics.openCircuitVoltage}</span>
-                <strong>
-                  {(snapshot.outputs.reversibleVoltageV * 1000).toFixed(1)} {t.units.millivolts}
-                </strong>
-              </div>
-              <div>
-                <span>{t.metrics.internalResistance}</span>
-                <strong>
-                  {snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} {t.units.ohms}
-                </strong>
-              </div>
-              <div>
-                <span>{t.parameters.currentCod}</span>
-                <strong>
-                  {snapshot.state.codKgPerM3.toFixed(4)} {t.units.kgCodPerM3}
-                </strong>
-              </div>
-              <div>
-                <span>{t.metrics.biofilmThickness}</span>
-                <strong>
-                  {snapshot.biofilmThicknessUm.toFixed(1)} {t.units.micrometers} (
-                  {(snapshot.biofilmCoverage * 100).toFixed(0)}%)
-                </strong>
-              </div>
-              <div>
-                <span>{t.metrics.instantaneousCe}</span>
-                <strong>
-                  {(snapshot.outputs.instantaneousCe * 100).toFixed(1)} {t.units.percent} (CE+Y{' '}
-                  {((snapshot.outputs.instantaneousCe + snapshot.instantaneousYieldFraction) * 100).toFixed(1)}%)
-                </strong>
-              </div>
-              {!isL0 && (
-                <div>
-                  <span>{t.metrics.oxygenInhibition}</span>
-                  <strong>
-                    {(snapshot.outputs.oxygenInhibitionFactor * 100).toFixed(1)} {t.units.percent}
-                  </strong>
-                </div>
-              )}
-              <div>
-                <span>{t.metrics.cathodePowerDensity}</span>
-                <strong>
-                  {snapshot.cathodePowerDensityMWPerM2.toFixed(1)} {t.units.milliwattsPerM2}
-                </strong>
-              </div>
-              <div>
-                <span>{t.metrics.volumetricPowerDensity}</span>
-                <strong>
-                  {snapshot.volumetricPowerDensityWPerM3.toFixed(2)} {t.units.wattsPerM3}
-                </strong>
-              </div>
-              <div>
-                <span>{t.metrics.cathodeCurrentDensity}</span>
-                <strong>
-                  {snapshot.cathodeCurrentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
-                </strong>
-              </div>
-              {!isL0 && (
-                <>
-                  <div>
-                    <span>{t.metrics.cathodeTafelSlope}</span>
-                    <strong>
-                      {snapshot.cathodeTafelSlopeMvPerDec.toFixed(1)} {t.units.mvPerDec}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.cathodeLimitingCurrent}</span>
-                    <strong>
-                      {snapshot.cathodeLimitingCurrentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.cathodeOverpotential}</span>
-                    <strong>
-                      {(snapshot.cathodeOverpotentialV * 1000).toFixed(1)} {t.units.millivolts}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.oxygenOrrFlux}</span>
-                    <strong>
-                      {(snapshot.oxygenOrrFluxMolPerS * 1e9).toFixed(2)} {t.units.nmolPerS}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t.metrics.oxygenCrossoverFlux}</span>
-                    <strong>
-                      {(snapshot.oxygenCrossoverFluxMolPerS * 1e9).toFixed(2)} {t.units.nmolPerS}
-                    </strong>
-                  </div>
-                </>
-              )}
-              <div>
-                <span>{t.research.codBalanceResidual}</span>
-                <strong>{snapshot.massBalanceResidualKg.toExponential(2)} kg</strong>
-              </div>
-              <div>
-                <span>{t.research.voltageBalanceResidual}</span>
-                <strong>
-                  {(snapshot.voltageBalanceResidualV * 1000).toFixed(2)} {t.units.millivolts}
-                </strong>
-              </div>
-            </div>
-            <p className="catalog-note" style={{ marginTop: 8, marginBottom: 0 }}>
-              {t.reference.jumpToTimeExperimentNote}
-            </p>
-          </section>
-
-          <section className="card">
-            <div className="export-row-3">
-              <button type="button" onClick={handleExportJson}>
-                {t.research.exportJson}
-              </button>
-              <button type="button" onClick={handleExportPolarizationCsv}>
-                {t.research.exportCsv}
-              </button>
-              <button type="button" onClick={() => fileInputRef.current?.click()}>
-                {t.research.importManifest}
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/json"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  void handleImportManifest(e.target.files?.[0]);
-                  e.target.value = '';
-                }}
-              />
-            </div>
-            {importError && (
-              <div className="inline-warn" style={{ marginTop: 8 }}>
-                {importError}
-              </div>
-            )}
-          </section>
-        </>
+        </Suspense>
       )}
 
       {activeTab === 'validate' && (
-        <ValidationCalibrationTab
-          sim={sim}
-          t={t}
-          locale={locale}
-          session={validationSession}
-          onSessionChange={setValidationSession}
-        />
+        <Suspense
+          fallback={
+            <div className="research-tab-loading" role="status">
+              {t.research.loadingTabLabel}
+            </div>
+          }
+        >
+          <LazyValidationCalibrationTab
+            sim={sim}
+            t={t}
+            locale={locale}
+            session={validationSession}
+            onSessionChange={setValidationSession}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'runs' && (
-        <SweepsCompareTab
-          liveConfig={config}
-          runs={runs}
-          slotAId={slotAId}
-          slotBId={slotBId}
-          onSaveCurrent={onSaveCurrentRun}
-          onQuickPairCompare={onQuickPairCompare}
-          onAssignA={onAssignA}
-          onAssignB={onAssignB}
-          onLoadRun={onLoadRun}
-          onDeleteRun={onDeleteRun}
-          t={t}
-          locale={locale}
-        />
+        <Suspense
+          fallback={
+            <div className="research-tab-loading" role="status">
+              {t.research.loadingTabLabel}
+            </div>
+          }
+        >
+          <LazySweepsCompareTab
+            liveConfig={config}
+            runs={runs}
+            slotAId={slotAId}
+            slotBId={slotBId}
+            onSaveCurrent={onSaveCurrentRun}
+            onQuickPairCompare={onQuickPairCompare}
+            onAssignA={onAssignA}
+            onAssignB={onAssignB}
+            onLoadRun={onLoadRun}
+            onDeleteRun={onDeleteRun}
+            t={t}
+            locale={locale}
+          />
+        </Suspense>
       )}
     </div>
   );

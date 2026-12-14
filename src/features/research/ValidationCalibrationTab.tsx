@@ -1,16 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getPublishedBenchmarkById,
   getSyntheticVerificationFixtures,
   PUBLISHED_LITERATURE_BENCHMARKS,
-  type PublishedLiteratureBenchmark,
 } from '../../data/benchmarks/publishedBenchmarks.ts';
-import type { ExperimentParameterOverride } from '../../data/catalogs/provenance.ts';
+import { formatExponentialLocale, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
   buildCalibrationExportManifest,
   type CalibrationProgress,
-  type CalibrationReport,
   type CalibrationTier,
   checkConfigInApplicabilityDomain,
   isCalibrationReportStaleForConfig,
@@ -42,36 +40,20 @@ import {
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
 import type { PolarizationPoint } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
+import {
+  downloadBlobSafe,
+  localizeCalibrationWarning,
+  localizeCsvIssueCode,
+  localizeCsvValidationIssue,
+  MAX_IMPORT_FILE_BYTES,
+} from './researchI18n.ts';
 
-export interface ValidationSessionState {
-  selectedSourceId: string;
-  rawCsvText: string | null;
-  csvMapping: CsvColumnMapping | null;
-  csvMetadata: ObservationMetadata | null;
-  selectedBenchmark: PublishedLiteratureBenchmark | null;
-  tier: CalibrationTier;
-  splitStrategy: SplitStrategy;
-  residualMode: 'voltage' | 'power';
-  includeRawInExport: boolean;
-  calibrationReport: CalibrationReport | null;
-  calibrationError: string | null;
-  appliedOverridesBackup: readonly ExperimentParameterOverride[] | null;
-}
+import {
+  INITIAL_VALIDATION_SESSION_STATE,
+  type ValidationSessionState,
+} from './validationSession.ts';
 
-export const INITIAL_VALIDATION_SESSION_STATE: ValidationSessionState = {
-  selectedSourceId: '',
-  rawCsvText: null,
-  csvMapping: null,
-  csvMetadata: null,
-  selectedBenchmark: null,
-  tier: 'tier_1a_whole_cell',
-  splitStrategy: 'alternating_loads',
-  residualMode: 'voltage',
-  includeRawInExport: false,
-  calibrationReport: null,
-  calibrationError: null,
-  appliedOverridesBackup: null,
-};
+export { INITIAL_VALIDATION_SESSION_STATE, type ValidationSessionState };
 
 interface ValidationCalibrationTabProps {
   sim: SimulationController;
@@ -85,30 +67,20 @@ interface ValidationCalibrationTabProps {
   ) => void;
 }
 
-function downloadJson(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-function formatNum(v: number | null | undefined, digits = 2): string {
+function formatNum(v: number | null | undefined, digits = 2, locale: Locale = 'en'): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
-  return v.toFixed(digits);
+  return formatFixedLocale(v, digits, locale);
 }
 
-function formatKappa(k: number): string {
+function formatKappa(k: number, locale: Locale): string {
   if (!Number.isFinite(k)) return '∞';
-  if (k >= 1000) return k.toExponential(2);
-  return k.toFixed(1);
+  if (k >= 1000) return formatExponentialLocale(k, 2, locale);
+  return formatFixedLocale(k, 1, locale);
 }
 
-function formatResistanceRange(minR: number, maxR: number): string {
-  const lo = Number.isFinite(minR) ? `${minR.toFixed(1)} Ω` : '—';
-  const hi = !Number.isFinite(maxR) ? 'OCV (∞ Ω)' : `${maxR.toFixed(0)} Ω`;
+function formatResistanceRange(minR: number, maxR: number, locale: Locale): string {
+  const lo = Number.isFinite(minR) ? `${formatFixedLocale(minR, 1, locale)} Ω` : '—';
+  const hi = !Number.isFinite(maxR) ? 'OCV (∞ Ω)' : `${formatFixedLocale(maxR, 0, locale)} Ω`;
   return `${lo} – ${hi}`;
 }
 
@@ -119,7 +91,7 @@ interface MeasuredVsPredictedChartProps {
   t: TranslationDictionary;
 }
 
-function MeasuredVsPredictedChart({
+const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
   predictedCurve,
   groups,
   areaBasis,
@@ -366,7 +338,7 @@ function MeasuredVsPredictedChart({
       <div className="chart-caption-strip">{tv.overlayCaption}</div>
     </div>
   );
-}
+});
 
 interface CalibrationResidualChartProps {
   residuals: readonly PointResidualRecord[];
@@ -374,7 +346,11 @@ interface CalibrationResidualChartProps {
   t: TranslationDictionary;
 }
 
-function CalibrationResidualChart({ residuals, mode, t }: CalibrationResidualChartProps) {
+const CalibrationResidualChart = memo(function CalibrationResidualChart({
+  residuals,
+  mode,
+  t,
+}: CalibrationResidualChartProps) {
   const tv = t.research.validation;
   const width = 360;
   const height = 148;
@@ -494,7 +470,7 @@ function CalibrationResidualChart({ residuals, mode, t }: CalibrationResidualCha
       <div className="chart-caption-strip">{tv.residualAxisHint}</div>
     </div>
   );
-}
+});
 
 export function ValidationCalibrationTab({
   sim,
@@ -524,9 +500,12 @@ export function ValidationCalibrationTab({
     appliedOverridesBackup,
   } = session;
 
-  const patchSession = (patch: Partial<ValidationSessionState>) => {
-    onSessionChange((prev) => ({ ...prev, ...patch }));
-  };
+  const patchSession = useCallback(
+    (patch: Partial<ValidationSessionState>) => {
+      onSessionChange((prev) => ({ ...prev, ...patch }));
+    },
+    [onSessionChange]
+  );
 
   const [calibrating, setCalibrating] = useState(false);
   const [progress, setProgress] = useState<CalibrationProgress | null>(null);
@@ -567,8 +546,28 @@ export function ValidationCalibrationTab({
     );
   }, [activeDataset, splitGroups]);
 
-  // Off-thread debounced & terminable worker evaluation for polarization datasets and
-  // published literature benchmarks (prevents blocking 60 FPS UI / L2 renders in React useMemo).
+  // Automatically reset tier/split away from disabled options when mapping/metadata changes
+  useEffect(() => {
+    if (activeDataset && tier === 'tier_1b_half_cell' && !hasHalfCellData) {
+      patchSession({ tier: 'tier_1a_whole_cell' });
+    }
+  }, [activeDataset, tier, hasHalfCellData, patchSession]);
+
+  useEffect(() => {
+    if (activeDataset && splitStrategy === 'holdout_condition' && conditionCount < 2) {
+      patchSession({ splitStrategy: 'alternating_loads' });
+    }
+  }, [activeDataset, splitStrategy, conditionCount, patchSession]);
+
+  const effectiveTier: CalibrationTier =
+    tier === 'tier_1b_half_cell' && hasHalfCellData ? 'tier_1b_half_cell' : 'tier_1a_whole_cell';
+  const effectiveSplitStrategy: SplitStrategy =
+    splitStrategy === 'holdout_condition' && conditionCount >= 2
+      ? 'holdout_condition'
+      : 'alternating_loads';
+
+  // Persistent off-thread worker for debounced validation/benchmark preview:
+  // reuses ONE compute.worker.ts instance across edits (zero 250 KB respawn churn) and disposes on unmount.
   const [previewState, setPreviewState] = useState<{
     result: ValidationPreviewResult;
     computing: boolean;
@@ -579,6 +578,42 @@ export function ValidationCalibrationTab({
   const previewWorkerRef = useRef<Worker | null>(null);
   const previewJobIdRef = useRef(0);
 
+  const disposePreviewWorker = useCallback(() => {
+    if (previewWorkerRef.current) {
+      previewWorkerRef.current.terminate();
+      previewWorkerRef.current = null;
+    }
+  }, []);
+
+  const ensurePreviewWorker = useCallback((): Worker => {
+    if (previewWorkerRef.current) return previewWorkerRef.current;
+    const worker = new Worker(new URL('../../worker/compute.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    worker.onmessage = (event: MessageEvent<ComputeWorkerMessage>) => {
+      const msg = event.data;
+      if (msg.jobId !== previewJobIdRef.current) return;
+      if (msg.type === 'validationPreviewResult') {
+        setPreviewState({ result: msg.result, computing: false });
+      } else if (msg.type === 'error' || msg.type === 'cancelled') {
+        setPreviewState((prev) => ({ ...prev, computing: false }));
+      }
+    };
+    worker.onerror = () => {
+      setPreviewState((prev) => ({ ...prev, computing: false }));
+      disposePreviewWorker();
+    };
+    previewWorkerRef.current = worker;
+    return worker;
+  }, [disposePreviewWorker]);
+
+  useEffect(() => {
+    return () => {
+      previewJobIdRef.current += 1;
+      disposePreviewWorker();
+    };
+  }, [disposePreviewWorker]);
+
   const hasPreviewWork = Boolean(
     selectedBenchmark ||
       (activeDataset &&
@@ -588,15 +623,15 @@ export function ValidationCalibrationTab({
   );
 
   useEffect(() => {
-    const cancelPreviewWorker = () => {
-      if (previewWorkerRef.current) {
-        previewWorkerRef.current.terminate();
-        previewWorkerRef.current = null;
-      }
-    };
-
     if (!hasPreviewWork) {
-      cancelPreviewWorker();
+      const prevId = previewJobIdRef.current;
+      previewJobIdRef.current += 1;
+      if (previewWorkerRef.current && prevId > 0) {
+        previewWorkerRef.current.postMessage({
+          type: 'cancelJob',
+          jobId: prevId,
+        } satisfies ComputeWorkerCommand);
+      }
       return;
     }
 
@@ -604,31 +639,9 @@ export function ValidationCalibrationTab({
     const debounceMs = config.fidelity === 'L2' ? 75 : 12;
 
     const timer = window.setTimeout(() => {
-      cancelPreviewWorker();
+      if (previewJobIdRef.current !== jobId) return;
       setPreviewState((prev) => ({ ...prev, computing: true }));
-      const worker = new Worker(new URL('../../worker/compute.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-      previewWorkerRef.current = worker;
-
-      worker.onmessage = (event: MessageEvent<ComputeWorkerMessage>) => {
-        const msg = event.data;
-        if (msg.jobId !== jobId || previewJobIdRef.current !== jobId) return;
-        if (msg.type === 'validationPreviewResult') {
-          setPreviewState({ result: msg.result, computing: false });
-          cancelPreviewWorker();
-        } else if (msg.type === 'error' || msg.type === 'cancelled') {
-          setPreviewState((prev) => ({ ...prev, computing: false }));
-          cancelPreviewWorker();
-        }
-      };
-
-      worker.onerror = () => {
-        if (previewJobIdRef.current !== jobId) return;
-        setPreviewState((prev) => ({ ...prev, computing: false }));
-        cancelPreviewWorker();
-      };
-
+      const worker = ensurePreviewWorker();
       const cmd: ComputeWorkerCommand = {
         type: 'evaluateValidationPreview',
         jobId,
@@ -646,9 +659,23 @@ export function ValidationCalibrationTab({
 
     return () => {
       window.clearTimeout(timer);
-      cancelPreviewWorker();
+      if (previewWorkerRef.current) {
+        previewWorkerRef.current.postMessage({
+          type: 'cancelJob',
+          jobId,
+        } satisfies ComputeWorkerCommand);
+      }
     };
-  }, [hasPreviewWork, activeDataset, splitGroups, config, calibrationReport, isL0, selectedBenchmark]);
+  }, [
+    hasPreviewWork,
+    activeDataset,
+    splitGroups,
+    config,
+    calibrationReport,
+    isL0,
+    selectedBenchmark,
+    ensurePreviewWorker,
+  ]);
 
   const previewComputing = hasPreviewWork && previewState.computing;
   const liveDatasetEvaluation = hasPreviewWork ? previewState.result.liveDatasetEvaluation : null;
@@ -741,59 +768,78 @@ export function ValidationCalibrationTab({
     }
     setCalibrating(false);
     setProgress(null);
-    const text = await file.text();
-    const grid = parseRfc4180Csv(text, 'auto');
-    const inferred = inferCsvColumnMapping(grid.headers);
-    const hasHalfCellHeaders = Boolean(
-      inferred.anodePotentialColumn || inferred.cathodePotentialColumn
-    );
-    const inferredRef: ReferenceElectrodeKind = hasHalfCellHeaders
-      ? /ag.?agcl/i.test(
-          `${inferred.anodePotentialColumn ?? ''} ${inferred.cathodePotentialColumn ?? ''}`
-        )
-        ? 'Ag_AgCl_sat_KCl'
-        : /sce/i.test(
-              `${inferred.anodePotentialColumn ?? ''} ${inferred.cathodePotentialColumn ?? ''}`
-            )
-          ? 'SCE'
-          : /she/i.test(
+
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      patchSession({
+        calibrationReport: null,
+        calibrationError: tv.csvTooLargeError,
+      });
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const grid = parseRfc4180Csv(text, 'auto');
+      const inferred = inferCsvColumnMapping(grid.headers);
+      const hasHalfCellHeaders = Boolean(
+        inferred.anodePotentialColumn || inferred.cathodePotentialColumn
+      );
+      const inferredRef: ReferenceElectrodeKind = hasHalfCellHeaders
+        ? /ag.?agcl/i.test(
+            `${inferred.anodePotentialColumn ?? ''} ${inferred.cathodePotentialColumn ?? ''}`
+          )
+          ? 'Ag_AgCl_sat_KCl'
+          : /sce/i.test(
                 `${inferred.anodePotentialColumn ?? ''} ${inferred.cathodePotentialColumn ?? ''}`
               )
-            ? 'SHE'
-            : 'none'
-      : 'none';
+            ? 'SCE'
+            : /she/i.test(
+                  `${inferred.anodePotentialColumn ?? ''} ${inferred.cathodePotentialColumn ?? ''}`
+                )
+              ? 'SHE'
+              : 'none'
+        : 'none';
 
-    const meta: ObservationMetadata = {
-      datasetId: `local-${Date.now()}`,
-      schemaVersion: 1,
-      title: file.name,
-      kind: 'polarization',
-      provenance: 'user_local_experimental',
-      privacyScope: 'local_only',
-      topology: config.topology,
-      areaBasis: 'anode_projected',
-      anodeAreaM2: config.anodeAreaM2,
-      cathodeAreaM2: config.cathodeAreaM2,
-      volumeM3: config.anodeVolumeM3,
-      referenceElectrode: inferredRef,
-      temperatureK: config.temperatureK,
-      ph: config.ph,
-      conductivitySpm: config.electrolyteConductivitySPerM,
-      electrodeSpacingM: config.electrodeSpacingM,
-      initialCodKgPerM3: config.initialCodKgPerM3,
-    };
+      const meta: ObservationMetadata = {
+        datasetId: `local-${Date.now()}`,
+        schemaVersion: 1,
+        title: file.name,
+        kind: 'polarization',
+        provenance: 'user_local_experimental',
+        privacyScope: 'local_only',
+        topology: config.topology,
+        areaBasis: 'anode_projected',
+        anodeAreaM2: config.anodeAreaM2,
+        cathodeAreaM2: config.cathodeAreaM2,
+        volumeM3: config.anodeVolumeM3,
+        referenceElectrode: inferredRef,
+        temperatureK: config.temperatureK,
+        ph: config.ph,
+        conductivitySpm: config.electrolyteConductivitySPerM,
+        electrodeSpacingM: config.electrodeSpacingM,
+        initialCodKgPerM3: config.initialCodKgPerM3,
+      };
 
-    patchSession({
-      selectedSourceId: '',
-      selectedBenchmark: null,
-      rawCsvText: text,
-      csvMapping: inferred,
-      csvMetadata: meta,
-      tier: hasHalfCellHeaders && inferredRef !== 'none' ? 'tier_1b_half_cell' : 'tier_1a_whole_cell',
-      splitStrategy: 'alternating_loads',
-      calibrationReport: null,
-      calibrationError: null,
-    });
+      patchSession({
+        selectedSourceId: '',
+        selectedBenchmark: null,
+        rawCsvText: text,
+        csvMapping: inferred,
+        csvMetadata: meta,
+        tier:
+          hasHalfCellHeaders && inferredRef !== 'none'
+            ? 'tier_1b_half_cell'
+            : 'tier_1a_whole_cell',
+        splitStrategy: 'alternating_loads',
+        calibrationReport: null,
+        calibrationError: null,
+      });
+    } catch {
+      patchSession({
+        calibrationReport: null,
+        calibrationError: tv.csvReadFailedError,
+      });
+    }
   };
 
   const handleRunCalibration = () => {
@@ -808,8 +854,8 @@ export function ValidationCalibrationTab({
     const reqId = runExperimentalCalibration(
       {
         dataset: activeDataset,
-        tier: tier === 'tier_1b_half_cell' && hasHalfCellData ? 'tier_1b_half_cell' : 'tier_1a_whole_cell',
-        splitStrategy,
+        tier: effectiveTier,
+        splitStrategy: effectiveSplitStrategy,
         autoDropJLimO2: true,
       },
       (report) => {
@@ -874,23 +920,53 @@ export function ValidationCalibrationTab({
       calibrationReport,
       includeRawInExport
     );
-    downloadJson(
+    downloadBlobSafe(
       `mfc-lab-calibration-${activeDataset.metadata.datasetId}.json`,
-      serializeSimulationJson(manifest, 2)
+      serializeSimulationJson(manifest, 2),
+      'application/json'
     );
   };
 
   const updateMapping = (patch: Partial<CsvColumnMapping>) => {
     onSessionChange((prev) => {
       if (!prev.csvMapping) return prev;
-      const next = { ...prev.csvMapping, ...patch };
-      if (
-        patch.voltageUnit ||
-        patch.resistanceUnit ||
-        patch.currentUnit ||
-        patch.powerUnit
-      ) {
-        delete next.ambiguousUnitColumns;
+      const merged: CsvColumnMapping = { ...prev.csvMapping, ...patch };
+      const { ambiguousUnitColumns: existingAmbiguous, ...baseMapping } = merged;
+      let next: CsvColumnMapping = merged;
+      if (existingAmbiguous && existingAmbiguous.length > 0) {
+        const confirmedCols = new Set<string>();
+        if (patch.voltageUnit !== undefined && merged.voltageColumn) {
+          confirmedCols.add(merged.voltageColumn);
+        }
+        if (patch.resistanceUnit !== undefined && merged.resistanceColumn) {
+          confirmedCols.add(merged.resistanceColumn);
+        }
+        if (patch.currentUnit !== undefined && merged.currentColumn) {
+          confirmedCols.add(merged.currentColumn);
+        }
+        if (patch.powerUnit !== undefined && merged.powerColumn) {
+          confirmedCols.add(merged.powerColumn);
+        }
+        if (patch.halfCellVoltageUnit !== undefined) {
+          if (merged.anodePotentialColumn) confirmedCols.add(merged.anodePotentialColumn);
+          if (merged.cathodePotentialColumn) confirmedCols.add(merged.cathodePotentialColumn);
+        }
+        if (patch.temperatureUnit !== undefined && merged.temperatureColumn) {
+          confirmedCols.add(merged.temperatureColumn);
+        }
+        if (patch.conductivityUnit !== undefined && merged.conductivityColumn) {
+          confirmedCols.add(merged.conductivityColumn);
+        }
+        if (patch.spacingUnit !== undefined && merged.spacingColumn) {
+          confirmedCols.add(merged.spacingColumn);
+        }
+        if (confirmedCols.size > 0) {
+          const remaining = existingAmbiguous.filter((col) => !confirmedCols.has(col));
+          next =
+            remaining.length > 0
+              ? { ...baseMapping, ambiguousUnitColumns: remaining }
+              : baseMapping;
+        }
       }
       return { ...prev, csvMapping: next, calibrationReport: null };
     });
@@ -1013,15 +1089,18 @@ export function ValidationCalibrationTab({
           <p className="catalog-note" style={{ margin: 0 }}>
             {tv.emptyStatePrompt}
           </p>
+          {calibrationError && (
+            <div className="inline-warn" style={{ marginTop: 8 }} role="alert" data-testid="csv-import-error">
+              {calibrationError}
+            </div>
+          )}
         </section>
       )}
 
       {/* 2A. Published Literature Matched Condition Summary Table */}
       {previewComputing && hasPreviewWork && (
         <div className="inline-info" role="status" data-testid="validation-preview-computing">
-          {locale === 'pl'
-            ? 'Przeliczanie podglądu walidacji w wątku roboczym…'
-            : 'Evaluating validation preview off-thread…'}
+          {tv.previewComputingNote}
         </div>
       )}
       {selectedBenchmark && benchmarkEvaluation && (
@@ -1055,23 +1134,25 @@ export function ValidationCalibrationTab({
                       <div>{locale === 'pl' ? row.labelPl : row.labelEn}</div>
                       {row.reportedKO2MPerS !== undefined && row.reportedKO2MPerS !== null && (
                         <small className="muted">
-                          {tv.benchmarkKO2Col}: {(row.reportedKO2MPerS * 1e5).toFixed(1)} /{' '}
-                          {(row.predictedKO2MPerS * 1e5).toFixed(1)} ×10⁻⁵ m/s
+                          {tv.benchmarkKO2Col}: {formatNum(row.reportedKO2MPerS * 1e5, 1, locale)} /{' '}
+                          {formatNum(row.predictedKO2MPerS * 1e5, 1, locale)} ×10⁻⁵ m/s
                         </small>
                       )}
                       {row.reportedCePct !== undefined && row.reportedCePct !== null && (
                         <small className="muted" style={{ display: 'block' }}>
-                          {tv.benchmarkCeCol}: {row.reportedCePct.toFixed(1)}% /{' '}
-                          {row.predictedCePct.toFixed(1)}%
+                          {tv.benchmarkCeCol}: {formatNum(row.reportedCePct, 1, locale)}% /{' '}
+                          {formatNum(row.predictedCePct, 1, locale)}%
                         </small>
                       )}
                     </td>
                     <td>
                       {row.reportedMaxPowerMWPerM2 !== null
-                        ? `${row.reportedMaxPowerMWPerM2.toFixed(0)}${row.reportedMaxPowerSdMWPerM2 ? ` ± ${row.reportedMaxPowerSdMWPerM2}` : ''} mW/m²`
+                        ? `${formatNum(row.reportedMaxPowerMWPerM2, 0, locale)}${row.reportedMaxPowerSdMWPerM2 ? ` ± ${formatNum(row.reportedMaxPowerSdMWPerM2, 0, locale)}` : ''} ${t.units.milliwattsPerM2}`
                         : '—'}
                     </td>
-                    <td>{row.predictedMaxPowerMWPerM2.toFixed(0)} mW/m²</td>
+                    <td>
+                      {formatNum(row.predictedMaxPowerMWPerM2, 0, locale)} {t.units.milliwattsPerM2}
+                    </td>
                     <td
                       className={
                         row.powerErrorMWPerM2 === null
@@ -1082,7 +1163,7 @@ export function ValidationCalibrationTab({
                       }
                     >
                       {row.powerErrorMWPerM2 !== null
-                        ? `${row.powerErrorMWPerM2 >= 0 ? '+' : '−'}${Math.abs(row.powerErrorMWPerM2).toFixed(0)}`
+                        ? `${row.powerErrorMWPerM2 >= 0 ? '+' : '−'}${formatNum(Math.abs(row.powerErrorMWPerM2), 0, locale)}`
                         : '—'}
                     </td>
                   </tr>
@@ -1095,11 +1176,17 @@ export function ValidationCalibrationTab({
             <div className="val-kpi-mini-grid" style={{ marginTop: 8 }}>
               <div className="val-kpi-mini">
                 <span>{tv.benchmarkSummaryMae}</span>
-                <strong>{formatNum(benchmarkEvaluation.maePowerMWPerM2, 1)} mW/m²</strong>
+                <strong>
+                  {formatNum(benchmarkEvaluation.maePowerMWPerM2, 1, locale)}{' '}
+                  {t.units.milliwattsPerM2}
+                </strong>
               </div>
               <div className="val-kpi-mini">
                 <span>{tv.benchmarkSummaryRmse}</span>
-                <strong>{formatNum(benchmarkEvaluation.rmsePowerMWPerM2, 1)} mW/m²</strong>
+                <strong>
+                  {formatNum(benchmarkEvaluation.rmsePowerMWPerM2, 1, locale)}{' '}
+                  {t.units.milliwattsPerM2}
+                </strong>
               </div>
             </div>
           )}
@@ -1154,7 +1241,8 @@ export function ValidationCalibrationTab({
                     className={iss.severity === 'error' ? 'val-issue-err' : 'val-issue-warn'}
                     data-issue-code={iss.code}
                   >
-                    <strong>{iss.code}</strong>: {iss.message}
+                    <strong>{localizeCsvIssueCode(iss.code, locale)}</strong>:{' '}
+                    {localizeCsvValidationIssue(iss, locale)}
                   </li>
                 ))}
                 {activeDataset.issues.length > 8 && (
@@ -1409,8 +1497,8 @@ export function ValidationCalibrationTab({
                 <button
                   type="button"
                   disabled={isL0 || calibrating}
-                  className={tier === 'tier_1a_whole_cell' ? 'active' : ''}
-                  aria-pressed={tier === 'tier_1a_whole_cell'}
+                  className={effectiveTier === 'tier_1a_whole_cell' ? 'active' : ''}
+                  aria-pressed={effectiveTier === 'tier_1a_whole_cell'}
                   onClick={() => patchSession({ tier: 'tier_1a_whole_cell' })}
                 >
                   {tv.tier1aLabel}
@@ -1419,8 +1507,8 @@ export function ValidationCalibrationTab({
                   type="button"
                   disabled={isL0 || calibrating || !hasHalfCellData}
                   title={!hasHalfCellData ? tv.tier1bUnavailableHint : undefined}
-                  className={tier === 'tier_1b_half_cell' ? 'active' : ''}
-                  aria-pressed={tier === 'tier_1b_half_cell'}
+                  className={effectiveTier === 'tier_1b_half_cell' ? 'active' : ''}
+                  aria-pressed={effectiveTier === 'tier_1b_half_cell'}
                   onClick={() => patchSession({ tier: 'tier_1b_half_cell' })}
                 >
                   {tv.tier1bLabel}
@@ -1439,8 +1527,8 @@ export function ValidationCalibrationTab({
                 <button
                   type="button"
                   disabled={calibrating}
-                  className={splitStrategy === 'alternating_loads' ? 'active' : ''}
-                  aria-pressed={splitStrategy === 'alternating_loads'}
+                  className={effectiveSplitStrategy === 'alternating_loads' ? 'active' : ''}
+                  aria-pressed={effectiveSplitStrategy === 'alternating_loads'}
                   onClick={() => patchSession({ splitStrategy: 'alternating_loads' })}
                 >
                   {tv.splitAlternatingLabel}
@@ -1448,8 +1536,8 @@ export function ValidationCalibrationTab({
                 <button
                   type="button"
                   disabled={calibrating || conditionCount < 2}
-                  className={splitStrategy === 'holdout_condition' ? 'active' : ''}
-                  aria-pressed={splitStrategy === 'holdout_condition'}
+                  className={effectiveSplitStrategy === 'holdout_condition' ? 'active' : ''}
+                  aria-pressed={effectiveSplitStrategy === 'holdout_condition'}
                   onClick={() => patchSession({ splitStrategy: 'holdout_condition' })}
                 >
                   {tv.splitHoldoutCondLabel}
@@ -1514,12 +1602,12 @@ export function ValidationCalibrationTab({
                     data-testid="fisher-cond-badge"
                     data-verdict={calibrationReport.identifiabilityVerdict}
                   >
-                    {tv.fisherBadgePrefix} = {formatKappa(calibrationReport.fisherConditionNumber)} ·{' '}
+                    {tv.fisherBadgePrefix} = {formatKappa(calibrationReport.fisherConditionNumber, locale)} ·{' '}
                     {tv.verdicts[calibrationReport.identifiabilityVerdict]}
                   </span>
                   <span className="muted">
                     {tv.dofLabel}={calibrationReport.degreesOfFreedom} · {tv.maxCorrLabel}=
-                    {formatNum(calibrationReport.maxAbsCorrelation, 2)}
+                    {formatNum(calibrationReport.maxAbsCorrelation, 2, locale)}
                   </span>
                 </div>
 
@@ -1549,16 +1637,17 @@ export function ValidationCalibrationTab({
                             <strong>{fp.symbol}</strong>
                           </td>
                           <td>
-                            {fp.fittedValue.toFixed(fp.id.startsWith('log10') ? 3 : 2)} {fp.unit}
+                            {formatNum(fp.fittedValue, fp.id.startsWith('log10') ? 3 : 2, locale)}{' '}
+                            {fp.unit}
                             {(fp.hitLowerBound || fp.hitUpperBound) && (
                               <span className="val-bound-chip">{tv.boundHitTag}</span>
                             )}
                           </td>
                           <td>
-                            ±{formatNum(fp.ci95HalfWidth, fp.id.startsWith('log10') ? 3 : 2)}
+                            ±{formatNum(fp.ci95HalfWidth, fp.id.startsWith('log10') ? 3 : 2, locale)}
                           </td>
                           <td className="muted">
-                            [{fp.lowerBound}, {fp.upperBound}]
+                            [{formatNum(fp.lowerBound, 1, locale)}, {formatNum(fp.upperBound, 1, locale)}]
                           </td>
                         </tr>
                       ))}
@@ -1585,11 +1674,11 @@ export function ValidationCalibrationTab({
                       <tr>
                         <td>{tv.metricMaeV}</td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.calibration.maeV * 1000, 2)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.calibration.maeV * 1000, 2, locale)}{' '}
                           {t.units.millivolts}
                         </td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.validation.maeV * 1000, 2)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.validation.maeV * 1000, 2, locale)}{' '}
                           {t.units.millivolts}
                         </td>
                       </tr>
@@ -1597,52 +1686,52 @@ export function ValidationCalibrationTab({
                         <td>{tv.metricRmseV}</td>
                         <td data-testid="cal-rmse-mv">
                           <strong>
-                            {formatNum(calibrationReport.calibratedMetrics.calibration.rmseV * 1000, 2)}{' '}
+                            {formatNum(calibrationReport.calibratedMetrics.calibration.rmseV * 1000, 2, locale)}{' '}
                             {t.units.millivolts}
                           </strong>
                         </td>
                         <td data-testid="val-rmse-mv">
                           <strong>
-                            {formatNum(calibrationReport.calibratedMetrics.validation.rmseV * 1000, 2)}{' '}
+                            {formatNum(calibrationReport.calibratedMetrics.validation.rmseV * 1000, 2, locale)}{' '}
                             {t.units.millivolts}
                           </strong>
                         </td>
                       </tr>
                       <tr>
                         <td>{tv.metricR2V}</td>
-                        <td>{formatNum(calibrationReport.calibratedMetrics.calibration.r2V, 4)}</td>
-                        <td>{formatNum(calibrationReport.calibratedMetrics.validation.r2V, 4)}</td>
+                        <td>{formatNum(calibrationReport.calibratedMetrics.calibration.r2V, 4, locale)}</td>
+                        <td>{formatNum(calibrationReport.calibratedMetrics.validation.r2V, 4, locale)}</td>
                       </tr>
                       <tr>
                         <td>{tv.metricBiasV}</td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.calibration.biasV * 1000, 2)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.calibration.biasV * 1000, 2, locale)}{' '}
                           {t.units.millivolts}
                         </td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.validation.biasV * 1000, 2)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.validation.biasV * 1000, 2, locale)}{' '}
                           {t.units.millivolts}
                         </td>
                       </tr>
                       <tr>
                         <td>{tv.metricMaeP}</td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.calibration.maePowerMWPerM2, 1)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.calibration.maePowerMWPerM2, 1, locale)}{' '}
                           {t.units.milliwattsPerM2}
                         </td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.validation.maePowerMWPerM2, 1)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.validation.maePowerMWPerM2, 1, locale)}{' '}
                           {t.units.milliwattsPerM2}
                         </td>
                       </tr>
                       <tr>
                         <td>{tv.metricRmseP}</td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.calibration.rmsePowerMWPerM2, 1)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.calibration.rmsePowerMWPerM2, 1, locale)}{' '}
                           {t.units.milliwattsPerM2}
                         </td>
                         <td>
-                          {formatNum(calibrationReport.calibratedMetrics.validation.rmsePowerMWPerM2, 1)}{' '}
+                          {formatNum(calibrationReport.calibratedMetrics.validation.rmsePowerMWPerM2, 1, locale)}{' '}
                           {t.units.milliwattsPerM2}
                         </td>
                       </tr>
@@ -1651,9 +1740,10 @@ export function ValidationCalibrationTab({
                 </div>
                 <small className="catalog-note">
                   {tv.beforeFitPrefix}: {tv.calibrationSetCol}{' '}
-                  {formatNum(calibrationReport.baselineMetrics.calibration.rmseV * 1000, 1)} mV /{' '}
-                  {tv.heldOutSetCol}{' '}
-                  {formatNum(calibrationReport.baselineMetrics.validation.rmseV * 1000, 1)} mV
+                  {formatNum(calibrationReport.baselineMetrics.calibration.rmseV * 1000, 1, locale)}{' '}
+                  {t.units.millivolts} / {tv.heldOutSetCol}{' '}
+                  {formatNum(calibrationReport.baselineMetrics.validation.rmseV * 1000, 1, locale)}{' '}
+                  {t.units.millivolts}
                 </small>
 
                 {/* Applicability Domain & Honesty Scope */}
@@ -1678,22 +1768,26 @@ export function ValidationCalibrationTab({
                         {tv.domainLoadsLabel}:{' '}
                         {formatResistanceRange(
                           calibrationReport.applicabilityDomain.rExtMinOhm,
-                          calibrationReport.applicabilityDomain.rExtMaxOhm
+                          calibrationReport.applicabilityDomain.rExtMaxOhm,
+                          locale
                         )}{' '}
-                        ({calibrationReport.applicabilityDomain.currentDensityMinApm2.toFixed(2)}–
-                        {calibrationReport.applicabilityDomain.currentDensityMaxApm2.toFixed(2)} A/m²)
+                        ({formatNum(calibrationReport.applicabilityDomain.currentDensityMinApm2, 2, locale)}–
+                        {formatNum(calibrationReport.applicabilityDomain.currentDensityMaxApm2, 2, locale)}{' '}
+                        {t.units.amperesPerM2})
                       </span>
                       <span>
                         {tv.domainTempPhLabel}:{' '}
-                        {(calibrationReport.applicabilityDomain.temperatureKMin - 273.15).toFixed(1)}–
-                        {(calibrationReport.applicabilityDomain.temperatureKMax - 273.15).toFixed(1)} °C
-                        {' · '}pH {calibrationReport.applicabilityDomain.phMin.toFixed(1)}–
-                        {calibrationReport.applicabilityDomain.phMax.toFixed(1)}
+                        {formatNum(calibrationReport.applicabilityDomain.temperatureKMin - 273.15, 1, locale)}–
+                        {formatNum(calibrationReport.applicabilityDomain.temperatureKMax - 273.15, 1, locale)}{' '}
+                        {t.units.celsius}
+                        {' · '}pH {formatNum(calibrationReport.applicabilityDomain.phMin, 1, locale)}–
+                        {formatNum(calibrationReport.applicabilityDomain.phMax, 1, locale)}
                       </span>
                       <span>
                         {tv.domainSpacingLabel}:{' '}
-                        {(calibrationReport.applicabilityDomain.spacingMMin * 100).toFixed(1)}–
-                        {(calibrationReport.applicabilityDomain.spacingMMax * 100).toFixed(1)} cm
+                        {formatNum(calibrationReport.applicabilityDomain.spacingMMin * 100, 1, locale)}–
+                        {formatNum(calibrationReport.applicabilityDomain.spacingMMax * 100, 1, locale)}{' '}
+                        {t.units.centimeters}
                       </span>
                     </div>
                     <p style={{ marginTop: 4 }}>{tv.domainHonestyNote}</p>
@@ -1731,21 +1825,19 @@ export function ValidationCalibrationTab({
                   )}
                   {isReportStale && (
                     <div className="inline-warn" data-testid="calibration-stale-warning">
-                      {locale === 'pl'
-                        ? 'Raport kalibracji jest nieaktualny — zmieniono topologię, poziom modelu (L1/L2) lub konfigurację bazową. Uruchom kalibrację ponownie przed zastosowaniem nadpisań.'
-                        : 'Calibration report is stale — topology, model fidelity (L1/L2), or baseline configuration changed since the fit ran. Re-run calibration before applying overrides.'}
+                      {tv.staleWarning}
                     </div>
                   )}
                   {!calibrationReport.canApplyOverrides && (
                     <div className="inline-warn" data-testid="calibration-apply-blocked-note">
                       {!calibrationReport.converged
-                        ? locale === 'pl'
-                          ? 'Optymalizator LM nie osiągnął zbieżności — zastosowanie nadpisań zablokowane.'
-                          : 'LM optimizer did not converge — applying calibrated overrides is blocked.'
+                        ? tv.lmNonConvergedNote
                         : calibrationReport.identifiabilityVerdict ===
                             'ill_conditioned_or_non_identifiable'
                           ? tv.blockedApplyHint
-                          : (calibrationReport.warnings[0] ?? tv.blockedApplyHint)}
+                          : calibrationReport.warnings[0]
+                            ? localizeCalibrationWarning(calibrationReport.warnings[0], locale)
+                            : tv.blockedApplyHint}
                     </div>
                   )}
 

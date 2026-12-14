@@ -1,8 +1,9 @@
 import { getAnodeMaterial, getCathodeMaterial } from '../../data/catalogs/materials.ts';
-import type { TranslationDictionary } from '../../i18n/types.ts';
+import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { compareRuns } from '../../simulation/analytics.ts';
 import type { SavedRun } from '../../simulation/types.ts';
-import { PolarizationChart } from './MiniCharts.tsx';
+import { PolarizationChart } from './AnalysisMiniCharts.tsx';
 
 interface RunsCompareTabProps {
   runs: SavedRun[];
@@ -15,19 +16,15 @@ interface RunsCompareTabProps {
   onLoadRun: (run: SavedRun) => void;
   onDeleteRun: (id: string) => void;
   t: TranslationDictionary;
+  locale?: Locale;
 }
 
-function fmtSigned(val: number, digits = 1, unit = ''): string {
-  const prefix = val > 0 ? '+' : '';
-  return `${prefix}${val.toFixed(digits)}${unit ? ' ' + unit : ''}`;
-}
-
-function displayCePct(run: SavedRun): string {
+function displayCePct(run: SavedRun, locale: Locale): string {
   const val =
     run.snapshot.snapshotKind === 'reference'
       ? run.snapshot.outputs.instantaneousCe
       : run.snapshot.coulombicEfficiency;
-  return `${(val * 100).toFixed(1)}%`;
+  return `${formatFixedLocale(val * 100, 1, locale)}%`;
 }
 
 export function RunsCompareTab({
@@ -41,10 +38,12 @@ export function RunsCompareTab({
   onLoadRun,
   onDeleteRun,
   t,
+  locale = 'en',
 }: RunsCompareTabProps) {
   const runA = runs.find((r) => r.id === slotAId) ?? null;
   const runB = runs.find((r) => r.id === slotBId) ?? null;
   const comparison = runA && runB ? compareRuns(runA, runB) : null;
+  const ppUnit = locale === 'pl' ? 'p.p.' : 'pp';
 
   return (
     <div className="panel-stack">
@@ -80,62 +79,78 @@ export function RunsCompareTab({
               <tr>
                 <td>{t.metrics.voltage}</td>
                 <td>
-                  {(runA.snapshot.outputs.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+                  {formatFixedLocale(runA.snapshot.outputs.voltageV * 1000, 0, locale)}{' '}
+                  {t.units.millivolts}
                 </td>
                 <td>
-                  {(runB.snapshot.outputs.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+                  {formatFixedLocale(runB.snapshot.outputs.voltageV * 1000, 0, locale)}{' '}
+                  {t.units.millivolts}
                 </td>
                 <td className={comparison.deltaVoltageMv >= 0 ? 'delta-pos' : 'delta-neg'}>
-                  {fmtSigned(comparison.deltaVoltageMv, 0, t.units.millivolts)}
+                  {formatSignedLocale(comparison.deltaVoltageMv, 0, locale, t.units.millivolts)}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.currentDensity}</td>
                 <td>
-                  {runA.snapshot.outputs.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                  {formatFixedLocale(runA.snapshot.outputs.currentDensityApm2, 2, locale)}{' '}
+                  {t.units.amperesPerM2}
                 </td>
                 <td>
-                  {runB.snapshot.outputs.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                  {formatFixedLocale(runB.snapshot.outputs.currentDensityApm2, 2, locale)}{' '}
+                  {t.units.amperesPerM2}
                 </td>
                 <td className={comparison.deltaCurrentDensityApm2 >= 0 ? 'delta-pos' : 'delta-neg'}>
-                  {fmtSigned(comparison.deltaCurrentDensityApm2, 2)}
+                  {formatSignedLocale(
+                    comparison.deltaCurrentDensityApm2,
+                    2,
+                    locale,
+                    t.units.amperesPerM2
+                  )}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.powerDensity}</td>
                 <td>
-                  {(runA.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+                  {formatFixedLocale(runA.snapshot.outputs.powerDensityWpm2 * 1000, 1, locale)}{' '}
                   {t.units.milliwattsPerM2}
                 </td>
                 <td>
-                  {(runB.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+                  {formatFixedLocale(runB.snapshot.outputs.powerDensityWpm2 * 1000, 1, locale)}{' '}
                   {t.units.milliwattsPerM2}
                 </td>
                 <td className={comparison.deltaPowerDensityMWpm2 >= 0 ? 'delta-pos' : 'delta-neg'}>
-                  {fmtSigned(comparison.deltaPowerDensityMWpm2, 1)}
+                  {formatSignedLocale(
+                    comparison.deltaPowerDensityMWpm2,
+                    1,
+                    locale,
+                    t.units.milliwattsPerM2
+                  )}
                   {comparison.deltaPowerPct !== null
-                    ? ` (${fmtSigned(comparison.deltaPowerPct, 0, '%')})`
+                    ? ` (${formatSignedLocale(comparison.deltaPowerPct, 0, locale, '%')})`
                     : ''}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.internalResistance}</td>
                 <td>
-                  {runA.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} {t.units.ohms}
+                  {formatFixedLocale(runA.snapshot.outputs.effectiveInternalResistanceOhm, 1, locale)}{' '}
+                  {t.units.ohms}
                 </td>
                 <td>
-                  {runB.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)} {t.units.ohms}
+                  {formatFixedLocale(runB.snapshot.outputs.effectiveInternalResistanceOhm, 1, locale)}{' '}
+                  {t.units.ohms}
                 </td>
                 <td className={comparison.deltaOhmicOhm <= 0 ? 'delta-pos' : 'delta-neg'}>
-                  {fmtSigned(comparison.deltaOhmicOhm, 1, t.units.ohms)}
+                  {formatSignedLocale(comparison.deltaOhmicOhm, 1, locale, t.units.ohms)}
                 </td>
               </tr>
               <tr>
                 <td>{t.metrics.coulombicEfficiency}</td>
-                <td>{displayCePct(runA)}</td>
-                <td>{displayCePct(runB)}</td>
+                <td>{displayCePct(runA, locale)}</td>
+                <td>{displayCePct(runB, locale)}</td>
                 <td className={comparison.deltaCePctPoints >= 0 ? 'delta-pos' : 'delta-neg'}>
-                  {fmtSigned(comparison.deltaCePctPoints, 1, 'pp')}
+                  {formatSignedLocale(comparison.deltaCePctPoints, 1, locale, ppUnit)}
                 </td>
               </tr>
             </tbody>
@@ -167,13 +182,16 @@ export function RunsCompareTab({
             {runs.map((run) => {
               const anode = getAnodeMaterial(run.config.anodeMaterialId);
               const cathode = getCathodeMaterial(run.config.cathodeMaterialId);
+              const anodeLabel = t.research.materialLabels.anodes[anode.id]?.name ?? anode.name;
+              const cathodeLabel =
+                t.research.materialLabels.cathodes[cathode.id]?.name ?? cathode.name;
               const isExpRun = run.kind === 'experiment' || (run.history && run.history.length > 1);
               return (
                 <div className="run-item" key={run.id}>
                   <div className="run-item-head">
                     <strong>{run.name}</strong>
                     <span className="pill">
-                      {(run.snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+                      {formatFixedLocale(run.snapshot.outputs.powerDensityWpm2 * 1000, 1, locale)}{' '}
                       {t.units.milliwattsPerM2}
                     </span>
                   </div>
@@ -181,8 +199,10 @@ export function RunsCompareTab({
                     <span className="pill">
                       {isExpRun ? t.research.runs.kindExperiment : t.research.runs.kindReference}
                     </span>{' '}
-                    {t.topologies[run.config.topology].shortName} · {anode.name} / {cathode.name}
-                    {isExpRun ? ` · ${(run.snapshot.state.timeS / 86400).toFixed(1)} d` : ''}
+                    {t.topologies[run.config.topology].shortName} · {anodeLabel} / {cathodeLabel}
+                    {isExpRun
+                      ? ` · ${formatFixedLocale(run.snapshot.state.timeS / 86400, 1, locale)} ${t.experiment.daysUnit}`
+                      : ''}
                   </div>
                   <div className="run-item-buttons">
                     <button

@@ -117,6 +117,11 @@ export interface TranslationDictionary {
     anodeThicknessBadgeL0: string;
     anodeThicknessBadgeL1: string;
     anodeThicknessBadgeL2: string;
+    anodeThicknessFixedNotes: {
+      carbonCloth: string;
+      carbonPaper: string;
+      graphitePlate: string;
+    };
     anodeThicknessStateLabel: string;
     anodeThicknessStates: {
       dry_nominal: string;
@@ -460,6 +465,7 @@ export interface TranslationDictionary {
       geometry: string;
     };
     fidelitySelector: string;
+    loadingTabLabel: string;
     provenanceLabel: string;
     materialLabels: {
       anodes: Record<string, MaterialDisplayTranslation>;
@@ -915,6 +921,11 @@ export interface TranslationDictionary {
       exportReportBtn: string;
       includeRawRowsLabel: string;
       emptyStatePrompt: string;
+      previewComputingNote: string;
+      staleWarning: string;
+      lmNonConvergedNote: string;
+      csvTooLargeError: string;
+      csvReadFailedError: string;
     };
   };
   warnings: {
