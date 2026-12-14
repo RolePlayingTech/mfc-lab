@@ -247,20 +247,28 @@ export function App() {
   const isCompactViewport = useIsCompactViewport();
   const isShowcase = mode === 'showcase';
 
-  const handleSelectMode = useCallback((nextMode: WorkspaceMode) => {
-    if (nextMode !== 'showcase') {
-      lastLabModeRef.current = nextMode;
-      setShowcaseDirector(null);
-      if (typeof window !== 'undefined') {
-        const url = new URL(window.location.href);
-        if (url.searchParams.get('mode') === 'showcase') {
-          url.searchParams.delete('mode');
-          window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  const handleSelectMode = useCallback(
+    (nextMode: WorkspaceMode) => {
+      if (nextMode !== 'showcase') {
+        lastLabModeRef.current = nextMode;
+        setShowcaseDirector(null);
+        if (typeof window !== 'undefined') {
+          const url = new URL(window.location.href);
+          if (url.searchParams.get('mode') === 'showcase') {
+            url.searchParams.delete('mode');
+            window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+          }
+        }
+        if (isCompactViewport && mode !== 'showcase' && nextMode !== mode) {
+          setMobileSection('lab');
+          // Keep live reactor preview visible above the switched Explore/Research workbench
+          setMobilePeek3D(true);
         }
       }
-    }
-    setMode(nextMode);
-  }, []);
+      setMode(nextMode);
+    },
+    [isCompactViewport, mode]
+  );
 
   const handleExitShowcase = useCallback(() => {
     handleSelectMode(lastLabModeRef.current);
@@ -358,7 +366,7 @@ export function App() {
   const handleSaveExperimentTrajectory = useCallback(() => {
     const id = `exp-${Date.now()}`;
     const condLabel = t.experiment.inoculum[expState.initialCondition];
-    const name = `${t.topologies[expState.config.topology].shortName} · ${condLabel} (${expDays.toFixed(1)}d)`;
+    const name = `${t.topologies[expState.config.topology].shortName} · ${condLabel} (${expDays.toFixed(1)}${t.experiment.controls.dayShort})`;
     const saved: SavedRun = {
       id,
       name,
@@ -803,8 +811,8 @@ export function App() {
           <div className="canvas-frame">
             <div className="scene-source-overlay" data-testid="scene-source-overlay">
               {sceneSource === 'experiment'
-                ? `${t.visualModes.sceneExperiment} · ${t.experiment.events.appliedAtDay} ${expDays.toFixed(1)} (${(sceneSnapshot.biofilmCoverage * 100).toFixed(0)}% ${t.metrics.biofilmProxy})`
-                : `${t.visualModes.sceneLiveReference} · ${sceneConfig.fidelity === 'L0' ? 'L0' : '65% X_max'}`}
+                ? `${t.visualModes.sceneExperiment} · ${sceneConfig.fidelity} · ${t.experiment.events.appliedAtDay} ${expDays.toFixed(1)} (${(sceneSnapshot.biofilmCoverage * 100).toFixed(0)}% ${t.metrics.biofilmProxy})`
+                : `${t.visualModes.sceneLiveReference} · ${sceneConfig.fidelity}${sceneConfig.fidelity === 'L0' ? '' : ' · 65% X_max'}`}
             </div>
 
             {use2D ? (
@@ -939,7 +947,7 @@ export function App() {
 
               {/* Live Developed-Biofilm Reference KPI Strip with Literature p10-p90 Overlays */}
               <LivePredictionBar
-                config={liveCfg}
+                config={sim.reference.config}
                 snapshot={refSnap}
                 dominantLoss={sim.reference.dominantLoss}
                 limitingDiagnosis={sim.reference.limitingDiagnosis}

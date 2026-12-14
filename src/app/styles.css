@@ -3013,6 +3013,23 @@ button:hover:not(:disabled) {
   }
 }
 
+/* Touch landscape tablets (e.g. 1024x768 hasTouch): 44px top-bar buttons can wrap;
+   unstick top-bar so side-panel never clips behind a taller sticky header */
+@media (pointer: coarse) and (min-width: 900px) and (max-width: 1180px) {
+  .top-bar {
+    position: static;
+  }
+
+  .workspace {
+    min-height: auto;
+  }
+
+  .side-panel {
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
+}
+
 /* Portrait Tablet & Mobile Full-Fledged Laboratory Architecture (<= 899px) */
 @media (max-width: 899px) {
   .top-bar {
@@ -3302,14 +3319,26 @@ button:hover:not(:disabled) {
     display: none;
   }
 
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .viewport-toolbar,
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .live-prediction-wrapper {
+    display: none;
+  }
+
   .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .canvas-frame {
     min-height: 190px;
     height: clamp(190px, 27dvh, 250px);
     max-height: 250px;
   }
 
-  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .live-prediction-wrapper {
-    display: none;
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .fallback-2d-container {
+    min-height: 0;
+    padding: 6px;
+  }
+
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .fallback-2d-svg {
+    max-height: 100%;
+    width: auto;
+    max-width: 100%;
   }
 
   .lab-shell:not(.is-showcase-mode).mobile-section-experiment .workspace {

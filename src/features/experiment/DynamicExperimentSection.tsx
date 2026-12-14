@@ -50,7 +50,9 @@ function formatPhysicsCheckDetail(detail: string, locale: Locale): string {
     .replace('|ΔCOD|', '|ΔChZT|')
     .replace('(open_circuit)', '(obwód otwarty)')
     .replace('(non_converged)', '(brak zbieżności)')
-    .replace('(infeasible)', '(brak rozwiązania)');
+    .replace('(infeasible)', '(brak rozwiązania)')
+    .replace('(supply_limited)', '(limit dopływu)')
+    .replace('(transport_limited)', '(limit transportu)');
 }
 
 function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {

@@ -129,11 +129,24 @@ function resolveChartLocale(t: TranslationDictionary, locale?: Locale): Locale {
 function useTrajectoryInspector(history: HistoryPoint[], maxTimeS: number) {
   const [selectedTimeS, setSelectedTimeS] = useState<number | null>(null);
   const [pinned, setPinned] = useState(false);
+  const [prevLastTimeS, setPrevLastTimeS] = useState<number>(0);
 
   const lastHistoryTimeS = history.length > 0 ? history[history.length - 1].timeS : 0;
+
+  // Clear stale selection whenever the trajectory resets or rewinds below the inspected point
+  if (lastHistoryTimeS !== prevLastTimeS) {
+    setPrevLastTimeS(lastHistoryTimeS);
+    if (
+      selectedTimeS !== null &&
+      (history.length <= 1 || lastHistoryTimeS < selectedTimeS - 1)
+    ) {
+      setSelectedTimeS(null);
+      setPinned(false);
+    }
+  }
+
   const activeIndex = useMemo(() => {
     if (selectedTimeS === null || history.length < 2) return null;
-    // Automatically clear stale selection after a reset/shorter trajectory
     if (selectedTimeS > lastHistoryTimeS + 1) return null;
     return findNearestIndexByTime(history, selectedTimeS);
   }, [history, lastHistoryTimeS, selectedTimeS]);
@@ -165,7 +178,7 @@ function useTrajectoryInspector(history: HistoryPoint[], maxTimeS: number) {
   const handlePointerMove = useCallback(
     (e: PointerEvent<SVGSVGElement>) => {
       if (e.pointerType === 'mouse' && pinned && e.buttons === 0) return;
-      if (e.pointerType !== 'mouse' && e.buttons === 0 && !pinned) return;
+      if (e.pointerType !== 'mouse' && e.buttons === 0) return;
       const tS = inspectFromPointer(e.currentTarget, e.clientX);
       if (tS !== null) {
         setSelectedTimeS(tS);
