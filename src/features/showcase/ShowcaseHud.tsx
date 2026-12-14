@@ -585,7 +585,7 @@ export function ShowcaseHud({
             <div className="sc-loss-bar-block">
               <div className="sc-slider-header">
                 <span>{ui.lossesBudgetTitle}</span>
-                <span>E_rev {(losses.reversibleVoltageV * 1000).toFixed(0)} mV</span>
+                <span>E_emf {(losses.reversibleVoltageV * 1000).toFixed(0)} mV</span>
               </div>
               <div className="sc-stacked-bar" role="presentation">
                 <span className="seg-term" style={{ width: `${pctTerm}%` }} />

@@ -163,13 +163,10 @@ export function ShowcaseShell({
   // Discrete explode target only — StudioScene smoothly tweens in R3F `useFrame` (0 React re-renders!)
   const targetExplode = chapterId === 'anatomy' && anatomyView === 'exploded' ? 1.05 : 0;
 
-  // Snapshot helper for preserving any active user Band 2 run before overwriting with a Showcase demo
+  // Snapshot helper for preserving pre-Showcase Band 2 state (both t=0 custom configs and active runs)
   const captureBand2BackupIfNeeded = useCallback(() => {
     if (preservedBand2Ref.current) return;
     const exp = expStateRef.current;
-    const hasProgress =
-      exp.history.length > 1 || exp.events.length > 0 || exp.snapshot.state.timeS > 1e-6;
-    if (!hasProgress) return;
 
     const manifest = buildProtocolManifest({
       kind: 'experiment_protocol',
@@ -194,6 +191,7 @@ export function ShowcaseShell({
     const backup = preservedBand2Ref.current;
     if (!backup) return;
     preservedBand2Ref.current = null;
+    startedCleanDemoRef.current = false;
     expLoadProtocolManifest(backup.manifest, { replayToEnd: false, autoPlay: false });
     expSetSpeed(backup.savedSpeedMultiplier);
     if (backup.savedTimeS > 1e-6) {
@@ -246,6 +244,8 @@ export function ShowcaseShell({
         return;
       }
 
+      // Back up user's pre-Showcase Band 2 setup (even at t=0, e.g. mature/60d) so Showcase exit restores cleanly
+      captureBand2BackupIfNeeded();
       startedCleanDemoRef.current = true;
       expReset({
         syncFromLive: true,
@@ -267,6 +267,7 @@ export function ShowcaseShell({
   }, [
     chapterId,
     hadPreexistingBand2Run,
+    captureBand2BackupIfNeeded,
     onSceneSourceChange,
     reducedMotion,
     expReset,

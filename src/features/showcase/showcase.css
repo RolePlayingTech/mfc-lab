@@ -1139,13 +1139,14 @@
   }
 
   .sc-glass-btn.sc-icon-only-sm,
-  .sc-seg-group button {
+  .sc-seg-group button,
+  .sc-step-pill {
     min-width: 44px;
     justify-content: center;
   }
 
   .sc-chapter-controls input[type='range'] {
-    min-height: 36px;
+    min-height: 44px;
   }
 }
 
@@ -1240,7 +1241,7 @@
 
   .sc-step-pill {
     flex: 0 0 auto;
-    min-width: 38px;
+    min-width: 44px;
     padding: 6px 8px;
     justify-content: center;
   }

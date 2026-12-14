@@ -324,13 +324,26 @@ function CameraRig({
     }
   }, [triggerKey, px, py, pz, tx, ty, tz, invalidate]);
 
-  const touchesConfig = useMemo(
+  const touchesConfig = useMemo<Partial<{ ONE: THREE.TOUCH; TWO: THREE.TOUCH }>>(
     () =>
       touchScrollLocked
-        ? { TWO: THREE.TOUCH.DOLLY_ROTATE }
+        ? { ONE: undefined, TWO: THREE.TOUCH.DOLLY_ROTATE }
         : { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN },
     [touchScrollLocked]
   );
+
+  // Explicitly sync controls.touches on lock/unlock because R3F merges props without clearing omitted keys
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    if (touchScrollLocked) {
+      controls.touches.ONE = undefined;
+      controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+    } else {
+      controls.touches.ONE = THREE.TOUCH.ROTATE;
+      controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+    }
+  }, [touchScrollLocked]);
 
   useFrame((_, delta) => {
     const controls = controlsRef.current;
@@ -623,6 +636,9 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
       const canvas = gl.domElement;
       const onContextLost = (ev: Event) => {
         ev.preventDefault();
+        // Release detached canvas listeners immediately before <Canvas> unmounts into 2D fallback
+        contextCleanupRef.current?.();
+        contextCleanupRef.current = null;
         setContextLost(true);
       };
       const onContextRestored = () => {
@@ -967,7 +983,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
           aria-label={copy.touchOrbitAria}
           onClick={() => setTouchOrbitUnlocked((prev) => !prev)}
         >
-          <span aria-hidden="true">{touchOrbitUnlocked ? '↻' : '↕'}</span>
+          <span aria-hidden="true">{touchOrbitUnlocked ? '↕' : '↻'}</span>
           <span>{touchOrbitUnlocked ? copy.touchScrollEnable : copy.touchOrbitEnable}</span>
         </button>
       )}
