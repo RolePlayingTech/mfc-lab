@@ -435,10 +435,11 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     activityMultiplier: 1.15,
     ceBonus: 1.05,
     substrateCompatibility: { acetate: 0.7, lactate: 0.5, glucose: 0.0, wastewater: 0.35 },
-    substrateNotes: 'cable-bacterium sulfide/organic-acid metabolism; non-fermentative on glucose',
+    substrateNotes:
+      'uncultured freshwater sediment cable bacterium (sulfide-oxidizing cm-scale filament, never isolated in axenic MFC pure culture); organic-acid compatibility and MFC kinetic proxies are strictly illustrative placeholders from upstream MESS-Microbes seed',
     competingNonEetRatePerS: 3.0e-7,
     reference:
-      'Pfeffer C, et al. (2012). Filamentous bacteria transport electrons over centimetre distances. Nature 491:218-221.',
+      'Pfeffer C, et al. (2012). Filamentous bacteria transport electrons over centimetre distances. Nature 491:218-221 (uncultured sediment cable bacteria; MFC kinetics illustrative/uncalibrated).',
   }),
   makeMicrobeRecord({
     id: 'clostridium_butyricum',
@@ -651,7 +652,8 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     activityMultiplier: 1.15,
     ceBonus: 1.05,
     substrateCompatibility: { acetate: 0.15, lactate: 1.0, glucose: 0.25, wastewater: 0.45 },
-    substrateNotes: 'facultative anaerobe specializing in lactate oxidation to acetate; limited anaerobic acetate/glucose uptake',
+    substrateNotes:
+      'facultative anaerobe performing incomplete 4e⁻ anaerobic lactate oxidation to acetate + CO₂ (~1/3 of complete-mineralization 12e⁻ COD electrons; acetate accumulates anaerobically); limited anaerobic acetate/glucose uptake (current L1/L2 uses complete 12e⁻ lactate thermodynamics as an illustrative simplification)',
     competingNonEetRatePerS: 4.0e-7,
     reference:
       'Myers CR, Nealson KH (1988). Bacterial manganese reduction. Science 240:1319-1321.',

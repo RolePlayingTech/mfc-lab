@@ -768,7 +768,69 @@ export function validateAndMigrateProtocolManifest(
     initialConfig.seed = Math.round(rawSeed);
   }
 
-  // Validate initialState when present (required on v0.8 experiment_protocol; reconstructed on legacy)
+  // Extract raw interventions early so legacy manifests without explicit t=0 initialConfig
+  // can reconstruct t=0 operating values BEFORE creating initialState and validating interventions!
+  const rawInterventions =
+    parsed.interventions !== undefined
+      ? parsed.interventions
+      : parsed.events !== undefined
+        ? parsed.events
+        : [];
+
+  if (!isV08 && !parsed.initialConfig && initCfgCheck.valid && Array.isArray(rawInterventions) && rawInterventions.length > 0) {
+    const sortableEntries = rawInterventions
+      .filter((ev): ev is Record<string, unknown> => Boolean(ev) && typeof ev === 'object')
+      .slice()
+      .sort((a, b) => {
+        const ta = typeof a.timeS === 'number' && Number.isFinite(a.timeS) ? a.timeS : Number.POSITIVE_INFINITY;
+        const tb = typeof b.timeS === 'number' && Number.isFinite(b.timeS) ? b.timeS : Number.POSITIVE_INFINITY;
+        return ta - tb;
+      });
+    const seenKeys = new Set<string>();
+    let reconstructedAny = false;
+    for (const ev of sortableEntries) {
+      if (!Array.isArray(ev.changes)) continue;
+      for (const ch of ev.changes) {
+        if (!ch || typeof ch !== 'object') continue;
+        const rec = ch as Record<string, unknown>;
+        const key = typeof rec.key === 'string' ? rec.key : '';
+        if (!key || seenKeys.has(key) || !OPERATING_INTERVENTION_KEYS.has(key)) continue;
+        seenKeys.add(key);
+        const rawPrev = rec.previousValue;
+        const prevVal =
+          rawPrev === 'Infinity' || rawPrev === '∞' ? Number.POSITIVE_INFINITY : rawPrev;
+        if (
+          typeof prevVal === 'number' &&
+          (Number.isFinite(prevVal) ||
+            (key === 'externalResistanceOhm' && prevVal === Number.POSITIVE_INFINITY))
+        ) {
+          const patched = applyInterventionToConfig(initialConfig, {
+            id: 'reconstruct',
+            timeS: 0,
+            changes: [
+              {
+                key: key as ProtocolIntervention['changes'][number]['key'],
+                category: 'operating',
+                previousValue: prevVal,
+                currentValue: prevVal,
+              },
+            ],
+          });
+          if (validateConfig(patched).valid) {
+            Object.assign(initialConfig, patched);
+            reconstructedAny = true;
+          }
+        }
+      }
+    }
+    if (reconstructedAny) {
+      migrationNotes.push(
+        'Legacy manifest lacked explicit t=0 initialConfig; reconstructed t=0 operating values from earliest intervention records before initializing t=0 state and validating interventions.'
+      );
+    }
+  }
+
+  // Validate initialState when present (required on v0.8 experiment_protocol; reconstructed on legacy from t=0 initialConfig)
   let initialState: SimulationState | undefined;
   if (parsed.initialState !== undefined) {
     const stCheck = validateSimulationState(parsed.initialState);
@@ -787,13 +849,7 @@ export function validateAndMigrateProtocolManifest(
     migrationNotes.push(`Reconstructed t=0 initialState for inoculum "${initialCondition}".`);
   }
 
-  // Validate interventions / legacy events
-  const rawInterventions =
-    parsed.interventions !== undefined
-      ? parsed.interventions
-      : parsed.events !== undefined
-        ? parsed.events
-        : [];
+  // Validate interventions / legacy events against the reconstructed t=0 initialConfig
   let interventions: ProtocolIntervention[] = [];
   if (initCfgCheck.valid) {
     const ivCheck = validateProtocolInterventions(rawInterventions, durationDays, initialConfig);
@@ -879,33 +935,6 @@ export function validateAndMigrateProtocolManifest(
     migrationNotes.unshift(
       `Migrated legacy v${rawSchema ?? 'unknown'} manifest to protocol schema v${PROTOCOL_MANIFEST_SCHEMA_VERSION}.`
     );
-    if (!parsed.initialConfig && interventions.length > 0) {
-      migrationNotes.push(
-        'Legacy manifest lacked explicit t=0 initialConfig; reconstructed t=0 operating values from earliest intervention records where available.'
-      );
-      // Reconstruct pre-intervention initialConfig from earliest previousValue of each operating key
-      const seenKeys = new Set<string>();
-      for (const ev of interventions) {
-        for (const ch of ev.changes) {
-          if (seenKeys.has(ch.key)) continue;
-          seenKeys.add(ch.key);
-          if (
-            typeof ch.previousValue === 'number' &&
-            (Number.isFinite(ch.previousValue) ||
-              (ch.key === 'externalResistanceOhm' && ch.previousValue === Number.POSITIVE_INFINITY))
-          ) {
-            const patched = applyInterventionToConfig(initialConfig, {
-              id: 'reconstruct',
-              timeS: 0,
-              changes: [{ ...ch, currentValue: ch.previousValue }],
-            });
-            if (validateConfig(patched).valid) {
-              Object.assign(initialConfig, patched);
-            }
-          }
-        }
-      }
-    }
   }
 
   const finalConfig = resolveConfigAtTime(

@@ -281,9 +281,11 @@ export function resolveAnodePorousProperties(
   const substrateDiffusivityM2PerS =
     overrides.anodeSubstrateDiffusivityM2PerS ?? baselineSubstrateDiffusivityM2PerS;
 
-  // Compression state coupling (explicitly illustrative unless overridden directly)
+  // Compression state coupling (explicitly illustrative unless overridden directly).
+  // Only porous compressible media (porosity > 2%) respond to clamping compression;
+  // impermeable dense planar solids (e.g. graphite-plate, porosity === 0) are invariant.
   const thicknessState: AnodeThicknessState = config.anodeThicknessState ?? 'wet_uncompressed';
-  if (thicknessState === 'compressed_in_cell') {
+  if (thicknessState === 'compressed_in_cell' && porosity > 0.02) {
     if (overrides.anodePorosity === undefined && porosity > 0.1) {
       porosity = Math.max(0.15, 1 - (1 - porosity) * 1.35);
     }
@@ -367,6 +369,11 @@ export interface L2Workspace {
   readonly uSaved: Float64Array;
   readonly res: Float64Array;
   readonly du: Float64Array;
+  /** Pre-allocated per-cell biofilm distribution & reaction capacities (zero GC per solve) */
+  readonly cellWeight: Float64Array;
+  readonly i0VolCell: Float64Array;
+  readonly ivMaxCell: Float64Array;
+  readonly rO2MaxCell: Float64Array;
   /** Pre-allocated per-cell reaction rates & analytical Jacobian scratch (16 floats/cell, zero GC) */
   readonly cellRates: Float64Array;
   readonly A: Float64Array[];
@@ -394,6 +401,10 @@ export function createL2Workspace(N: number = DEFAULT_L2_MESH_NODES): L2Workspac
     uSaved: new Float64Array(4 * nSafe),
     res: new Float64Array(4 * nSafe),
     du: new Float64Array(4 * nSafe),
+    cellWeight: new Float64Array(nSafe),
+    i0VolCell: new Float64Array(nSafe),
+    ivMaxCell: new Float64Array(nSafe),
+    rO2MaxCell: new Float64Array(nSafe),
     cellRates: new Float64Array(16 * nSafe),
     A: Array.from({ length: nSafe }, () => new Float64Array(16)),
     B: Array.from({ length: nSafe }, () => new Float64Array(16)),
@@ -415,31 +426,64 @@ export function createL2Workspace(N: number = DEFAULT_L2_MESH_NODES): L2Workspac
 
 /**
  * Exact 4x4 simultaneous linear solver with partial pivoting (zero allocations):
- * Solves B * outD = D and (when hasC) B * outC = C in a single 4x4 elimination pass.
+ * Solves B * outD = D and (when hasC) B * outC = diag(c0, c1, c2, c3) in a single 4x4 elimination pass.
  */
-function solve4x4Block(
+function solve4x4BlockDiagC(
   B: Float64Array,
   D: Float64Array,
   outD: Float64Array,
-  C: Float64Array | null,
+  hasC: boolean,
+  c0: number,
+  c1: number,
+  c2: number,
+  c3: number,
   outC: Float64Array | null,
   M: Float64Array
 ): boolean {
-  const cols = C !== null ? 9 : 5;
-  for (let r = 0; r < 4; r++) {
-    const rm = r * cols;
-    const r4 = r * 4;
-    M[rm + 0] = B[r4 + 0];
-    M[rm + 1] = B[r4 + 1];
-    M[rm + 2] = B[r4 + 2];
-    M[rm + 3] = B[r4 + 3];
-    M[rm + 4] = D[r];
-    if (C !== null) {
-      M[rm + 5] = C[r4 + 0];
-      M[rm + 6] = C[r4 + 1];
-      M[rm + 7] = C[r4 + 2];
-      M[rm + 8] = C[r4 + 3];
-    }
+  const cols = hasC ? 9 : 5;
+  M[0] = B[0];
+  M[1] = B[1];
+  M[2] = B[2];
+  M[3] = B[3];
+  M[4] = D[0];
+
+  M[cols + 0] = B[4];
+  M[cols + 1] = B[5];
+  M[cols + 2] = B[6];
+  M[cols + 3] = B[7];
+  M[cols + 4] = D[1];
+
+  const r2 = 2 * cols;
+  M[r2 + 0] = B[8];
+  M[r2 + 1] = B[9];
+  M[r2 + 2] = B[10];
+  M[r2 + 3] = B[11];
+  M[r2 + 4] = D[2];
+
+  const r3 = 3 * cols;
+  M[r3 + 0] = B[12];
+  M[r3 + 1] = B[13];
+  M[r3 + 2] = B[14];
+  M[r3 + 3] = B[15];
+  M[r3 + 4] = D[3];
+
+  if (hasC) {
+    M[5] = c0;
+    M[6] = 0;
+    M[7] = 0;
+    M[8] = 0;
+    M[cols + 5] = 0;
+    M[cols + 6] = c1;
+    M[cols + 7] = 0;
+    M[cols + 8] = 0;
+    M[r2 + 5] = 0;
+    M[r2 + 6] = 0;
+    M[r2 + 7] = c2;
+    M[r2 + 8] = 0;
+    M[r3 + 5] = 0;
+    M[r3 + 6] = 0;
+    M[r3 + 7] = 0;
+    M[r3 + 8] = c3;
   }
 
   for (let col = 0; col < 4; col++) {
@@ -552,6 +596,8 @@ export interface L2SolveInput {
   readonly fAnEet: number;
   /** Aerobic heterotroph fraction from microbe catalog [0..1] */
   readonly aerobicHeterotrophFraction: number;
+  /** Aerobic substrate compatibility factor [0..1] (defaults to substrateCompatibilityFactor) */
+  readonly aerobicSubstrateFactor?: number;
   /** O2 inhibition half-constant K_I,O2 [mol/m³] */
   readonly kiO2MolPerM3: number;
   /** True when a membrane/separator isolates the anode chamber (H-Cell or hot-pressed PEM air-cathode) */
@@ -579,6 +625,8 @@ export interface L2SolveInput {
   readonly relief?: CircuitCounterfactualRelief;
   /** Optional pre-allocated workspace for warm-starting sweeps & time stepping */
   readonly workspace?: L2Workspace;
+  /** When false, skips allocating the 6 spatial profile arrays (default true; zero accuracy impact) */
+  readonly includeProfile?: boolean;
 }
 
 export interface L2SolveResult {
@@ -599,7 +647,7 @@ export interface L2SolveResult {
   readonly cO2FaceMolPerM3: number;
   readonly meanOxygenInhibitionFactor: number;
   readonly solverStatus: SolverStatus;
-  readonly profile: L2SpatialProfile;
+  readonly profile: L2SpatialProfile | null;
 }
 
 /**
@@ -724,9 +772,9 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
 
   // Mass-conserving substrate-penetration biofilm distribution w(x) [1/m] with exact ∑ w_i·dx === 1 (SCI-02d):
   // Conserves total biofilm mass (∫ X_vol dx === X_act), total biofilm volume (∫ φ_bio dx === δ_b),
-  // and total biological electron supply (∫ i_{v,max} dx === jBioMaxProjApm2) across ALL L_a without
-  // artificially diluting active front-face biofilm into substrate-depleted back pores!
-  const cellWeight = new Float64Array(N);
+  // total biological electron supply (∫ i_{v,max} dx === jBioMaxProjApm2), and total aerobic O2 scavenging
+  // capacity across ALL L_a without artificially diluting active front-face biofilm into deep pores!
+  const cellWeight = ws.cellWeight;
   if (isPlanarImpermeable) {
     for (let i = 0; i < N; i++) {
       const isExposed = i === N - 1 || (twoFaces && i === 0);
@@ -774,19 +822,44 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       )
     : 0;
 
+  // Counterfactual anode activation relief scales local BV overpotential directly (η_eff = η / anodeActScale)
+  // inside writeLocalRates — mathematically matching L1's η_an = rawEtaAnode * anodeActScale without
+  // distorting porous solid/ionic drops or creating a 5.4x Tafel-vs-linear bias!
+  const invAnodeActScale = 1 / Math.max(0.2, anodeActScale);
   const i0BaseActive = hasBiologicalCapacity
-    ? (Math.max(1e-12, input.anodeI0Base) * input.anodeThermalActivation * bioKineticFactor) /
-      Math.max(0.2, anodeActScale)
+    ? Math.max(1e-12, input.anodeI0Base) * input.anodeThermalActivation * bioKineticFactor
     : 0;
 
-  const i0VolCell = new Float64Array(N);
-  const ivMaxCell = new Float64Array(N);
+  // Outer-pore aerobic O2 scavenging capacity (SCI-02e):
+  // Strictly 0 when abiotic, strict anaerobe (aerFrac === 0), OR incompatible substrate (aerSubFactor === 0, matching L1!).
+  // Distributed via mass-conserving cellWeight[i] (∑ cellWeight[i]·dx === 1) so total biofilm O2 scavenging
+  // capacity [mol O2/(m²·s)] is conserved across electrode thickness L_a (no unphysical 20x scaling with L_a).
+  const aerSubFactor = Math.max(
+    0,
+    Math.min(1.0, input.aerobicSubstrateFactor ?? input.substrateCompatibilityFactor)
+  );
+  const aerScavengeFactor = input.isAbiotic
+    ? 0
+    : Math.max(0, Math.min(1.0, input.aerobicHeterotrophFraction)) * aerSubFactor;
+  const rO2MaxProj =
+    input.isAbiotic || aerScavengeFactor <= 0 || sBulk <= 1e-12
+      ? 0
+      : 1.6e-7 *
+        aerScavengeFactor *
+        Math.max(0.1, Math.min(1.5, input.activeBiofilmRatio + 0.15)) *
+        Math.max(0.05, input.tempFactor) *
+        Math.max(0.05, input.phFactor);
+
+  const i0VolCell = ws.i0VolCell;
+  const ivMaxCell = ws.ivMaxCell;
+  const rO2MaxCell = ws.rO2MaxCell;
   let i0ProjCheck = 0;
   for (let i = 0; i < N; i++) {
     const isExposed = i === N - 1 || (twoFaces && i === 0);
     const asCellI = asInt + (isExposed ? invDx : 0);
     const wI = cellWeight[i];
     ivMaxCell[i] = jBioMaxProjApm2 * wI;
+    rO2MaxCell[i] = rO2MaxProj * wI;
     if (hasBiologicalCapacity && asCellI > 0 && wI > 0 && !input.isAbiotic) {
       const deltaFiberI = (input.biofilmThicknessM * wI) / asCellI;
       const stackFactorI = 1 + stackGainMax * (deltaFiberI / (deltaFiberI + deltaHalfM));
@@ -794,22 +867,10 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       const i0Vol = asCellI * i0BaseActive * stackFactorI * surfCovI;
       i0VolCell[i] = i0Vol;
       i0ProjCheck += i0Vol * dx;
+    } else {
+      i0VolCell[i] = 0;
     }
   }
-
-  // Outer-pore aerobic O2 scavenging capacity (SCI-02e):
-  // Strictly 0 when abiotic OR strict anaerobe (aerobicHeterotrophFraction === 0, matching L1!).
-  const aerScavengeFactor = input.isAbiotic
-    ? 0
-    : Math.max(0, Math.min(1.0, input.aerobicHeterotrophFraction));
-  const rO2MaxVol =
-    input.isAbiotic || aerScavengeFactor <= 0 || sBulk <= 1e-12
-      ? 0
-      : 2.2e-4 *
-        aerScavengeFactor *
-        Math.max(0.1, Math.min(1.5, input.activeBiofilmRatio + 0.15)) *
-        Math.max(0.05, input.tempFactor) *
-        Math.max(0.05, input.phFactor);
 
   // Coupled cathode-to-anode dissolved O2 face boundary concentration C_O2,face (SCI-02c):
   // Membrane-separated reactors (H-Cell / hot-pressed PEM) use constant bulk anolyte O2 sink
@@ -842,10 +903,18 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const hasElectroActivity =
     hasBiologicalCapacity && i0ProjCheck > 0 && jBioMaxProjApm2 > 0 && sBulk > 1e-9 && eRev > 1e-9;
 
-  // Uninhibited biological electron supply capacity ceiling across full porous + external face area
-  const iSupplyMaxTheoreticalA = hasElectroActivity
-    ? jBioMaxProjApm2 * (sBulk / (ks + sBulk)) * anodeArea
-    : 0;
+  // Biofilm-weighted O2-inhibited biological electron supply bound [A] evaluated at solved local O2(x)
+  const monodSBulk = sBulk > 1e-12 ? sBulk / (ks + sBulk) : 0;
+  const computeO2InhSupplyBoundA = (): number => {
+    if (!hasElectroActivity || monodSBulk <= 0) return 0;
+    let sum = 0;
+    const dxArea = dx * anodeArea;
+    for (let i = 0; i < N; i++) {
+      sum += ws.cellRates[16 * i + 4] * ivMaxCell[i] * monodSBulk * dxArea;
+    }
+    return sum;
+  };
+  const includeProfile = input.includeProfile !== false;
 
   const invCoulombsPerKg = 1 / COULOMBS_PER_KG_COD;
   const invFAnPerCoulomb = invFAnEet * invCoulombsPerKg;
@@ -867,7 +936,6 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     out: Float64Array,
     base: number
   ): void => {
-    const isExposedFace = cellIndex === N - 1 || (twoFaces && cellIndex === 0);
     const sPos = S > 0 ? S : 0;
     const oPos = O2 > 0 ? O2 : 0;
     const hasS = sBulk > 1e-12 && sPos > 0;
@@ -879,8 +947,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const monodO2 = oPos > 0 ? oPos / ko2PlusO : 0;
     const dMonodO2_dO2 = oPos > 0 ? kO2Aer / (ko2PlusO * ko2PlusO) : 0;
 
-    const rO2Active = !isPlanarImpermeable || isExposedFace;
-    const rO2Scale = rO2Active ? (isPlanarImpermeable ? rO2MaxVol * La * invDx : rO2MaxVol) : 0;
+    const rO2Scale = rO2MaxCell[cellIndex];
     const rO2 = rO2Scale > 0 ? rO2Scale * monodS * monodO2 : 0;
     const drO2_dS = rO2Scale > 0 ? rO2Scale * dMonodS_dS * monodO2 : 0;
     const drO2_dO2 = rO2Scale > 0 ? rO2Scale * monodS * dMonodO2_dO2 : 0;
@@ -919,7 +986,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const eAnEq =
       eAnEqConst - rtOverNF * Math.log(sNernst / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3);
     const dEta_dS = sPos > sNernstFloor ? rtOverNF / sPos : 0;
-    const eta = phis - phil - eAnEq;
+    const eta = (phis - phil - eAnEq) * invAnodeActScale;
     const etaClamped = eta > 2.5 ? 2.5 : eta < -2.5 ? -2.5 : eta;
     const ePos = Math.exp(alphaA * fThermo * etaClamped);
     const eNeg = Math.exp(-(1 - alphaA) * fThermo * etaClamped);
@@ -941,7 +1008,9 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     }
 
     const dRawBv0_dEta =
-      eta > -2.5 && eta < 2.5 ? i0Vol * fThermo * (alphaA * ePos + (1 - alphaA) * eNeg) : 0;
+      eta > -2.5 && eta < 2.5
+        ? i0Vol * fThermo * invAnodeActScale * (alphaA * ePos + (1 - alphaA) * eNeg)
+        : 0;
     const dInhO2_dO2 = -kiO2 / (kiPlusO * kiPlusO);
     const djCap0_dS = ivMax * dMonodS_dS;
 
@@ -1024,10 +1093,6 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   ) => {
     const res = ws.res;
     const du = ws.du;
-    const A = ws.A;
-    const B = ws.B;
-    const C = ws.C;
-    const D = ws.D;
     const invBC = ws.invBC;
     const invBD = ws.invBD;
     const Bmod = ws.Bmod;
@@ -1036,6 +1101,14 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
 
     const uSaved = ws.uSaved;
     const cellRates = ws.cellRates;
+    const dEffSInvDx = dEffS * invDx;
+    const dEffO2InvDx = dEffO2 * invDx;
+    const sigmaEffInvDx = sigmaEff * invDx;
+    const kappaEffInvDx = kappaEff * invDx;
+    const a0Const = dEffS * invDx2;
+    const a1Const = dEffO2 * invDx2;
+    const a2Const = sigmaEff * invDx2;
+    const a3Const = kappaEff * invDx2;
 
     // Dimensionally consistent residual scales so convergence is mesh-size and conductivity invariant
     const scale0 = Math.max(1e-6, dEffS * invDx2 * Math.max(sBulk, 1e-3));
@@ -1134,122 +1207,111 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       }
       iterations = iter + 1;
 
-      // O(N) exact analytical block-tridiagonal Jacobian assembly
+      // Fused O(N) analytical Jacobian assembly + diagonal-block 4x4 Block-Thomas forward sweep
+      // (A[i] and C[i] are strictly diagonal diffusion/conduction blocks -> 4x fewer flops, zero intermediate A/B/C/D copies)
+      let singular = false;
       for (let i = 0; i < N; i++) {
         const idx = 4 * i;
-        const Ai = A[i];
-        const Bi = B[i];
-        const Ci = C[i];
-        const Di = D[i];
-        Ai.fill(0);
-        Bi.fill(0);
-        Ci.fill(0);
+        const rBase = 16 * i;
 
-        Di[0] = -res[idx + 0];
-        Di[1] = -res[idx + 1];
-        Di[2] = -res[idx + 2];
-        Di[3] = -res[idx + 3];
-
-        // Off-diagonal analytic diffusion/conduction blocks
-        if (i > 0) {
-          Ai[0] = dEffS * invDx2;
-          Ai[5] = dEffO2 * invDx2;
-          Ai[10] = isCoreSpine && i === mSpine ? 0 : sigmaEff * invDx2;
-          Ai[15] = kappaEff * invDx2;
-        }
-        if (i < N - 1) {
-          Ci[0] = dEffS * invDx2;
-          Ci[5] = dEffO2 * invDx2;
-          Ci[10] = isCoreSpine && i === mSpine - 1 ? 0 : sigmaEff * invDx2;
-          Ci[15] = kappaEff * invDx2;
-        }
-
-        // Diagonal analytic flux derivatives
-        const sLeft = i > 0 ? dEffS * invDx : twoFaces ? kmS : 0;
-        const sRight = i < N - 1 ? dEffS * invDx : kmS;
-        Bi[0] = -(sLeft + sRight) * invDx;
-
-        const oLeft = i > 0 ? dEffO2 * invDx : 0;
-        const oRight = i < N - 1 ? dEffO2 * invDx : kmO2;
-        Bi[5] = -(oLeft + oRight) * invDx;
-
+        const sLeft = i > 0 ? dEffSInvDx : twoFaces ? kmS : 0;
+        const sRight = i < N - 1 ? dEffSInvDx : kmS;
+        const oLeft = i > 0 ? dEffO2InvDx : 0;
+        const oRight = i < N - 1 ? dEffO2InvDx : kmO2;
         const psLeft = isCoreSpine
           ? i === 0
             ? 0
             : i === mSpine
-              ? sigmaEff * 2 * invDx
-              : sigmaEff * invDx
+              ? sigmaEffInvDx * 2
+              : sigmaEffInvDx
           : i === 0
-            ? sigmaEff * 2 * invDx
-            : sigmaEff * invDx;
+            ? sigmaEffInvDx * 2
+            : sigmaEffInvDx;
         const psRight = isCoreSpine
           ? i === N - 1
             ? 0
             : i === mSpine - 1
-              ? sigmaEff * 2 * invDx
-              : sigmaEff * invDx
+              ? sigmaEffInvDx * 2
+              : sigmaEffInvDx
           : i < N - 1
-            ? sigmaEff * invDx
+            ? sigmaEffInvDx
             : 0;
-        Bi[10] = -(psLeft + psRight) * invDx;
+        const plLeft = i > 0 ? kappaEffInvDx : 0;
+        const plRight = i < N - 1 ? kappaEffInvDx : kappaFaceExit * 2 * invDx;
 
-        const plLeft = i > 0 ? kappaEff * invDx : 0;
-        const plRight = i < N - 1 ? kappaEff * invDx : kappaFaceExit * 2 * invDx;
-        Bi[15] = -(plLeft + plRight) * invDx;
+        const cr11 = cellRates[rBase + 11];
+        const cr12 = cellRates[rBase + 12];
+        const cr13 = cellRates[rBase + 13];
+        const cr14 = cellRates[rBase + 14];
 
-        // Exact analytical local 4x4 reaction Jacobian (cached from evalResiduals — zero redundant math or GC!)
-        const rBase = 16 * i;
-        Bi[0] -= cellRates[rBase + 5];
-        Bi[1] -= cellRates[rBase + 6];
-        Bi[2] -= cellRates[rBase + 7];
-        Bi[3] -= cellRates[rBase + 8];
+        Bmod[0] = -(sLeft + sRight) * invDx - cellRates[rBase + 5];
+        Bmod[1] = -cellRates[rBase + 6];
+        Bmod[2] = -cellRates[rBase + 7];
+        Bmod[3] = -cellRates[rBase + 8];
 
-        Bi[4] -= cellRates[rBase + 9];
-        Bi[5] -= cellRates[rBase + 10];
+        Bmod[4] = -cellRates[rBase + 9];
+        Bmod[5] = -(oLeft + oRight) * invDx - cellRates[rBase + 10];
+        Bmod[6] = 0;
+        Bmod[7] = 0;
 
-        Bi[8] -= cellRates[rBase + 11];
-        Bi[9] -= cellRates[rBase + 12];
-        Bi[10] -= cellRates[rBase + 13];
-        Bi[11] -= cellRates[rBase + 14];
+        Bmod[8] = -cr11;
+        Bmod[9] = -cr12;
+        Bmod[10] = -(psLeft + psRight) * invDx - cr13;
+        Bmod[11] = -cr14;
 
-        Bi[12] += cellRates[rBase + 11];
-        Bi[13] += cellRates[rBase + 12];
-        Bi[14] += cellRates[rBase + 13];
-        Bi[15] += cellRates[rBase + 14];
-      }
+        Bmod[12] = cr11;
+        Bmod[13] = cr12;
+        Bmod[14] = cr13;
+        Bmod[15] = -(plLeft + plRight) * invDx + cr14;
 
-      // 4x4 Block-Thomas forward sweep
-      let singular = false;
-      for (let i = 0; i < N; i++) {
-        Bmod.set(B[i]);
-        Dmod.set(D[i]);
+        Dmod[0] = -res[idx + 0];
+        Dmod[1] = -res[idx + 1];
+        Dmod[2] = -res[idx + 2];
+        Dmod[3] = -res[idx + 3];
+
         if (i > 0) {
-          const Ai = A[i];
           const prevInvBC = invBC[i - 1];
           const prevInvBD = invBD[i - 1];
-          for (let r = 0; r < 4; r++) {
-            const r4 = r * 4;
-            for (let c = 0; c < 4; c++) {
-              Bmod[r4 + c] -=
-                Ai[r4 + 0] * prevInvBC[0 + c] +
-                Ai[r4 + 1] * prevInvBC[4 + c] +
-                Ai[r4 + 2] * prevInvBC[8 + c] +
-                Ai[r4 + 3] * prevInvBC[12 + c];
-            }
-            Dmod[r] -=
-              Ai[r4 + 0] * prevInvBD[0] +
-              Ai[r4 + 1] * prevInvBD[1] +
-              Ai[r4 + 2] * prevInvBD[2] +
-              Ai[r4 + 3] * prevInvBD[3];
+          Bmod[0] -= a0Const * prevInvBC[0];
+          Bmod[1] -= a0Const * prevInvBC[1];
+          Bmod[2] -= a0Const * prevInvBC[2];
+          Bmod[3] -= a0Const * prevInvBC[3];
+          Dmod[0] -= a0Const * prevInvBD[0];
+
+          Bmod[4] -= a1Const * prevInvBC[4];
+          Bmod[5] -= a1Const * prevInvBC[5];
+          Bmod[6] -= a1Const * prevInvBC[6];
+          Bmod[7] -= a1Const * prevInvBC[7];
+          Dmod[1] -= a1Const * prevInvBD[1];
+
+          if (!(isCoreSpine && i === mSpine)) {
+            Bmod[8] -= a2Const * prevInvBC[8];
+            Bmod[9] -= a2Const * prevInvBC[9];
+            Bmod[10] -= a2Const * prevInvBC[10];
+            Bmod[11] -= a2Const * prevInvBC[11];
+            Dmod[2] -= a2Const * prevInvBD[2];
           }
+
+          Bmod[12] -= a3Const * prevInvBC[12];
+          Bmod[13] -= a3Const * prevInvBC[13];
+          Bmod[14] -= a3Const * prevInvBC[14];
+          Bmod[15] -= a3Const * prevInvBC[15];
+          Dmod[3] -= a3Const * prevInvBD[3];
         }
+
+        const hasC = i < N - 1;
+        const c2 = hasC && !(isCoreSpine && i === mSpine - 1) ? a2Const : 0;
         if (
-          !solve4x4Block(
+          !solve4x4BlockDiagC(
             Bmod,
             Dmod,
             invBD[i],
-            i < N - 1 ? C[i] : null,
-            i < N - 1 ? invBC[i] : null,
+            hasC,
+            a0Const,
+            a1Const,
+            c2,
+            a3Const,
+            hasC ? invBC[i] : null,
             aug
           )
         ) {
@@ -1410,11 +1472,10 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     };
   };
 
-  // Helper to assemble L2SpatialProfile from current workspace u
+  // Helper to assemble L2SpatialProfile from current workspace u (reuses cached ws.cellRates from converged solve)
   const buildProfile = (
     philL: number,
     anodeOperatingPotentialSheV: number,
-    allowFaradaic: boolean,
     inner: ReturnType<typeof solveInnerGivenBoundary>
   ): L2SpatialProfile => {
     const xM = new Array<number>(N);
@@ -1429,6 +1490,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     let minPhiL = Number.POSITIVE_INFINITY;
     let maxPhiL = Number.NEGATIVE_INFINITY;
     let anoxicCount = 0;
+    const anoxicThreshold = Math.min(kiO2, 0.015);
 
     for (let i = 0; i < N; i++) {
       const idx = 4 * i;
@@ -1437,7 +1499,6 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       const psRaw = u[idx + 2];
       const plRaw = u[idx + 3];
       const rBase = 16 * i;
-      writeLocalRates(i, S, O2, psRaw, plRaw, allowFaradaic, ws.cellRates, rBase);
 
       // Shift potentials so φ_l(L_a) = 0 and φ_s(collector) = E_an,op [V vs SHE]
       const psShe = psRaw + anodeOperatingPotentialSheV;
@@ -1454,7 +1515,6 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       if (psShe > maxPhiS) maxPhiS = psShe;
       if (plRel < minPhiL) minPhiL = plRel;
       if (plRel > maxPhiL) maxPhiL = plRel;
-      const anoxicThreshold = Math.min(kiO2, 0.015);
       if (O2 <= anoxicThreshold) anoxicCount += 1;
     }
 
@@ -1493,7 +1553,9 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const philOcv = -input.anodeEquilibriumPotentialSheV;
     initGuess(philOcv, o2Zero.cO2Face);
     const inner = solveInnerGivenBoundary(philOcv, o2Zero.cO2Face, o2Zero.kmO2, false, 24);
-    const profile = buildProfile(philOcv, input.anodeEquilibriumPotentialSheV, false, inner);
+    const profile = includeProfile
+      ? buildProfile(philOcv, input.anodeEquilibriumPotentialSheV, inner)
+      : null;
     return {
       currentA: 0,
       terminalVoltageV: eRev,
@@ -1505,7 +1567,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       cathodeConcentrationLossV: 0,
       externalOhmicLossV: 0,
       voltageBalanceResidualV: 0,
-      electronSupplyBoundA: iSupplyMaxTheoreticalA,
+      electronSupplyBoundA: computeO2InhSupplyBoundA(),
       porousElectrogenicCodKgPerS: 0,
       porousAerobicCodKgPerS: inner.codAerInt,
       porousO2ConsumedMolPerS: inner.o2ConsInt,
@@ -1522,7 +1584,9 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const philZero = -input.anodeEquilibriumPotentialSheV;
     initGuess(philZero, o2Zero.cO2Face);
     const inner = solveInnerGivenBoundary(philZero, o2Zero.cO2Face, o2Zero.kmO2, false, 24);
-    const profile = buildProfile(philZero, input.anodeEquilibriumPotentialSheV, false, inner);
+    const profile = includeProfile
+      ? buildProfile(philZero, input.anodeEquilibriumPotentialSheV, inner)
+      : null;
     const status: SolverStatus = eRev <= 1e-9 ? 'no_feasible_solution' : 'supply_limited';
     return {
       currentA: 0,
@@ -1624,20 +1688,23 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       let candidate: number;
       const dg = gPrev - gOld;
       if (!hasPrevSecant && isWarmGuess && best.inner.converged) {
-        // Local probe near warm guess keeps FVM state warm and yields immediate secant slope
-        const probeStep = Math.min(0.015, 0.25 * (hi - lo)) * (gPrev > 0 ? -1 : 1);
+        // Since g'(φ_l) >= 1 always, |φ_l* - φ_l| <= |gPrev| (exact equality in supply-limited regime).
+        // Probing by -gPrev (clamped to <= 15 mV) lands directly on the supply-limited root or tightly brackets it!
+        const probeMag = Math.max(1e-8, Math.min(0.015, Math.abs(gPrev), 0.25 * (hi - lo)));
+        const probeStep = probeMag * (gPrev > 0 ? -1 : 1);
         const probe = xPrev + probeStep;
         candidate = probe > lo && probe < hi ? probe : 0.5 * (lo + hi);
       } else if (
         hasPrevSecant &&
         best.inner.converged &&
-        secantStreak < 3 &&
+        secantStreak < 4 &&
         Math.abs(dg) > 1e-14 &&
         (secantStreak === 0 || Math.abs(gPrev) < 0.65 * Math.abs(gOld))
       ) {
         const sec = xPrev - (gPrev * (xPrev - xOld)) / dg;
-        const margin = 0.05 * (hi - lo);
-        if (sec > lo + margin && sec < hi - margin) {
+        // Accept any strictly interior secant step (don't reject a warm root just because the far bracket is still wide!)
+        const eps = 1e-13 * Math.max(1, Math.abs(hi - lo));
+        if (sec > lo + eps && sec < hi - eps) {
           candidate = sec;
           secantStreak += 1;
         } else {
@@ -1670,8 +1737,13 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     return best;
   };
 
-  // Outer self-consistent O2-face fixed-point loop (typically 1–2 passes; warm-started)
-  let o2Curr = computeCO2Face(ws.hasWarmSolution ? ws.lastCurrentA : 0);
+  // Outer self-consistent O2-face 1D fixed-point solve: F(I_g) = I_solved(I_g) - I_g = 0.
+  // Uses secant/Aitken acceleration with bracket safeguards so steep O2-depletion coupling near j_lim,O2
+  // converges to < 1e-11 relative O2 closure in 2–4 warm-started passes instead of stalling on damped Picard.
+  let iGuess = ws.hasWarmSolution
+    ? Math.max(0, Math.min(iTransportMaxA, ws.lastCurrentA))
+    : 0;
+  let o2Curr = computeCO2Face(iGuess);
   const xStart = ws.hasWarmSolution
     ? Math.max(philLo + 0.01, Math.min(philHi - 0.01, ws.lastPhilL))
     : Math.max(philLo + 0.05, Math.min(philHi - 0.05, -input.anodeEquilibriumPotentialSheV - 0.15));
@@ -1680,33 +1752,75 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     o2Curr.cO2Face,
     o2Curr.kmO2,
     xStart,
-    ws.hasWarmSolution ? 1e-11 : 1e-6,
-    ws.hasWarmSolution ? 1e-11 : 1e-7,
+    1e-7,
+    1e-8,
     ws.hasWarmSolution
   );
-  let solvedTight = ws.hasWarmSolution;
+  let solvedTight = false;
 
-  for (let fp = 0; fp < 6; fp++) {
+  let prevIGuess = iGuess;
+  let prevF = best.I - iGuess;
+  let hasPrevFp = false;
+  let bracketLo = prevF > 0 ? iGuess : 0;
+  let bracketHi = prevF < 0 ? iGuess : iTransportMaxA;
+  let hasLoBracket = prevF > 0;
+  let hasHiBracket = prevF < 0;
+
+  for (let fp = 0; fp < 10; fp++) {
     const o2Next = computeCO2Face(best.I);
     const o2Close =
-      Math.abs(o2Next.cO2Face - o2Curr.cO2Face) <= 1e-6 * Math.max(1e-3, o2Curr.cO2Face) &&
-      Math.abs(o2Next.kmO2 - o2Curr.kmO2) <= 1e-6 * Math.max(1e-6, o2Curr.kmO2);
+      Math.abs(o2Next.cO2Face - o2Curr.cO2Face) <= 1e-11 * Math.max(1e-3, o2Curr.cO2Face) &&
+      Math.abs(o2Next.kmO2 - o2Curr.kmO2) <= 1e-11 * Math.max(1e-6, o2Curr.kmO2);
     if (o2Close) {
-      o2Curr = o2Next;
       break;
     }
-    // Damped Picard update avoids oscillation near jLimO2
-    const w = fp >= 3 ? 0.5 : 1.0;
-    o2Curr = {
-      cO2Face: o2Curr.cO2Face + w * (o2Next.cO2Face - o2Curr.cO2Face),
-      kmO2: o2Curr.kmO2 + w * (o2Next.kmO2 - o2Curr.kmO2),
-    };
-    best = solvePhilGivenO2(o2Curr.cO2Face, o2Curr.kmO2, best.philL, 1e-6, 1e-7, true);
-    solvedTight = false;
+
+    const fCurr = best.I - iGuess;
+    if (fCurr > 0 && (!hasLoBracket || iGuess > bracketLo)) {
+      bracketLo = iGuess;
+      hasLoBracket = true;
+    } else if (fCurr < 0 && (!hasHiBracket || iGuess < bracketHi)) {
+      bracketHi = iGuess;
+      hasHiBracket = true;
+    }
+
+    let iNext: number;
+    if (hasPrevFp && Math.abs(fCurr - prevF) > 1e-15) {
+      const sec = iGuess - (fCurr * (iGuess - prevIGuess)) / (fCurr - prevF);
+      const loBound = hasLoBracket ? bracketLo : 0;
+      const hiBound = hasHiBracket ? bracketHi : iTransportMaxA;
+      if (Number.isFinite(sec) && sec >= loBound && sec <= hiBound) {
+        iNext = sec;
+      } else if (hasLoBracket && hasHiBracket) {
+        iNext = 0.5 * (bracketLo + bracketHi);
+      } else {
+        iNext = Math.max(0, Math.min(iTransportMaxA, iGuess + 0.6 * fCurr));
+      }
+    } else {
+      iNext = Math.max(0, Math.min(iTransportMaxA, best.I));
+    }
+
+    prevIGuess = iGuess;
+    prevF = fCurr;
+    hasPrevFp = true;
+    iGuess = iNext;
+    o2Curr = computeCO2Face(iGuess);
+    const tightPass =
+      Math.abs(iGuess - prevIGuess) <= 1e-3 * Math.max(1e-6, best.I);
+    best = solvePhilGivenO2(
+      o2Curr.cO2Face,
+      o2Curr.kmO2,
+      best.philL,
+      tightPass ? 1e-11 : 1e-7,
+      tightPass ? 1e-11 : 1e-8,
+      true
+    );
+    solvedTight = tightPass;
   }
 
   // Final machine-tight solve if last pass was coarse
   if (!solvedTight || Math.abs(best.g) > 1e-10) {
+    o2Curr = computeCO2Face(best.I);
     best = solvePhilGivenO2(o2Curr.cO2Face, o2Curr.kmO2, best.philL, 1e-11, 1e-11, true);
   }
 
@@ -1846,16 +1960,25 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const finalConverged = finalInner.converged && outerClosed;
   ws.hasWarmSolution = finalConverged;
 
+  const iSupplyO2InhA = computeO2InhSupplyBoundA();
+  const electronSupplyBoundA = Math.max(solvedI, iSupplyO2InhA);
+  const isSupplyLimited =
+    finalConverged && !isTransportLimited && iSupplyO2InhA > 1e-12 && solvedI >= 0.95 * iSupplyO2InhA;
+
   const solverStatus: SolverStatus = !finalConverged
     ? 'no_feasible_solution'
     : isTransportLimited
       ? 'transport_limited'
-      : 'ok';
+      : isSupplyLimited
+        ? 'supply_limited'
+        : 'ok';
 
-  const profile = buildProfile(best.philL, anodeOperatingPotentialSheV, true, {
-    ...finalInner,
-    converged: finalConverged,
-  });
+  const profile = includeProfile
+    ? buildProfile(best.philL, anodeOperatingPotentialSheV, {
+        ...finalInner,
+        converged: finalConverged,
+      })
+    : null;
 
   return {
     currentA: solvedI,
@@ -1868,7 +1991,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     cathodeConcentrationLossV: etaConcC,
     externalOhmicLossV,
     voltageBalanceResidualV,
-    electronSupplyBoundA: Math.max(solvedI, iSupplyMaxTheoreticalA),
+    electronSupplyBoundA,
     porousElectrogenicCodKgPerS: solvedI > 0 ? invFAnEet * (solvedI / COULOMBS_PER_KG_COD) : 0,
     porousAerobicCodKgPerS: finalInner.codAerInt,
     porousO2ConsumedMolPerS: finalInner.o2ConsInt,

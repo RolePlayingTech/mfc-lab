@@ -337,16 +337,16 @@ Local overpotential:
 \eta(x)=\phi_s(x)-\phi_l(x)-E_{eq}(x)
 \]
 
-Candidate 1D conduction equations, with an explicit sign convention:
+Candidate 1D conduction equations, with an explicit anodic-oxidation sign convention ($j_F > 0$ transfers electrons from electrolyte into the solid matrix, so conventional ionic current leaves the solid phase and enters the pore electrolyte; electronic current density $i_s = -\sigma_{eff}\,d\phi_s/dx$ increases toward the current collector at $x = 0$, while ionic current density $i_l = -\kappa_{eff}\,d\phi_l/dx$ increases toward the electrolyte face at $x = L_a$, conserving $\frac{d}{dx}(i_s + i_l) = 0$):
 
 \[
 \frac{d}{dx}\left(\sigma_{eff}\frac{d\phi_s}{dx}\right)
-+a_{s,act}j_F=0
+-a_{s,act}j_F=0
 \]
 
 \[
 \frac{d}{dx}\left(\kappa_{eff}\frac{d\phi_l}{dx}\right)
--a_{s,act}j_F=0
++a_{s,act}j_F=0
 \]
 
 Local kinetics may use Butler–Volmer if parameters and mechanism are defined:

@@ -3,6 +3,7 @@ import {
   CATHODE_CATALYST_FORMULATIONS,
   getAnodeMaterial,
   getCathodeMaterial,
+  getMembraneMaterial,
   hasAnodeMaterial,
   hasCathodeMaterial,
 } from '../data/catalogs/materials.ts';
@@ -52,8 +53,11 @@ export type SweepParameterId =
   | 'anodeProjectedAreaM2'
   | 'cathodeProjectedAreaM2';
 
-export interface SweepParameterSpec {
-  readonly id: SweepParameterId;
+/** Full sweep axis union including Issue #23 `membraneThicknessM` (keeps `SweepParameterId` 100% compatible with existing i18n dictionaries). */
+export type SweepAxisId = SweepParameterId | 'membraneThicknessM';
+
+export interface SweepParameterSpec<P extends SweepAxisId = SweepParameterId> {
+  readonly id: P;
   readonly canonicalUnit: string;
   readonly displayUnit: string;
   readonly defaultMin: number;
@@ -63,9 +67,11 @@ export interface SweepParameterSpec {
   readonly recommendedSpacing: 'linear' | 'log';
   readonly toDisplay: (siValue: number) => number;
   readonly fromDisplay: (displayValue: number) => number;
+  readonly fallbackLabelEn: string;
+  readonly fallbackLabelPl: string;
 }
 
-export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParameterSpec>> = {
+export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParameterSpec<SweepParameterId>>> = {
   electrodeSpacingM: {
     id: 'electrodeSpacingM',
     canonicalUnit: 'm',
@@ -77,6 +83,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => v * 100,
     fromDisplay: (d) => d / 100,
+    fallbackLabelEn: 'Electrode Spacing',
+    fallbackLabelPl: 'Odstęp elektrod',
   },
   anodeThicknessM: {
     id: 'anodeThicknessM',
@@ -89,6 +97,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => v * 1000,
     fromDisplay: (d) => d / 1000,
+    fallbackLabelEn: 'Anode Thickness',
+    fallbackLabelPl: 'Grubość anody',
   },
   externalResistanceOhm: {
     id: 'externalResistanceOhm',
@@ -101,6 +111,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'log',
     toDisplay: (v) => v,
     fromDisplay: (d) => d,
+    fallbackLabelEn: 'External Load Resistance',
+    fallbackLabelPl: 'Rezystancja obciążenia',
   },
   temperatureK: {
     id: 'temperatureK',
@@ -113,6 +125,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => UnitConversions.kelvinToCelsius(v),
     fromDisplay: (d) => UnitConversions.celsiusToKelvin(d),
+    fallbackLabelEn: 'Temperature',
+    fallbackLabelPl: 'Temperatura',
   },
   ph: {
     id: 'ph',
@@ -125,6 +139,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => v,
     fromDisplay: (d) => d,
+    fallbackLabelEn: 'Anolyte pH',
+    fallbackLabelPl: 'pH anolitu',
   },
   initialCodKgPerM3: {
     id: 'initialCodKgPerM3',
@@ -137,6 +153,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => UnitConversions.kgPerM3ToMgPerL(v),
     fromDisplay: (d) => UnitConversions.mgPerLToKgPerM3(d),
+    fallbackLabelEn: 'Initial Substrate COD',
+    fallbackLabelPl: 'Początkowe ChZT substratu',
   },
   electrolyteConductivitySPerM: {
     id: 'electrolyteConductivitySPerM',
@@ -149,6 +167,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => v,
     fromDisplay: (d) => d,
+    fallbackLabelEn: 'Electrolyte Conductivity',
+    fallbackLabelPl: 'Przewodność elektrolitu',
   },
   anodeProjectedAreaM2: {
     id: 'anodeProjectedAreaM2',
@@ -161,6 +181,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => v * 10000,
     fromDisplay: (d) => d / 10000,
+    fallbackLabelEn: 'Anode Projected Area',
+    fallbackLabelPl: 'Powierzchnia rzutowa anody',
   },
   cathodeProjectedAreaM2: {
     id: 'cathodeProjectedAreaM2',
@@ -173,10 +195,83 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     recommendedSpacing: 'linear',
     toDisplay: (v) => v * 10000,
     fromDisplay: (d) => d / 10000,
+    fallbackLabelEn: 'Cathode Projected Area',
+    fallbackLabelPl: 'Powierzchnia rzutowa katody',
   },
 } as const;
 
-export const SWEEP_PARAMETER_LIST: readonly SweepParameterSpec[] = Object.values(SWEEP_PARAMETER_SPECS);
+export const MEMBRANE_THICKNESS_SWEEP_SPEC: SweepParameterSpec<'membraneThicknessM'> = {
+  id: 'membraneThicknessM',
+  canonicalUnit: 'm',
+  displayUnit: 'µm',
+  defaultMin: 51e-6,
+  defaultMax: 183e-6,
+  hardMin: 51e-6,
+  hardMax: 8.5e-3,
+  recommendedSpacing: 'linear',
+  toDisplay: (v) => v * 1e6,
+  fromDisplay: (d) => d * 1e-6,
+  fallbackLabelEn: 'Separator Thickness',
+  fallbackLabelPl: 'Grubość separatora',
+};
+
+export const ALL_SWEEP_PARAMETER_SPECS: Readonly<
+  Record<SweepAxisId, SweepParameterSpec<SweepAxisId>>
+> = {
+  ...SWEEP_PARAMETER_SPECS,
+  membraneThicknessM: MEMBRANE_THICKNESS_SWEEP_SPEC,
+} as const;
+
+export const SWEEP_PARAMETER_LIST: readonly SweepParameterSpec<SweepParameterId>[] =
+  Object.values(SWEEP_PARAMETER_SPECS);
+
+export const ALL_SWEEP_PARAMETER_LIST: readonly SweepParameterSpec<SweepAxisId>[] =
+  Object.values(ALL_SWEEP_PARAMETER_SPECS);
+
+export interface ResolvedSweepAxisDomain {
+  readonly min: number;
+  readonly max: number;
+  readonly adjustable: boolean;
+  readonly displayUnit: string;
+}
+
+/**
+ * Resolves the physically valid sweep domain for a config & sweep axis.
+ * For `membraneThicknessM`, strictly respects the active separator's catalog `adjustableRangeM`
+ * (e.g. Nafion 117: 51–183 µm; Porous Ceramic: 3–8.5 mm; Ultrex/membraneless: adjustable = false).
+ */
+export function resolveSweepParameterDomain(
+  config: SimulationConfig,
+  parameterId: SweepAxisId
+): ResolvedSweepAxisDomain {
+  if (parameterId === 'membraneThicknessM') {
+    const membrane = getMembraneMaterial(config.membraneMaterialId);
+    const scaling = membrane.thickness.scaling;
+    if (membrane.id !== 'membraneless' && scaling) {
+      const [lo, hi] = scaling.adjustableRangeM;
+      return {
+        min: lo,
+        max: hi,
+        adjustable: true,
+        displayUnit: hi >= 1e-3 ? 'mm' : 'µm',
+      };
+    }
+    const ref = membrane.thickness.reference.value ?? 0;
+    return {
+      min: ref,
+      max: ref,
+      adjustable: false,
+      displayUnit: ref >= 1e-3 ? 'mm' : 'µm',
+    };
+  }
+  const spec = ALL_SWEEP_PARAMETER_SPECS[parameterId];
+  return {
+    min: spec.hardMin,
+    max: spec.hardMax,
+    adjustable: true,
+    displayUnit: spec.displayUnit,
+  };
+}
 
 export interface SweepComputeHooks {
   readonly shouldAbort?: () => boolean;
@@ -185,12 +280,16 @@ export interface SweepComputeHooks {
 
 export function applySweepParameter(
   baseConfig: SimulationConfig,
-  parameterId: SweepParameterId,
+  parameterId: SweepAxisId,
   value: number
 ): SimulationConfig {
   const next = cloneConfig(baseConfig);
-  const spec = SWEEP_PARAMETER_SPECS[parameterId];
-  const clamped = Math.max(spec.hardMin, Math.min(spec.hardMax, value));
+  const spec = ALL_SWEEP_PARAMETER_SPECS[parameterId];
+  const domain = resolveSweepParameterDomain(baseConfig, parameterId);
+  const clamped = Math.max(
+    Math.max(spec.hardMin, domain.min),
+    Math.min(Math.min(spec.hardMax, domain.max), value)
+  );
 
   switch (parameterId) {
     case 'electrodeSpacingM':
@@ -228,6 +327,9 @@ export function applySweepParameter(
     case 'cathodeProjectedAreaM2':
       next.cathodeAreaM2 = clamped;
       break;
+    case 'membraneThicknessM':
+      next.membraneThicknessM = domain.adjustable ? clamped : null;
+      break;
   }
   return next;
 }
@@ -260,9 +362,9 @@ export function buildGridValues(
 export type SweepMode = 'reference' | 'dynamic';
 export type SweepDynamicHorizonDays = 7 | 14 | 30;
 
-export interface Sweep1DRequest {
+export interface Sweep1DRequest<P extends SweepAxisId = SweepParameterId> {
   readonly baseConfig: SimulationConfig;
-  readonly parameterId: SweepParameterId;
+  readonly parameterId: P;
   readonly min: number;
   readonly max: number;
   readonly steps: number;
@@ -301,8 +403,8 @@ export interface Sweep1DPoint {
   readonly stabilizationTimeDays: number | null;
 }
 
-export interface Sweep1DResult {
-  readonly parameterId: SweepParameterId;
+export interface Sweep1DResult<P extends SweepAxisId = SweepParameterId> {
+  readonly parameterId: P;
   readonly mode: SweepMode;
   readonly spacing: 'linear' | 'log';
   readonly dynamicHorizonDays: SweepDynamicHorizonDays | null;
@@ -342,12 +444,12 @@ function runDynamicHorizon(
   return { snapshot: lastSnap, history, stabilization };
 }
 
-export function evaluateSweep1DPoint(
-  request: Sweep1DRequest,
+export function evaluateSweep1DPoint<P extends SweepAxisId = SweepParameterId>(
+  request: Sweep1DRequest<P>,
   paramValue: number,
   index: number
 ): Sweep1DPoint {
-  const spec = SWEEP_PARAMETER_SPECS[request.parameterId];
+  const spec = ALL_SWEEP_PARAMETER_SPECS[request.parameterId];
   const cfg = applySweepParameter(request.baseConfig, request.parameterId, paramValue);
   const computePol = request.computePolarization ?? request.mode === 'reference';
   const horizonDays: SweepDynamicHorizonDays = request.dynamicHorizonDays ?? 30;
@@ -422,31 +524,27 @@ export function evaluateSweep1DPoint(
   };
 }
 
-/**
- * Runs a 1D parametric sweep across any supported operating/geometry parameter in
- * `'reference'` (developed biofilm) or `'dynamic'` (7/14/30 d) mode.
- */
-export function runSweep1D(request: Sweep1DRequest, hooks?: SweepComputeHooks): Sweep1DResult {
-  const t0 = Date.now();
-  const spec = SWEEP_PARAMETER_SPECS[request.parameterId];
+export function buildSweep1DGrid<P extends SweepAxisId = SweepParameterId>(
+  request: Sweep1DRequest<P>
+): { readonly grid: number[]; readonly spacing: 'linear' | 'log' } {
+  const spec = ALL_SWEEP_PARAMETER_SPECS[request.parameterId];
+  const domain = resolveSweepParameterDomain(request.baseConfig, request.parameterId);
   const steps = Math.max(2, Math.min(41, Math.round(request.steps)));
   const spacing = request.spacing ?? spec.recommendedSpacing;
-  const lo = Math.max(spec.hardMin, Math.min(spec.hardMax, request.min));
-  const hi = Math.max(spec.hardMin, Math.min(spec.hardMax, request.max));
-  const grid = buildGridValues(lo, hi, steps, spacing);
+  const boundLo = domain.adjustable ? Math.max(spec.hardMin, domain.min) : domain.min;
+  const boundHi = domain.adjustable ? Math.min(spec.hardMax, domain.max) : domain.max;
+  const lo = Math.max(boundLo, Math.min(boundHi, request.min));
+  const hi = Math.max(boundLo, Math.min(boundHi, request.max));
+  return { grid: buildGridValues(lo, hi, steps, spacing), spacing };
+}
 
-  const points: Sweep1DPoint[] = [];
-  let aborted = false;
-
-  for (let i = 0; i < grid.length; i++) {
-    if (hooks?.shouldAbort?.()) {
-      aborted = true;
-      break;
-    }
-    points.push(evaluateSweep1DPoint(request, grid[i], i));
-    hooks?.onProgress?.(i + 1, grid.length);
-  }
-
+export function finalizeSweep1DResult<P extends SweepAxisId = SweepParameterId>(
+  request: Sweep1DRequest<P>,
+  spacing: 'linear' | 'log',
+  points: readonly Sweep1DPoint[],
+  aborted: boolean,
+  elapsedMs: number
+): Sweep1DResult<P> {
   let bestFixedPowerPoint: Sweep1DPoint | null = null;
   let bestPeakPowerPoint: Sweep1DPoint | null = null;
   for (const pt of points) {
@@ -474,8 +572,34 @@ export function runSweep1D(request: Sweep1DRequest, hooks?: SweepComputeHooks): 
     bestFixedPowerPoint,
     bestPeakPowerPoint,
     aborted,
-    elapsedMs: Date.now() - t0,
+    elapsedMs,
   };
+}
+
+/**
+ * Runs a 1D parametric sweep across any supported operating/geometry parameter in
+ * `'reference'` (developed biofilm) or `'dynamic'` (7/14/30 d) mode.
+ */
+export function runSweep1D<P extends SweepAxisId = SweepParameterId>(
+  request: Sweep1DRequest<P>,
+  hooks?: SweepComputeHooks
+): Sweep1DResult<P> {
+  const t0 = Date.now();
+  const { grid, spacing } = buildSweep1DGrid(request);
+
+  const points: Sweep1DPoint[] = [];
+  let aborted = false;
+
+  for (let i = 0; i < grid.length; i++) {
+    if (hooks?.shouldAbort?.()) {
+      aborted = true;
+      break;
+    }
+    points.push(evaluateSweep1DPoint(request, grid[i], i));
+    hooks?.onProgress?.(i + 1, grid.length);
+  }
+
+  return finalizeSweep1DResult(request, spacing, points, aborted, Date.now() - t0);
 }
 
 // ============================================================================
@@ -561,14 +685,17 @@ export const SWEEP_2D_PRESETS: readonly Sweep2DPreset[] = [
   },
 ] as const;
 
-export interface Sweep2DRequest {
+export interface Sweep2DRequest<
+  PX extends SweepAxisId = SweepParameterId,
+  PY extends SweepAxisId = SweepParameterId,
+> {
   readonly baseConfig: SimulationConfig;
-  readonly xParam: SweepParameterId;
+  readonly xParam: PX;
   readonly xMin: number;
   readonly xMax: number;
   readonly xSteps: number;
   readonly xSpacing?: 'linear' | 'log';
-  readonly yParam: SweepParameterId;
+  readonly yParam: PY;
   readonly yMin: number;
   readonly yMax: number;
   readonly ySteps: number;
@@ -592,9 +719,12 @@ export interface Sweep2DCell {
   readonly solverStatus: SolverStatus;
 }
 
-export interface Sweep2DResult {
-  readonly xParam: SweepParameterId;
-  readonly yParam: SweepParameterId;
+export interface Sweep2DResult<
+  PX extends SweepAxisId = SweepParameterId,
+  PY extends SweepAxisId = SweepParameterId,
+> {
+  readonly xParam: PX;
+  readonly yParam: PY;
   readonly metric: Sweep2DMetricId;
   readonly xValues: readonly number[];
   readonly yValues: readonly number[];
@@ -610,19 +740,22 @@ export interface Sweep2DResult {
   readonly elapsedMs: number;
 }
 
-export function evaluateSweep2DCell(
-  request: Sweep2DRequest,
+export function evaluateSweep2DCell<
+  PX extends SweepAxisId = SweepParameterId,
+  PY extends SweepAxisId = SweepParameterId,
+>(
+  request: Sweep2DRequest<PX, PY>,
   xValue: number,
   yValue: number,
   xi: number,
   yi: number
 ): Sweep2DCell {
-  const xSpec = SWEEP_PARAMETER_SPECS[request.xParam];
-  const ySpec = SWEEP_PARAMETER_SPECS[request.yParam];
+  const xSpec = ALL_SWEEP_PARAMETER_SPECS[request.xParam];
+  const ySpec = ALL_SWEEP_PARAMETER_SPECS[request.yParam];
   const cfg1 = applySweepParameter(request.baseConfig, request.xParam, xValue);
   const cfg = applySweepParameter(cfg1, request.yParam, yValue);
   const refState = createDevelopedReferenceState(cfg);
-  const out = evaluateCircuit(refState, cfg);
+  const out = evaluateCircuit(refState, cfg, undefined, { includeL2Profile: false });
 
   const powerDensityMWPerM2 = out.powerDensityWpm2 * 1000;
   const voltageV = out.voltageV;
@@ -672,46 +805,55 @@ export function evaluateSweep2DCell(
   };
 }
 
-export function runSweep2D(request: Sweep2DRequest, hooks?: SweepComputeHooks): Sweep2DResult {
-  const t0 = Date.now();
-  const xSpec = SWEEP_PARAMETER_SPECS[request.xParam];
-  const ySpec = SWEEP_PARAMETER_SPECS[request.yParam];
+export function buildSweep2DGrids<
+  PX extends SweepAxisId = SweepParameterId,
+  PY extends SweepAxisId = SweepParameterId,
+>(
+  request: Sweep2DRequest<PX, PY>
+): { readonly xValues: number[]; readonly yValues: number[] } {
+  const xSpec = ALL_SWEEP_PARAMETER_SPECS[request.xParam];
+  const ySpec = ALL_SWEEP_PARAMETER_SPECS[request.yParam];
+  const xDomain = resolveSweepParameterDomain(request.baseConfig, request.xParam);
+  const yDomain = resolveSweepParameterDomain(request.baseConfig, request.yParam);
   const xSteps = Math.max(2, Math.min(15, Math.round(request.xSteps)));
   const ySteps = Math.max(2, Math.min(15, Math.round(request.ySteps)));
   const xSpacing = request.xSpacing ?? xSpec.recommendedSpacing;
   const ySpacing = request.ySpacing ?? ySpec.recommendedSpacing;
 
-  const xValues = buildGridValues(
-    Math.max(xSpec.hardMin, Math.min(xSpec.hardMax, request.xMin)),
-    Math.max(xSpec.hardMin, Math.min(xSpec.hardMax, request.xMax)),
-    xSteps,
-    xSpacing
-  );
-  const yValues = buildGridValues(
-    Math.max(ySpec.hardMin, Math.min(ySpec.hardMax, request.yMin)),
-    Math.max(ySpec.hardMin, Math.min(ySpec.hardMax, request.yMax)),
-    ySteps,
-    ySpacing
-  );
+  const xLoBound = xDomain.adjustable ? Math.max(xSpec.hardMin, xDomain.min) : xDomain.min;
+  const xHiBound = xDomain.adjustable ? Math.min(xSpec.hardMax, xDomain.max) : xDomain.max;
+  const yLoBound = yDomain.adjustable ? Math.max(ySpec.hardMin, yDomain.min) : yDomain.min;
+  const yHiBound = yDomain.adjustable ? Math.min(ySpec.hardMax, yDomain.max) : yDomain.max;
 
-  const total = xValues.length * yValues.length;
-  const cells: Sweep2DCell[] = [];
-  let aborted = false;
-  let done = 0;
+  return {
+    xValues: buildGridValues(
+      Math.max(xLoBound, Math.min(xHiBound, request.xMin)),
+      Math.max(xLoBound, Math.min(xHiBound, request.xMax)),
+      xSteps,
+      xSpacing
+    ),
+    yValues: buildGridValues(
+      Math.max(yLoBound, Math.min(yHiBound, request.yMin)),
+      Math.max(yLoBound, Math.min(yHiBound, request.yMax)),
+      ySteps,
+      ySpacing
+    ),
+  };
+}
 
-  for (let yi = 0; yi < yValues.length; yi++) {
-    for (let xi = 0; xi < xValues.length; xi++) {
-      if (hooks?.shouldAbort?.()) {
-        aborted = true;
-        break;
-      }
-      cells.push(evaluateSweep2DCell(request, xValues[xi], yValues[yi], xi, yi));
-      done += 1;
-      hooks?.onProgress?.(done, total);
-    }
-    if (aborted) break;
-  }
-
+export function finalizeSweep2DResult<
+  PX extends SweepAxisId = SweepParameterId,
+  PY extends SweepAxisId = SweepParameterId,
+>(
+  request: Sweep2DRequest<PX, PY>,
+  xValues: readonly number[],
+  yValues: readonly number[],
+  cells: readonly Sweep2DCell[],
+  aborted: boolean,
+  elapsedMs: number
+): Sweep2DResult<PX, PY> {
+  const xSpec = ALL_SWEEP_PARAMETER_SPECS[request.xParam];
+  const ySpec = ALL_SWEEP_PARAMETER_SPECS[request.yParam];
   let minMetric = Number.POSITIVE_INFINITY;
   let maxMetric = Number.NEGATIVE_INFINITY;
   let optimalCell: Sweep2DCell | null = null;
@@ -722,7 +864,11 @@ export function runSweep2D(request: Sweep2DRequest, hooks?: SweepComputeHooks): 
     if (cell.metricValue > maxMetric) maxMetric = cell.metricValue;
     if (!optimalCell) {
       optimalCell = cell;
-    } else if (minimizeMetric ? cell.metricValue < optimalCell.metricValue : cell.metricValue > optimalCell.metricValue) {
+    } else if (
+      minimizeMetric
+        ? cell.metricValue < optimalCell.metricValue
+        : cell.metricValue > optimalCell.metricValue
+    ) {
       optimalCell = cell;
     }
   }
@@ -742,8 +888,36 @@ export function runSweep2D(request: Sweep2DRequest, hooks?: SweepComputeHooks): 
     fidelity: request.baseConfig.fidelity,
     topology: request.baseConfig.topology,
     aborted,
-    elapsedMs: Date.now() - t0,
+    elapsedMs,
   };
+}
+
+export function runSweep2D<
+  PX extends SweepAxisId = SweepParameterId,
+  PY extends SweepAxisId = SweepParameterId,
+>(request: Sweep2DRequest<PX, PY>, hooks?: SweepComputeHooks): Sweep2DResult<PX, PY> {
+  const t0 = Date.now();
+  const { xValues, yValues } = buildSweep2DGrids(request);
+
+  const total = xValues.length * yValues.length;
+  const cells: Sweep2DCell[] = [];
+  let aborted = false;
+  let done = 0;
+
+  for (let yi = 0; yi < yValues.length; yi++) {
+    for (let xi = 0; xi < xValues.length; xi++) {
+      if (hooks?.shouldAbort?.()) {
+        aborted = true;
+        break;
+      }
+      cells.push(evaluateSweep2DCell(request, xValues[xi], yValues[yi], xi, yi));
+      done += 1;
+      hooks?.onProgress?.(done, total);
+    }
+    if (aborted) break;
+  }
+
+  return finalizeSweep2DResult(request, xValues, yValues, cells, aborted, Date.now() - t0);
 }
 
 // ============================================================================
@@ -1080,12 +1254,25 @@ export interface SyncDualCompareResult {
   readonly elapsedMs: number;
 }
 
-function evaluateDualCase(
+export interface DualCaseChunkStepper {
+  readonly totalChunks: number;
+  readonly completedChunks: () => number;
+  readonly isDone: () => boolean;
+  /** Advances one chunk (reference: 1 whole case; dynamic: 1 simulated day of 4×6h steps). */
+  readonly stepChunk: () => void;
+  readonly finalize: () => SyncDualCaseEvaluation;
+}
+
+/**
+ * Creates a chunk-preemptable evaluator for one side of a Synchronized Dual Compare run
+ * so `compute.worker.ts` can yield to the event loop between days/cases and abort cleanly on `cancelJob`.
+ */
+export function createDualCaseChunkStepper(
   input: SyncDualCompareCaseInput,
   mode: SweepMode,
   durationDays: SweepDynamicHorizonDays,
   initialCondition: InoculumConditionId
-): SyncDualCaseEvaluation {
+): DualCaseChunkStepper {
   const cfg = cloneConfig(input.config);
   const check = validateConfig(cfg);
   if (!check.valid) {
@@ -1093,111 +1280,92 @@ function evaluateDualCase(
   }
 
   if (mode === 'reference') {
-    const refState = createDevelopedReferenceState(cfg);
-    const snap = buildSnapshot(refState, cfg, 'reference');
-    const pol = computePolarizationCurve(refState, cfg, cfg.fidelity === 'L2' ? 16 : 36);
-    const polAnalysis = analyzePolarizationCurve(refState, cfg, pol);
-    const diag = diagnoseLimitingMechanism(cfg, refState, snap, pol);
+    let result: SyncDualCaseEvaluation | null = null;
     return {
-      label: input.label,
-      config: cfg,
-      snapshot: snap,
-      polarization: pol,
-      polarizationAnalysis: polAnalysis,
-      limitingDiagnosis: diag,
-      history: [],
-      keyframes: [snap],
-      stabilizationStatus: null,
-      cumulativeEnergyMWh: 0,
+      totalChunks: 1,
+      completedChunks: () => (result ? 1 : 0),
+      isDone: () => result !== null,
+      stepChunk: () => {
+        if (result) return;
+        const refState = createDevelopedReferenceState(cfg);
+        const snap = buildSnapshot(refState, cfg, 'reference');
+        const pol = computePolarizationCurve(refState, cfg, cfg.fidelity === 'L2' ? 16 : 36);
+        const polAnalysis = analyzePolarizationCurve(refState, cfg, pol);
+        const diag = diagnoseLimitingMechanism(cfg, refState, snap, pol);
+        result = {
+          label: input.label,
+          config: cfg,
+          snapshot: snap,
+          polarization: pol,
+          polarizationAnalysis: polAnalysis,
+          limitingDiagnosis: diag,
+          history: [],
+          keyframes: [snap],
+          stabilizationStatus: null,
+          cumulativeEnergyMWh: 0,
+        };
+      },
+      finalize: () => {
+        if (!result) {
+          throw new Error(`Dual case "${input.label}" not completed before finalize`);
+        }
+        return result;
+      },
     };
   }
 
+  const subPerDay = 4; // 6-hour uniform steps -> shared grid across A and B
+  const dt = 86400 / subPerDay;
   let st = createExperimentInitialState(cfg, initialCondition);
   const snap0 = buildSnapshot(st, cfg, 'experiment');
   const history: HistoryPoint[] = [snapshotToHistoryPoint(snap0)];
   const keyframes: SimulationSnapshot[] = [snap0];
-
-  const subPerDay = 4; // 6-hour uniform steps -> shared grid across A and B
-  const totalSteps = durationDays * subPerDay;
-  const dt = 86400 / subPerDay;
   let latestSnap = snap0;
-
-  for (let i = 1; i <= totalSteps; i++) {
-    st = stepSimulation(st, cfg, dt);
-    latestSnap = buildSnapshot(st, cfg, 'experiment');
-    history.push(snapshotToHistoryPoint(latestSnap));
-    if (i % subPerDay === 0) {
-      keyframes.push(latestSnap);
-    }
-  }
-
-  const pol = computePolarizationCurve(latestSnap.state, cfg, cfg.fidelity === 'L2' ? 14 : 24);
-  const polAnalysis = analyzePolarizationCurve(latestSnap.state, cfg, pol);
-  const diag = diagnoseLimitingMechanism(cfg, latestSnap.state, latestSnap, pol);
-  const stab = evaluateStabilization(history, cfg);
+  let daysDone = 0;
 
   return {
-    label: input.label,
-    config: cfg,
-    snapshot: latestSnap,
-    polarization: pol,
-    polarizationAnalysis: polAnalysis,
-    limitingDiagnosis: diag,
-    history,
-    keyframes,
-    stabilizationStatus: stab.status,
-    cumulativeEnergyMWh: UnitConversions.joulesToWh(latestSnap.state.cumulativeEnergyJ) * 1000,
+    totalChunks: durationDays,
+    completedChunks: () => daysDone,
+    isDone: () => daysDone >= durationDays,
+    stepChunk: () => {
+      if (daysDone >= durationDays) return;
+      for (let sub = 0; sub < subPerDay; sub++) {
+        st = stepSimulation(st, cfg, dt);
+        latestSnap = buildSnapshot(st, cfg, 'experiment');
+        history.push(snapshotToHistoryPoint(latestSnap));
+      }
+      keyframes.push(latestSnap);
+      daysDone += 1;
+    },
+    finalize: () => {
+      const pol = computePolarizationCurve(latestSnap.state, cfg, cfg.fidelity === 'L2' ? 14 : 24);
+      const polAnalysis = analyzePolarizationCurve(latestSnap.state, cfg, pol);
+      const diag = diagnoseLimitingMechanism(cfg, latestSnap.state, latestSnap, pol);
+      const stab = evaluateStabilization(history, cfg);
+      return {
+        label: input.label,
+        config: cfg,
+        snapshot: latestSnap,
+        polarization: pol,
+        polarizationAnalysis: polAnalysis,
+        limitingDiagnosis: diag,
+        history,
+        keyframes,
+        stabilizationStatus: stab.status,
+        cumulativeEnergyMWh: UnitConversions.joulesToWh(latestSnap.state.cumulativeEnergyJ) * 1000,
+      };
+    },
   };
 }
 
-/**
- * Evaluates Case A vs Case B on identical shared time axes and shared chart scales
- * for synchronized twin-reactor inspection.
- */
-export function runSynchronizedDualCompare(
+export function finalizeSyncDualCompareResult(
   request: SyncDualCompareRequest,
-  hooks?: SweepComputeHooks
+  caseA: SyncDualCaseEvaluation,
+  caseB: SyncDualCaseEvaluation,
+  durationDays: SweepDynamicHorizonDays,
+  initCond: InoculumConditionId,
+  elapsedMs: number
 ): SyncDualCompareResult {
-  const t0 = Date.now();
-  const durationDays: SweepDynamicHorizonDays = request.durationDays ?? 30;
-  const initCond: InoculumConditionId = request.initialCondition ?? 'fresh';
-
-  const caseA = evaluateDualCase(request.caseA, request.mode, durationDays, initCond);
-  hooks?.onProgress?.(1, 2);
-  if (hooks?.shouldAbort?.()) {
-    return {
-      mode: request.mode,
-      durationDays: request.mode === 'dynamic' ? durationDays : null,
-      initialCondition: request.mode === 'dynamic' ? initCond : null,
-      sharedTimeGridS: caseA.history.map((h) => h.timeS),
-      sharedKeyframeDays: caseA.keyframes.map((k) => k.state.timeS / 86400),
-      caseA,
-      caseB: caseA,
-      sharedScales: {
-        maxCurrentDensityApm2: 1,
-        maxVoltageMv: 1000,
-        maxPowerDensityMWPerM2: 100,
-        maxCodMgPerL: 1000,
-        maxBiofilmUm: 100,
-      },
-      deltas: {
-        fixedPowerMWPerM2: 0,
-        fixedPowerPct: 0,
-        peakPowerMWPerM2: 0,
-        peakPowerPct: 0,
-        voltageMv: 0,
-        ohmicOhm: 0,
-        cePctPoints: 0,
-        energyMWh: null,
-      },
-      aborted: true,
-      elapsedMs: Date.now() - t0,
-    };
-  }
-
-  const caseB = evaluateDualCase(request.caseB, request.mode, durationDays, initCond);
-  hooks?.onProgress?.(2, 2);
-
   const allPol = [...caseA.polarization, ...caseB.polarization];
   const allHist = [...caseA.history, ...caseB.history];
 
@@ -1269,6 +1437,70 @@ export function runSynchronizedDualCompare(
           : null,
     },
     aborted: false,
-    elapsedMs: Date.now() - t0,
+    elapsedMs,
   };
+}
+
+function evaluateDualCase(
+  input: SyncDualCompareCaseInput,
+  mode: SweepMode,
+  durationDays: SweepDynamicHorizonDays,
+  initialCondition: InoculumConditionId
+): SyncDualCaseEvaluation {
+  const stepper = createDualCaseChunkStepper(input, mode, durationDays, initialCondition);
+  while (!stepper.isDone()) {
+    stepper.stepChunk();
+  }
+  return stepper.finalize();
+}
+
+/**
+ * Evaluates Case A vs Case B on identical shared time axes and shared chart scales
+ * for synchronized twin-reactor inspection.
+ */
+export function runSynchronizedDualCompare(
+  request: SyncDualCompareRequest,
+  hooks?: SweepComputeHooks
+): SyncDualCompareResult {
+  const t0 = Date.now();
+  const durationDays: SweepDynamicHorizonDays = request.durationDays ?? 30;
+  const initCond: InoculumConditionId = request.initialCondition ?? 'fresh';
+
+  const caseA = evaluateDualCase(request.caseA, request.mode, durationDays, initCond);
+  hooks?.onProgress?.(1, 2);
+  if (hooks?.shouldAbort?.()) {
+    return {
+      mode: request.mode,
+      durationDays: request.mode === 'dynamic' ? durationDays : null,
+      initialCondition: request.mode === 'dynamic' ? initCond : null,
+      sharedTimeGridS: caseA.history.map((h) => h.timeS),
+      sharedKeyframeDays: caseA.keyframes.map((k) => k.state.timeS / 86400),
+      caseA,
+      caseB: caseA,
+      sharedScales: {
+        maxCurrentDensityApm2: 1,
+        maxVoltageMv: 1000,
+        maxPowerDensityMWPerM2: 100,
+        maxCodMgPerL: 1000,
+        maxBiofilmUm: 100,
+      },
+      deltas: {
+        fixedPowerMWPerM2: 0,
+        fixedPowerPct: 0,
+        peakPowerMWPerM2: 0,
+        peakPowerPct: 0,
+        voltageMv: 0,
+        ohmicOhm: 0,
+        cePctPoints: 0,
+        energyMWh: null,
+      },
+      aborted: true,
+      elapsedMs: Date.now() - t0,
+    };
+  }
+
+  const caseB = evaluateDualCase(request.caseB, request.mode, durationDays, initCond);
+  hooks?.onProgress?.(2, 2);
+
+  return finalizeSyncDualCompareResult(request, caseA, caseB, durationDays, initCond, Date.now() - t0);
 }

@@ -39,7 +39,7 @@ export type SplitRole = 'calibration' | 'validation' | 'excluded';
 export type SplitStrategy = 'alternating_loads' | 'holdout_condition' | 'manual';
 
 export type VoltageUnit = 'V' | 'mV';
-export type ResistanceUnit = 'ohm' | 'kohm' | 'Mohm';
+export type ResistanceUnit = 'mohm' | 'ohm' | 'kohm' | 'Mohm';
 export type CurrentUnit =
   | 'A'
   | 'mA'
@@ -514,7 +514,8 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
   let splitColumn: string | undefined;
 
   for (const h of headers) {
-    const norm = h.trim().toLowerCase().replace(/\s+/g, '_');
+    const raw = h.trim();
+    const norm = raw.toLowerCase().replace(/\s+/g, '_');
 
     // Condition / Replicate / Split
     if (!conditionColumn && /^(condition|condition_id|cond|group|case|series)$/.test(norm)) {
@@ -530,53 +531,98 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
       continue;
     }
 
-    // Half-cell potentials (check before whole-cell voltage!)
+    // Half-cell potentials (check before whole-cell voltage!; case-sensitive SI prefix check on raw header)
     if (!anodePotentialColumn && /(e_an|anode_pot|e_anode|vanode)/.test(norm)) {
       anodePotentialColumn = h;
-      if (/_mv\b|\(mv\)/.test(norm)) halfCellVoltageUnit = 'mV';
+      if (/(?:^|[\s_([/])MV(?:$|[\s_)\]/])/.test(raw)) ambiguous.push(h);
+      else if (
+        /(?:^|[\s_([/])mV(?:$|[\s_)\]/])|_mv\b|\(mv\)/.test(raw) ||
+        /millivolt/i.test(raw)
+      )
+        halfCellVoltageUnit = 'mV';
       else if (/_v\b|\(v\)|vs_/.test(norm)) halfCellVoltageUnit = halfCellVoltageUnit ?? 'V';
       else ambiguous.push(h);
       continue;
     }
     if (!cathodePotentialColumn && /(e_cat|cathode_pot|e_cathode|vcathode)/.test(norm)) {
       cathodePotentialColumn = h;
-      if (/_mv\b|\(mv\)/.test(norm)) halfCellVoltageUnit = 'mV';
+      if (/(?:^|[\s_([/])MV(?:$|[\s_)\]/])/.test(raw)) ambiguous.push(h);
+      else if (
+        /(?:^|[\s_([/])mV(?:$|[\s_)\]/])|_mv\b|\(mv\)/.test(raw) ||
+        /millivolt/i.test(raw)
+      )
+        halfCellVoltageUnit = 'mV';
       else if (/_v\b|\(v\)|vs_/.test(norm)) halfCellVoltageUnit = halfCellVoltageUnit ?? 'V';
       else ambiguous.push(h);
       continue;
     }
 
-    // Cell voltage
+    // Cell voltage (strict case-sensitive SI prefix: mV vs ambiguous MV)
     if (!voltageColumn && /^(v|v_cell|voltage|cell_voltage|u|e_cell)/.test(norm)) {
       voltageColumn = h;
-      if (/(mv|millivolt)/.test(norm)) voltageUnit = 'mV';
+      if (/(?:^|[\s_([/])MV(?:$|[\s_)\]/])/.test(raw)) ambiguous.push(h);
+      else if (
+        /(?:^|[\s_([/])mV(?:$|[\s_)\]/])|_mv\b|\(mv\)/.test(raw) ||
+        /millivolt/i.test(raw)
+      )
+        voltageUnit = 'mV';
       else if (/(_v\b|\(v\)|_volt)/.test(norm)) voltageUnit = 'V';
       else ambiguous.push(h);
       continue;
     }
 
-    // External resistance
+    // External resistance (strict case-sensitive SI prefix check on raw header to prevent 10^9x mOhm/MOhm error!)
     if (!resistanceColumn && /^(r|r_ext|rext|resistance|load|r_load)/.test(norm)) {
       resistanceColumn = h;
-      if (/(mohm|m_ohm)/.test(norm)) resistanceUnit = 'Mohm';
-      else if (/(kohm|k_ohm|kω)/.test(norm)) resistanceUnit = 'kohm';
-      else if (/(ohm|ω)/.test(norm)) resistanceUnit = 'ohm';
-      else ambiguous.push(h);
+      if (
+        /(?:^|[\s_([/])M(?:Ω|Ohm|ohm|[_-]?[Oo]hm)(?:$|[\s_)\]/])/.test(raw) ||
+        /mega[_-]?ohm/i.test(raw)
+      ) {
+        resistanceUnit = 'Mohm';
+      } else if (
+        /(?:^|[\s_([/])m(?:Ω|Ohm|[_-]?Ohm)(?:$|[\s_)\]/])/.test(raw) ||
+        /milli[_-]?ohm/i.test(raw)
+      ) {
+        resistanceUnit = 'mohm';
+      } else if (/(?:^|[\s_([/])(?:m[_-]?ohm|M[_-]?OHM|MOHM)(?:$|[\s_)\]/])/.test(raw)) {
+        // Lowercase "mohm" or all-caps "MOHM" is genuinely ambiguous between mΩ and MΩ: never guess 10^9x!
+        ambiguous.push(h);
+      } else if (/(kohm|k_ohm|kω)/.test(norm)) {
+        resistanceUnit = 'kohm';
+      } else if (/(ohm|ω)/.test(norm)) {
+        resistanceUnit = 'ohm';
+      } else {
+        ambiguous.push(h);
+      }
       continue;
     }
 
-    // Current or current density
+    // Current or current density (case-sensitive check for ambiguous MA; supports uA / µA U+00B5 / μA U+03BC)
     if (!currentColumn && /^(i|i_cell|current|j|j_an|j_cat|current_density)/.test(norm)) {
       currentColumn = h;
-      if (/(ua_cm2|µa_cm2|ua\/cm2|µa\/cm²)/.test(norm)) currentUnit = 'uA/cm2';
-      else if (/(ma_cm2|ma\/cm2|ma\/cm²)/.test(norm)) currentUnit = 'mA/cm2';
-      else if (/(ma_m2|ma\/m2|ma\/m²)/.test(norm)) currentUnit = 'mA/m2';
-      else if (/(a_m3|a\/m3|a\/m³)/.test(norm)) currentUnit = 'A/m3';
-      else if (/(a_m2|a\/m2|a\/m²|apm2)/.test(norm)) currentUnit = 'A/m2';
-      else if (/(ua|µa)/.test(norm)) currentUnit = 'uA';
-      else if (/(_ma\b|\(ma\))/.test(norm)) currentUnit = 'mA';
-      else if (/(_a\b|\(a\))/.test(norm)) currentUnit = 'A';
-      else ambiguous.push(h);
+      if (/(?:^|[\s_([/])MA(?:$|[\s_)\]/])/.test(raw)) {
+        ambiguous.push(h);
+      } else if (/(ua_cm2|[µμ]a_cm2|ua\/cm2|[µμ]a\/cm[2²])/.test(norm)) {
+        currentUnit = 'uA/cm2';
+      } else if (/(ma_cm2|ma\/cm2|ma\/cm[2²])/.test(norm)) {
+        currentUnit = 'mA/cm2';
+      } else if (/(ma_m2|ma\/m2|ma\/m[2²])/.test(norm)) {
+        currentUnit = 'mA/m2';
+      } else if (/(a_m3|a\/m3|a\/m[3³])/.test(norm)) {
+        currentUnit = 'A/m3';
+      } else if (/(a_m2|a\/m2|a\/m[2²]|apm2)/.test(norm)) {
+        currentUnit = 'A/m2';
+      } else if (
+        /(?:^|[\s_([/])[uµμ]A(?:$|[\s_)\]/])|(?:_ua\b|\(ua\)|_[µμ]a\b|\([µμ]a\))/.test(raw)
+      ) {
+        currentUnit = 'uA';
+      } else if (/(?:^|[\s_([/])mA(?:$|[\s_)\]/])|(?:_ma\b|\(ma\))/.test(raw)) {
+        currentUnit = 'mA';
+      } else if (/(_a\b|\(a\))/.test(norm)) {
+        currentUnit = 'A';
+      } else {
+        ambiguous.push(h);
+      }
       continue;
     }
 
@@ -707,7 +753,7 @@ function parseResistanceToken(raw: string, unit: ResistanceUnit): number {
   }
   const num = Number(trimmed);
   if (!Number.isFinite(num)) return Number.NaN;
-  const scale = unit === 'Mohm' ? 1e6 : unit === 'kohm' ? 1e3 : 1;
+  const scale = unit === 'Mohm' ? 1e6 : unit === 'kohm' ? 1e3 : unit === 'mohm' ? 1e-3 : 1;
   return num * scale;
 }
 
