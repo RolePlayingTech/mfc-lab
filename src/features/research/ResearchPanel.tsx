@@ -2605,6 +2605,7 @@ export function ResearchPanel({
         >
           <LazySweepsCompareTab
             liveConfig={config}
+            isLiveUpdating={sim.isLiveUpdating}
             runs={runs}
             slotAId={slotAId}
             slotBId={slotBId}

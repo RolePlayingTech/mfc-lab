@@ -67,7 +67,7 @@ export interface StudioSceneProps {
   resetCounter: number;
   /** Optional controlled graphics quality tier (defaults to adaptive Auto / HQ / Bal / Eco) */
   graphicsQuality?: GraphicsQualityPreference;
-  onGraphicsQualityChange?: (quality: GraphicsQuality) => void;
+  onGraphicsQualityChange?: (quality: GraphicsQualityPreference) => void;
   /** Optional explicit UI locale override (falls back cleanly to <html lang>) */
   locale?: 'en' | 'pl';
   /** Optional Wave 2 Showcase Mode director choreography hook (shares exact same <Canvas>) */
@@ -586,10 +586,10 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     (pref: GraphicsQualityPreference) => {
       setQualityPref(pref);
       if (onGraphicsQualityChange) {
-        onGraphicsQualityChange(pref === 'auto' ? autoResolvedQuality : pref);
+        onGraphicsQualityChange(pref);
       }
     },
-    [onGraphicsQualityChange, autoResolvedQuality]
+    [onGraphicsQualityChange]
   );
 
   const handleStepDownQuality = useCallback(() => {

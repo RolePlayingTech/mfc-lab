@@ -642,6 +642,23 @@ button:hover:not(:disabled) {
   font-weight: 600;
 }
 
+.pill.pill-updating,
+.mobile-kpi-updating {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+  font-weight: 600;
+  font-size: 0.7rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.live-prediction-bar.is-updating .prediction-value {
+  opacity: 0.72;
+  transition: opacity 0.12s ease;
+}
+
 .reference-disclosure {
   color: var(--text);
   font-weight: 500;

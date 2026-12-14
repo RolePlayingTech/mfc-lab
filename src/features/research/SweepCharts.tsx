@@ -2,12 +2,13 @@ import { memo, type KeyboardEvent, type RefObject, useEffect, useRef, useState }
 import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
+  ALL_SWEEP_PARAMETER_SPECS,
   type ControlledMatrixRow,
-  SWEEP_PARAMETER_SPECS,
   type Sweep1DPoint,
   type Sweep1DResult,
   type Sweep2DCell,
   type Sweep2DResult,
+  type SweepAxisId,
 } from '../../simulation/sweeps.ts';
 import type { LimitingRegimeId } from '../../simulation/types.ts';
 import type {
@@ -74,7 +75,7 @@ function fmtAxisNum(v: number, locale: Locale = 'en'): string {
 // ============================================================================
 
 interface Sweep1DChartProps {
-  result: Sweep1DResult;
+  result: Sweep1DResult<SweepAxisId>;
   dict: SweepsI18nDictionary;
   locale?: Locale;
   t?: TranslationDictionary;
@@ -92,7 +93,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const pointRefs = useRef<Array<SVGGElement | null>>([]);
   const pts = result.points;
-  const spec = SWEEP_PARAMETER_SPECS[result.parameterId];
+  const spec = ALL_SWEEP_PARAMETER_SPECS[result.parameterId];
   const codShort = t?.units.codShort ?? (locale === 'pl' ? 'ChZT' : 'COD');
 
   useEffect(() => {
@@ -511,7 +512,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
 // ============================================================================
 
 interface Sweep2DHeatmapProps {
-  result: Sweep2DResult;
+  result: Sweep2DResult<SweepAxisId, SweepAxisId>;
   palette: HeatmapPalette;
   dict: SweepsI18nDictionary;
   locale?: Locale;
@@ -541,8 +542,8 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
     return <div className="chart-empty">—</div>;
   }
 
-  const xSpec = SWEEP_PARAMETER_SPECS[result.xParam];
-  const ySpec = SWEEP_PARAMETER_SPECS[result.yParam];
+  const xSpec = ALL_SWEEP_PARAMETER_SPECS[result.xParam];
+  const ySpec = ALL_SWEEP_PARAMETER_SPECS[result.yParam];
   const width = 410;
   const height = 248;
   const padL = 48;

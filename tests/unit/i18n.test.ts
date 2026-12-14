@@ -28,7 +28,11 @@ import {
   formatSignedLocale,
 } from '../../src/i18n/format.ts';
 import { detectInitialLocale, dictionaries, formatUnit } from '../../src/i18n/index.ts';
-import { type BatchMatrixCategory, getBatchMatrixCatalogOptions } from '../../src/simulation/sweeps.ts';
+import {
+  ALL_SWEEP_PARAMETER_LIST,
+  type BatchMatrixCategory,
+  getBatchMatrixCatalogOptions,
+} from '../../src/simulation/sweeps.ts';
 
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -348,5 +352,19 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
       dictionaries.pl
     );
     expect(uncLabelPl).toBe(dictionaries.pl.parameters.overrideGdlPorosity);
+  });
+
+  it('maintains EN/PL key parity and separator-thickness axis coverage in SWEEPS_I18N (#23)', () => {
+    const enKeys = collectKeys(SWEEPS_I18N.en as unknown as Record<string, unknown>);
+    const plKeys = collectKeys(SWEEPS_I18N.pl as unknown as Record<string, unknown>);
+    expect(plKeys).toEqual(enKeys);
+    for (const axis of ALL_SWEEP_PARAMETER_LIST) {
+      expect(SWEEPS_I18N.en.params[axis.id].length).toBeGreaterThan(2);
+      expect(SWEEPS_I18N.pl.params[axis.id].length).toBeGreaterThan(2);
+    }
+    expect(SWEEPS_I18N.en.params.membraneThicknessM).toBe('Separator Thickness');
+    expect(SWEEPS_I18N.pl.params.membraneThicknessM).toBe('Grubość separatora');
+    expect(SWEEPS_I18N.en.common.axisUnavailableSeparator.length).toBeGreaterThan(10);
+    expect(SWEEPS_I18N.pl.common.axisUnavailableSeparator.length).toBeGreaterThan(10);
   });
 });

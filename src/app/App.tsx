@@ -11,6 +11,7 @@ import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
 import { WebGLErrorBoundary } from '../scene/WebGLErrorBoundary.tsx';
 import type {
   CameraPreset,
+  GraphicsQualityPreference,
   ReactorPartId,
   SceneExportHandle,
   SceneVisualMode,
@@ -242,6 +243,7 @@ export function App() {
   const [selectedPart, setSelectedPart] = useState<ReactorPartId | null>(null);
   const [webglSupported, setWebglSupported] = useState<boolean>(() => isWebGLAvailable());
   const [use2D, setUse2D] = useState<boolean>(() => !webglSupported);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityPreference>('auto');
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
 
   const isCompactViewport = useIsCompactViewport();
@@ -344,8 +346,10 @@ export function App() {
     setSelectedPart(null);
   };
 
-  // Pair reference.config (not ahead liveConfig) with reference snapshot & polarization
+  // Pair reference.config (not ahead liveConfig) with reference snapshot & polarization;
+  // guard against saving while a newer live edit is still solving in the worker.
   const handleSaveReferenceRun = useCallback(() => {
+    if (sim.isLiveUpdating) return;
     const refCfg = sim.reference.config;
     const id = `ref-${Date.now()}`;
     const name = `${t.topologies[refCfg.topology].shortName} (${t.research.runs.kindReference})`;
@@ -361,7 +365,7 @@ export function App() {
     setRuns((prev) => [saved, ...prev].slice(0, MAX_STORED_RUNS));
     if (!slotAId) setSlotAId(id);
     else if (!slotBId) setSlotBId(id);
-  }, [sim.reference, slotAId, slotBId, t]);
+  }, [sim.isLiveUpdating, sim.reference, slotAId, slotBId, t]);
 
   const handleSaveExperimentTrajectory = useCallback(() => {
     const id = `exp-${Date.now()}`;
@@ -678,6 +682,16 @@ export function App() {
                 >
                   {t.research.diagnostics.regimes[sim.reference.limitingDiagnosis.primaryMechanism]}
                 </span>
+                {sim.isLiveUpdating && (
+                  <span
+                    className="mobile-kpi-updating"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="mobile-kpi-updating"
+                  >
+                    {mc.stickyKpi.updatingLive}
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -858,6 +872,8 @@ export function App() {
                     selectedPart={selectedPart}
                     onSelectPart={setSelectedPart}
                     resetCounter={cameraResetCounter}
+                    graphicsQuality={graphicsQuality}
+                    onGraphicsQualityChange={setGraphicsQuality}
                     locale={locale}
                     showcaseDirector={isShowcase ? showcaseDirector : null}
                   />
@@ -951,6 +967,7 @@ export function App() {
                 snapshot={refSnap}
                 dominantLoss={sim.reference.dominantLoss}
                 limitingDiagnosis={sim.reference.limitingDiagnosis}
+                isLiveUpdating={sim.isLiveUpdating}
                 t={t}
                 locale={locale}
               />

@@ -15,6 +15,7 @@ interface LivePredictionBarProps {
   snapshot: SimulationSnapshot;
   dominantLoss: DominantLossSummary;
   limitingDiagnosis: LimitingMechanismDiagnosis;
+  isLiveUpdating?: boolean;
   t: TranslationDictionary;
   locale?: Locale;
 }
@@ -38,6 +39,7 @@ export const LivePredictionBar = memo(function LivePredictionBar({
   snapshot,
   dominantLoss,
   limitingDiagnosis,
+  isLiveUpdating = false,
   t,
   locale,
 }: LivePredictionBarProps) {
@@ -125,6 +127,16 @@ export const LivePredictionBar = memo(function LivePredictionBar({
       >
         <div className="reference-context-primary">
           <span className="pill pill-reference">{t.reference.badge}</span>
+          {isLiveUpdating && (
+            <span
+              className="pill pill-updating"
+              role="status"
+              aria-live="polite"
+              data-testid="live-updating-pill"
+            >
+              {mc.stickyKpi.updatingLive}
+            </span>
+          )}
           <span className="reference-disclosure">
             {config.fidelity === 'L0'
               ? t.reference.stateDisclosureL0
@@ -180,7 +192,11 @@ export const LivePredictionBar = memo(function LivePredictionBar({
         </div>
       </div>
 
-      <div className="live-prediction-bar" aria-label={t.reference.barAriaLabel}>
+      <div
+        className={`live-prediction-bar${isLiveUpdating ? ' is-updating' : ''}`}
+        aria-label={t.reference.barAriaLabel}
+        aria-busy={isLiveUpdating}
+      >
         {cards.map((c) => {
           const span = Math.max(1e-6, c.p90 - c.p10);
           const rawPos = ((c.numericValue - c.p10) / span) * 100;

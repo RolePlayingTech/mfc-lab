@@ -17,6 +17,8 @@ export interface MobileCopyDictionary {
     readonly hide3d: string;
     readonly peekAriaShow: string;
     readonly peekAriaHide: string;
+    readonly updatingLive: string;
+    readonly saveWaitingTitle: string;
   };
   readonly referenceStrip: {
     readonly detailsShow: string;
@@ -69,6 +71,8 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
       hide3d: 'Hide 3D',
       peekAriaShow: 'Show live reactor preview above controls',
       peekAriaHide: 'Hide live reactor preview',
+      updatingLive: 'Updating…',
+      saveWaitingTitle: 'Waiting for live reference calculation to finish…',
     },
     referenceStrip: {
       detailsShow: 'Details',
@@ -119,6 +123,8 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
       hide3d: 'Ukryj 3D',
       peekAriaShow: 'Pokaż podgląd reaktora nad panelem ustawień',
       peekAriaHide: 'Ukryj podgląd reaktora',
+      updatingLive: 'Przeliczanie…',
+      saveWaitingTitle: 'Oczekiwanie na zakończenie przeliczania referencji…',
     },
     referenceStrip: {
       detailsShow: 'Szczegóły',

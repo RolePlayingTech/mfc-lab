@@ -1,3 +1,4 @@
+import { MOBILE_COPY } from '../../app/mobileCopy.ts';
 import { getAnodeMaterial, getCathodeMaterial } from '../../data/catalogs/materials.ts';
 import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
@@ -10,6 +11,7 @@ interface RunsCompareTabProps {
   slotAId: string | null;
   slotBId: string | null;
   onSaveCurrent: () => void;
+  saveDisabled?: boolean;
   onQuickPairCompare: () => void;
   onAssignA: (id: string) => void;
   onAssignB: (id: string) => void;
@@ -32,6 +34,7 @@ export function RunsCompareTab({
   slotAId,
   slotBId,
   onSaveCurrent,
+  saveDisabled = false,
   onQuickPairCompare,
   onAssignA,
   onAssignB,
@@ -49,7 +52,13 @@ export function RunsCompareTab({
     <div className="panel-stack">
       <section className="card">
         <div className="runs-actions">
-          <button type="button" className="btn-primary" onClick={onSaveCurrent}>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={saveDisabled}
+            title={saveDisabled ? MOBILE_COPY[locale].stickyKpi.saveWaitingTitle : undefined}
+            onClick={onSaveCurrent}
+          >
             + {t.research.runs.saveCurrent}
           </button>
           <button type="button" onClick={onQuickPairCompare}>

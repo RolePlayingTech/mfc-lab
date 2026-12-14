@@ -3,9 +3,10 @@ import type {
   ControlledMatrixResult,
   Sweep1DResult,
   Sweep2DResult,
+  SweepAxisId,
   SyncDualCompareResult,
 } from '../../simulation/sweeps.ts';
-import { SWEEP_PARAMETER_SPECS } from '../../simulation/sweeps.ts';
+import { ALL_SWEEP_PARAMETER_SPECS } from '../../simulation/sweeps.ts';
 import type { UncertaintyAnalysisResult } from '../../simulation/uncertainty.ts';
 
 const BLOB_REVOKE_DELAY_MS = 2000;
@@ -220,8 +221,8 @@ function csvCell(val: string | number | null | undefined): string {
   return str;
 }
 
-export function formatSweep1DCsv(result: Sweep1DResult): string {
-  const spec = SWEEP_PARAMETER_SPECS[result.parameterId];
+export function formatSweep1DCsv(result: Sweep1DResult<SweepAxisId>): string {
+  const spec = ALL_SWEEP_PARAMETER_SPECS[result.parameterId];
   const header = [
     `# MFC Lab 1D Parametric Sweep (${result.topology}, ${result.fidelity}, mode=${result.mode})`,
     [
@@ -278,9 +279,9 @@ export function formatSweep1DCsv(result: Sweep1DResult): string {
   return [...header, ...rows].join('\n');
 }
 
-export function formatSweep2DCsv(result: Sweep2DResult): string {
-  const xSpec = SWEEP_PARAMETER_SPECS[result.xParam];
-  const ySpec = SWEEP_PARAMETER_SPECS[result.yParam];
+export function formatSweep2DCsv(result: Sweep2DResult<SweepAxisId, SweepAxisId>): string {
+  const xSpec = ALL_SWEEP_PARAMETER_SPECS[result.xParam];
+  const ySpec = ALL_SWEEP_PARAMETER_SPECS[result.yParam];
   const header = [
     `# MFC Lab 2D Heatmap Sweep (${result.topology}, ${result.fidelity}, metric=${result.metric})`,
     [

@@ -1315,6 +1315,7 @@ export function ValidationCalibrationTab({
                         updateMapping({ resistanceUnit: e.target.value as ResistanceUnit })
                       }
                     >
+                      <option value="mohm">mΩ</option>
                       <option value="ohm">Ω</option>
                       <option value="kohm">kΩ</option>
                       <option value="Mohm">MΩ</option>

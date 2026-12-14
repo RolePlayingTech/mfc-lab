@@ -3,19 +3,20 @@ import { getMicrobe } from '../../data/catalogs/microbes.ts';
 import { formatCompactLocaleNumber, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
+  ALL_SWEEP_PARAMETER_LIST,
+  ALL_SWEEP_PARAMETER_SPECS,
   type BatchMatrixCategory,
   type ControlledMatrixResult,
   getBatchMatrixCatalogOptions,
+  resolveSweepParameterDomain,
   SWEEP_2D_PRESETS,
-  SWEEP_PARAMETER_LIST,
-  SWEEP_PARAMETER_SPECS,
   type Sweep1DResult,
   type Sweep2DMetricId,
   type Sweep2DPresetId,
   type Sweep2DResult,
+  type SweepAxisId,
   type SweepDynamicHorizonDays,
   type SweepMode,
-  type SweepParameterId,
 } from '../../simulation/sweeps.ts';
 import type {
   InoculumConditionId,
@@ -56,6 +57,7 @@ export type SweepsSubTabId = 'ab-runs' | 'sweeps' | 'matrix' | 'uncertainty' | '
 
 export interface SweepsCompareTabProps {
   liveConfig: SimulationConfig;
+  isLiveUpdating?: boolean;
   runs: SavedRun[];
   slotAId: string | null;
   slotBId: string | null;
@@ -83,23 +85,24 @@ export const DEFAULT_MATRIX_SELECTIONS: Readonly<Record<BatchMatrixCategory, rea
 
 interface SweepsSessionStore {
   subTab: SweepsSubTabId;
-  param1D: SweepParameterId;
+  param1D: SweepAxisId;
   min1DText: string;
   max1DText: string;
+  syncedMembraneId: string | null;
   steps1D: number;
   spacing1D: 'linear' | 'log';
   mode1D: SweepMode;
   horizon1D: SweepDynamicHorizonDays;
   inoculum1D: InoculumConditionId;
   includePeak1D: boolean;
-  sweep1DResult: Sweep1DResult | null;
+  sweep1DResult: Sweep1DResult<SweepAxisId> | null;
   activePreset2D: Sweep2DPresetId;
-  xParam2D: SweepParameterId;
-  yParam2D: SweepParameterId;
+  xParam2D: SweepAxisId;
+  yParam2D: SweepAxisId;
   metric2D: Sweep2DMetricId;
   gridSize2D: number;
   palette2D: HeatmapPalette;
-  sweep2DResult: Sweep2DResult | null;
+  sweep2DResult: Sweep2DResult<SweepAxisId, SweepAxisId> | null;
   matrixCategory: BatchMatrixCategory;
   selectedMatrixIds: string[];
   matrixIncludeDynamic: boolean;
@@ -113,12 +116,13 @@ interface SweepsSessionStore {
 }
 
 function createInitialSweepsStore(): SweepsSessionStore {
-  const defaultSpec = SWEEP_PARAMETER_SPECS.electrodeSpacingM;
+  const defaultSpec = ALL_SWEEP_PARAMETER_SPECS.electrodeSpacingM;
   return {
     subTab: 'ab-runs',
     param1D: 'electrodeSpacingM',
     min1DText: String(Number(defaultSpec.toDisplay(defaultSpec.defaultMin).toPrecision(4))),
     max1DText: String(Number(defaultSpec.toDisplay(defaultSpec.defaultMax).toPrecision(4))),
+    syncedMembraneId: null,
     steps1D: 17,
     spacing1D: 'linear',
     mode1D: 'reference',
@@ -154,6 +158,7 @@ export function resetSweepsSessionStore(): void {
 
 export function SweepsCompareTab({
   liveConfig,
+  isLiveUpdating = false,
   runs,
   slotAId,
   slotBId,
@@ -180,9 +185,12 @@ export function SweepsCompareTab({
   const [subTab, setSubTab] = useState<SweepsSubTabId>(() => sweepsSessionStore.subTab);
 
   // --- 1D Sweep State (persisted in session store across Research tab switches) ---
-  const [param1D, setParam1D] = useState<SweepParameterId>(() => sweepsSessionStore.param1D);
+  const [param1D, setParam1D] = useState<SweepAxisId>(() => sweepsSessionStore.param1D);
   const [min1DText, setMin1DText] = useState<string>(() => sweepsSessionStore.min1DText);
   const [max1DText, setMax1DText] = useState<string>(() => sweepsSessionStore.max1DText);
+  const [syncedMembraneId, setSyncedMembraneId] = useState<string | null>(
+    () => sweepsSessionStore.syncedMembraneId
+  );
   const [steps1D, setSteps1D] = useState<number>(() => sweepsSessionStore.steps1D);
   const [spacing1D, setSpacing1D] = useState<'linear' | 'log'>(() => sweepsSessionStore.spacing1D);
   const [mode1D, setMode1D] = useState<SweepMode>(() => sweepsSessionStore.mode1D);
@@ -195,7 +203,7 @@ export function SweepsCompareTab({
   const [includePeak1D, setIncludePeak1D] = useState<boolean>(
     () => sweepsSessionStore.includePeak1D
   );
-  const [sweep1DResult, setSweep1DResult] = useState<Sweep1DResult | null>(
+  const [sweep1DResult, setSweep1DResult] = useState<Sweep1DResult<SweepAxisId> | null>(
     () => sweepsSessionStore.sweep1DResult
   );
   const svg1DRef = useRef<SVGSVGElement>(null);
@@ -204,12 +212,12 @@ export function SweepsCompareTab({
   const [activePreset2D, setActivePreset2D] = useState<Sweep2DPresetId>(
     () => sweepsSessionStore.activePreset2D
   );
-  const [xParam2D, setXParam2D] = useState<SweepParameterId>(() => sweepsSessionStore.xParam2D);
-  const [yParam2D, setYParam2D] = useState<SweepParameterId>(() => sweepsSessionStore.yParam2D);
+  const [xParam2D, setXParam2D] = useState<SweepAxisId>(() => sweepsSessionStore.xParam2D);
+  const [yParam2D, setYParam2D] = useState<SweepAxisId>(() => sweepsSessionStore.yParam2D);
   const [metric2D, setMetric2D] = useState<Sweep2DMetricId>(() => sweepsSessionStore.metric2D);
   const [gridSize2D, setGridSize2D] = useState<number>(() => sweepsSessionStore.gridSize2D);
   const [palette2D, setPalette2D] = useState<HeatmapPalette>(() => sweepsSessionStore.palette2D);
-  const [sweep2DResult, setSweep2DResult] = useState<Sweep2DResult | null>(
+  const [sweep2DResult, setSweep2DResult] = useState<Sweep2DResult<SweepAxisId, SweepAxisId> | null>(
     () => sweepsSessionStore.sweep2DResult
   );
   const svg2DRef = useRef<SVGSVGElement>(null);
@@ -253,6 +261,7 @@ export function SweepsCompareTab({
       param1D,
       min1DText,
       max1DText,
+      syncedMembraneId,
       steps1D,
       spacing1D,
       mode1D,
@@ -283,6 +292,7 @@ export function SweepsCompareTab({
     param1D,
     min1DText,
     max1DText,
+    syncedMembraneId,
     steps1D,
     spacing1D,
     mode1D,
@@ -309,9 +319,35 @@ export function SweepsCompareTab({
     uncResult,
   ]);
 
-  const spec1D = SWEEP_PARAMETER_SPECS[param1D];
+  const spec1D = ALL_SWEEP_PARAMETER_SPECS[param1D];
+  const domain1D = useMemo(
+    () => resolveSweepParameterDomain(liveConfig, param1D),
+    [liveConfig, param1D]
+  );
+
+  // Keep membraneThicknessM input bounds synced when the active separator material changes
+  // (React render-time state adjustment pattern; avoids cascading setState inside useEffect).
+  if (syncedMembraneId !== liveConfig.membraneMaterialId) {
+    setSyncedMembraneId(liveConfig.membraneMaterialId);
+    if (param1D === 'membraneThicknessM') {
+      const nextDomain = resolveSweepParameterDomain(liveConfig, 'membraneThicknessM');
+      if (nextDomain.adjustable) {
+        const spec = ALL_SWEEP_PARAMETER_SPECS.membraneThicknessM;
+        setMin1DText(String(Number(spec.toDisplay(nextDomain.min).toPrecision(4))));
+        setMax1DText(String(Number(spec.toDisplay(nextDomain.max).toPrecision(4))));
+      }
+    }
+  }
 
   const sweep1DBoundsCheck = useMemo(() => {
+    if (!domain1D.adjustable) {
+      return {
+        valid: false,
+        minVal: Number.NaN,
+        maxVal: Number.NaN,
+        error: dict.common.axisUnavailableSeparator,
+      };
+    }
     const minStr = min1DText.trim().replace(',', '.');
     const maxStr = max1DText.trim().replace(',', '.');
     if (minStr.length === 0 || maxStr.length === 0) {
@@ -330,10 +366,12 @@ export function SweepsCompareTab({
     }
     const minSi = spec1D.fromDisplay(minVal);
     const maxSi = spec1D.fromDisplay(maxVal);
-    const tol = Math.max(1e-9, Math.abs(spec1D.hardMax - spec1D.hardMin) * 1e-6);
-    if (minSi < spec1D.hardMin - tol || maxSi > spec1D.hardMax + tol) {
-      const loDisp = formatCompactLocaleNumber(spec1D.toDisplay(spec1D.hardMin), locale);
-      const hiDisp = formatCompactLocaleNumber(spec1D.toDisplay(spec1D.hardMax), locale);
+    const boundLo = Math.max(spec1D.hardMin, domain1D.min);
+    const boundHi = Math.min(spec1D.hardMax, domain1D.max);
+    const tol = Math.max(1e-9, Math.abs(boundHi - boundLo) * 1e-6);
+    if (minSi < boundLo - tol || maxSi > boundHi + tol) {
+      const loDisp = formatCompactLocaleNumber(spec1D.toDisplay(boundLo), locale);
+      const hiDisp = formatCompactLocaleNumber(spec1D.toDisplay(boundHi), locale);
       return {
         valid: false,
         minVal,
@@ -345,19 +383,22 @@ export function SweepsCompareTab({
       };
     }
     return { valid: true, minVal, maxVal, error: null };
-  }, [min1DText, max1DText, spacing1D, spec1D, dict.common, locale]);
+  }, [min1DText, max1DText, spacing1D, spec1D, domain1D, dict.common, locale]);
 
-  const handleParam1DChange = (nextId: SweepParameterId) => {
-    const spec = SWEEP_PARAMETER_SPECS[nextId];
+  const handleParam1DChange = (nextId: SweepAxisId) => {
+    const spec = ALL_SWEEP_PARAMETER_SPECS[nextId];
+    const nextDomain = resolveSweepParameterDomain(liveConfig, nextId);
+    const lo = nextId === 'membraneThicknessM' && nextDomain.adjustable ? nextDomain.min : spec.defaultMin;
+    const hi = nextId === 'membraneThicknessM' && nextDomain.adjustable ? nextDomain.max : spec.defaultMax;
     setParam1D(nextId);
-    setMin1DText(String(Number(spec.toDisplay(spec.defaultMin).toPrecision(4))));
-    setMax1DText(String(Number(spec.toDisplay(spec.defaultMax).toPrecision(4))));
+    setMin1DText(String(Number(spec.toDisplay(lo).toPrecision(4))));
+    setMax1DText(String(Number(spec.toDisplay(hi).toPrecision(4))));
     setSpacing1D(spec.recommendedSpacing);
   };
 
   const handleRunSweep1D = () => {
     if (!sweep1DBoundsCheck.valid) return;
-    const spec = SWEEP_PARAMETER_SPECS[param1D];
+    const spec = ALL_SWEEP_PARAMETER_SPECS[param1D];
     compute.runSweep1D(
       {
         baseConfig: liveConfig,
@@ -384,23 +425,59 @@ export function SweepsCompareTab({
     setMetric2D(preset.defaultMetric);
   };
 
+  const xDomain2D = useMemo(
+    () => resolveSweepParameterDomain(liveConfig, xParam2D),
+    [liveConfig, xParam2D]
+  );
+  const yDomain2D = useMemo(
+    () => resolveSweepParameterDomain(liveConfig, yParam2D),
+    [liveConfig, yParam2D]
+  );
+  const sweep2DUnavailableError =
+    !xDomain2D.adjustable || !yDomain2D.adjustable ? dict.common.axisUnavailableSeparator : null;
+
   const handleRunSweep2D = () => {
+    if (sweep2DUnavailableError) return;
     const preset = SWEEP_2D_PRESETS.find((p) => p.id === activePreset2D);
-    const xSpec = SWEEP_PARAMETER_SPECS[xParam2D];
-    const ySpec = SWEEP_PARAMETER_SPECS[yParam2D];
+    const xSpec = ALL_SWEEP_PARAMETER_SPECS[xParam2D];
+    const ySpec = ALL_SWEEP_PARAMETER_SPECS[yParam2D];
     const usePresetBounds = preset && preset.xParam === xParam2D && preset.yParam === yParam2D;
     const n = Math.max(2, Math.min(15, gridSize2D));
+    const xMin =
+      xParam2D === 'membraneThicknessM'
+        ? xDomain2D.min
+        : usePresetBounds
+          ? preset.xMin
+          : xSpec.defaultMin;
+    const xMax =
+      xParam2D === 'membraneThicknessM'
+        ? xDomain2D.max
+        : usePresetBounds
+          ? preset.xMax
+          : xSpec.defaultMax;
+    const yMin =
+      yParam2D === 'membraneThicknessM'
+        ? yDomain2D.min
+        : usePresetBounds
+          ? preset.yMin
+          : ySpec.defaultMin;
+    const yMax =
+      yParam2D === 'membraneThicknessM'
+        ? yDomain2D.max
+        : usePresetBounds
+          ? preset.yMax
+          : ySpec.defaultMax;
     compute.runSweep2D(
       {
         baseConfig: liveConfig,
         xParam: xParam2D,
-        xMin: usePresetBounds ? preset.xMin : xSpec.defaultMin,
-        xMax: usePresetBounds ? preset.xMax : xSpec.defaultMax,
+        xMin,
+        xMax,
         xSteps: n,
         xSpacing: usePresetBounds ? preset.xSpacing : xSpec.recommendedSpacing,
         yParam: yParam2D,
-        yMin: usePresetBounds ? preset.yMin : ySpec.defaultMin,
-        yMax: usePresetBounds ? preset.yMax : ySpec.defaultMax,
+        yMin,
+        yMax,
         ySteps: n,
         ySpacing: usePresetBounds ? preset.ySpacing : ySpec.recommendedSpacing,
         metric: metric2D,
@@ -555,6 +632,7 @@ export function SweepsCompareTab({
           slotAId={slotAId}
           slotBId={slotBId}
           onSaveCurrent={onSaveCurrent}
+          saveDisabled={isLiveUpdating}
           onQuickPairCompare={onQuickPairCompare}
           onAssignA={onAssignA}
           onAssignB={onAssignB}
@@ -580,10 +658,10 @@ export function SweepsCompareTab({
                 <span>{dict.sweep1d.parameterLabel}</span>
                 <select
                   value={param1D}
-                  onChange={(e) => handleParam1DChange(e.target.value as SweepParameterId)}
+                  onChange={(e) => handleParam1DChange(e.target.value as SweepAxisId)}
                   data-testid="sweep-1d-param-select"
                 >
-                  {SWEEP_PARAMETER_LIST.map((sp) => (
+                  {ALL_SWEEP_PARAMETER_LIST.map((sp) => (
                     <option key={sp.id} value={sp.id}>
                       {dict.params[sp.id]} ({sp.displayUnit})
                     </option>
@@ -781,8 +859,8 @@ export function SweepsCompareTab({
             <div className="sweeps-form-grid">
               <label className="sweeps-field">
                 <span>{dict.sweep2d.xAxisLabel}</span>
-                <select value={xParam2D} onChange={(e) => setXParam2D(e.target.value as SweepParameterId)}>
-                  {SWEEP_PARAMETER_LIST.map((sp) => (
+                <select value={xParam2D} onChange={(e) => setXParam2D(e.target.value as SweepAxisId)}>
+                  {ALL_SWEEP_PARAMETER_LIST.map((sp) => (
                     <option key={sp.id} value={sp.id}>
                       {dict.params[sp.id]}
                     </option>
@@ -791,8 +869,8 @@ export function SweepsCompareTab({
               </label>
               <label className="sweeps-field">
                 <span>{dict.sweep2d.yAxisLabel}</span>
-                <select value={yParam2D} onChange={(e) => setYParam2D(e.target.value as SweepParameterId)}>
-                  {SWEEP_PARAMETER_LIST.map((sp) => (
+                <select value={yParam2D} onChange={(e) => setYParam2D(e.target.value as SweepAxisId)}>
+                  {ALL_SWEEP_PARAMETER_LIST.map((sp) => (
                     <option key={sp.id} value={sp.id}>
                       {dict.params[sp.id]}
                     </option>
@@ -839,11 +917,17 @@ export function SweepsCompareTab({
               </label>
             </div>
 
+            {sweep2DUnavailableError && (
+              <div className="inline-warn" role="alert" style={{ marginTop: 6 }} data-testid="sweep-2d-bounds-error">
+                {sweep2DUnavailableError}
+              </div>
+            )}
+
             <div className="sweeps-action-bar">
               <button
                 type="button"
                 className="btn-primary"
-                disabled={compute.busy}
+                disabled={compute.busy || Boolean(sweep2DUnavailableError)}
                 onClick={handleRunSweep2D}
                 data-testid="run-sweep-2d-btn"
               >

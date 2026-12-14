@@ -3,7 +3,7 @@ import type {
   BatchMatrixCategory,
   Sweep2DMetricId,
   Sweep2DPresetId,
-  SweepParameterId,
+  SweepAxisId,
 } from '../../simulation/sweeps.ts';
 import type { LimitingRegimeId } from '../../simulation/types.ts';
 import type { UncertaintyExclusionReason } from '../../simulation/uncertainty.ts';
@@ -41,8 +41,9 @@ export interface SweepsI18nDictionary {
     readonly invalidBoundsOrder: string;
     readonly invalidBoundsLog: string;
     readonly invalidBoundsDomain: string;
+    readonly axisUnavailableSeparator: string;
   };
-  readonly params: Readonly<Record<SweepParameterId, string>>;
+  readonly params: Readonly<Record<SweepAxisId, string>>;
   readonly metrics2D: Readonly<Record<Sweep2DMetricId, string>>;
   readonly presets2D: Readonly<Record<Sweep2DPresetId, string>>;
   readonly limitingRegimes: Readonly<Record<LimitingRegimeId, string>>;
@@ -194,6 +195,8 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       invalidBoundsOrder: 'Min bound must be strictly less than Max bound.',
       invalidBoundsLog: 'Logarithmic sweep requires strictly positive bounds (> 0).',
       invalidBoundsDomain: 'Bounds must stay within the valid physical domain ({min}–{max} {unit}).',
+      axisUnavailableSeparator:
+        'Separator thickness sweep requires a separator with an evidence-backed adjustable thickness domain (e.g. Nafion 117 or Porous Ceramic).',
     },
     params: {
       electrodeSpacingM: 'Electrode Spacing',
@@ -205,6 +208,7 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       electrolyteConductivitySPerM: 'Conductivity (σ)',
       anodeProjectedAreaM2: 'Anode Area (A_a)',
       cathodeProjectedAreaM2: 'Cathode Area (A_c)',
+      membraneThicknessM: 'Separator Thickness',
     },
     metrics2D: {
       powerDensityMWPerM2: 'Fixed-Load P/A_a (mW/m²)',
@@ -397,6 +401,8 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       invalidBoundsOrder: 'Wartość Min musi być ostro mniejsza od Maks.',
       invalidBoundsLog: 'Skala logarytmiczna wymaga dodatnich granic (> 0).',
       invalidBoundsDomain: 'Zakres musi mieścić się w fizycznej domenie parametru ({min}–{max} {unit}).',
+      axisUnavailableSeparator:
+        'Przemiatanie grubości separatora wymaga separatora z udokumentowanym zakresem regulacji (np. Nafion 117 lub ceramika porowata).',
     },
     params: {
       electrodeSpacingM: 'Rozstaw elektrod',
@@ -408,6 +414,7 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       electrolyteConductivitySPerM: 'Przewodność (σ)',
       anodeProjectedAreaM2: 'Powierzchnia anody (A_a)',
       cathodeProjectedAreaM2: 'Powierzchnia katody (A_c)',
+      membraneThicknessM: 'Grubość separatora',
     },
     metrics2D: {
       powerDensityMWPerM2: 'Moc P/A_a przy R_ext (mW/m²)',
