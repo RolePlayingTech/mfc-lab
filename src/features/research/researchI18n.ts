@@ -147,6 +147,9 @@ export function localizeCsvValidationIssue(
  */
 export function localizeCalibrationWarning(warning: string, locale: Locale): string {
   if (locale !== 'pl') return warning;
+  if (warning.includes('catalyst loading is 0 mg/cm²')) {
+    return 'Obciążenie katalizatorem katody wynosi 0 mg/cm² (f_load = 0, samo podłoże węglowe); pominięto strukturalnie nieidentyfikowalne log₁₀(i₀,c) z podzbioru kalibracji.';
+  }
   if (warning.includes('No clear high-current O₂ transport knee')) {
     return 'Brak wyraźnego kolana transportu O₂ przy wysokim prądzie; pozostawiono katalogowe j_lim,O₂ dla zachowania identyfikowalności.';
   }

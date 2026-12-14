@@ -115,8 +115,15 @@
   margin: 0;
   height: 100%;
   cursor: pointer;
-  min-width: 6px;
+  min-width: 4px;
   transition: opacity 120ms ease, filter 120ms ease;
+}
+
+/* Protect proportional segment widths from coarse-pointer button min-width/min-height rules */
+.side-panel .stacked-bar .stacked-segment-btn {
+  min-width: 4px;
+  min-height: 100%;
+  height: 100%;
 }
 
 .stacked-segment-btn:hover,
@@ -144,4 +151,11 @@
 .loss-row-btn.is-selected {
   background: var(--accent-soft);
   border-color: var(--accent);
+}
+
+@media (pointer: coarse), (max-width: 899px) {
+  .chart-data-table-drawer > summary,
+  .loss-row-btn {
+    min-height: 44px;
+  }
 }

@@ -325,6 +325,12 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     expect(
       localizeCalibrationWarning('Fisher matrix ill-conditioned (κ_F = 1.5e+08).', 'pl')
     ).toContain('1,5e+08');
+    expect(
+      localizeCalibrationWarning(
+        'Coated cathode catalyst loading is 0 mg/cm²; omitting unidentifiable log10(i0,c).',
+        'pl'
+      )
+    ).toContain('pominięto strukturalnie nieidentyfikowalne');
 
     const nafionNotePl = localizeMembraneProvenanceNote(
       'nafion-117',

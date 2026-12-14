@@ -116,7 +116,7 @@ export const pl: TranslationDictionary = {
       carbonPaper:
         'Handlowy papier węglowy Toray (grubość referencyjna ≈ 0,19 mm, w stanie dostawy; próg solwera 0,20 mm): wartość informacyjna — brak zakresu regulacji grubości.',
       graphitePlate:
-        'Lita, nieprzepuszczalna płyta grafitowa (porowatość otwarta ε = 0, nieściśliwa): wartość informacyjna — prawo porowatego ściskania nie dotyczy.',
+        'Lita, nieprzepuszczalna płyta grafitowa (grubość referencyjna 3,0 mm, sucha nominalna; porowatość otwarta ε = 0, nieściśliwa): wartość informacyjna — prawo porowatego ściskania nie dotyczy.',
     },
     anodeThicknessStateLabel: 'Stan ściśnięcia anody',
     anodeThicknessStates: {
@@ -158,7 +158,7 @@ export const pl: TranslationDictionary = {
     catholytePh: 'Odczyn pH katolitu (pH_c)',
     matchAnolytePh: 'Wyrównaj pH_a',
     singleChamberPhNote:
-      'Wspólny elektrolit (pH_a = pH_c): przy stechiometrii wodorowęglanowej HCO₃⁻ (H⁺/e⁻ = 9/8 octan, 14/12 mleczan, 30/24 bezpośrednia glukoza wobec 1,0 na katodzie) równomierne pH przesuwa E_emf łagodnie o +7,4 do +14,8 mV/pH w domenie wodorowęglanowej (pH ~6,5–9,0; specjacja CO₂(aq) poniżej pK_a1 ≈ 6,35 nie jest modelowana w L1), a szybkość biologiczna zależy od f_bio(pH).',
+      'Wspólny elektrolit (pH_a = pH_c): przy stechiometrii wodorowęglanowej HCO₃⁻ (H⁺/e⁻ = 9/8 octan, 14/12 mleczan, 30/24 bezpośrednia glukoza wobec 1,0 na katodzie) równomierne pH przesuwa E_emf łagodnie o +7,4 do +14,8 mV/pH w domenie wodorowęglanowej (pH ~6,5–9,0; specjacja CO₂(aq) poniżej pK_a1 ≈ 6,35 nie jest modelowana w L1/L2), a szybkość biologiczna zależy od f_bio(pH).',
     hcellPhGradientPrefix: 'Gradient przezmembranowy ΔpH',
     flowRate: 'Natężenie przepływu dopływu',
     anodeMaterial: 'Materiał anody (19)',

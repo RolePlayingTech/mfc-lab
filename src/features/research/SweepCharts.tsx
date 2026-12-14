@@ -1,4 +1,4 @@
-import { memo, type KeyboardEvent, type RefObject, useEffect, useState } from 'react';
+import { memo, type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react';
 import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
@@ -90,6 +90,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
 }: Sweep1DChartProps) {
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const pointRefs = useRef<Array<SVGGElement | null>>([]);
   const pts = result.points;
   const spec = SWEEP_PARAMETER_SPECS[result.parameterId];
   const codShort = t?.units.codShort ?? (locale === 'pl' ? 'ChZT' : 'COD');
@@ -166,22 +167,37 @@ export const Sweep1DChart = memo(function Sweep1DChart({
       ? pts[activeIdx]
       : result.bestFixedPowerPoint;
 
+  const bestPtIdx = result.bestFixedPowerPoint
+    ? pts.findIndex((p) => p.index === result.bestFixedPowerPoint?.index)
+    : 0;
+  const rovingIdx =
+    pinnedIdx !== null && pinnedIdx >= 0 && pinnedIdx < pts.length
+      ? pinnedIdx
+      : bestPtIdx >= 0
+        ? bestPtIdx
+        : 0;
+
+  const focusPoint = (nextIdx: number) => {
+    setPinnedIdx(nextIdx);
+    pointRefs.current[nextIdx]?.focus();
+  };
+
   const handlePointKeyDown = (idx: number, ev: KeyboardEvent<SVGGElement>) => {
     if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
       setPinnedIdx((prev) => (prev === idx ? null : idx));
     } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') {
       ev.preventDefault();
-      setPinnedIdx(Math.min(pts.length - 1, idx + 1));
+      focusPoint(Math.min(pts.length - 1, idx + 1));
     } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') {
       ev.preventDefault();
-      setPinnedIdx(Math.max(0, idx - 1));
+      focusPoint(Math.max(0, idx - 1));
     } else if (ev.key === 'Home') {
       ev.preventDefault();
-      setPinnedIdx(0);
+      focusPoint(0);
     } else if (ev.key === 'End') {
       ev.preventDefault();
-      setPinnedIdx(pts.length - 1);
+      focusPoint(pts.length - 1);
     } else if (ev.key === 'Escape') {
       setPinnedIdx(null);
     }
@@ -316,8 +332,11 @@ export const Sweep1DChart = memo(function Sweep1DChart({
           return (
             <g
               key={pt.index}
+              ref={(el) => {
+                pointRefs.current[idx] = el;
+              }}
               role="button"
-              tabIndex={0}
+              tabIndex={idx === rovingIdx ? 0 : -1}
               data-testid={`sweep-1d-point-${idx}`}
               aria-pressed={isPinned}
               aria-label={`${dict.params[result.parameterId]} ${fmtAxisNum(pt.displayValue, locale)} ${spec.displayUnit}: ${formatFixedLocale(pt.powerDensityMWPerM2, 1, locale)} mW/m², ${formatFixedLocale(pt.voltageV * 1000, 0, locale)} mV`}
@@ -509,6 +528,7 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
 }: Sweep2DHeatmapProps) {
   const [pinnedCell, setPinnedCell] = useState<Sweep2DCell | null>(null);
   const [hoveredCell, setHoveredCell] = useState<Sweep2DCell | null>(null);
+  const cellRefs = useRef<Map<string, SVGRectElement>>(new Map());
 
   useEffect(() => {
     setPinnedCell(null);
@@ -541,6 +561,15 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
   const findCell = (xi: number, yi: number): Sweep2DCell | null =>
     result.cells.find((c) => c.xi === xi && c.yi === yi) ?? null;
 
+  const rovingXi = pinnedCell?.xi ?? result.optimalCell?.xi ?? result.cells[0]?.xi ?? 0;
+  const rovingYi = pinnedCell?.yi ?? result.optimalCell?.yi ?? result.cells[0]?.yi ?? 0;
+
+  const focusCell = (next: Sweep2DCell | null) => {
+    if (!next) return;
+    setPinnedCell(next);
+    cellRefs.current.get(`${next.xi}-${next.yi}`)?.focus();
+  };
+
   const handleCellKeyDown = (cell: Sweep2DCell, ev: KeyboardEvent<SVGRectElement>) => {
     if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
@@ -549,20 +578,22 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
       );
     } else if (ev.key === 'ArrowRight') {
       ev.preventDefault();
-      const next = findCell(Math.min(nx - 1, cell.xi + 1), cell.yi);
-      if (next) setPinnedCell(next);
+      focusCell(findCell(Math.min(nx - 1, cell.xi + 1), cell.yi));
     } else if (ev.key === 'ArrowLeft') {
       ev.preventDefault();
-      const next = findCell(Math.max(0, cell.xi - 1), cell.yi);
-      if (next) setPinnedCell(next);
+      focusCell(findCell(Math.max(0, cell.xi - 1), cell.yi));
     } else if (ev.key === 'ArrowUp') {
       ev.preventDefault();
-      const next = findCell(cell.xi, Math.min(ny - 1, cell.yi + 1));
-      if (next) setPinnedCell(next);
+      focusCell(findCell(cell.xi, Math.min(ny - 1, cell.yi + 1)));
     } else if (ev.key === 'ArrowDown') {
       ev.preventDefault();
-      const next = findCell(cell.xi, Math.max(0, cell.yi - 1));
-      if (next) setPinnedCell(next);
+      focusCell(findCell(cell.xi, Math.max(0, cell.yi - 1)));
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      focusCell(findCell(0, cell.yi));
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      focusCell(findCell(nx - 1, cell.yi));
     } else if (ev.key === 'Escape') {
       setPinnedCell(null);
     }
@@ -600,11 +631,17 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
           const isSelected =
             activeSelection?.xi === cell.xi && activeSelection?.yi === cell.yi;
           const isPinned = pinnedCell?.xi === cell.xi && pinnedCell?.yi === cell.yi;
+          const cellKey = `${cell.xi}-${cell.yi}`;
+          const isRoving = cell.xi === rovingXi && cell.yi === rovingYi;
           return (
             <rect
-              key={`${cell.xi}-${cell.yi}`}
+              key={cellKey}
+              ref={(el) => {
+                if (el) cellRefs.current.set(cellKey, el);
+                else cellRefs.current.delete(cellKey);
+              }}
               role="button"
-              tabIndex={0}
+              tabIndex={isRoving ? 0 : -1}
               data-testid={`sweep-2d-cell-${cell.xi}-${cell.yi}`}
               aria-pressed={isPinned}
               aria-label={`${dict.params[result.xParam]} ${fmtAxisNum(cell.xDisplay, locale)} ${xSpec.displayUnit}, ${dict.params[result.yParam]} ${fmtAxisNum(cell.yDisplay, locale)} ${ySpec.displayUnit}: ${formatMetric(cell.metricValue)}`}

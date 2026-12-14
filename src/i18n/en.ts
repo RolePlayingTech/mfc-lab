@@ -163,7 +163,7 @@ export const en: TranslationDictionary = {
       carbonPaper:
         'Commercial Toray carbon-paper sheet (reference ≈ 0.19 mm, as supplied; solver floor 0.20 mm): shown for reference only — no adjustable thickness domain documented.',
       graphitePlate:
-        'Dense planar solid graphite plate (open porosity ε = 0, incompressible): shown for reference only — no porous thickness-compression law applies.',
+        'Dense planar solid graphite plate (reference 3.0 mm, dry nominal; open porosity ε = 0, incompressible): shown for reference only — no porous thickness-compression law applies.',
     },
     anodeThicknessStateLabel: 'Anode compression state',
     anodeThicknessStates: {
@@ -205,7 +205,7 @@ export const en: TranslationDictionary = {
     catholytePh: 'Catholyte pH (pH_c)',
     matchAnolytePh: 'Match pH_a',
     singleChamberPhNote:
-      'Single bulk electrolyte (pH_a = pH_c): with HCO₃⁻ product stoichiometry (H⁺/e⁻ = 9/8 acetate, 14/12 lactate, 30/24 direct glucose vs cathode 1.0), uniform pH mildly shifts E_emf by +7.4 to +14.8 mV/pH inside the bicarbonate-dominated domain (pH ~6.5–9.0; CO₂(aq) speciation below pK_a1 ≈ 6.35 is not modeled in L1), while biological rate tracks f_bio(pH).',
+      'Single bulk electrolyte (pH_a = pH_c): with HCO₃⁻ product stoichiometry (H⁺/e⁻ = 9/8 acetate, 14/12 lactate, 30/24 direct glucose vs cathode 1.0), uniform pH mildly shifts E_emf by +7.4 to +14.8 mV/pH inside the bicarbonate-dominated domain (pH ~6.5–9.0; CO₂(aq) speciation below pK_a1 ≈ 6.35 is not modeled in L1/L2), while biological rate tracks f_bio(pH).',
     hcellPhGradientPrefix: 'Transmembrane ΔpH',
     flowRate: 'Feed flow rate',
     anodeMaterial: 'Anode material (19)',

@@ -1,4 +1,4 @@
-import { memo, type KeyboardEvent, useEffect, useState } from 'react';
+import { memo, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { formatExponentialLocale, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { sheToAgAgClV } from '../../simulation/constants.ts';
@@ -66,6 +66,7 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
   locale = 'en',
 }: PolarizationChartProps) {
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const pointRefs = useRef<Array<SVGGElement | null>>([]);
 
   useEffect(() => {
     setSelectedIdx((prev) => (prev !== null && prev >= points.length ? null : prev));
@@ -154,16 +155,30 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
       ? points[selectedIdx]
       : null;
 
+  const rovingIdx =
+    selectedIdx !== null && selectedIdx >= 0 && selectedIdx < points.length ? selectedIdx : 0;
+
+  const focusPoint = (nextIdx: number) => {
+    setSelectedIdx(nextIdx);
+    pointRefs.current[nextIdx]?.focus();
+  };
+
   const handlePointKeyDown = (idx: number, ev: KeyboardEvent<SVGGElement>) => {
     if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
       setSelectedIdx((prev) => (prev === idx ? null : idx));
     } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') {
       ev.preventDefault();
-      setSelectedIdx(Math.min(points.length - 1, idx + 1));
+      focusPoint(Math.min(points.length - 1, idx + 1));
     } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') {
       ev.preventDefault();
-      setSelectedIdx(Math.max(0, idx - 1));
+      focusPoint(Math.max(0, idx - 1));
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      focusPoint(0);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      focusPoint(points.length - 1);
     } else if (ev.key === 'Escape') {
       setSelectedIdx(null);
     }
@@ -373,8 +388,11 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
           return (
             <g
               key={`${pt.externalResistanceOhm}-${idx}`}
+              ref={(el) => {
+                pointRefs.current[idx] = el;
+              }}
               role="button"
-              tabIndex={0}
+              tabIndex={idx === rovingIdx ? 0 : -1}
               aria-pressed={isSelected}
               aria-label={`R=${formatResistanceCompact(pt.externalResistanceOhm, t.units.ohms, locale)}, j=${formatFixedLocale(pt.currentDensityApm2, 2, locale)} ${t.units.amperesPerM2}, V=${formatFixedLocale(pt.voltageV * 1000, 0, locale)} ${t.units.millivolts}, P=${formatFixedLocale(pt.powerDensityWpm2 * 1000, 1, locale)} ${t.units.milliwattsPerM2}`}
               style={{ cursor: 'pointer' }}
@@ -1213,7 +1231,7 @@ export const LossBreakdownChart = /*#__PURE__*/ memo(function LossBreakdownChart
     <div className="loss-breakdown" data-testid="loss-breakdown-chart">
       <div className="loss-header">
         <span className="muted">
-          E<sub>rev</sub> = {formatFixedLocale(lossBreakdown.reversibleVoltageV * 1000, 0, locale)}{' '}
+          E<sub>emf</sub> = {formatFixedLocale(lossBreakdown.reversibleVoltageV * 1000, 0, locale)}{' '}
           {t.units.millivolts}
         </span>
         <span className="muted">
@@ -1261,7 +1279,7 @@ export const LossBreakdownChart = /*#__PURE__*/ memo(function LossBreakdownChart
             </strong>
           </span>
           <span>
-            ({formatFixedLocale((selectedSegment.valueV / total) * 100, 1, locale)}% E<sub>rev</sub>)
+            ({formatFixedLocale((selectedSegment.valueV / total) * 100, 1, locale)}% E<sub>emf</sub>)
           </span>
           <button type="button" className="btn-snap" onClick={() => setSelectedKey(null)}>
             ×
@@ -1398,6 +1416,7 @@ export const L2PorousAnodeProfileChart = /*#__PURE__*/ memo(function L2PorousAno
 }: L2PorousAnodeProfileChartProps) {
   const lp = t.research.diagnostics.l2Profile;
   const [selectedNode, setSelectedNode] = useState<number | null>(null);
+  const sliceRefs = useRef<Array<SVGRectElement | null>>([]);
 
   useEffect(() => {
     setSelectedNode((prev) =>
@@ -1464,17 +1483,42 @@ export const L2PorousAnodeProfileChart = /*#__PURE__*/ memo(function L2PorousAno
     Math.min(N - 1, Math.round((k / Math.max(1, sliceCount - 1)) * (N - 1)))
   );
   const sliceW = plotW / Math.max(1, sliceCount);
+  const rovingSliceK = (() => {
+    if (selectedNode === null) return 0;
+    let bestK = 0;
+    let bestDist = Infinity;
+    for (let k = 0; k < sliceIndices.length; k += 1) {
+      const dist = Math.abs(sliceIndices[k] - selectedNode);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestK = k;
+      }
+    }
+    return bestK;
+  })();
 
-  const handleNodeKeyDown = (nodeIdx: number, ev: KeyboardEvent<SVGRectElement>) => {
+  const focusSlice = (nextK: number) => {
+    const clampedK = Math.max(0, Math.min(sliceIndices.length - 1, nextK));
+    setSelectedNode(sliceIndices[clampedK]);
+    sliceRefs.current[clampedK]?.focus();
+  };
+
+  const handleNodeKeyDown = (sliceK: number, nodeIdx: number, ev: KeyboardEvent<SVGRectElement>) => {
     if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
       setSelectedNode((prev) => (prev === nodeIdx ? null : nodeIdx));
     } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') {
       ev.preventDefault();
-      setSelectedNode(Math.min(N - 1, (selectedNode ?? nodeIdx) + 1));
+      focusSlice(sliceK + 1);
     } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') {
       ev.preventDefault();
-      setSelectedNode(Math.max(0, (selectedNode ?? nodeIdx) - 1));
+      focusSlice(sliceK - 1);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      focusSlice(0);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      focusSlice(sliceIndices.length - 1);
     } else if (ev.key === 'Escape') {
       setSelectedNode(null);
     }
@@ -1577,8 +1621,11 @@ export const L2PorousAnodeProfileChart = /*#__PURE__*/ memo(function L2PorousAno
         {sliceIndices.map((nodeIdx, k) => (
           <rect
             key={`${nodeIdx}-${k}`}
+            ref={(el) => {
+              sliceRefs.current[k] = el;
+            }}
             role="button"
-            tabIndex={0}
+            tabIndex={k === rovingSliceK ? 0 : -1}
             aria-pressed={selectedNode === nodeIdx}
             aria-label={`x=${formatFixedLocale(profile.xM[nodeIdx] * 1000, 2, locale)} ${t.units.millimeters}, S=${formatFixedLocale(sMgL[nodeIdx], 0, locale)} ${t.units.mgPerL}, O2=${formatFixedLocale(o2MgL[nodeIdx], 2, locale)} ${t.units.mgPerL}, i_v=${formatFixedLocale(iv[nodeIdx], 1, locale)} ${t.units.amperesPerM3}`}
             x={padLeft + k * sliceW}
@@ -1590,7 +1637,7 @@ export const L2PorousAnodeProfileChart = /*#__PURE__*/ memo(function L2PorousAno
             onPointerDown={() => setSelectedNode(nodeIdx)}
             onClick={() => setSelectedNode(nodeIdx)}
             onFocus={() => setSelectedNode(nodeIdx)}
-            onKeyDown={(ev) => handleNodeKeyDown(nodeIdx, ev)}
+            onKeyDown={(ev) => handleNodeKeyDown(k, nodeIdx, ev)}
           />
         ))}
 

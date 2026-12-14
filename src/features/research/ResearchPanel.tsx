@@ -79,7 +79,7 @@ const FIXED_THICKNESS_ANODES: Readonly<
     string,
     {
       readonly displayThicknessMm: number;
-      readonly solverThicknessM: number | null;
+      readonly solverThicknessM: number;
       readonly fixedState: 'dry_nominal' | 'wet_uncompressed';
       readonly noteKey: 'carbonCloth' | 'carbonPaper' | 'graphitePlate';
     }
@@ -99,7 +99,7 @@ const FIXED_THICKNESS_ANODES: Readonly<
   },
   'graphite-plate': {
     displayThicknessMm: 3.0,
-    solverThicknessM: null,
+    solverThicknessM: 0.003,
     fixedState: 'dry_nominal',
     noteKey: 'graphitePlate',
   },
@@ -473,9 +473,7 @@ export function ResearchPanel({
       sim.updateLiveConfig({
         anodeMaterialId: nextId,
         anodeThicknessState: fixedSpec.fixedState,
-        ...(fixedSpec.solverThicknessM !== null
-          ? { anodeThicknessM: fixedSpec.solverThicknessM }
-          : {}),
+        anodeThicknessM: fixedSpec.solverThicknessM,
       });
     } else {
       sim.updateLiveConfig({ anodeMaterialId: nextId });
@@ -741,8 +739,10 @@ export function ResearchPanel({
               />
               {!isHCell && !isL0 && (
                 <small className="catalog-note" data-testid="single-chamber-ph-note">
-                  {t.parameters.singleChamberPhNote} (dE<sub>emf</sub>/dpH ≈ +
-                  {formatFixedLocale(uniformPhEmfSlopeMvPerPh, 1, locale)} {t.units.millivolts}/pH; f
+                  {t.parameters.singleChamberPhNote} (dE<sub>emf</sub>/dpH ≈{' '}
+                  {uniformPhEmfSlopeMvPerPh >= 0 ? '+' : '−'}
+                  {formatFixedLocale(Math.abs(uniformPhEmfSlopeMvPerPh), 1, locale)}{' '}
+                  {t.units.millivolts}/pH; f
                   <sub>bio</sub>={formatFixedLocale(snapshot.biologicalPhActivityFactor * 100, 0, locale)}
                   %)
                 </small>
@@ -2032,13 +2032,7 @@ export function ResearchPanel({
                 <div className="slider-header">
                   <span>{t.parameters.anodeThickness}</span>
                   <strong>
-                    {formatFixedLocale(
-                      fixedAnodeThicknessSpec.noteKey === 'graphitePlate'
-                        ? anodeThicknessMm
-                        : fixedAnodeThicknessSpec.displayThicknessMm,
-                      2,
-                      locale
-                    )}{' '}
+                    {formatFixedLocale(fixedAnodeThicknessSpec.displayThicknessMm, 2, locale)}{' '}
                     {t.units.millimeters}
                   </strong>
                 </div>

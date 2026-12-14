@@ -714,7 +714,10 @@ export function SweepsCompareTab({
                           {
                             title: `${dict.sweep1d.title}: ${dict.params[sweep1DResult.parameterId]}`,
                             subtitle: `${sweep1DResult.topology} · ${sweep1DResult.fidelity} · ${sweep1DResult.mode} (${sweep1DResult.points.length} pts)`,
-                            provenanceFooter: `MFC Lab · Normalized to projected anode area A_a · ${new Date().toISOString().slice(0, 10)}`,
+                            provenanceFooter:
+                              locale === 'pl'
+                                ? `MFC Lab · Normalizacja do rzutowanej powierzchni anody A_a · ${new Date().toISOString().slice(0, 10)}`
+                                : `MFC Lab · Normalized to projected anode area A_a · ${new Date().toISOString().slice(0, 10)}`,
                           }
                         )
                       }
@@ -874,7 +877,10 @@ export function SweepsCompareTab({
                           {
                             title: `${dict.params[sweep2DResult.xParam]} × ${dict.params[sweep2DResult.yParam]}`,
                             subtitle: `${dict.metrics2D[sweep2DResult.metric]} · ${sweep2DResult.topology} (${sweep2DResult.fidelity})`,
-                            provenanceFooter: `MFC Lab 2D Sweep · Palette: ${palette2D}`,
+                            provenanceFooter:
+                              locale === 'pl'
+                                ? `MFC Lab · Przemiatanie 2D · Paleta: ${palette2D}`
+                                : `MFC Lab 2D Sweep · Palette: ${palette2D}`,
                           }
                         )
                       }
@@ -1131,7 +1137,12 @@ export function SweepsCompareTab({
                         {
                           title: `${dict.matrix.title}: ${dict.matrix.categories[matrixResult.category]}`,
                           subtitle: `${matrixResult.heldConstant.topology} · ${matrixResult.heldConstant.fidelity} · R_ext=${matrixResult.heldConstant.externalResistanceOhm} Ω`,
-                          provenanceFooter: matrixResult.controlledConditionsNotice,
+                          provenanceFooter:
+                            locale === 'pl'
+                              ? matrixResult.category === 'cathode'
+                                ? dict.matrix.controlledNoticeCathode
+                                : dict.matrix.controlledNoticeGeneral
+                              : matrixResult.controlledConditionsNotice,
                         }
                       )
                     }
@@ -1345,7 +1356,10 @@ export function SweepsCompareTab({
                                 exportPublicationSvg(svgRibbonRef.current, 'mfc-lab-uncertainty-ribbon.svg', {
                                   title: dict.uncertainty.ribbonTitle,
                                   subtitle: `LHS N=${uncResult.completedSamples}, ${dict.uncertainty.seedShort}=${uncResult.seed} · ${uncResult.topology} (${uncResult.fidelity})`,
-                                  provenanceFooter: uncResult.disclosureEn,
+                                  provenanceFooter:
+                                    locale === 'pl'
+                                      ? dict.uncertainty.subtitle
+                                      : uncResult.disclosureEn,
                                 })
                               }
                             >
