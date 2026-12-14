@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { getMicrobe } from '../../data/catalogs/microbes.ts';
 import type { Locale } from '../../i18n/types.ts';
 import {
@@ -6,6 +6,7 @@ import {
   buildColormapCssGradient,
   extractL2FieldMeta,
 } from '../../scene/overlays/l2Colormaps.ts';
+import { formatLocaleFixed } from '../../scene/sceneCopy.ts';
 import type { L2FieldKey, StudioTheme } from '../../scene/types.ts';
 import type {
   HistoryPoint,
@@ -31,9 +32,12 @@ export interface ShowcaseHudProps {
   locale: Locale;
   studioTheme: StudioTheme;
   use2D: boolean;
+  /** Optional eco/software blur reduction flag */
+  lowBlur?: boolean;
   cleanMode: boolean;
   autoLoop: boolean;
-  autoLoopProgress: number;
+  /** Deprecated optional progress prop retained for backwards compatibility (progress is CSS-animated) */
+  autoLoopProgress?: number;
   isFullscreen: boolean;
   anatomyView: 'exploded' | 'cutaway';
   activeL2Field: Exclude<L2FieldKey, 'off'>;
@@ -42,6 +46,10 @@ export interface ShowcaseHudProps {
   limitingDiagnosis: LimitingMechanismDiagnosis;
   optimalResistanceOhm: number | null;
   experiment: ExperimentDomainState;
+  /** Non-destructive Band 2 preservation indicator when entering Ch 6 with an active Lab run */
+  band2PreservedNotice?: boolean;
+  /** True when Ch 6 demo snapshot will automatically restore user's Band 2 run on exit */
+  band2DemoRestorePending?: boolean;
   onSelectChapter: (index: number) => void;
   onPrevChapter: () => void;
   onNextChapter: () => void;
@@ -158,7 +166,7 @@ function TimelapseSparkline({
         viewBox={`0 0 ${w} ${h}`}
         className="sc-sparkline-svg"
         role="img"
-        aria-label="30-day startup trajectory sparkline"
+        aria-label={ui.ariaSparkline}
       >
         <line x1={padX} y1={h - padY} x2={w - padX} y2={h - padY} className="sc-spark-axis" />
         <line x1={padX} y1={h * 0.5} x2={w - padX} y2={h * 0.5} className="sc-spark-grid" />
@@ -176,9 +184,9 @@ export function ShowcaseHud({
   locale,
   studioTheme,
   use2D,
+  lowBlur = false,
   cleanMode,
   autoLoop,
-  autoLoopProgress,
   isFullscreen,
   anatomyView,
   activeL2Field,
@@ -187,6 +195,8 @@ export function ShowcaseHud({
   limitingDiagnosis,
   optimalResistanceOhm,
   experiment,
+  band2PreservedNotice = false,
+  band2DemoRestorePending = false,
   onSelectChapter,
   onPrevChapter,
   onNextChapter,
@@ -213,6 +223,16 @@ export function ShowcaseHud({
   const ui = SHOWCASE_UI[locale];
   const copy = chapter.copy[locale];
   const chapterId: ShowcaseChapterId = chapter.id;
+  const activeStepBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Keep active chapter pill cleanly scrolled into view on narrow mobile screens
+  useEffect(() => {
+    activeStepBtnRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      inline: 'nearest',
+      block: 'nearest',
+    });
+  }, [chapterIndex]);
 
   const isOcv = !Number.isFinite(config.externalResistanceOhm);
   const rExtSliderVal = isOcv
@@ -253,141 +273,150 @@ export function ShowcaseHud({
   }
 
   return (
-    <div className="sc-hud-layer" data-testid="showcase-hud">
-      {/* Top Floating Exhibition Header Bar (strictly single-row on desktop) */}
-      <header className="sc-topbar">
-        <div className="sc-topbar-left">
-          <span className="sc-wordmark">{ui.wordmark}</span>
-          <span className="sc-chapter-counter">
-            0{chapterIndex + 1} / 0{SHOWCASE_CHAPTERS.length}
-          </span>
-          <span className={`sc-fidelity-pill fid-${config.fidelity}`}>
-            {ui.fidelityLabels[config.fidelity]}
-          </span>
-        </div>
-
-        <div className="sc-topbar-actions">
-          <button
-            type="button"
-            className={`sc-glass-btn ${autoLoop ? 'is-active' : ''}`}
-            data-testid="showcase-autoloop-btn"
-            aria-pressed={autoLoop}
-            title={ui.autoLoopTitle}
-            onClick={onToggleAutoLoop}
-          >
-            <span>{autoLoop ? '❚❚' : '↻'}</span>
-            <span>{ui.autoLoop}</span>
-            {autoLoop && (
-              <span
-                className="sc-autoloop-bar"
-                style={{ transform: `scaleX(${Math.min(1, Math.max(0, autoLoopProgress))})` }}
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="sc-glass-btn"
-            data-testid="showcase-clean-btn"
-            title={`${ui.cleanProjection} (H)`}
-            onClick={onToggleCleanMode}
-          >
-            {ui.cleanProjection} <kbd>H</kbd>
-          </button>
-
-          <button
-            type="button"
-            className="sc-glass-btn sc-icon-only-sm"
-            data-testid="showcase-fullscreen-btn"
-            aria-label={isFullscreen ? ui.exitFullscreen : ui.fullscreen}
-            title={`${isFullscreen ? ui.exitFullscreen : ui.fullscreen} (F)`}
-            onClick={onToggleFullscreen}
-          >
-            {isFullscreen ? '⤡' : '⤢'}
-          </button>
-
-          <div className="sc-seg-group" role="group" aria-label="Theme">
-            <button
-              type="button"
-              className={studioTheme === 'light' ? 'active' : ''}
-              aria-pressed={studioTheme === 'light'}
-              aria-label={ui.lightTheme}
-              title={ui.lightTheme}
-              onClick={() => onToggleTheme('light')}
-            >
-              ☀
-            </button>
-            <button
-              type="button"
-              className={studioTheme === 'dark' ? 'active' : ''}
-              aria-pressed={studioTheme === 'dark'}
-              aria-label={ui.darkTheme}
-              title={ui.darkTheme}
-              onClick={() => onToggleTheme('dark')}
-            >
-              ☾
-            </button>
+    <div
+      className={`sc-hud-layer ${lowBlur ? 'is-low-blur' : ''}`}
+      data-testid="showcase-hud"
+    >
+      {/* Top Flex Stack: Header Bar + Non-Overlapping Centered Honesty Banner */}
+      <div className="sc-top-stack">
+        <header className="sc-topbar">
+          <div className="sc-topbar-left">
+            <span className="sc-wordmark">{ui.wordmark}</span>
+            <span className="sc-chapter-counter">
+              0{chapterIndex + 1} / 0{SHOWCASE_CHAPTERS.length}
+            </span>
+            <span className={`sc-fidelity-pill fid-${config.fidelity}`}>
+              {ui.fidelityLabels[config.fidelity]}
+            </span>
           </div>
 
-          <div className="sc-seg-group" role="group" aria-label="Language">
+          <div className="sc-topbar-actions">
             <button
               type="button"
-              className={locale === 'pl' ? 'active' : ''}
-              aria-pressed={locale === 'pl'}
-              onClick={() => onChangeLocale('pl')}
+              className={`sc-glass-btn ${autoLoop ? 'is-active' : ''}`}
+              data-testid="showcase-autoloop-btn"
+              aria-pressed={autoLoop}
+              title={ui.autoLoopTitle}
+              onClick={onToggleAutoLoop}
             >
-              PL
+              <span>{autoLoop ? '❚❚' : '↻'}</span>
+              <span>{ui.autoLoop}</span>
+              {autoLoop && (
+                <span key={chapterIndex} className="sc-autoloop-bar is-running" />
+              )}
             </button>
+
             <button
               type="button"
-              className={locale === 'en' ? 'active' : ''}
-              aria-pressed={locale === 'en'}
-              onClick={() => onChangeLocale('en')}
+              className="sc-glass-btn"
+              data-testid="showcase-clean-btn"
+              title={`${ui.cleanProjection} (H)`}
+              onClick={onToggleCleanMode}
             >
-              EN
+              {ui.cleanProjection} <kbd>H</kbd>
+            </button>
+
+            <button
+              type="button"
+              className="sc-glass-btn sc-icon-only-sm"
+              data-testid="showcase-fullscreen-btn"
+              aria-label={isFullscreen ? ui.exitFullscreen : ui.fullscreen}
+              title={`${isFullscreen ? ui.exitFullscreen : ui.fullscreen} (F)`}
+              onClick={onToggleFullscreen}
+            >
+              {isFullscreen ? '⤡' : '⤢'}
+            </button>
+
+            <div className="sc-seg-group" role="group" aria-label={ui.ariaThemeGroup}>
+              <button
+                type="button"
+                className={studioTheme === 'light' ? 'active' : ''}
+                aria-pressed={studioTheme === 'light'}
+                aria-label={ui.lightTheme}
+                title={ui.lightTheme}
+                onClick={() => onToggleTheme('light')}
+              >
+                ☀
+              </button>
+              <button
+                type="button"
+                className={studioTheme === 'dark' ? 'active' : ''}
+                aria-pressed={studioTheme === 'dark'}
+                aria-label={ui.darkTheme}
+                title={ui.darkTheme}
+                onClick={() => onToggleTheme('dark')}
+              >
+                ☾
+              </button>
+            </div>
+
+            <div className="sc-seg-group" role="group" aria-label={ui.ariaLanguageGroup}>
+              <button
+                type="button"
+                className={locale === 'pl' ? 'active' : ''}
+                aria-pressed={locale === 'pl'}
+                onClick={() => onChangeLocale('pl')}
+              >
+                PL
+              </button>
+              <button
+                type="button"
+                className={locale === 'en' ? 'active' : ''}
+                aria-pressed={locale === 'en'}
+                onClick={() => onChangeLocale('en')}
+              >
+                EN
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="sc-glass-btn sc-exit-btn"
+              data-testid="showcase-exit-btn"
+              title={ui.exitTitle}
+              onClick={onExit}
+            >
+              {ui.exitToLab} <kbd>Esc</kbd>
             </button>
           </div>
+        </header>
 
-          <button
-            type="button"
-            className="sc-glass-btn sc-exit-btn"
-            data-testid="showcase-exit-btn"
-            title={ui.exitTitle}
-            onClick={onExit}
-          >
-            {ui.exitToLab} <kbd>Esc</kbd>
-          </button>
-        </div>
-      </header>
-
-      {/* Dedicated Centered Scientific Honesty Banner (never causes topbar wrapping) */}
-      {chapterId === 'micro-eet' && (
-        <div className="sc-honesty-slot">
-          <div className="sc-honesty-banner is-schematic" data-testid="showcase-micro-honesty-badge">
-            <span className="sc-honesty-dot" aria-hidden="true" />
-            <span>{ui.microHonestyBadge}</span>
+        {/* Centered Scientific Honesty Banner in Normal Flex Flow (ZERO collision on mobile!) */}
+        {chapterId === 'micro-eet' && (
+          <div className="sc-honesty-slot">
+            <div
+              className="sc-honesty-banner is-schematic"
+              data-testid="showcase-micro-honesty-badge"
+            >
+              <span className="sc-honesty-dot" aria-hidden="true" />
+              <span>{ui.microHonestyBadge}</span>
+            </div>
           </div>
-        </div>
-      )}
-      {chapterId === 'porous-l2' && (
-        <div className="sc-honesty-slot">
-          <div className="sc-honesty-banner is-l2" data-testid="showcase-l2-honesty-badge">
-            <span className="sc-honesty-dot" aria-hidden="true" />
-            <span>{ui.l2HonestyBadge}</span>
+        )}
+        {chapterId === 'porous-l2' && (
+          <div className="sc-honesty-slot">
+            <div className="sc-honesty-banner is-l2" data-testid="showcase-l2-honesty-badge">
+              <span className="sc-honesty-dot" aria-hidden="true" />
+              <span>{ui.l2HonestyBadge}</span>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Graceful 2D Mode Notice when WebGL2 is unavailable */}
-      {use2D && (
-        <div className="sc-2d-notice" role="status" data-testid="showcase-2d-notice">
-          <strong>{ui.fallback2dBanner}</strong>
-          <span>{ui.fallback2dSubtext}</span>
-        </div>
-      )}
+        {/* Graceful 2D Mode Notice when WebGL2 is unavailable */}
+        {use2D && (
+          <div className="sc-2d-notice" role="status" data-testid="showcase-2d-notice">
+            <strong>{ui.fallback2dBanner}</strong>
+            <span>{ui.fallback2dSubtext}</span>
+          </div>
+        )}
+      </div>
 
       {/* Left Floating Story & Interactive Controls Card */}
-      <aside className="sc-story-card" data-testid="showcase-story-card" data-chapter-id={chapterId}>
+      <aside
+        className="sc-story-card"
+        data-testid="showcase-story-card"
+        data-chapter-id={chapterId}
+      >
         <div className="sc-kicker">{copy.kicker}</div>
         <h1 className="sc-title">{copy.title}</h1>
         <p className="sc-summary">{copy.summary}</p>
@@ -405,11 +434,11 @@ export function ShowcaseHud({
           </div>
           <div className="sc-kpi-cell">
             <span>{ui.kpiCe}</span>
-            <strong>{cePct.toFixed(1)}%</strong>
+            <strong>{formatLocaleFixed(cePct, 1, locale)}%</strong>
           </div>
           <div className="sc-kpi-cell">
             <span>{ui.kpiCurrent}</span>
-            <strong>{(displaySnap.outputs.currentA * 1000).toFixed(2)} mA</strong>
+            <strong>{formatLocaleFixed(displaySnap.outputs.currentA * 1000, 2, locale)} mA</strong>
           </div>
         </div>
 
@@ -417,7 +446,7 @@ export function ShowcaseHud({
         {chapterId === 'anatomy' && (
           <div className="sc-chapter-controls" data-testid="showcase-ch2-controls">
             <div className="sc-control-row">
-              <div className="sc-pill-switch" role="group" aria-label="Anatomy cutaway mode">
+              <div className="sc-pill-switch" role="group" aria-label={ui.ariaAnatomyMode}>
                 <button
                   type="button"
                   className={anatomyView === 'exploded' ? 'active' : ''}
@@ -438,7 +467,7 @@ export function ShowcaseHud({
                 </button>
               </div>
 
-              <div className="sc-pill-switch" role="group" aria-label="Reactor topology">
+              <div className="sc-pill-switch" role="group" aria-label={ui.ariaReactorTopology}>
                 <button
                   type="button"
                   className={config.topology === 'air-cathode-mfc' ? 'active' : ''}
@@ -462,8 +491,9 @@ export function ShowcaseHud({
 
             <div className="sc-parts-list-box">
               <div className="sc-mini-label">
-                {ui.anatomyPartsTitle} · L_a {(config.anodeThicknessM * 1000).toFixed(1)} mm · d{' '}
-                {(config.electrodeSpacingM * 100).toFixed(1)} cm
+                {ui.anatomyPartsTitle} · L_a{' '}
+                {formatLocaleFixed(config.anodeThicknessM * 1000, 1, locale)} mm · d{' '}
+                {formatLocaleFixed(config.electrodeSpacingM * 100, 1, locale)} cm
               </div>
               <ul className="sc-parts-list">
                 {(config.topology === 'air-cathode-mfc'
@@ -563,6 +593,27 @@ export function ShowcaseHud({
                 <span className="seg-ohmic" style={{ width: `${pctOhmic}%` }} />
                 <span className="seg-cathode" style={{ width: `${pctCatAct + pctConc}%` }} />
               </div>
+              {/* Explicit Inline Color Legend Labels for Stacked Voltage Bar */}
+              <div className="sc-stacked-legend" data-testid="showcase-loss-bar-legend">
+                <span className="sc-seg-legend-item seg-term">
+                  <i aria-hidden="true" /> {ui.lossesSegTerm}{' '}
+                  <strong>{(losses.terminalVoltageV * 1000).toFixed(0)}</strong>
+                </span>
+                <span className="sc-seg-legend-item seg-anode">
+                  <i aria-hidden="true" /> {ui.lossesSegAnode}{' '}
+                  <strong>{(losses.anodeActivationLossV * 1000).toFixed(0)}</strong>
+                </span>
+                <span className="sc-seg-legend-item seg-ohmic">
+                  <i aria-hidden="true" /> {ui.lossesSegOhmic}{' '}
+                  <strong>{(losses.ohmicLossV * 1000).toFixed(0)}</strong>
+                </span>
+                <span className="sc-seg-legend-item seg-cathode">
+                  <i aria-hidden="true" /> {ui.lossesSegCathode}{' '}
+                  <strong>
+                    {((losses.cathodeActivationLossV + losses.concentrationLossV) * 1000).toFixed(0)}
+                  </strong>
+                </span>
+              </div>
               <div className="sc-regime-pill" data-testid="showcase-limiting-regime">
                 <span>{ui.lossesLimitingLabel}:</span>{' '}
                 <strong>{ui.regimeLabels[limitingDiagnosis.primaryMechanism]}</strong>
@@ -574,7 +625,7 @@ export function ShowcaseHud({
         {/* Chapter 5: Live L2 1D Field Selector + Thickness Slider + Material Compare */}
         {chapterId === 'porous-l2' && (
           <div className="sc-chapter-controls" data-testid="showcase-ch5-controls">
-            <div className="sc-l2-field-row" role="group" aria-label="L2 1D field">
+            <div className="sc-l2-field-row" role="group" aria-label={ui.ariaL2FieldGroup}>
               {L2_FIELDS.map((fk) => (
                 <button
                   key={fk}
@@ -605,7 +656,8 @@ export function ShowcaseHud({
                 <div className="sc-l2-axis">
                   <span>{ui.l2CollectorSide}</span>
                   <span>
-                    {ui.l2AnolyteSide} ({(config.anodeThicknessM * 1000).toFixed(1)} mm)
+                    {ui.l2AnolyteSide} (
+                    {formatLocaleFixed(config.anodeThicknessM * 1000, 1, locale)} mm)
                   </span>
                 </div>
               </div>
@@ -614,7 +666,7 @@ export function ShowcaseHud({
             <div className="sc-slider-header">
               <label htmlFor="sc-thickness-slider">{ui.l2ThicknessLabel}</label>
               <strong data-testid="showcase-thickness-readout">
-                {(config.anodeThicknessM * 1000).toFixed(1)} mm
+                {formatLocaleFixed(config.anodeThicknessM * 1000, 1, locale)} mm
               </strong>
             </div>
             <input
@@ -648,11 +700,15 @@ export function ShowcaseHud({
               <div className="sc-l2-metrics-row">
                 <span>
                   {ui.l2SolidDropLabel}:{' '}
-                  <strong>{(snapshot.l2Profile.solidOhmicDropV * 1000).toFixed(2)} mV</strong>
+                  <strong>
+                    {formatLocaleFixed(snapshot.l2Profile.solidOhmicDropV * 1000, 2, locale)} mV
+                  </strong>
                 </span>
                 <span>
                   {ui.l2IonicDropLabel}:{' '}
-                  <strong>{(snapshot.l2Profile.poreIonicDropV * 1000).toFixed(1)} mV</strong>
+                  <strong>
+                    {formatLocaleFixed(snapshot.l2Profile.poreIonicDropV * 1000, 1, locale)} mV
+                  </strong>
                 </span>
                 <span>
                   {ui.l2AnoxicLabel}:{' '}
@@ -663,9 +719,28 @@ export function ShowcaseHud({
           </div>
         )}
 
-        {/* Chapter 6: 30-Day Real Dynamic Startup Timelapse */}
+        {/* Chapter 6: 30-Day Real Dynamic Startup Timelapse (Band 2 state protected!) */}
         {chapterId === 'timelapse' && (
           <div className="sc-chapter-controls" data-testid="showcase-ch6-controls">
+            {band2PreservedNotice && (
+              <div className="sc-preserved-banner" data-testid="showcase-band2-preserved">
+                <span>{ui.timelapsePreservedTitle}</span>
+                <button
+                  type="button"
+                  className="sc-action-chip"
+                  data-testid="showcase-run-demo-btn"
+                  onClick={onTimelapseRestart}
+                >
+                  {ui.timelapsePreservedAction}
+                </button>
+              </div>
+            )}
+            {band2DemoRestorePending && (
+              <div className="sc-micro-note" data-testid="showcase-band2-restore-note">
+                {ui.timelapseDemoRestoresNote}
+              </div>
+            )}
+
             <div className="sc-control-row">
               <button
                 type="button"
@@ -684,13 +759,14 @@ export function ShowcaseHud({
                 ↺ {ui.timelapseRestart}
               </button>
               <span className="sc-day-badge" data-testid="showcase-timelapse-day">
-                {ui.timelapseDayPrefix} {expDays.toFixed(1)} / {experiment.durationDays}d
+                {ui.timelapseDayPrefix} {formatLocaleFixed(expDays, 1, locale)} /{' '}
+                {experiment.durationDays} {ui.timelapseDayShort}
               </span>
             </div>
 
             <input
               type="range"
-              aria-label="Timelapse day seek"
+              aria-label={ui.ariaTimelapseSeek}
               data-testid="showcase-timelapse-seek"
               min={0}
               max={experiment.durationDays}
@@ -703,27 +779,35 @@ export function ShowcaseHud({
               <span className="sc-mini-label">{ui.timelapseSpeedLabel}:</span>
               {(
                 [
-                  { mult: 43200, label: '0.5 d/s' },
-                  { mult: 86400, label: '1 d/s' },
-                  { mult: 172800, label: '2 d/s' },
+                  { mult: 43200, daysPerSec: 0.5 },
+                  { mult: 86400, daysPerSec: 1 },
+                  { mult: 172800, daysPerSec: 2 },
                 ] as const
-              ).map((sp) => (
-                <button
-                  key={sp.mult}
-                  type="button"
-                  className={`sc-field-pill ${experiment.speedMultiplier === sp.mult ? 'active' : ''}`}
-                  aria-pressed={experiment.speedMultiplier === sp.mult}
-                  onClick={() => onTimelapseSpeedChange(sp.mult)}
-                >
-                  {sp.label}
-                </button>
-              ))}
+              ).map((sp) => {
+                const label =
+                  sp.daysPerSec === 0.5
+                    ? `${formatLocaleFixed(0.5, 1, locale)} ${ui.timelapseSpeedUnit}`
+                    : `${sp.daysPerSec} ${ui.timelapseSpeedUnit}`;
+                return (
+                  <button
+                    key={sp.mult}
+                    type="button"
+                    className={`sc-field-pill ${experiment.speedMultiplier === sp.mult ? 'active' : ''}`}
+                    aria-pressed={experiment.speedMultiplier === sp.mult}
+                    onClick={() => onTimelapseSpeedChange(sp.mult)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="sc-l2-metrics-row">
               <span>
                 {ui.timelapseBiofilmLabel}:{' '}
-                <strong>{experiment.snapshot.biofilmThicknessUm.toFixed(1)} µm</strong>
+                <strong>
+                  {formatLocaleFixed(experiment.snapshot.biofilmThicknessUm, 1, locale)} µm
+                </strong>
               </span>
               <span>
                 {ui.timelapseCodRemoval}:{' '}
@@ -731,7 +815,9 @@ export function ShowcaseHud({
               </span>
               <span>
                 {ui.timelapseEnergy}:{' '}
-                <strong>{experiment.snapshot.state.cumulativeEnergyJ.toFixed(1)} J</strong>
+                <strong>
+                  {formatLocaleFixed(experiment.snapshot.state.cumulativeEnergyJ, 1, locale)} J
+                </strong>
               </span>
             </div>
 
@@ -746,41 +832,53 @@ export function ShowcaseHud({
       </aside>
 
       {/* Bottom Floating Chapter Progress Rail */}
-      <nav className="sc-bottom-rail" aria-label="Showcase chapters" data-testid="showcase-chapter-rail">
+      <nav
+        className="sc-bottom-rail"
+        aria-label={ui.ariaChapterNav}
+        data-testid="showcase-chapter-rail"
+      >
         <button
           type="button"
           className="sc-rail-nav"
           data-testid="showcase-prev-btn"
+          aria-label={ui.prevChapter}
           disabled={chapterIndex === 0}
           onClick={onPrevChapter}
         >
-          ← {ui.prevChapter}
+          <span aria-hidden="true">←</span>
+          <span className="sc-rail-nav-text"> {ui.prevChapter}</span>
         </button>
 
-        <div className="sc-chapter-steps">
-          {SHOWCASE_CHAPTERS.map((ch, idx) => (
-            <button
-              key={ch.id}
-              type="button"
-              className={`sc-step-pill ${idx === chapterIndex ? 'active' : ''} ${idx < chapterIndex ? 'visited' : ''}`}
-              aria-current={idx === chapterIndex ? 'step' : undefined}
-              data-testid={`showcase-step-${ch.id}`}
-              onClick={() => onSelectChapter(idx)}
-            >
-              <span className="sc-step-num">{idx + 1}</span>
-              <span className="sc-step-label">{ch.copy[locale].shortLabel}</span>
-            </button>
-          ))}
+        <div className="sc-chapter-steps-wrap">
+          <div className="sc-chapter-steps">
+            {SHOWCASE_CHAPTERS.map((ch, idx) => (
+              <button
+                key={ch.id}
+                ref={idx === chapterIndex ? activeStepBtnRef : undefined}
+                type="button"
+                className={`sc-step-pill ${idx === chapterIndex ? 'active' : ''} ${idx < chapterIndex ? 'visited' : ''}`}
+                aria-current={idx === chapterIndex ? 'step' : undefined}
+                aria-label={`${idx + 1}. ${ch.copy[locale].shortLabel}`}
+                data-testid={`showcase-step-${ch.id}`}
+                onClick={() => onSelectChapter(idx)}
+              >
+                <span className="sc-step-num">{idx + 1}</span>
+                <span className="sc-step-label">{ch.copy[locale].shortLabel}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
         <button
           type="button"
           className="sc-rail-nav"
           data-testid="showcase-next-btn"
+          aria-label={ui.nextChapter}
           disabled={chapterIndex === SHOWCASE_CHAPTERS.length - 1}
           onClick={onNextChapter}
         >
-          {ui.nextChapter} →
+          <span className="sc-rail-nav-text">{ui.nextChapter} </span>
+          <span aria-hidden="true">→</span>
         </button>
       </nav>
 

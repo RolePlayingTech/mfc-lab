@@ -49,9 +49,9 @@ export interface ProceduralPbrSet {
   readonly doubleSided?: boolean;
 }
 
-export function qualityToTextureSize(quality: GraphicsQuality): number {
+export function qualityToTextureSize(quality: GraphicsQuality, compactDevice = false): number {
   if (quality === 'eco') return 128;
-  if (quality === 'balanced') return 256;
+  if (quality === 'balanced' || compactDevice) return 256;
   return 512;
 }
 
@@ -1008,14 +1008,44 @@ function drawPemMembrane(
   }
 }
 
-function generatePbrSet(
+interface CachedCanvasBundle {
+  readonly colCanvas: HTMLCanvasElement;
+  readonly bumpCanvas: HTMLCanvasElement;
+  readonly roughCanvas: HTMLCanvasElement;
+  readonly alphaCanvas?: HTMLCanvasElement;
+  readonly repeatX: number;
+  readonly repeatY: number;
+  readonly metalness: number;
+  readonly roughness: number;
+  readonly bumpScale: number;
+  readonly alphaTest?: number;
+  readonly transparent?: boolean;
+  readonly doubleSided?: boolean;
+}
+
+/**
+ * Bounded module-level LRU cache of deterministic CPU-rendered 2D HTMLCanvasElement PBR maps.
+ * Persists across 2D <-> 3D / Canvas remounts so expensive procedural draws (e.g. Voronoi foam,
+ * granular packed beds, tangled felt fibers) never stall the main thread twice, while every
+ * WebGL CanvasTexture wrapper remains strictly owned and disposed by its active Canvas's
+ * ProceduralTexturePool (0 cross-context WebGL leaks).
+ */
+const MAX_SHARED_CANVAS_CACHE = 32;
+const sharedCanvasCache = new Map<string, CachedCanvasBundle>();
+
+function getOrGenerateCanvasBundle(
   kind: ProceduralMaterialKind,
   baseHex: string,
-  quality: GraphicsQuality
-): ProceduralPbrSet {
-  const isPixelLoopKind = kind === 'foam-carbon' || kind === 'foam-metal' || kind === 'granular';
-  const size = isPixelLoopKind ? Math.min(256, qualityToTextureSize(quality)) : qualityToTextureSize(quality);
-  const anisotropy = quality === 'high' ? 8 : quality === 'balanced' ? 4 : 1;
+  size: number
+): CachedCanvasBundle {
+  const cacheKey = `${size}|${kind}|${baseHex.toLowerCase()}`;
+  const cached = sharedCanvasCache.get(cacheKey);
+  if (cached) {
+    sharedCanvasCache.delete(cacheKey);
+    sharedCanvasCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const rng = createMulberry32(hashString(`${kind}|${baseHex}`));
   const base = hexToRgb(baseHex);
 
@@ -1038,8 +1068,8 @@ function generatePbrSet(
       drawClothTwill(size, base, cCol, cBump, cRough, rng);
       repeatX = 3;
       repeatY = 3;
-      metalness = 0.24;
-      roughness = 0.62;
+      metalness = 0.26;
+      roughness = 0.6;
       bumpScale = 0.022;
       break;
     case 'felt':
@@ -1054,16 +1084,16 @@ function generatePbrSet(
       drawCarbonPaper(size, base, cCol, cBump, cRough, rng);
       repeatX = 2.8;
       repeatY = 2.8;
-      metalness = 0.16;
-      roughness = 0.74;
+      metalness = 0.18;
+      roughness = 0.72;
       bumpScale = 0.014;
       break;
     case 'planar':
       drawMachinedGraphitePlate(size, base, cCol, cBump, cRough, rng);
       repeatX = 2;
       repeatY = 2;
-      metalness = 0.36;
-      roughness = 0.42;
+      metalness = 0.42;
+      roughness = 0.38;
       bumpScale = 0.008;
       break;
     case 'stainless-mesh': {
@@ -1161,8 +1191,8 @@ function generatePbrSet(
       drawCathodeCatalyst(size, base, cCol, cBump, cRough, rng);
       repeatX = 2.8;
       repeatY = 2.8;
-      metalness = 0.22;
-      roughness = 0.72;
+      metalness = 0.28;
+      roughness = 0.66;
       bumpScale = 0.018;
       break;
     case 'cathode-ptfe':
@@ -1215,19 +1245,69 @@ function generatePbrSet(
       break;
   }
 
-  return {
-    map: finalizeTexture(colCanvas, repeatX, repeatY, true, anisotropy),
-    bumpMap: finalizeTexture(bumpCanvas, repeatX, repeatY, false, anisotropy),
-    roughnessMap: finalizeTexture(roughCanvas, repeatX, repeatY, false, anisotropy),
-    ...(alphaCanvas
-      ? { alphaMap: finalizeTexture(alphaCanvas, repeatX, repeatY, false, anisotropy) }
-      : {}),
+  const bundle: CachedCanvasBundle = {
+    colCanvas,
+    bumpCanvas,
+    roughCanvas,
+    ...(alphaCanvas ? { alphaCanvas } : {}),
+    repeatX,
+    repeatY,
     metalness,
     roughness,
     bumpScale,
     ...(alphaTest !== undefined ? { alphaTest } : {}),
     ...(transparent !== undefined ? { transparent } : {}),
     ...(doubleSided !== undefined ? { doubleSided } : {}),
+  };
+
+  sharedCanvasCache.set(cacheKey, bundle);
+  while (sharedCanvasCache.size > MAX_SHARED_CANVAS_CACHE) {
+    const oldest = sharedCanvasCache.keys().next().value;
+    if (oldest === undefined) break;
+    sharedCanvasCache.delete(oldest);
+  }
+  return bundle;
+}
+
+function generatePbrSet(
+  kind: ProceduralMaterialKind,
+  baseHex: string,
+  quality: GraphicsQuality,
+  compactDevice = false
+): ProceduralPbrSet {
+  const isPixelLoopKind = kind === 'foam-carbon' || kind === 'foam-metal' || kind === 'granular';
+  const baseSize = qualityToTextureSize(quality, compactDevice);
+  const size = isPixelLoopKind ? Math.min(256, baseSize) : baseSize;
+  const anisotropy = quality === 'high' && !compactDevice ? 8 : quality === 'balanced' ? 4 : 1;
+  const bundle = getOrGenerateCanvasBundle(kind, baseHex, size);
+
+  return {
+    map: finalizeTexture(bundle.colCanvas, bundle.repeatX, bundle.repeatY, true, anisotropy),
+    bumpMap: finalizeTexture(bundle.bumpCanvas, bundle.repeatX, bundle.repeatY, false, anisotropy),
+    roughnessMap: finalizeTexture(
+      bundle.roughCanvas,
+      bundle.repeatX,
+      bundle.repeatY,
+      false,
+      anisotropy
+    ),
+    ...(bundle.alphaCanvas
+      ? {
+          alphaMap: finalizeTexture(
+            bundle.alphaCanvas,
+            bundle.repeatX,
+            bundle.repeatY,
+            false,
+            anisotropy
+          ),
+        }
+      : {}),
+    metalness: bundle.metalness,
+    roughness: bundle.roughness,
+    bumpScale: bundle.bumpScale,
+    ...(bundle.alphaTest !== undefined ? { alphaTest: bundle.alphaTest } : {}),
+    ...(bundle.transparent !== undefined ? { transparent: bundle.transparent } : {}),
+    ...(bundle.doubleSided !== undefined ? { doubleSided: bundle.doubleSided } : {}),
   };
 }
 
@@ -1248,10 +1328,12 @@ export class ProceduralTexturePool {
   private readonly cache = new Map<string, ProceduralPbrSet>();
   private readonly maxEntries: number;
   private currentQuality: GraphicsQuality;
+  private compactDevice: boolean;
 
-  constructor(quality: GraphicsQuality = 'high', maxEntries = 24) {
+  constructor(quality: GraphicsQuality = 'high', maxEntries = 24, compactDevice = false) {
     this.currentQuality = quality;
     this.maxEntries = maxEntries;
+    this.compactDevice = compactDevice;
   }
 
   public setQuality(quality: GraphicsQuality): void {
@@ -1265,7 +1347,7 @@ export class ProceduralTexturePool {
   }
 
   public get(kind: ProceduralMaterialKind, baseHex: string): ProceduralPbrSet {
-    const key = `${this.currentQuality}|${kind}|${baseHex.toLowerCase()}`;
+    const key = `${this.currentQuality}|${this.compactDevice ? 'c' : 'd'}|${kind}|${baseHex.toLowerCase()}`;
     const existing = this.cache.get(key);
     if (existing) {
       // Refresh LRU recency
@@ -1274,7 +1356,7 @@ export class ProceduralTexturePool {
       return existing;
     }
 
-    const created = generatePbrSet(kind, baseHex, this.currentQuality);
+    const created = generatePbrSet(kind, baseHex, this.currentQuality, this.compactDevice);
     this.cache.set(key, created);
 
     while (this.cache.size > this.maxEntries) {

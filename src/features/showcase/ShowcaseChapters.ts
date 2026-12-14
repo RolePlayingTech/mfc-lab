@@ -93,6 +93,13 @@ export interface ShowcaseUiStrings {
   readonly lossesPinCathode: string;
   readonly lossesPinLoad: string;
   readonly lossesBudgetTitle: string;
+  readonly lossesL0Model: string;
+  readonly lossesActShort: string;
+  readonly lossesConcShort: string;
+  readonly lossesSegTerm: string;
+  readonly lossesSegAnode: string;
+  readonly lossesSegOhmic: string;
+  readonly lossesSegCathode: string;
   readonly l2HonestyBadge: string;
   readonly l2ThicknessLabel: string;
   readonly l2MaterialCompare: string;
@@ -105,6 +112,8 @@ export interface ShowcaseUiStrings {
   readonly timelapsePause: string;
   readonly timelapseRestart: string;
   readonly timelapseDayPrefix: string;
+  readonly timelapseDayShort: string;
+  readonly timelapseSpeedUnit: string;
   readonly timelapseBiofilmLabel: string;
   readonly timelapseCodRemoval: string;
   readonly timelapseEnergy: string;
@@ -112,6 +121,17 @@ export interface ShowcaseUiStrings {
   readonly timelapseSparkVoltage: string;
   readonly timelapseSparkBiofilm: string;
   readonly timelapseSparkCod: string;
+  readonly timelapsePreservedTitle: string;
+  readonly timelapsePreservedAction: string;
+  readonly timelapseDemoRestoresNote: string;
+  readonly ariaSparkline: string;
+  readonly ariaThemeGroup: string;
+  readonly ariaLanguageGroup: string;
+  readonly ariaAnatomyMode: string;
+  readonly ariaReactorTopology: string;
+  readonly ariaL2FieldGroup: string;
+  readonly ariaTimelapseSeek: string;
+  readonly ariaChapterNav: string;
   readonly fallback2dBanner: string;
   readonly fallback2dSubtext: string;
   readonly fidelityLabels: Readonly<Record<'L0' | 'L1' | 'L2', string>>;
@@ -140,7 +160,7 @@ export const SHOWCASE_CHAPTERS: readonly ShowcaseChapterDef[] = [
         kicker: 'Rozdział 1 · Przegląd',
         title: 'Żywa bateria mikrobiologiczna',
         summary:
-          'Bakterie elektrogeniczne na beztlenowej anodzie utleniają materię organiczną (COD) ze ścieków, oddając elektrony do obwodu zewnętrznego i wytwarzając prąd.',
+          'Bakterie elektrogenne na beztlenowej anodzie utleniają materię organiczną ChZT (COD) ze ścieków, oddając elektrony do obwodu zewnętrznego i wytwarzając prąd.',
         insight:
           'Na otwartej katodzie powietrznej jony zamykają obwód wewnątrz elektrolitu, a tlen z powietrza ulega redukcji do wody bez kosztownego napowietrzania.',
       },
@@ -190,9 +210,9 @@ export const SHOWCASE_CHAPTERS: readonly ShowcaseChapterDef[] = [
         kicker: 'Rozdział 3 · Bioelektrochemia',
         title: 'Podróż do mikroskali EET',
         summary:
-          'Zbliż się do splotu włókien węglowych, gdzie komórki elektrogeniczne w macierzy hydrożelu EPS przekazują elektrony oddechowe bezpośrednio na anodę.',
+          'Zbliż się do splotu włókien węglowych, gdzie komórki elektrogenne w macierzy hydrożelu EPS przekazują elektrony oddechowe bezpośrednio na anodę.',
         insight:
-          'Przełączaj mikroorganizmy poniżej, aby porównać nanoprzewody, cytochromy z flawinami, fenazyny i konsorcja syntroficzne wraz z rzeczywistym wynikiem solwera.',
+          'Przełączaj mikroorganizmy poniżej, aby porównać nanodruty, cytochromy z flawinami, fenazyny i konsorcja syntroficzne wraz z rzeczywistym wynikiem solwera.',
       },
     },
   },
@@ -231,7 +251,7 @@ export const SHOWCASE_CHAPTERS: readonly ShowcaseChapterDef[] = [
         kicker: 'Chapter 5 · 1D FVM Solver',
         title: 'Inside the Porous Anode',
         summary:
-          'The live L2 finite-volume solver resolves coupled substrate diffusion S(x), dissolved O₂ intrusion, solid/ionic potentials, and volumetric current j_F(x) across x ∈ [0, L_a].',
+          'The live L2 finite-volume solver resolves coupled substrate diffusion S(x), dissolved O₂ intrusion, solid/ionic potentials, and volumetric current i_v(x) across x ∈ [0, L_a].',
         insight:
           'Sweep anode thickness L_a and compare porous materials to witness the real tradeoff between internal surface area, pore diffusion, and ohmic potential drop.',
       },
@@ -240,7 +260,7 @@ export const SHOWCASE_CHAPTERS: readonly ShowcaseChapterDef[] = [
         kicker: 'Rozdział 5 · Solwer 1D FVM',
         title: 'Wewnątrz porowatej anody',
         summary:
-          'Solwer L2 objętości skończonych rozwiązuje sprzężoną dyfuzję substratu S(x), penetrację O₂, potencjały φ_s/φ_l i prąd objętościowy j_F(x) na osi x ∈ [0, L_a].',
+          'Solwer L2 objętości skończonych rozwiązuje sprzężoną dyfuzję substratu S(x), penetrację O₂, potencjały φ_s/φ_l i prąd objętościowy i_v(x) na osi x ∈ [0, L_a].',
         insight:
           'Zmieniaj grubość anody L_a i porównuj materiały, aby zobaczyć rzeczywisty kompromis między powierzchnią wewnętrzną, dyfuzją w porach a spadkiem omowym.',
       },
@@ -265,9 +285,9 @@ export const SHOWCASE_CHAPTERS: readonly ShowcaseChapterDef[] = [
         kicker: 'Rozdział 6 · Dynamika',
         title: '30-dniowy rozruch biofilmu',
         summary:
-          'Obserwuj rzeczywistą symulację czasową od świeżego zaszczepienia przez fazę adaptacji, wzrost grubości biofilmu δ_b(t) i usuwanie COD przez 30 symulowanych dni.',
+          'Obserwuj rzeczywistą symulację czasową od świeżego zaszczepienia przez fazę adaptacji, wzrost grubości biofilmu δ_b(t) i usuwanie ChZT przez 30 symulowanych dni.',
         insight:
-          'Każda klatka pochodzi bezpośrednio z solwera w tle — synchronizując grubość biofilmu, barwę elektrolitu COD, ekran OLED i uzysk energii.',
+          'Każda klatka pochodzi bezpośrednio z solwera w tle — synchronizując grubość biofilmu, barwę elektrolitu ChZT, ekran OLED i uzysk energii.',
       },
     },
   },
@@ -281,7 +301,7 @@ export const SHOWCASE_MICROBE_PRESETS: readonly ShowcaseMicrobePreset[] = [
     shortName: 'Geobacter PCA',
     mechanismLabel: {
       en: 'Conductive pili / nanowires',
-      pl: 'Przewodzące pili / nanoprzewody',
+      pl: 'Przewodzące pili / nanodruty',
     },
     mechanismDetail: {
       en: 'Conductive cytochrome/pilus filaments bridge distal biofilm layers directly to carbon fibers.',
@@ -309,7 +329,7 @@ export const SHOWCASE_MICROBE_PRESETS: readonly ShowcaseMicrobePreset[] = [
     shortName: 'Pseudomonas PA14',
     mechanismLabel: {
       en: 'Phenazine redox mediators',
-      pl: 'Mediary redoks (fenazyny)',
+      pl: 'Mediatory redoks (fenazyny)',
     },
     mechanismDetail: {
       en: 'Self-secreted soluble phenazine molecules cycle electrons between planktonic/biofilm cells and carbon.',
@@ -327,7 +347,7 @@ export const SHOWCASE_MICROBE_PRESETS: readonly ShowcaseMicrobePreset[] = [
     },
     mechanismDetail: {
       en: 'Fermenters break complex wastewater COD into acetate intermediates consumed by inner electrogens.',
-      pl: 'Bakterie fermentacyjne rozkładają złożony COD na octan wykorzystywany przez elektrogeny przy anodzie.',
+      pl: 'Bakterie fermentacyjne rozkładają złożone ChZT na octan wykorzystywany przez elektrogeny przy anodzie.',
     },
   },
 ] as const;
@@ -369,32 +389,34 @@ export function getShowcaseCameraPose(
   const isAir = topology === 'air-cathode-mfc';
   switch (chapterId) {
     case 'hero':
+      // Framed cleanly so benchtop OLED module sits completely above bottom chapter rail
       return isAir
-        ? { pos: [1.75, 1.52, 4.48], target: [-0.28, -0.05, 0.14] }
-        : { pos: [2.15, 1.68, 4.88], target: [-0.28, -0.05, 0.14] };
+        ? { pos: [1.92, 1.72, 5.05], target: [-0.26, -0.24, 0.12] }
+        : { pos: [-2.18, 1.84, 5.38], target: [0.12, -0.24, 0.12] };
     case 'anatomy':
       if (anatomyView === 'cutaway') {
         return isAir
           ? { pos: [0.95, 0.68, 4.46], target: [-0.2, -0.06, 0.12] }
-          : { pos: [0.9, 0.68, 4.78], target: [-0.2, -0.06, 0.12] };
+          : { pos: [-0.88, 0.68, 4.82], target: [0.12, -0.06, 0.12] };
       }
       return isAir
         ? { pos: [3.22, 2.22, 6.45], target: [-0.12, -0.04, 0.14] }
-        : { pos: [3.35, 2.34, 6.85], target: [-0.12, -0.04, 0.14] };
+        : { pos: [-3.28, 2.34, 6.85], target: [0.1, -0.04, 0.14] };
     case 'micro-eet':
       return { pos: [1.62, 1.14, 2.74], target: [-0.28, 0.14, 0.02] };
     case 'losses':
+      // Extra vertical headroom so elevated 3D loss callout pins clear the top tie-rod
       return isAir
-        ? { pos: [1.34, 1.04, 5.48], target: [-0.28, -0.02, 0.12] }
-        : { pos: [1.44, 1.12, 5.88], target: [-0.28, -0.02, 0.12] };
+        ? { pos: [1.4, 1.18, 5.95], target: [-0.24, 0.1, 0.12] }
+        : { pos: [-1.46, 1.24, 6.28], target: [0.22, 0.1, 0.12] };
     case 'porous-l2':
       return isAir
         ? { pos: [0.62, 0.64, 4.12], target: [-0.36, -0.04, 0.1] }
-        : { pos: [0.42, 0.66, 4.48], target: [-0.52, -0.04, 0.1] };
+        : { pos: [-0.62, 0.68, 4.54], target: [-0.36, -0.04, 0.1] };
     case 'timelapse':
       return isAir
-        ? { pos: [1.56, 1.08, 4.76], target: [-0.24, -0.02, 0.14] }
-        : { pos: [1.7, 1.14, 5.14], target: [-0.24, -0.02, 0.14] };
+        ? { pos: [1.62, 1.18, 4.92], target: [-0.24, -0.1, 0.14] }
+        : { pos: [-1.76, 1.22, 5.24], target: [0.16, -0.1, 0.14] };
   }
 }
 
@@ -452,6 +474,13 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     lossesPinCathode: 'Cathode η_act,c + η_conc,c',
     lossesPinLoad: 'Precision Load V_term',
     lossesBudgetTitle: 'Live voltage balance',
+    lossesL0Model: 'L0 circuit model',
+    lossesActShort: 'act',
+    lossesConcShort: 'conc',
+    lossesSegTerm: 'V_term',
+    lossesSegAnode: 'η_an',
+    lossesSegOhmic: 'I·R_Ω',
+    lossesSegCathode: 'η_cat',
     l2HonestyBadge: '1D Computed L2 Profile (N=40) — not a 3D CFD solution',
     l2ThicknessLabel: 'Anode thickness L_a',
     l2MaterialCompare: 'Quick material compare',
@@ -464,6 +493,8 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     timelapsePause: 'Pause',
     timelapseRestart: 'Restart Day 0',
     timelapseDayPrefix: 'Day',
+    timelapseDayShort: 'd',
+    timelapseSpeedUnit: 'd/s',
     timelapseBiofilmLabel: 'Biofilm δ_b',
     timelapseCodRemoval: 'COD removed',
     timelapseEnergy: 'Energy',
@@ -471,6 +502,17 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     timelapseSparkVoltage: 'V(t)',
     timelapseSparkBiofilm: 'δ_b(t)',
     timelapseSparkCod: 'COD(t)',
+    timelapsePreservedTitle: 'Active Lab experiment preserved (not wiped)',
+    timelapsePreservedAction: 'Run 30d demo',
+    timelapseDemoRestoresNote: 'Your Lab run will be restored automatically on exit.',
+    ariaSparkline: '30-day startup trajectory sparkline',
+    ariaThemeGroup: 'Studio theme',
+    ariaLanguageGroup: 'Interface language',
+    ariaAnatomyMode: 'Anatomy cutaway mode',
+    ariaReactorTopology: 'Reactor topology',
+    ariaL2FieldGroup: 'L2 1D spatial field',
+    ariaTimelapseSeek: 'Timelapse day seek',
+    ariaChapterNav: 'Showcase chapters',
     fallback2dBanner: 'Showcase 2D Schematic Mode (WebGL2 unavailable)',
     fallback2dSubtext:
       'Interactive story chapters and live solver controls remain fully functional using the accessible 2D reactor view.',
@@ -499,7 +541,7 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     l2FieldLabels: {
       substrate: 'S(x)',
       oxygen: 'O₂(x)',
-      current: 'j_F(x)',
+      current: 'i_v(x)',
       phi_s: 'φ_s',
       phi_l: 'φ_l',
     },
@@ -524,7 +566,7 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     kpiPower: 'Moc P/A_a',
     kpiCe: 'Wyd. kulomb.',
     kpiCurrent: 'Prąd I',
-    anatomyExploded: 'Rozstrzelony',
+    anatomyExploded: 'Rozłożony',
     anatomyCutaway: 'Przekrój',
     anatomyAirCathode: 'Katoda powietrzna',
     anatomyHCell: 'Dwukomorowe H-Cell',
@@ -557,25 +599,45 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     lossesPinCathode: 'Katoda η_act,c + η_conc,c',
     lossesPinLoad: 'Obciążenie V_term',
     lossesBudgetTitle: 'Bilans napięcia na żywo',
+    lossesL0Model: 'Model obwodowy L0',
+    lossesActShort: 'akt.',
+    lossesConcShort: 'stęż.',
+    lossesSegTerm: 'V_term',
+    lossesSegAnode: 'η_an',
+    lossesSegOhmic: 'I·R_Ω',
+    lossesSegCathode: 'η_kat',
     l2HonestyBadge: 'Obliczony profil 1D L2 (N=40) — nie jest symulacją 3D CFD',
     l2ThicknessLabel: 'Grubość anody L_a',
     l2MaterialCompare: 'Szybkie porównanie materiałów',
     l2CollectorSide: 'x = 0 (kolektor)',
     l2AnolyteSide: 'x = L_a (anolit)',
     l2AnoxicLabel: 'Strefa beztlenowa',
-    l2SolidDropLabel: 'Spadek Δφ_s',
-    l2IonicDropLabel: 'Spadek Δφ_l',
+    l2SolidDropLabel: 'Spadek w matrycy Δφ_s',
+    l2IonicDropLabel: 'Spadek w porach Δφ_l',
     timelapsePlay: 'Start',
     timelapsePause: 'Pauza',
     timelapseRestart: 'Restart Dzień 0',
     timelapseDayPrefix: 'Dzień',
+    timelapseDayShort: 'd',
+    timelapseSpeedUnit: 'd/s',
     timelapseBiofilmLabel: 'Biofilm δ_b',
-    timelapseCodRemoval: 'Usunięty COD',
+    timelapseCodRemoval: 'Usunięte ChZT',
     timelapseEnergy: 'Energia',
     timelapseSpeedLabel: 'Tempo',
     timelapseSparkVoltage: 'V(t)',
     timelapseSparkBiofilm: 'δ_b(t)',
-    timelapseSparkCod: 'COD(t)',
+    timelapseSparkCod: 'ChZT(t)',
+    timelapsePreservedTitle: 'Aktywny eksperyment z Lab zachowany (bez resetu)',
+    timelapsePreservedAction: 'Uruchom demo 30 d',
+    timelapseDemoRestoresNote: 'Twój przebieg z Lab zostanie automatycznie przywrócony przy wyjściu.',
+    ariaSparkline: 'Wykres 30-dniowego rozruchu biofilmu',
+    ariaThemeGroup: 'Motyw studia',
+    ariaLanguageGroup: 'Język interfejsu',
+    ariaAnatomyMode: 'Widok anatomii reaktora',
+    ariaReactorTopology: 'Topologia reaktora',
+    ariaL2FieldGroup: 'Pole przestrzenne 1D L2',
+    ariaTimelapseSeek: 'Suwak dnia symulacji',
+    ariaChapterNav: 'Rozdziały pokazu',
     fallback2dBanner: 'Tryb pokazu 2D (brak akceleracji WebGL2)',
     fallback2dSubtext:
       'Rozdziały narracyjne i sterowanie solwerem działają w pełni z dostępnym schematem 2D reaktora.',
@@ -586,7 +648,7 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     },
     regimeLabels: {
       open_circuit: 'Obwód otwarty (brak prądu)',
-      bio_or_cod_supply_limited: 'Ograniczenie podażą COD / biologią',
+      bio_or_cod_supply_limited: 'Ograniczenie podażą ChZT / biologią',
       cathode_o2_transport_limited: 'Ograniczenie transportem O₂ na katodzie',
       external_load_dominated: 'Dominacja oporu zewnętrznego R_ext',
       ohmic_limited: 'Ograniczenie oporem omowym',
@@ -604,7 +666,7 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     l2FieldLabels: {
       substrate: 'S(x)',
       oxygen: 'O₂(x)',
-      current: 'j_F(x)',
+      current: 'i_v(x)',
       phi_s: 'φ_s',
       phi_l: 'φ_l',
     },

@@ -1,20 +1,38 @@
-import type { KeyboardEvent } from 'react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
 import { getAnodeMaterial, getGdl, getMembraneMaterial } from '../data/catalogs/materials.ts';
 import type { TranslationDictionary } from '../i18n/types.ts';
 import { resolveElectrodeAreas, resolveMembraneSeparator } from '../simulation/engine.ts';
-import { separatorSchematicThickness } from './separatorSchematic.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
-import { extractL2FieldMeta, sampleScientificColormap } from './overlays/l2Colormaps.ts';
-import type { ReactorPartId, StudioTheme } from './types.ts';
+import {
+  type ActiveL2FieldKey,
+  buildColormapCssGradient,
+  computeL2ActiveZoneMetrics,
+  extractL2FieldMeta,
+  sampleScientificColormap,
+} from './overlays/l2Colormaps.ts';
+import { formatLocaleFixed, SCENE_COPY } from './sceneCopy.ts';
+import { separatorSchematicThickness } from './separatorSchematic.ts';
+import type { ReactorPartId, SceneVisualMode, StudioTheme } from './types.ts';
+import './scene-overlays.css';
 
-interface Reactor2DFallbackProps {
+export interface Reactor2DFallbackProps {
   config: SimulationConfig;
   snapshot: SimulationSnapshot;
   studioTheme: StudioTheme;
   selectedPart: ReactorPartId | null;
   onSelectPart: (part: ReactorPartId) => void;
   t: TranslationDictionary;
+  /** Optional scene visual mode (defaults to 'flow' for schematic transport cues) */
+  visualMode?: SceneVisualMode;
 }
+
+const L2_2D_FIELDS: readonly { key: ActiveL2FieldKey; label: string }[] = [
+  { key: 'substrate', label: 'S(x)' },
+  { key: 'oxygen', label: 'O₂(x)' },
+  { key: 'current', label: 'i_v(x)' },
+  { key: 'phi_s', label: 'φ_s' },
+  { key: 'phi_l', label: 'φ_l' },
+];
 
 function resolve2DAnodePatternId(materialId: string, structureClass: string): string {
   if (materialId === 'stainless-mesh') return 'url(#pat-2d-mesh)';
@@ -33,17 +51,33 @@ export function Reactor2DFallback({
   selectedPart,
   onSelectPart,
   t,
+  visualMode = 'flow',
 }: Reactor2DFallbackProps) {
+  const [activeL2Field, setActiveL2Field] = useState<ActiveL2FieldKey>('substrate');
+
+  const locale: 'en' | 'pl' =
+    typeof document !== 'undefined' && document.documentElement.lang?.toLowerCase().startsWith('pl')
+      ? 'pl'
+      : t.units.codShort === 'ChZT'
+        ? 'pl'
+        : 'en';
+  const copy = SCENE_COPY[locale];
+
   const isLight = studioTheme === 'light';
   const isAirCathode = config.topology === 'air-cathode-mfc';
   const voltageMv = (snapshot.outputs.voltageV * 1000).toFixed(1);
   const currentMa = (snapshot.outputs.currentA * 1000).toFixed(2);
   const powerDensityMw = (snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1);
   const codMgL = (snapshot.state.codKgPerM3 * 1000).toFixed(0);
+  const hasFlow = visualMode === 'flow' && snapshot.outputs.currentA > 1e-6;
+
   const biofilmWidth =
     snapshot.biofilmCoverage <= 0
       ? 0
-      : Math.max(7, Math.min(28, 6 + (snapshot.biofilmThicknessUm / 100) * 14 + snapshot.biofilmCoverage * 8));
+      : Math.max(
+          7,
+          Math.min(28, 6 + (snapshot.biofilmThicknessUm / 100) * 14 + snapshot.biofilmCoverage * 8)
+        );
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
   const anodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(anodeAreaM2 * 10000) * 14));
   const cathodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(cathodeAreaM2 * 10000) * 14));
@@ -58,13 +92,22 @@ export function Reactor2DFallback({
   const anodeY = 205 - anodeHeight * 0.5;
   const cathodeY = 205 - cathodeHeight * 0.5;
   const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const localizedAnodeName =
+    t.research.materialLabels.anodes[config.anodeMaterialId]?.name ?? anodeMat.name;
   const anodeFillPattern = resolve2DAnodePatternId(anodeMat.id, anodeMat.structureClass);
 
   const gdl = getGdl(config.gdlId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
-  // Schematic (not-to-scale) separator width in SVG px, log-scaled like the 3D slab (Nafion 117 ≈ 8 px).
-  const separatorWidthPx =
-    (separatorSchematicThickness(resolveMembraneSeparator(config).effectiveThicknessM) / 0.022) * 8;
+  // Single-resolver separator thickness (identical law for BOTH Air-Cathode & H-Cell!)
+  const resolvedSep = resolveMembraneSeparator(config);
+  const separatorWidthPx = resolvedSep.present
+    ? (separatorSchematicThickness(resolvedSep.effectiveThicknessM) / 0.022) * 8
+    : 0;
+  const hCellSepWidthPx = resolvedSep.present
+    ? Math.max(6, Math.min(28, separatorWidthPx * 1.65))
+    : 6;
+  const hCellSepX = 330 - hCellSepWidthPx * 0.5;
+
   const gdlShortLabel =
     gdl.architecture === 'rolled-ac-mesh'
       ? 'PTFE/SS'
@@ -75,22 +118,60 @@ export function Reactor2DFallback({
   const hCellAnodeX = Math.max(122, 166 - Math.min(36, anodeThicknessPx));
   const hCellAnodeW = Math.min(36, anodeThicknessPx);
 
-  // Computed L2 1D S(x) SVG gradient stops (strictly populated ONLY in L2!)
+  // Computed L2 1D multi-field SVG gradient stops (strictly populated ONLY in L2!)
   const l2Profile = config.fidelity === 'L2' ? snapshot.l2Profile : null;
-  const l2Stops = (() => {
-    if (!l2Profile) return null;
-    const meta = extractL2FieldMeta(l2Profile, 'substrate');
-    const span = meta.max - meta.min;
+  const l2Meta = useMemo(
+    () => (l2Profile ? extractL2FieldMeta(l2Profile, activeL2Field) : null),
+    [l2Profile, activeL2Field]
+  );
+  const activeZone = useMemo(
+    () => (l2Profile ? computeL2ActiveZoneMetrics(l2Profile) : null),
+    [l2Profile]
+  );
+
+  const l2Stops = useMemo(() => {
+    if (!l2Meta) return null;
+    const span = l2Meta.max - l2Meta.min;
     const count = 8;
     return Array.from({ length: count }, (_, idx) => {
       const frac = idx / (count - 1);
-      const nodeIdx = Math.min(meta.values.length - 1, Math.round(frac * (meta.values.length - 1)));
-      const val = meta.values[nodeIdx] ?? meta.min;
-      const tNorm = span > 1e-12 ? (val - meta.min) / span : 0.5;
-      const [r, g, b] = sampleScientificColormap('substrate', tNorm);
+      const nodeIdx = Math.min(
+        l2Meta.values.length - 1,
+        Math.round(frac * (l2Meta.values.length - 1))
+      );
+      const val = l2Meta.values[nodeIdx] ?? l2Meta.min;
+      const tNorm = span > 1e-12 ? (val - l2Meta.min) / span : 0.5;
+      const [r, g, b] = sampleScientificColormap(l2Meta.key, tNorm);
       return { offset: `${Math.round(frac * 100)}%`, color: `rgb(${r},${g},${b})` };
     });
-  })();
+  }, [l2Meta]);
+
+  // Live fidelity / material / state badge (replaces hardcoded "Live Reference · 65% X_max")
+  const liveBadgeText = useMemo(() => {
+    const fidLabel =
+      config.fidelity === 'L2'
+        ? `${copy.fidelityL2Prefix} (N=${snapshot.l2Profile?.meshNodes ?? 40})`
+        : config.fidelity === 'L0'
+          ? copy.fidelityL0
+          : copy.fidelityL1;
+    if (snapshot.snapshotKind === 'experiment') {
+      const days = snapshot.state.timeS / 86400;
+      return `${copy.experimentDayPrefix} ${formatLocaleFixed(days, 1, locale)} · ${fidLabel} (${(snapshot.biofilmCoverage * 100).toFixed(0)}%)`;
+    }
+    if (config.fidelity === 'L0') {
+      return `${copy.liveReference} · ${fidLabel}`;
+    }
+    return `${copy.liveReference} · ${fidLabel} · ${localizedAnodeName}`;
+  }, [
+    config.fidelity,
+    snapshot.snapshotKind,
+    snapshot.state.timeS,
+    snapshot.biofilmCoverage,
+    snapshot.l2Profile?.meshNodes,
+    copy,
+    locale,
+    localizedAnodeName,
+  ]);
 
   const strokePrimary = isLight ? '#334155' : '#64748b';
   const textPrimary = isLight ? '#0f172a' : '#e2e8f0';
@@ -114,12 +195,24 @@ export function Reactor2DFallback({
     },
   });
 
+  const wirePathD = isAirCathode
+    ? 'M 190 120 L 190 52 L 470 52 L 470 120'
+    : 'M 155 125 L 155 52 L 505 52 L 505 125';
+
   return (
     <div
       className={`fallback-2d-container ${isLight ? 'theme-light' : 'theme-dark'}`}
       role="region"
       aria-label={t.research.twoDFallback}
     >
+      {/* Live Fidelity, Material & State Badge (replaces stale hardcoded 65% X_max badge) */}
+      <div className="fallback-2d-topbar">
+        <div className="fallback-2d-badge" data-testid="fallback-2d-fidelity-badge">
+          <span className={`studio-fidelity-dot fidelity-${config.fidelity}`} aria-hidden="true" />
+          <span>{liveBadgeText}</span>
+        </div>
+      </div>
+
       <svg viewBox="0 0 660 356" className="fallback-2d-svg">
         <defs>
           {/* Procedural SVG material patterns matching 3D anode material classes */}
@@ -155,8 +248,30 @@ export function Reactor2DFallback({
             <rect width="8" height="8" fill="#374151" />
             <line x1="0" y1="4" x2="8" y2="4" stroke="#4b5563" strokeWidth="1" />
           </pattern>
+          <marker
+            id="fb-arrow-ion"
+            viewBox="0 0 8 8"
+            refX="6"
+            refY="4"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto"
+          >
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="#ef4444" />
+          </marker>
+          <marker
+            id="fb-arrow-o2"
+            viewBox="0 0 8 8"
+            refX="6"
+            refY="4"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto"
+          >
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="#0ea5e9" />
+          </marker>
           {l2Stops && (
-            <linearGradient id="grad-2d-l2-sx" x1="0%" y1="0%" x2="100%" y2="0%">
+            <linearGradient id="grad-2d-l2-field" x1="0%" y1="0%" x2="100%" y2="0%">
               {l2Stops.map((s, idx) => (
                 <stop key={idx} offset={s.offset} stopColor={s.color} />
               ))}
@@ -164,31 +279,72 @@ export function Reactor2DFallback({
           )}
         </defs>
 
-        {/* External Circuit Path */}
+        {/* External Circuit Wire Visual + Wide Transparent Pointer Hit-Target (no duplicate Tab stop!) */}
         <path
-          d={isAirCathode ? 'M 190 120 L 190 52 L 470 52 L 470 120' : 'M 155 125 L 155 52 L 505 52 L 505 125'}
+          d={wirePathD}
           fill="none"
           stroke={strokeFor('externalCircuit', '#0ea5e9')}
           strokeWidth="4"
-          {...interactiveProps('externalCircuit')}
+          pointerEvents="none"
         />
-        <rect
-          x="252"
-          y="28"
-          width="156"
-          height="46"
-          rx="6"
-          fill={isLight ? '#ffffff' : '#1e293b'}
-          stroke={strokeFor('externalCircuit', '#0284c7')}
-          strokeWidth="2"
-          {...interactiveProps('externalCircuit')}
+        {hasFlow && (
+          <path
+            d={wirePathD}
+            fill="none"
+            stroke="#bae6fd"
+            strokeWidth="2.5"
+            className="fallback-2d-flow-dash"
+            pointerEvents="none"
+          />
+        )}
+        <path
+          d={wirePathD}
+          fill="none"
+          stroke="transparent"
+          strokeWidth="22"
+          className="clickable-svg"
+          pointerEvents="stroke"
+          onClick={() => onSelectPart('externalCircuit')}
         />
-        <text x="330" y="47" textAnchor="middle" fill={textPrimary} fontSize="13" fontWeight="700">
-          {voltageMv} {t.units.millivolts} · {currentMa} {t.units.milliamperes}
-        </text>
-        <text x="330" y="65" textAnchor="middle" fill="var(--chart-sky)" fontSize="12" fontWeight="600">
-          {powerDensityMw} {t.units.milliwattsPerM2} · e⁻ →
-        </text>
+
+        {/* Single Accessible Button & Solid Hitbox for External Load Module */}
+        <g
+          data-testid="fallback-2d-external-circuit"
+          {...interactiveProps('externalCircuit')}
+        >
+          <rect
+            x="252"
+            y="28"
+            width="156"
+            height="46"
+            rx="6"
+            fill={isLight ? '#ffffff' : '#1e293b'}
+            stroke={strokeFor('externalCircuit', '#0284c7')}
+            strokeWidth="2"
+          />
+          <text
+            x="330"
+            y="47"
+            textAnchor="middle"
+            fill={textPrimary}
+            fontSize="13"
+            fontWeight="700"
+            pointerEvents="none"
+          >
+            {voltageMv} {t.units.millivolts} · {currentMa} {t.units.milliamperes}
+          </text>
+          <text
+            x="330"
+            y="65"
+            textAnchor="middle"
+            fill="var(--chart-sky)"
+            fontSize="12"
+            fontWeight="600"
+            pointerEvents="none"
+          >
+            {powerDensityMw} {t.units.milliwattsPerM2} · e⁻ →
+          </text>
+        </g>
 
         {isAirCathode ? (
           <>
@@ -217,16 +373,16 @@ export function Reactor2DFallback({
               strokeWidth="2"
               {...interactiveProps('anodeElectrode')}
             />
-            {/* Computed L2 1D S(x) mini-strip strictly when L2 is active */}
+            {/* Computed L2 1D Multi-Field Strip strictly when L2 is active */}
             {l2Stops && (
-              <g data-testid="fallback-2d-l2-strip">
+              <g data-testid="fallback-2d-l2-strip" pointerEvents="none">
                 <rect
                   x={anodeRectX + 1}
                   y={anodeY + anodeHeight - 16}
                   width={Math.max(10, anodeThicknessPx - 2)}
                   height="13"
                   rx="2"
-                  fill="url(#grad-2d-l2-sx)"
+                  fill="url(#grad-2d-l2-field)"
                   stroke="#e2e8f0"
                   strokeWidth="1"
                 />
@@ -247,7 +403,7 @@ export function Reactor2DFallback({
                 {...interactiveProps('biofilm')}
               />
             )}
-            {/* Anode thickness L_a dimension callout */}
+            {/* Anode thickness L_a dimension callout (proper space before mm!) */}
             <text
               x={anodeRectX + anodeThicknessPx * 0.5}
               y={anodeY - 6}
@@ -256,10 +412,11 @@ export function Reactor2DFallback({
               fontSize="10"
               fontWeight="600"
             >
-              Lₐ {anodeThicknessMm.toFixed(1)}mm{l2Stops ? ' · L2 S(x)' : ''}
+              Lₐ {formatLocaleFixed(anodeThicknessMm, 1, locale)} mm
+              {l2Meta ? ` · L2 ${l2Meta.shortLabel}` : ''}
             </text>
-            {/* Optional electrolyte-facing separator (schematic thickness). */}
-            {membrane.id !== 'membraneless' && separatorWidthPx > 0 && (
+            {/* Optional electrolyte-facing separator (schematic thickness via resolveMembraneSeparator) */}
+            {resolvedSep.present && separatorWidthPx > 0 && (
               <rect
                 data-testid="air-cathode-separator-2d"
                 x={454 - separatorWidthPx}
@@ -297,18 +454,67 @@ export function Reactor2DFallback({
               strokeWidth="1.5"
               {...interactiveProps('airCathodeWindow')}
             />
-            <text x="540" y="196" textAnchor="middle" fill="var(--chart-sky)" fontSize="13.5" fontWeight="700">
+            {/* Reduced-motion-safe schematic O2 & cation flow cues */}
+            {hasFlow && (
+              <g pointerEvents="none">
+                <line
+                  x1={anodeRightX + biofilmWidth + 14}
+                  y1="186"
+                  x2={454 - separatorWidthPx - 14}
+                  y2="186"
+                  stroke="#ef4444"
+                  strokeWidth="2"
+                  className="fallback-2d-flow-dash-slow"
+                  markerEnd="url(#fb-arrow-ion)"
+                />
+                <line
+                  x1="564"
+                  y1="164"
+                  x2="486"
+                  y2="164"
+                  stroke="#0ea5e9"
+                  strokeWidth="1.8"
+                  className="fallback-2d-flow-dash-slow"
+                  markerEnd="url(#fb-arrow-o2)"
+                />
+                <line
+                  x1="564"
+                  y1="246"
+                  x2="486"
+                  y2="246"
+                  stroke="#0ea5e9"
+                  strokeWidth="1.8"
+                  className="fallback-2d-flow-dash-slow"
+                  markerEnd="url(#fb-arrow-o2)"
+                />
+              </g>
+            )}
+            <text
+              x="540"
+              y="198"
+              textAnchor="middle"
+              fill="var(--chart-sky)"
+              fontSize="13.5"
+              fontWeight="700"
+            >
               {t.viewport2d.ambientOxygen}
             </text>
-            <text x="540" y="216" textAnchor="middle" fill={textMuted} fontSize="12">
+            <text x="540" y="218" textAnchor="middle" fill={textMuted} fontSize="12">
               {gdlShortLabel}
             </text>
-            <text x="330" y="210" textAnchor="middle" fill="var(--chart-red)" fontSize="13" fontWeight="600">
+            <text
+              x="330"
+              y="214"
+              textAnchor="middle"
+              fill="var(--chart-red)"
+              fontSize="13"
+              fontWeight="600"
+            >
               {t.viewport2d.cationsFlow}
             </text>
             <text x="295" y="328" textAnchor="middle" fill={textPrimary} fontSize="13">
               {t.reactorParts.anodeChamber} ({codMgL} {t.units.mgPerL} {t.units.codShort} ·{' '}
-              {(config.electrodeSpacingM * 100).toFixed(1)} {t.units.centimeters})
+              {formatLocaleFixed(config.electrodeSpacingM * 100, 1, locale)} {t.units.centimeters})
             </text>
           </>
         ) : (
@@ -317,7 +523,7 @@ export function Reactor2DFallback({
             <rect
               x="80"
               y="110"
-              width="240"
+              width={hCellSepX - 80}
               height="190"
               rx="10"
               fill={isLight ? '#fef3c7' : '#292524'}
@@ -327,9 +533,9 @@ export function Reactor2DFallback({
               {...interactiveProps('anodeChamber')}
             />
             <rect
-              x="340"
+              x={hCellSepX + hCellSepWidthPx}
               y="110"
-              width="240"
+              width={580 - (hCellSepX + hCellSepWidthPx)}
               height="190"
               rx="10"
               fill={isLight ? '#e0f2fe' : '#0c2738'}
@@ -338,13 +544,15 @@ export function Reactor2DFallback({
               strokeWidth="2.5"
               {...interactiveProps('cathodeChamber')}
             />
-            {/* PEM Membrane */}
+            {/* Separator routed through resolveMembraneSeparator (thickness & color parity!) */}
             <rect
-              x="320"
+              data-testid="hcell-separator-2d"
+              x={hCellSepX}
               y="110"
-              width="20"
+              width={hCellSepWidthPx}
               height="190"
-              fill="#a5b4fc"
+              fill={resolvedSep.present ? membrane.color : 'transparent'}
+              fillOpacity={resolvedSep.present ? 0.88 : 0.2}
               stroke={strokeFor('membrane', '#6366f1')}
               strokeWidth="2"
               {...interactiveProps('membrane')}
@@ -368,12 +576,23 @@ export function Reactor2DFallback({
                 width={Math.max(10, hCellAnodeW - 2)}
                 height="13"
                 rx="2"
-                fill="url(#grad-2d-l2-sx)"
+                fill="url(#grad-2d-l2-field)"
                 stroke="#e2e8f0"
                 strokeWidth="1"
                 data-testid="fallback-2d-l2-strip"
               />
             )}
+            <text
+              x={hCellAnodeX + hCellAnodeW * 0.5}
+              y={anodeY - 6}
+              textAnchor="middle"
+              fill={textMuted}
+              fontSize="10"
+              fontWeight="600"
+            >
+              Lₐ {formatLocaleFixed(anodeThicknessMm, 1, locale)} mm
+              {l2Meta ? ` · L2 ${l2Meta.shortLabel}` : ''}
+            </text>
             {/* Biofilm */}
             {biofilmWidth > 0 && (
               <rect
@@ -401,7 +620,27 @@ export function Reactor2DFallback({
               strokeWidth="2"
               {...interactiveProps('cathodeElectrode')}
             />
-            <text x="330" y="210" textAnchor="middle" fill="var(--chart-red)" fontSize="13" fontWeight="700">
+            {hasFlow && (
+              <line
+                x1={166 + biofilmWidth + 14}
+                y1="186"
+                x2="478"
+                y2="186"
+                stroke="#ef4444"
+                strokeWidth="2"
+                className="fallback-2d-flow-dash-slow"
+                markerEnd="url(#fb-arrow-ion)"
+                pointerEvents="none"
+              />
+            )}
+            <text
+              x="330"
+              y="214"
+              textAnchor="middle"
+              fill="var(--chart-red)"
+              fontSize="13"
+              fontWeight="700"
+            >
               {t.viewport2d.protonsFlow}
             </text>
             <text x="200" y="328" textAnchor="middle" fill={textPrimary} fontSize="13">
@@ -413,6 +652,47 @@ export function Reactor2DFallback({
           </>
         )}
       </svg>
+
+      {/* L2 Multi-Field Selector + Perceptually Uniform Colorbar Parity (strictly L2 only!) */}
+      {l2Meta && (
+        <div className="fallback-2d-l2-hud" data-testid="fallback-2d-l2-hud">
+          <strong>{copy.fallback2dL2Title}</strong>
+          <div
+            className="fallback-2d-l2-pills"
+            role="group"
+            aria-label={copy.l2FieldSelectorAria}
+          >
+            {L2_2D_FIELDS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={`fallback-2d-l2-pill ${activeL2Field === opt.key ? 'active' : ''}`}
+                aria-pressed={activeL2Field === opt.key}
+                data-l2-field-2d={opt.key}
+                onClick={() => setActiveL2Field(opt.key)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <div className="fallback-2d-colorbar-inline">
+            <span>{l2Meta.formatValue(l2Meta.min)}</span>
+            <div
+              className="fallback-2d-colorbar-bar"
+              style={{ background: buildColormapCssGradient(l2Meta.key) }}
+            />
+            <span>{l2Meta.formatValue(l2Meta.max)}</span>
+            <span>
+              {locale === 'pl' ? l2Meta.titlePl : l2Meta.titleEn} [{l2Meta.unit}]
+            </span>
+          </div>
+          {activeZone && (
+            <span>
+              {copy.l2AnoxicLabel}: <strong>{(activeZone.anoxicFraction * 100).toFixed(0)}%</strong>
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

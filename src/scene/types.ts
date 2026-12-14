@@ -8,6 +8,8 @@ export type StudioTheme = 'light' | 'dark';
 
 export type GraphicsQuality = 'high' | 'balanced' | 'eco';
 
+export type GraphicsQualityPreference = 'auto' | GraphicsQuality;
+
 export type L2FieldKey = 'substrate' | 'oxygen' | 'current' | 'phi_s' | 'phi_l' | 'off';
 
 export type ReactorPartId =

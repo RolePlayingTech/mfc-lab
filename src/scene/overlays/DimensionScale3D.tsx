@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { formatLocaleFixed, SCENE_COPY } from '../sceneCopy.ts';
 import type { CameraPreset } from '../types.ts';
 
 export interface ScaleBarMetrics {
@@ -127,12 +128,12 @@ export function DimensionScaleHud({
   biofilmCoverage: number;
   locale: 'en' | 'pl';
 }) {
-  const isPl = locale === 'pl';
+  const copy = SCENE_COPY[locale];
   return (
     <div
       className="studio-scale-hud"
       data-testid="dimension-scale-hud"
-      aria-label={isPl ? 'Skala fizyczna reaktora' : 'Physical reactor scale bar'}
+      aria-label={copy.scaleAria}
     >
       <div className="studio-scale-bar-row">
         <span className="studio-scale-track" style={{ width: `${metrics.barWidthPx}px` }}>
@@ -142,19 +143,17 @@ export function DimensionScaleHud({
         </span>
         <strong className="studio-scale-value">{metrics.label}</strong>
         {metrics.isMicro && (
-          <span className="studio-scale-micro-tag">
-            {isPl ? 'Mikro-interfejs' : 'Micro-interface'}
-          </span>
+          <span className="studio-scale-micro-tag">{copy.microInterfaceTag}</span>
         )}
       </div>
 
       <div className="studio-scale-dims">
         <span>
-          L<sub>a</sub> {anodeThicknessMm.toFixed(1)} mm
+          L<sub>a</sub> {formatLocaleFixed(anodeThicknessMm, 1, locale)} mm
         </span>
         <span className="studio-scale-sep">·</span>
         <span>
-          d<sub>ac</sub> {spacingCm.toFixed(1)} cm
+          d<sub>ac</sub> {formatLocaleFixed(spacingCm, 1, locale)} cm
         </span>
         {biofilmCoverage > 0 && (
           <>
@@ -162,10 +161,7 @@ export function DimensionScaleHud({
             <span>
               δ<sub>b</sub> {biofilmThicknessUm.toFixed(0)} µm
               {!metrics.isMicro && (
-                <em className="studio-scale-mag">
-                  {' '}
-                  ({isPl ? 'powiększ. makro' : 'macro mag.'})
-                </em>
+                <em className="studio-scale-mag"> ({copy.macroMagTag})</em>
               )}
             </span>
           </>

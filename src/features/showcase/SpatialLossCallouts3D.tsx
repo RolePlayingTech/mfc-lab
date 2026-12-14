@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import type { Locale } from '../../i18n/types.ts';
@@ -6,7 +6,9 @@ import {
   computeAirCathodeLayout,
   computeDualChamberLayout,
 } from '../../scene/reactors/sharedHardware.tsx';
+import { formatLocaleFixed } from '../../scene/sceneCopy.ts';
 import type { StudioTheme } from '../../scene/types.ts';
+import { useDisposeGroupOnUnmount } from '../../scene/webglLifecycle.ts';
 import type {
   LimitingMechanismDiagnosis,
   LimitingRegimeId,
@@ -66,6 +68,8 @@ export function SpatialLossCallouts3D({
   locale,
   hideCallouts = false,
 }: SpatialLossCallouts3DProps) {
+  const rootRef = useRef<THREE.Group>(null);
+  useDisposeGroupOnUnmount(rootRef);
   const ui = SHOWCASE_UI[locale];
   const isDark = studioTheme === 'dark';
   const primaryRegime = limitingDiagnosis.primaryMechanism;
@@ -82,29 +86,30 @@ export function SpatialLossCallouts3D({
     const loadY = baseY + 0.145;
     const loadZ = halfZ + 0.52;
 
+    // Elevated & fanned out well above the top tie-rod and Ag/AgCl reference probe
     return [
       {
         id: 'anode',
         anchorPos: [anodeX, halfH * 0.24, 0.08],
-        labelPos: [anodeX - 0.36, halfH + 0.34, 0.12],
+        labelPos: [anodeX - 0.56, halfH + 0.58, 0.12],
         accentColor: '#f59e0b',
       },
       {
         id: 'electrolyte',
         anchorPos: [midX, 0.06, 0.04],
-        labelPos: [midX + 0.04, halfH + 0.5, -0.04],
+        labelPos: [midX + 0.02, halfH + 0.88, -0.04],
         accentColor: '#38bdf8',
       },
       {
         id: 'cathode',
         anchorPos: [cathodeX, halfH * 0.24, 0.08],
-        labelPos: [cathodeX + 0.44, halfH + 0.3, 0.12],
+        labelPos: [cathodeX + 0.6, halfH + 0.54, 0.12],
         accentColor: '#a855f7',
       },
       {
         id: 'load',
         anchorPos: [loadX + 0.34, loadY + 0.1, loadZ + 0.08],
-        labelPos: [loadX + 1.18, loadY + 0.22, loadZ + 0.14],
+        labelPos: [loadX + 1.22, loadY + 0.24, loadZ + 0.14],
         accentColor: '#14b8a6',
       },
     ];
@@ -140,7 +145,7 @@ export function SpatialLossCallouts3D({
   const isL0 = config.fidelity === 'L0';
 
   return (
-    <group name="showcase_spatial_loss_callouts">
+    <group ref={rootRef} name="showcase_spatial_loss_callouts">
       {/* Crisp 3D leader stems anchoring each card to its real hardware part */}
       <lineSegments geometry={stemGeometry}>
         <lineBasicMaterial
@@ -160,7 +165,7 @@ export function SpatialLossCallouts3D({
           title = ui.lossesPinAnode;
           primaryVal = isL0 ? '0 mV (L0)' : `−${anodeMv.toFixed(0)} mV`;
           subVal = isL0
-            ? 'L0 circuit model'
+            ? ui.lossesL0Model
             : `E_an ${(snapshot.anodeOperatingPotentialSheV * 1000).toFixed(0)} mV SHE`;
         } else if (pin.id === 'electrolyte') {
           title =
@@ -168,24 +173,24 @@ export function SpatialLossCallouts3D({
               ? ui.lossesPinElectrolytePem
               : ui.lossesPinElectrolyte;
           primaryVal = `−${ohmicMv.toFixed(0)} mV`;
-          subVal = `R_Ω = ${rOhmic.toFixed(1)} Ω`;
+          subVal = `R_Ω = ${formatLocaleFixed(rOhmic, 1, locale)} Ω`;
         } else if (pin.id === 'cathode') {
           title = ui.lossesPinCathode;
           primaryVal = isL0 ? '0 mV (L0)' : `−${cathodeTotalMv.toFixed(0)} mV`;
           subVal = isL0
-            ? 'L0 circuit model'
-            : `act ${cathodeActMv.toFixed(0)} + conc ${cathodeConcMv.toFixed(0)} mV`;
+            ? ui.lossesL0Model
+            : `${ui.lossesActShort} ${cathodeActMv.toFixed(0)} + ${ui.lossesConcShort} ${cathodeConcMv.toFixed(0)} mV`;
         } else {
           title = ui.lossesPinLoad;
           primaryVal = `${termMv.toFixed(0)} mV`;
-          subVal = `${snapshot.powerDensityMWPerM2.toFixed(0)} mW/m² · ${(snapshot.outputs.currentA * 1000).toFixed(2)} mA`;
+          subVal = `${snapshot.powerDensityMWPerM2.toFixed(0)} mW/m² · ${formatLocaleFixed(snapshot.outputs.currentA * 1000, 2, locale)} mA`;
         }
 
         return (
           <group key={pin.id}>
-            {/* Physical anchor bead directly on the hardware part */}
-            <mesh position={pin.anchorPos}>
-              <sphereGeometry args={[limiting ? 0.032 : 0.024, 12, 12]} />
+            {/* Physical anchor bead directly on the hardware part (unit geometry + scale -> 0 rebuilds) */}
+            <mesh position={pin.anchorPos} scale={limiting ? 0.032 : 0.024}>
+              <sphereGeometry args={[1, 12, 12]} />
               <meshStandardMaterial
                 color={pin.accentColor}
                 emissive={pin.accentColor}

@@ -28,12 +28,21 @@ function seededRng(seed: number): () => number {
 const SEL_BLEND = new THREE.Color('#38bdf8');
 const SEL_SCRATCH = new THREE.Color();
 
-function selectionTint(selected: boolean, baseHex: string): {
+function selectionTint(
+  selected: boolean,
+  baseHex: string,
+  hovered = false
+): {
   color: string;
   emissive: string;
   emissiveIntensity: number;
 } {
-  if (!selected) return { color: '#ffffff', emissive: '#000000', emissiveIntensity: 0 };
+  if (!selected) {
+    if (hovered) {
+      return { color: '#ffffff', emissive: '#0ea5e9', emissiveIntensity: 0.24 };
+    }
+    return { color: '#ffffff', emissive: '#000000', emissiveIntensity: 0 };
+  }
   SEL_SCRATCH.set(baseHex).lerp(SEL_BLEND, 0.35);
   return {
     color: `#${SEL_SCRATCH.getHexString()}`,
@@ -55,6 +64,7 @@ export function RealisticGraphiteBrushAnode({
   baseColor,
   seed,
   selected,
+  hovered = false,
   quality,
 }: {
   electrodeSide: number;
@@ -63,6 +73,7 @@ export function RealisticGraphiteBrushAnode({
   baseColor: string;
   seed: number;
   selected: boolean;
+  hovered?: boolean;
   quality: GraphicsQuality;
 }) {
   const bristleCount = quality === 'high' ? 360 : quality === 'balanced' ? 240 : 140;
@@ -141,7 +152,7 @@ export function RealisticGraphiteBrushAnode({
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }, [bristles, bristleCount, scratch, upAxis, dirVec, selected]);
 
-  const sel = selectionTint(selected, baseColor);
+  const sel = selectionTint(selected, baseColor, hovered);
 
   return (
     <group name="graphite_brush_anode">
@@ -163,11 +174,11 @@ export function RealisticGraphiteBrushAnode({
       <mesh castShadow>
         <cylinderGeometry args={[brushRadius * 0.34, brushRadius * 0.34, brushHeight * 0.94, 16]} />
         <meshStandardMaterial
-          color={selected ? sel.color : '#22252b'}
+          color={selected ? sel.color : '#282d36'}
           emissive={sel.emissive}
           emissiveIntensity={sel.emissiveIntensity}
-          roughness={0.92}
-          metalness={0.14}
+          roughness={0.88}
+          metalness={0.16}
         />
       </mesh>
 
@@ -178,6 +189,7 @@ export function RealisticGraphiteBrushAnode({
         name="graphite_brush_bristles"
         args={[undefined, undefined, bristleCount]}
         castShadow={quality !== 'eco'}
+        frustumCulled={false}
       >
         <cylinderGeometry args={[0.62, 1.0, 1.0, 5]} />
         <meshStandardMaterial
@@ -256,6 +268,7 @@ export function AnodeElectrodeMesh({
   collectorGeometry,
   seed,
   selected,
+  hovered = false,
   quality,
   texturePool,
 }: {
@@ -266,6 +279,7 @@ export function AnodeElectrodeMesh({
   collectorGeometry: AnodeCollectorGeometry;
   seed: number;
   selected: boolean;
+  hovered?: boolean;
   quality: GraphicsQuality;
   texturePool: ProceduralTexturePool;
 }) {
@@ -308,12 +322,13 @@ export function AnodeElectrodeMesh({
         baseColor={anodeMat.color}
         seed={seed}
         selected={selected}
+        hovered={hovered}
         quality={quality}
       />
     );
   }
 
-  const sel = selectionTint(selected, anodeMat.color);
+  const sel = selectionTint(selected, anodeMat.color, hovered);
   const collectorOffsetX = collectorGeometry === 'back_plate' ? -anodeHalfX + 0.01 : 0;
 
   // Stainless steel woven wire mesh: bright open perforated metallic screen!
@@ -473,11 +488,98 @@ export function AnodeElectrodeMesh({
 }
 
 /**
+ * Procedural hydrophobic flooding micro-droplets on the air-side PTFE GDL face
+ * when effective water saturation s_w >= 0.65 (non-CAD visual sheen indicator).
+ */
+function GdlFloodingDroplets({
+  windowInner,
+  effectiveSw,
+  quality,
+}: {
+  windowInner: number;
+  effectiveSw: number;
+  quality: GraphicsQuality;
+}) {
+  const flooded = effectiveSw >= 0.65;
+  const count = quality === 'eco' ? 22 : 42;
+  const dropletRef = useRef<THREE.InstancedMesh>(null);
+  const scratch = useMemo(() => new THREE.Object3D(), []);
+
+  const droplets = useMemo(() => {
+    const rng = seededRng(6501);
+    return Array.from({ length: count }, (_, idx) => ({
+      y: (rng() - 0.5) * windowInner * 0.84,
+      z: (rng() - 0.5) * windowInner * 0.84,
+      r: 0.011 + rng() * 0.017,
+      threshold: idx / count,
+    }));
+  }, [count, windowInner]);
+
+  useEffect(() => {
+    const mesh = dropletRef.current;
+    if (!mesh || !flooded) return;
+    const severity = THREE.MathUtils.clamp((effectiveSw - 0.65) / 0.33, 0.2, 1);
+    const activeFrac = 0.45 + 0.55 * severity;
+    for (let i = 0; i < count; i++) {
+      const d = droplets[i];
+      if (d.threshold > activeFrac) {
+        scratch.scale.setScalar(0.00001);
+        scratch.updateMatrix();
+        mesh.setMatrixAt(i, scratch.matrix);
+        continue;
+      }
+      const rad = d.r * (0.78 + 0.48 * severity);
+      scratch.position.set(0.036, d.y, d.z);
+      scratch.scale.set(rad * 0.42, rad, rad);
+      scratch.updateMatrix();
+      mesh.setMatrixAt(i, scratch.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }, [flooded, effectiveSw, droplets, count, scratch]);
+
+  if (!flooded) return null;
+
+  return (
+    <instancedMesh
+      key={`gdl-droplets-${count}`}
+      ref={dropletRef}
+      name="gdl_flooding_micro_droplets"
+      args={[undefined, undefined, count]}
+      frustumCulled={false}
+      userData={{ excludeFromCadExport: true }}
+    >
+      <sphereGeometry args={[1, 10, 8]} />
+      {quality === 'eco' ? (
+        <meshStandardMaterial
+          color="#bae6fd"
+          transparent
+          opacity={0.76}
+          roughness={0.08}
+          metalness={0.22}
+        />
+      ) : (
+        <meshPhysicalMaterial
+          color="#dbeafe"
+          transparent
+          opacity={0.82}
+          roughness={0.04}
+          metalness={0.06}
+          ior={1.333}
+          clearcoat={1}
+          clearcoatRoughness={0.03}
+          reflectivity={0.96}
+        />
+      )}
+    </instancedMesh>
+  );
+}
+
+/**
  * Physically realistic Air-Cathode multi-layer stack:
  * - Electrolyte-facing catalyst coating (differentiated by Pt/C, MnO2, AC, Fe-N-C, bare, etc.)
- * - Sintered microporous hydrophobic PTFE Gas Diffusion Layer (darkens when flooded s_w >= 0.65)
- * - Fine woven stainless-steel current-collector screen (single alpha-tested PBR plane,
- *   replacing the old coarse 4x4 box grid!)
+ * - Sintered microporous hydrophobic PTFE Gas Diffusion Layer (darkens + hydrophobic micro-droplet
+ *   sheen when flooded s_w >= 0.65)
+ * - Fine woven stainless-steel current-collector screen (single alpha-tested PBR plane)
  */
 export function AirCathodeStackMesh({
   cathodeMat,
@@ -488,6 +590,8 @@ export function AirCathodeStackMesh({
   windowInner,
   halfH,
   selected,
+  hovered = false,
+  quality = 'high',
   texturePool,
 }: {
   cathodeMat: CathodeCatalystFormulationRecord;
@@ -498,6 +602,8 @@ export function AirCathodeStackMesh({
   windowInner: number;
   halfH: number;
   selected: boolean;
+  hovered?: boolean;
+  quality?: GraphicsQuality;
   texturePool: ProceduralTexturePool;
 }) {
   const catKind = resolveCathodeVisualKind(cathodeMat.id, cathodeMat.chemistryClass);
@@ -506,16 +612,16 @@ export function AirCathodeStackMesh({
     [texturePool, catKind, cathodeMat.color]
   );
 
-  const gdlBaseColor =
-    effectiveSw >= 0.65
-      ? '#64748b'
-      : gdl.architecture === 'bare-cloth'
-        ? '#3f424a'
-        : gdl.architecture === 'rolled-ac-mesh'
-          ? '#a8b3c1'
-          : gdl.ptfeDiffusionLayers >= 6
-            ? '#f3f6fa'
-            : '#e6ecf2';
+  const isFlooded = effectiveSw >= 0.65;
+  const gdlBaseColor = isFlooded
+    ? '#5b6b80'
+    : gdl.architecture === 'bare-cloth'
+      ? '#3f424a'
+      : gdl.architecture === 'rolled-ac-mesh'
+        ? '#a8b3c1'
+        : gdl.ptfeDiffusionLayers >= 6
+          ? '#f3f6fa'
+          : '#e6ecf2';
 
   const ptfePbr = useMemo(
     () =>
@@ -531,8 +637,22 @@ export function AirCathodeStackMesh({
     [texturePool]
   );
 
-  const sel = selectionTint(selected, cathodeMat.color);
-  const selPtfe = selectionTint(selected, gdlBaseColor);
+  const sel = selectionTint(selected, cathodeMat.color, hovered);
+  const selPtfe = selectionTint(selected, gdlBaseColor, hovered);
+
+  // Differentiate noble Pt/C metallic sheen vs matte MnO2/AC catalyst finishes
+  const catalystMetalness =
+    cathodeMat.chemistryClass === 'pgm'
+      ? 0.44
+      : cathodeMat.chemistryClass === 'carbon'
+        ? 0.14
+        : catPbr.metalness;
+  const catalystRoughness =
+    cathodeMat.chemistryClass === 'pgm'
+      ? 0.48
+      : cathodeMat.chemistryClass === 'carbon'
+        ? 0.86
+        : catPbr.roughness;
 
   return (
     <group name="air_cathode_layers">
@@ -547,12 +667,12 @@ export function AirCathodeStackMesh({
           color={sel.color}
           emissive={sel.emissive}
           emissiveIntensity={sel.emissiveIntensity}
-          metalness={catPbr.metalness}
-          roughness={catPbr.roughness}
+          metalness={catalystMetalness}
+          roughness={catalystRoughness}
         />
       </mesh>
 
-      {/* Hydrophobic PTFE gas-diffusion layer */}
+      {/* Hydrophobic PTFE gas-diffusion layer (wet sheen roughness shift when flooded) */}
       <mesh position={[0.014, 0, 0]}>
         <boxGeometry args={[0.034, gdlBackingSide, gdlBackingSide]} />
         <meshStandardMaterial
@@ -563,8 +683,8 @@ export function AirCathodeStackMesh({
           color={selPtfe.color}
           emissive={selPtfe.emissive}
           emissiveIntensity={selPtfe.emissiveIntensity * 0.55}
-          metalness={ptfePbr.metalness}
-          roughness={ptfePbr.roughness}
+          metalness={isFlooded ? 0.18 : ptfePbr.metalness}
+          roughness={isFlooded ? 0.26 : ptfePbr.roughness}
         />
       </mesh>
 
@@ -585,10 +705,13 @@ export function AirCathodeStackMesh({
         />
       </mesh>
 
+      {/* Hydrophobic water micro-droplet beading on air-side face when s_w >= 0.65 */}
+      <GdlFloodingDroplets windowInner={windowInner} effectiveSw={effectiveSw} quality={quality} />
+
       {/* Copper-brass cathode collector stem */}
       <mesh position={[0, halfH * 0.5 + 0.14, 0]} castShadow>
         <cylinderGeometry args={[0.02, 0.02, halfH + 0.16, 12]} />
-        <meshStandardMaterial color="#c27828" metalness={0.86} roughness={0.24} />
+        <meshStandardMaterial color="#c9802c" metalness={0.86} roughness={0.22} />
       </mesh>
     </group>
   );
@@ -602,12 +725,14 @@ export function SubmergedCathodeMesh({
   cathodeSide,
   halfH,
   selected,
+  hovered = false,
   texturePool,
 }: {
   cathodeMat: CathodeCatalystFormulationRecord;
   cathodeSide: number;
   halfH: number;
   selected: boolean;
+  hovered?: boolean;
   texturePool: ProceduralTexturePool;
 }) {
   const catKind = resolveCathodeVisualKind(cathodeMat.id, cathodeMat.chemistryClass);
@@ -615,7 +740,7 @@ export function SubmergedCathodeMesh({
     () => texturePool.get(catKind, cathodeMat.color),
     [texturePool, catKind, cathodeMat.color]
   );
-  const sel = selectionTint(selected, cathodeMat.color);
+  const sel = selectionTint(selected, cathodeMat.color, hovered);
 
   if (catKind === 'stainless-mesh') {
     return (
