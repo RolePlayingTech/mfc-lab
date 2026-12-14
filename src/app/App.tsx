@@ -5,6 +5,7 @@ import { LivePredictionBar } from '../features/lab/LivePredictionBar.tsx';
 import { PART_EXPLANATIONS } from '../features/lab/partExplanations.ts';
 import { ViewportLegend } from '../features/lab/ViewportLegend.tsx';
 import { ResearchPanel, type ResearchTabId } from '../features/research/ResearchPanel.tsx';
+import { formatFixedLocale } from '../i18n/format.ts';
 import { detectInitialLocale, getDictionary } from '../i18n/index.ts';
 import type { AppMode, Locale, TranslationDictionary } from '../i18n/types.ts';
 import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
@@ -660,19 +661,19 @@ export function App() {
                 <span className="mobile-kpi-item" data-testid="mobile-kpi-voltage">
                   <span className="mobile-kpi-key">V</span>
                   <strong>
-                    {(refSnap.outputs.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+                    {formatFixedLocale(refSnap.outputs.voltageV * 1000, 0, locale)} {t.units.millivolts}
                   </strong>
                 </span>
                 <span className="mobile-kpi-item" data-testid="mobile-kpi-current">
                   <span className="mobile-kpi-key">j</span>
                   <strong>
-                    {refSnap.anodeCurrentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+                    {formatFixedLocale(refSnap.anodeCurrentDensityApm2, 2, locale)} {t.units.amperesPerM2}
                   </strong>
                 </span>
                 <span className="mobile-kpi-item" data-testid="mobile-kpi-power">
                   <span className="mobile-kpi-key">P</span>
                   <strong>
-                    {refSnap.powerDensityMWPerM2.toFixed(1)} {t.units.milliwattsPerM2}
+                    {formatFixedLocale(refSnap.powerDensityMWPerM2, 1, locale)} {t.units.milliwattsPerM2}
                   </strong>
                 </span>
                 <span
@@ -736,7 +737,7 @@ export function App() {
                   data-testid="scene-source-experiment"
                   onClick={() => setSceneSource('experiment')}
                 >
-                  {t.visualModes.sceneExperiment} ({expDays.toFixed(1)}
+                  {t.visualModes.sceneExperiment} ({formatFixedLocale(expDays, 1, locale)}
                   {t.experiment.controls.dayShort})
                 </button>
               </div>

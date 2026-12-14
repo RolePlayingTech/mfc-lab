@@ -1153,9 +1153,9 @@
 @media (max-width: 640px) {
   .sc-hud-layer {
     padding-top: max(8px, env(safe-area-inset-top));
-    padding-right: max(10px, env(safe-area-inset-right));
+    padding-right: max(4px, env(safe-area-inset-right));
     padding-bottom: max(10px, env(safe-area-inset-bottom));
-    padding-left: max(10px, env(safe-area-inset-left));
+    padding-left: max(4px, env(safe-area-inset-left));
     gap: 6px;
   }
 
@@ -1218,13 +1218,14 @@
   .sc-bottom-rail {
     width: 100%;
     justify-content: space-between;
-    gap: 4px;
-    padding: 4px 6px;
+    gap: 2px;
+    padding: 4px 3px;
   }
 
   .sc-rail-nav {
     min-width: 44px;
-    padding: 6px 10px;
+    min-height: 44px;
+    padding: 4px 0;
     font-size: 0.78rem;
     justify-content: center;
   }
@@ -1233,16 +1234,22 @@
     display: none;
   }
 
+  .sc-chapter-steps-wrap {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
   .sc-chapter-steps {
-    justify-content: flex-start;
-    gap: 4px;
-    padding: 0 4px;
+    justify-content: center;
+    gap: 2px;
+    padding: 0;
   }
 
   .sc-step-pill {
     flex: 0 0 auto;
     min-width: 44px;
-    padding: 6px 8px;
+    min-height: 44px;
+    padding: 4px 0;
     justify-content: center;
   }
 }

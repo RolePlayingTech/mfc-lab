@@ -3337,7 +3337,11 @@ button:hover:not(:disabled) {
   }
 
   .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .viewport-toolbar,
-  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .live-prediction-wrapper {
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .live-prediction-wrapper,
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .studio-topright-hud,
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .viewport-legend,
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .studio-scale-hud,
+  .lab-shell:not(.is-showcase-mode).mobile-section-lab.mobile-peek-3d .studio-touch-orbit-btn {
     display: none;
   }
 
@@ -3733,6 +3737,15 @@ button:hover:not(:disabled) {
     background: var(--accent-strong);
     border: 2px solid var(--surface);
     box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
+  }
+}
+
+/* Keep mobile-only disclosure toggles strictly hidden on desktop & landscape tablets (>= 900px),
+   even when the device reports pointer: coarse (e.g. 1024x768 touch tablets). */
+@media (min-width: 900px) {
+  .live-prediction-wrapper .reference-details-toggle,
+  .viewport-toolbar .mobile-tools-toggle {
+    display: none;
   }
 }
 

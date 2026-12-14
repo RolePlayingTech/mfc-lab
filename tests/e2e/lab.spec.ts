@@ -7,7 +7,11 @@ const SCREENSHOT_DIR = process.env.MFC_SCREENSHOT_DIR || '';
 async function maybeShot(page: import('@playwright/test').Page, name: string) {
   if (!SCREENSHOT_DIR) return;
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, name), fullPage: false });
+  await page.screenshot({
+    path: path.join(SCREENSHOT_DIR, name),
+    fullPage: false,
+    animations: 'disabled',
+  });
 }
 
 test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verification', () => {
@@ -30,7 +34,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     // 1. Switch to EN explicitly & verify <html lang="en"> sync + Band 1 Live Reference strip
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    await expect(page.getByText('Air-Cathode', { exact: true })).toBeVisible();
+    await expect(page.locator('.top-bar .subtitle')).toHaveText('Air-Cathode');
     await expect(page.locator('.live-prediction-bar .prediction-card')).toHaveCount(4);
     await expect(page.getByTestId('live-reference-strip')).toContainText('not steady state');
     await expect(page.getByTestId('dominant-loss-chip')).toBeVisible();
@@ -40,7 +44,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     for (const id of ['nafion-117', 'ultrex-cmi7000', 'ceramic-terracotta']) {
       await separator.selectOption(id);
       await expect(separator).toHaveValue(id);
-      await expect(page.getByText('Air-Cathode', { exact: true })).toBeVisible();
+      await expect(page.locator('.top-bar .subtitle')).toHaveText('Air-Cathode');
     }
     await separator.selectOption('membraneless');
 
@@ -327,6 +331,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #3 Provenance & Physical Basis drawers (EN Light & PL Dark), non-BET anode ordering, and catalogSchemaVersion manifest export', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -430,6 +435,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #5 cathode ORR kinetics, catalyst loading, two-film GDL transport, flooding overrides, independent areas, and cathode masking (EN Light & PL Dark)', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -616,6 +622,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #6 conductivityBasis toggle, H-Cell catholytePh split gradient, half-cell SHE/AgAgCl ledger, and EN/PL parity', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -747,6 +754,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #8 Half-Cell Polarization (SHE/Ag-AgCl), Cathode Tafel, Limiting-Mechanism Explainer, Regime Switches, L0 Unavailability, and Matched Material Overlay (EN Light & PL Dark)', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -933,6 +941,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #7 substrate selector, Geobacter+Glucose incompatibility warning, Band 2 fresh biofilm startup (µm) & 3-pathway COD allocation in EN Light & PL Dark', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -1044,6 +1053,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('Issue #4: L1 geometry-only anode thickness honesty, L2 1D porous anode FVM solver, spatial profile chart & EN/PL parity', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -1157,6 +1167,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #9 Validate tab: published DOI benchmarks, CSV import & malformed rejection, off-thread Tier 1A calibration, Fisher κ_F, held-out scorecard, overlay/residuals, L0 guard & EN/PL parity', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());

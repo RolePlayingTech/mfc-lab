@@ -10,6 +10,7 @@ import {
   getExperimentMilestoneDays,
   INOCULUM_CONDITIONS,
 } from '../../data/presets.ts';
+import { formatExponentialLocale, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import { buildManifestCatalogProvenance } from '../../simulation/engine.ts';
@@ -839,65 +840,65 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
         <div className="exp-kpi-card" data-testid="exp-kpi-voltage">
           <span className="exp-kpi-label">{t.metrics.voltage}</span>
           <strong>
-            {expSnap.outputs.voltageV.toFixed(3)} {t.units.volts}
+            {formatFixedLocale(expSnap.outputs.voltageV, 3, effectiveLocale)} {t.units.volts}
           </strong>
           <small>
-            E<sub>emf</sub> {(expSnap.outputs.reversibleVoltageV * 1000).toFixed(0)} {t.units.millivolts}
+            E<sub>emf</sub> {formatFixedLocale(expSnap.outputs.reversibleVoltageV * 1000, 0, effectiveLocale)} {t.units.millivolts}
           </small>
         </div>
         <div className="exp-kpi-card" data-testid="exp-kpi-current">
           <span className="exp-kpi-label">{t.metrics.currentDensity}</span>
           <strong>
-            {expSnap.outputs.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2}
+            {formatFixedLocale(expSnap.outputs.currentDensityApm2, 2, effectiveLocale)} {t.units.amperesPerM2}
           </strong>
           <small>
-            {(expSnap.outputs.currentA * 1000).toFixed(2)} {t.units.milliamperes}
+            {formatFixedLocale(expSnap.outputs.currentA * 1000, 2, effectiveLocale)} {t.units.milliamperes}
           </small>
         </div>
         <div className="exp-kpi-card" data-testid="exp-kpi-power">
           <span className="exp-kpi-label">{t.metrics.powerDensity}</span>
           <strong>
-            {(expSnap.outputs.powerDensityWpm2 * 1000).toFixed(1)} {t.units.milliwattsPerM2}
+            {formatFixedLocale(expSnap.outputs.powerDensityWpm2 * 1000, 1, effectiveLocale)} {t.units.milliwattsPerM2}
           </strong>
           <small>
-            {(expSnap.outputs.powerW * 1000).toFixed(2)} {t.units.milliwatts}
+            {formatFixedLocale(expSnap.outputs.powerW * 1000, 2, effectiveLocale)} {t.units.milliwatts}
           </small>
         </div>
         <div className="exp-kpi-card" data-testid="exp-kpi-cod">
           <span className="exp-kpi-label">{t.metrics.codRemaining}</span>
           <strong>
-            {(expSnap.state.codKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL}
+            {formatFixedLocale(expSnap.state.codKgPerM3 * 1000, 0, effectiveLocale)} {t.units.mgPerL}
           </strong>
           <small>
-            {t.metrics.codRemoved}: {(expSnap.codRemovalFraction * 100).toFixed(1)} {t.units.percent}
+            {t.metrics.codRemoved}: {formatFixedLocale(expSnap.codRemovalFraction * 100, 1, effectiveLocale)} {t.units.percent}
           </small>
         </div>
         <div className="exp-kpi-card" data-testid="exp-kpi-biofilm">
           <span className="exp-kpi-label">{t.metrics.biofilmThickness}</span>
           <strong data-testid="exp-biofilm-thickness">
-            {expSnap.biofilmThicknessUm.toFixed(1)} {t.units.micrometers}
+            {formatFixedLocale(expSnap.biofilmThicknessUm, 1, effectiveLocale)} {t.units.micrometers}
           </strong>
           <small>
-            {expSnap.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2} · {t.metrics.acclimation}{' '}
-            {(expSnap.acclimationFraction * 100).toFixed(0)}%
+            {formatFixedLocale(expSnap.attachedActiveBiofilmGPerM2, 2, effectiveLocale)} {t.units.gPerM2} · {t.metrics.acclimation}{' '}
+            {formatFixedLocale(expSnap.acclimationFraction * 100, 0, effectiveLocale)}%
           </small>
         </div>
         <div className="exp-kpi-card" data-testid="exp-kpi-ce">
           <span className="exp-kpi-label">{t.metrics.cumulativeCe}</span>
           <strong>
-            {(expSnap.coulombicEfficiency * 100).toFixed(1)} {t.units.percent}
+            {formatFixedLocale(expSnap.coulombicEfficiency * 100, 1, effectiveLocale)} {t.units.percent}
           </strong>
           <small>
-            {t.metrics.instantaneousCe}: {(expSnap.outputs.instantaneousCe * 100).toFixed(1)}%
+            {t.metrics.instantaneousCe}: {formatFixedLocale(expSnap.outputs.instantaneousCe * 100, 1, effectiveLocale)}%
           </small>
         </div>
         <div className="exp-kpi-card" data-testid="exp-kpi-energy">
           <span className="exp-kpi-label">{t.metrics.cumulativeEnergy}</span>
           <strong>
-            {expEnergyMwh.toFixed(2)} {t.units.milliwattHours}
+            {formatFixedLocale(expEnergyMwh, 2, effectiveLocale)} {t.units.milliwattHours}
           </strong>
           <small>
-            {expSnap.state.cumulativeChargeC.toFixed(1)} {t.units.coulombs}
+            {formatFixedLocale(expSnap.state.cumulativeChargeC, 1, effectiveLocale)} {t.units.coulombs}
           </small>
         </div>
         <div className="exp-kpi-card" data-testid="exp-kpi-stabilization">
@@ -905,7 +906,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
           <strong>{t.experiment.stabilization[stabilization.status]}</strong>
           <small>
             {stabilization.maxRelativeDriftPct !== null
-              ? `${t.experiment.stabilization.maxDriftPrefix}: ${stabilization.maxRelativeDriftPct.toFixed(2)}%`
+              ? `${t.experiment.stabilization.maxDriftPrefix}: ${formatFixedLocale(stabilization.maxRelativeDriftPct, 2, effectiveLocale)}%`
               : `${stabilization.criteria.windowHours}h / ≥${stabilization.criteria.minHours}h`}
           </small>
         </div>
@@ -929,28 +930,28 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
                 <div className="exp-bio-stat">
                   <span>{t.metrics.activeBiofilm}</span>
                   <strong>
-                    {expSnap.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2}
+                    {formatFixedLocale(expSnap.attachedActiveBiofilmGPerM2, 2, effectiveLocale)} {t.units.gPerM2}
                   </strong>
                 </div>
                 <div className="exp-bio-stat">
                   <span>{t.metrics.inactiveBiofilm}</span>
                   <strong>
-                    {expSnap.attachedInactiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2}
+                    {formatFixedLocale(expSnap.attachedInactiveBiofilmGPerM2, 2, effectiveLocale)} {t.units.gPerM2}
                   </strong>
                 </div>
                 <div className="exp-bio-stat">
                   <span>{t.metrics.suspendedBiomass}</span>
                   <strong>
-                    {expSnap.suspendedBiomassMgPerL.toFixed(1)} {t.units.mgPerL}
+                    {formatFixedLocale(expSnap.suspendedBiomassMgPerL, 1, effectiveLocale)} {t.units.mgPerL}
                   </strong>
                 </div>
                 <div className="exp-bio-stat">
                   <span>{t.metrics.acclimation}</span>
-                  <strong>{(expSnap.acclimationFraction * 100).toFixed(0)}%</strong>
+                  <strong>{formatFixedLocale(expSnap.acclimationFraction * 100, 0, effectiveLocale)}%</strong>
                 </div>
                 <div className="exp-bio-stat">
                   <span>{t.metrics.electronYieldClosure}</span>
-                  <strong>{closurePct.toFixed(1)}% ≤ 100%</strong>
+                  <strong>{formatFixedLocale(closurePct, 1, effectiveLocale)}% ≤ 100%</strong>
                 </div>
               </div>
 
@@ -980,15 +981,15 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
                 <div className="cod-pathway-legend">
                   <span className="legend-item">
                     <i className="dot dot-teal" /> {t.metrics.pathwayEet}:{' '}
-                    <strong>{pctEet.toFixed(1)}%</strong>
+                    <strong>{formatFixedLocale(pctEet, 1, effectiveLocale)}%</strong>
                   </span>
                   <span className="legend-item">
                     <i className="dot dot-amber" /> {t.metrics.pathwayAerobic}:{' '}
-                    <strong>{pctAer.toFixed(1)}%</strong>
+                    <strong>{formatFixedLocale(pctAer, 1, effectiveLocale)}%</strong>
                   </span>
                   <span className="legend-item">
                     <i className="dot dot-purple" /> {t.metrics.pathwayNonEet}:{' '}
-                    <strong>{pctNonEet.toFixed(1)}%</strong>
+                    <strong>{formatFixedLocale(pctNonEet, 1, effectiveLocale)}%</strong>
                   </span>
                 </div>
               </div>
@@ -1093,28 +1094,25 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             <div className="metrics-table">
               <div>
                 <span>{t.research.codBalanceResidual}</span>
-                <strong>{expSnap.massBalanceResidualKg.toExponential(2)} kg</strong>
+                <strong>{formatExponentialLocale(expSnap.massBalanceResidualKg, 2, effectiveLocale)} kg</strong>
               </div>
               <div>
                 <span>{t.research.voltageBalanceResidual}</span>
                 <strong>
-                  {(Math.abs(expSnap.voltageBalanceResidualV * 1000) < 0.005
-                    ? 0
-                    : expSnap.voltageBalanceResidualV * 1000
-                  ).toFixed(2)}{' '}
+                  {formatFixedLocale(expSnap.voltageBalanceResidualV * 1000, 2, effectiveLocale)}{' '}
                   {t.units.millivolts}
                 </strong>
               </div>
               <div>
                 <span>{t.metrics.cumulativeCharge}</span>
                 <strong>
-                  {expSnap.state.cumulativeChargeC.toFixed(2)} {t.units.coulombs}
+                  {formatFixedLocale(expSnap.state.cumulativeChargeC, 2, effectiveLocale)} {t.units.coulombs}
                 </strong>
               </div>
               <div>
                 <span>{t.metrics.internalResistance}</span>
                 <strong>
-                  {expSnap.outputs.effectiveInternalResistanceOhm.toFixed(1)} {t.units.ohms}
+                  {formatFixedLocale(expSnap.outputs.effectiveInternalResistanceOhm, 1, effectiveLocale)} {t.units.ohms}
                 </strong>
               </div>
             </div>

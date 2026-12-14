@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { MOBILE_COPY } from '../../app/mobileCopy.ts';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
+import { formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type {
@@ -62,7 +63,7 @@ export const LivePredictionBar = memo(function LivePredictionBar({
 
   const dominantText =
     dominantLoss.lossV > 1e-4
-      ? `${t.reference.mechanisms[dominantLoss.mechanism]} (${(dominantLoss.lossV * 1000).toFixed(1)} ${t.units.millivolts})`
+      ? `${t.reference.mechanisms[dominantLoss.mechanism]} (${formatFixedLocale(dominantLoss.lossV * 1000, 1, effectiveLocale)} ${t.units.millivolts})`
       : t.reference.mechanisms[dominantLoss.mechanism];
 
   const cards: KpiRangeSpec[] = [
@@ -70,53 +71,53 @@ export const LivePredictionBar = memo(function LivePredictionBar({
       id: 'voltage',
       testId: 'prediction-card-voltage',
       label: t.metrics.voltage,
-      valueText: `${voltageV.toFixed(3)} ${t.units.volts}`,
+      valueText: `${formatFixedLocale(voltageV, 3, effectiveLocale)} ${t.units.volts}`,
       numericValue: voltageV,
       p10: CORPUS_RANGES.voltageV.p10,
       p50: CORPUS_RANGES.voltageV.p50,
       p90: CORPUS_RANGES.voltageV.p90,
       n: CORPUS_RANGES.voltageV.n,
       rangeUnit: t.units.volts,
-      formatBand: (v) => v.toFixed(2),
+      formatBand: (v) => formatFixedLocale(v, 2, effectiveLocale),
     },
     {
       id: 'currentDensity',
       testId: 'prediction-card-current',
       label: t.metrics.currentDensity,
-      valueText: `${currentDensity.toFixed(2)} ${t.units.amperesPerM2}`,
+      valueText: `${formatFixedLocale(currentDensity, 2, effectiveLocale)} ${t.units.amperesPerM2}`,
       numericValue: currentDensity,
       p10: CORPUS_RANGES.currentDensityApm2.p10,
       p50: CORPUS_RANGES.currentDensityApm2.p50,
       p90: CORPUS_RANGES.currentDensityApm2.p90,
       n: CORPUS_RANGES.currentDensityApm2.n,
       rangeUnit: t.units.amperesPerM2,
-      formatBand: (v) => v.toFixed(2),
+      formatBand: (v) => formatFixedLocale(v, 2, effectiveLocale),
     },
     {
       id: 'powerDensity',
       testId: 'prediction-card-power',
       label: t.metrics.powerDensity,
-      valueText: `${powerDensityMw.toFixed(1)} ${t.units.milliwattsPerM2}`,
+      valueText: `${formatFixedLocale(powerDensityMw, 1, effectiveLocale)} ${t.units.milliwattsPerM2}`,
       numericValue: powerDensityMw,
       p10: CORPUS_RANGES.powerDensityMWpm2.p10,
       p50: CORPUS_RANGES.powerDensityMWpm2.p50,
       p90: CORPUS_RANGES.powerDensityMWpm2.p90,
       n: CORPUS_RANGES.powerDensityMWpm2.n,
       rangeUnit: t.units.milliwattsPerM2,
-      formatBand: (v) => (v >= 10 ? v.toFixed(0) : v.toFixed(1)),
+      formatBand: (v) => formatFixedLocale(v, v >= 10 ? 0 : 1, effectiveLocale),
     },
     {
       id: 'instantaneousCe',
       testId: 'prediction-card-ce',
       label: t.metrics.instantaneousCe,
-      valueText: `${cePct.toFixed(1)} ${t.units.percent}`,
+      valueText: `${formatFixedLocale(cePct, 1, effectiveLocale)} ${t.units.percent}`,
       numericValue: cePct,
       p10: CORPUS_RANGES.coulombicEfficiencyPct.p10,
       p50: CORPUS_RANGES.coulombicEfficiencyPct.p50,
       p90: CORPUS_RANGES.coulombicEfficiencyPct.p90,
       n: CORPUS_RANGES.coulombicEfficiencyPct.n,
       rangeUnit: t.units.percent,
-      formatBand: (v) => v.toFixed(0),
+      formatBand: (v) => formatFixedLocale(v, 0, effectiveLocale),
     },
   ];
 
@@ -167,15 +168,15 @@ export const LivePredictionBar = memo(function LivePredictionBar({
               |
             </span>
             <span>
-              P/A<sub>a</sub>: <strong>{powerDensityMw.toFixed(1)}</strong>{' '}
+              P/A<sub>a</sub>: <strong>{formatFixedLocale(powerDensityMw, 1, effectiveLocale)}</strong>{' '}
               {t.units.milliwattsPerM2}
             </span>
             <span>
-              P/A<sub>c</sub>: <strong>{cathodePowerDensityMw.toFixed(1)}</strong>{' '}
+              P/A<sub>c</sub>: <strong>{formatFixedLocale(cathodePowerDensityMw, 1, effectiveLocale)}</strong>{' '}
               {t.units.milliwattsPerM2}
             </span>
             <span>
-              P/V: <strong>{volumetricPowerWPerM3.toFixed(2)}</strong> {t.units.wattsPerM3}
+              P/V: <strong>{formatFixedLocale(volumetricPowerWPerM3, 2, effectiveLocale)}</strong> {t.units.wattsPerM3}
             </span>
           </span>
           <span className="meta-chip meta-chip-loss" data-testid="dominant-loss-chip">

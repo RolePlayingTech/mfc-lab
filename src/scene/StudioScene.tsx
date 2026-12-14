@@ -209,12 +209,13 @@ function DemandFrameScheduler({
         lastDrawTs = now;
         invalidate();
         if (isSoftwareRenderer) {
-          // Yield breathing room on software renderers so UI events, clicks & GC never starve
+          // Yield generous breathing room on software renderers (~5.5 FPS) so UI events,
+          // compositor commits, and screenshots never starve while real GPUs stay full-rate.
           timerId = window.setTimeout(() => {
             if (!cancelled) {
               rafId = window.requestAnimationFrame(tick);
             }
-          }, 34);
+          }, 180);
           return;
         }
       }
@@ -935,32 +936,70 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                   : `${copy.l2OnlyPrefix} (${config.fidelity})`}
               </span>
             )}
-            <div
-              className="studio-quality-group"
-              role="group"
-              aria-label={copy.qualityGroupAria}
-              data-testid="graphics-quality-toggle"
-            >
-              {qualityOptions.map((q) => {
-                const isActive = activePref === q.id;
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    className={`studio-quality-btn ${isActive ? 'active' : ''}`}
-                    aria-pressed={isActive}
-                    title={
-                      q.id === 'auto'
-                        ? `${copy.qualityAutoTooltipPrefix}: ${resolvedTierLabel}`
-                        : undefined
-                    }
-                    onClick={() => handleQualityChange(q.id)}
-                  >
-                    {q.label}
-                  </button>
-                );
-              })}
-            </div>
+            {isTouchViewport ? (
+              <div
+                className="studio-quality-group studio-quality-compact"
+                role="group"
+                aria-label={copy.qualityGroupAria}
+                data-testid="graphics-quality-toggle"
+              >
+                <button
+                  type="button"
+                  className="studio-quality-btn studio-quality-compact-btn active"
+                  aria-label={`${copy.qualityGroupAria}: ${
+                    activePref === 'auto'
+                      ? `${copy.qualityAuto} (${resolvedTierLabel})`
+                      : qualityOptions.find((q) => q.id === activePref)?.label ?? resolvedTierLabel
+                  }`}
+                  title={
+                    activePref === 'auto'
+                      ? `${copy.qualityAutoTooltipPrefix}: ${resolvedTierLabel}`
+                      : copy.qualityGroupAria
+                  }
+                  onClick={() => {
+                    const order: readonly GraphicsQualityPreference[] = [
+                      'auto',
+                      'high',
+                      'balanced',
+                      'eco',
+                    ];
+                    const nextIdx = (order.indexOf(activePref) + 1) % order.length;
+                    handleQualityChange(order[nextIdx]);
+                  }}
+                >
+                  {activePref === 'auto'
+                    ? `${copy.qualityAuto}·${resolvedTierLabel}`
+                    : qualityOptions.find((q) => q.id === activePref)?.label ?? resolvedTierLabel}
+                </button>
+              </div>
+            ) : (
+              <div
+                className="studio-quality-group"
+                role="group"
+                aria-label={copy.qualityGroupAria}
+                data-testid="graphics-quality-toggle"
+              >
+                {qualityOptions.map((q) => {
+                  const isActive = activePref === q.id;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      className={`studio-quality-btn ${isActive ? 'active' : ''}`}
+                      aria-pressed={isActive}
+                      title={
+                        q.id === 'auto'
+                          ? `${copy.qualityAutoTooltipPrefix}: ${resolvedTierLabel}`
+                          : undefined
+                      }
+                      onClick={() => handleQualityChange(q.id)}
+                    >
+                      {q.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

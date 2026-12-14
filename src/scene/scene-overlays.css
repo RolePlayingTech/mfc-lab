@@ -653,6 +653,14 @@
     font-size: 0.74rem;
   }
 
+  .studio-quality-compact-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 6px 10px;
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+
   .studio-l2-pill,
   .fallback-2d-l2-pill,
   .studio-retry-btn {

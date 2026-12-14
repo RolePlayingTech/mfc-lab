@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { getPresetForTopology } from '../../data/presets.ts';
 import type { Locale } from '../../i18n/types.ts';
 import type { L2FieldKey, ShowcaseDirectorState, StudioTheme } from '../../scene/types.ts';
-import { detectDeviceCapabilities } from '../../scene/webglLifecycle.ts';
+import { detectDeviceCapabilities } from '../../scene/deviceCapabilities.ts';
 import {
   buildProtocolManifest,
   type ExperimentProtocolManifest,

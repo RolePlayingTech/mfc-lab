@@ -814,14 +814,30 @@ async function runRendererProfile(chromium, baseUrl, profile) {
     await page.getByTestId('exp-reset').click();
 
     // 5. Long-run Memory, DOM & WebGL Resource Disposal Check (5x post-warmup cycles)
+    // Scroll canvas back on-screen first so the IntersectionObserver-guarded demand frameloop
+    // renders its full warmup & baseline frames before sampling WebGL resource handles.
+    const syncCanvasOnScreen = async () => {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve))
+          )
+      );
+    };
+
     // One warmup switch cycle ensures shared shader programs & geometries for both reactors are cached
+    await syncCanvasOnScreen();
     await page.getByRole('button', { name: 'Dual-Chamber H-Cell' }).click();
+    await syncCanvasOnScreen();
     await page.waitForTimeout(250);
     await page.getByRole('button', { name: 'Air-Cathode MFC' }).click();
+    await syncCanvasOnScreen();
     await page.waitForTimeout(300);
 
     const leakSeries = [];
     const sampleLeakPoint = async (label) => {
+      await syncCanvasOnScreen();
       const cdpSnap = await getCdpMetrics(cdp);
       const glSnap = await page.evaluate(() => window.__mfcGlProbe.getSnapshot());
       leakSeries.push({
