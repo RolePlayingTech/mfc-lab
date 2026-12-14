@@ -115,12 +115,12 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await expect(refPowerLocator).toHaveText(updatedPower);
 
     // Switching Scene Source to Experiment updates 2D SVG cleanly
-    await page.getByTestId('scene-source-toggle').locator('button').nth(1).click();
+    await page.getByTestId('scene-source-experiment').click();
     await expect(page.getByTestId('scene-source-overlay')).toContainText('Experiment');
     await expect(page.locator('.fallback-2d-svg')).toBeVisible();
 
     // Switching topology to H-Cell renders dual-chamber 2D SVG schematic cleanly
-    await page.getByTestId('scene-source-toggle').locator('button').nth(0).click();
+    await page.getByTestId('scene-source-reference').click();
     await page.getByRole('button', { name: 'Dual-Chamber H-Cell' }).click();
     await expect(page.locator('.fallback-2d-svg')).toContainText('H⁺ →');
     await expect(page.locator('.fallback-2d-svg [aria-label*="membrane"]')).toBeVisible();
@@ -360,7 +360,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await expect(page.getByTestId('exp-clock')).toContainText('10d');
     const frozenClockBefore = ((await page.getByTestId('exp-clock').textContent()) ?? '').trim();
     const frozenExpPowerBefore = (
-      await page.locator('#dynamic-experiment .exp-kpi-card').nth(2).locator('strong').innerText()
+      await page.getByTestId('exp-kpi-power').locator('strong').innerText()
     ).trim();
     const frozenSnapshotTextBefore = (
       (await page.locator('#dynamic-experiment .exp-snapshot-text').textContent()) ?? ''
@@ -424,9 +424,9 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
 
     // Band 2 paused experiment must remain strictly frozen with drift banner displayed
     await expect(page.getByTestId('exp-clock')).toHaveText(frozenClockBefore);
-    await expect(
-      page.locator('#dynamic-experiment .exp-kpi-card').nth(2).locator('strong')
-    ).toHaveText(frozenExpPowerBefore);
+    await expect(page.getByTestId('exp-kpi-power').locator('strong')).toHaveText(
+      frozenExpPowerBefore
+    );
     await expect(page.locator('#dynamic-experiment .exp-snapshot-text')).toHaveText(
       frozenSnapshotTextBefore
     );
@@ -551,19 +551,19 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
       ).toBe(true);
     }
 
-    // Check Band 2 on mobile EN
-    await page.evaluate(() => {
-      document.getElementById('dynamic-experiment')?.scrollIntoView({ behavior: 'instant', block: 'start' });
-    });
+    // Check Band 2 on mobile EN via mobile workspace switcher
+    await page.getByTestId('mobile-nav-experiment').click();
+    await expect(page.locator('#dynamic-experiment')).toBeVisible();
     await assertNoHorizontalOverflow('mobile EN Band 2');
 
     // Check Explore mode on mobile EN
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.getByTestId('mobile-nav-lab').click();
     await page.getByRole('button', { name: 'Explore', exact: true }).click();
     await assertNoHorizontalOverflow('mobile EN Explore mode');
     await page.getByRole('button', { name: 'Research', exact: true }).click();
 
-    // Check Polish locale on mobile
+    // Check Polish locale on mobile Reactor view
+    await page.getByTestId('mobile-nav-reactor').click();
     await page.getByRole('button', { name: 'PL', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
     await assertNoHorizontalOverflow('mobile PL Band 1');
@@ -588,5 +588,80 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await expect(page.getByTestId('part-inspector-card')).toBeHidden();
 
     expect(errors, `Mobile responsive/keyboard test emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('verifies Phase 2 core regressions: default Microbe Batch Matrix, Nafion membraneThicknessM sweep, Sweep1DChart tap/keyboard + table, 2D circuit click & L2 HUD, and PL terminology parity', async ({
+    page,
+  }) => {
+    const errors = attachErrorCollector(page);
+    await disableWebGL(page);
+
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.waitForSelector('header.top-bar', { timeout: 25_000 });
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('.fallback-2d-svg')).toBeVisible();
+
+    // 1. 2D Fallback external circuit pointer hitbox opens Part Inspector cleanly (regression vs 4px hollow stroke)
+    await page.getByTestId('fallback-2d-external-circuit').click();
+    await expect(page.getByTestId('part-inspector-card')).toBeVisible();
+    await expect(page.getByTestId('part-inspector-card')).toContainText(/External load circuit/i);
+    await page.getByRole('button', { name: 'Close component details' }).click();
+    await expect(page.getByTestId('part-inspector-card')).toBeHidden();
+
+    // 2. 2D Fallback L2 multi-field selector + live fidelity badge parity (replaces hardcoded "65% X_max")
+    await page.locator('button[data-fidelity="L2"]').click();
+    await expect(page.getByTestId('fallback-2d-l2-hud')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('fallback-2d-fidelity-badge')).toContainText(/L2/i);
+    await page.locator('[data-l2-field-2d="oxygen"]').click();
+    await expect(page.locator('[data-l2-field-2d="oxygen"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('[data-l2-field-2d="current"]').click();
+    await expect(page.locator('[data-l2-field-2d="current"]')).toHaveAttribute('aria-pressed', 'true');
+
+    // Switch back to L1 & select Nafion 117 so membraneThicknessM sweep domain is adjustable
+    await page.locator('button[data-fidelity="L1"]').click();
+    await page.locator('#select-membrane-type').selectOption('nafion-117');
+
+    // 3. Runs & A/B -> Sweeps: membraneThicknessM axis appears & runs 1D sweep with tap/keyboard selection + data table
+    await page.getByRole('tab', { name: 'Runs & A/B' }).click();
+    await expect(page.getByTestId('sweeps-compare-workbench')).toBeVisible();
+    await page.getByTestId('sweeps-subtab-sweeps').click();
+
+    const paramSelect = page.getByTestId('sweep-1d-param-select');
+    await expect(paramSelect.locator('option[value="membraneThicknessM"]')).toHaveCount(1);
+    await paramSelect.selectOption('membraneThicknessM');
+    await page.getByTestId('run-sweep-1d-btn').click();
+    await expect(page.getByTestId('sweep-1d-chart')).toBeVisible({ timeout: 25_000 });
+
+    const firstPoint = page.getByTestId('sweep-1d-point-0');
+    const secondPoint = page.getByTestId('sweep-1d-point-1');
+    await firstPoint.click();
+    const readout0 = await page.getByTestId('sweep-1d-readout').innerText();
+    await secondPoint.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('sweep-1d-readout')).not.toHaveText(readout0);
+
+    const tableDrawer = page.getByTestId('sweep-1d-data-table');
+    await tableDrawer.locator('summary').click();
+    await expect(tableDrawer).toHaveAttribute('open', '');
+    await expect(tableDrawer.locator('tbody tr').first()).toBeVisible();
+
+    // 4. Controlled Batch Matrix default Microbe category runs cleanly (regression vs unknown rhodoferax_ferrireducens ID)
+    await page.getByTestId('sweeps-subtab-matrix').click();
+    await page.getByTestId('matrix-category-select').selectOption('microbe');
+    await page.getByTestId('run-matrix-btn').click();
+    await expect(page.getByTestId('controlled-matrix-table')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByTestId('controlled-matrix-table').locator('tbody tr').first()).toBeVisible();
+
+    // 5. Polish scientific terminology parity (localized material badge, Spadek w matrycy, ChZT)
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await expect(page.getByTestId('fallback-2d-fidelity-badge')).not.toContainText('Graphite brush');
+    await page.getByRole('tab', { name: 'Parametry' }).click();
+    await page.locator('button[data-fidelity="L2"]').click();
+    await page.getByRole('tab', { name: 'Analiza' }).click();
+    await expect(page.getByTestId('l2-profile-metrics')).toContainText('Spadek w matrycy');
+    await expect(page.getByTestId('live-reference-strip')).toContainText('ChZT');
+
+    expect(errors, `Phase 2 core regression test emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
 });

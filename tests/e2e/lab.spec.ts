@@ -154,11 +154,11 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     const expSection = page.locator('#dynamic-experiment');
     await expect(expSection).toBeVisible();
     await expect(expSection.locator('button[data-inoculum="fresh"]')).toHaveAttribute('aria-pressed', 'true');
-    const freshKpiDay0Power = await expSection.locator('.exp-kpi-card').nth(2).locator('strong').innerText();
+    const freshKpiDay0Power = await expSection.getByTestId('exp-kpi-power').locator('strong').innerText();
 
     // Switch to Mature (65%) and verify higher initial loaded power than fresh, then switch back to Fresh
     await expSection.locator('button[data-inoculum="mature"]').click();
-    const expPowerStrong = expSection.locator('.exp-kpi-card').nth(2).locator('strong');
+    const expPowerStrong = expSection.getByTestId('exp-kpi-power').locator('strong');
     await expect(expPowerStrong).not.toHaveText(freshKpiDay0Power, { timeout: 10_000 });
     const matureKpiDay0Power = await expPowerStrong.innerText();
     expect(parseFloat(matureKpiDay0Power)).toBeGreaterThan(parseFloat(freshKpiDay0Power));
@@ -211,7 +211,10 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // Overlay saved 30d Fresh trajectory onto current Mature+Intervention charts
     const compareSelect = page.getByTestId('compare-trajectory-select');
-    const compareOptionVal = await compareSelect.locator('option').nth(1).getAttribute('value');
+    const compareOptionVal = await compareSelect
+      .locator('option:not([value=""])')
+      .first()
+      .getAttribute('value');
     expect(compareOptionVal).toBeTruthy();
     await compareSelect.selectOption(compareOptionVal!);
     await page.waitForTimeout(200);
@@ -238,9 +241,9 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     // Test Scene Source toggle (Live Reference vs Experiment)
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(200);
-    await page.getByTestId('scene-source-toggle').locator('button').nth(1).click();
+    await page.getByTestId('scene-source-experiment').click();
     await expect(page.getByTestId('scene-source-overlay')).toContainText('Experiment');
-    await page.getByTestId('scene-source-toggle').locator('button').nth(0).click();
+    await page.getByTestId('scene-source-reference').click();
     await expect(page.getByTestId('scene-source-overlay')).toContainText('Live Reference');
 
     // Analyze tab: verify Loss Breakdown, Polarization with operating-point marker, Tornado (no -0), 6/6 Physics checks
@@ -314,9 +317,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(300);
     await maybeShot(page, '06-mobile-390x844-band1.png');
-    await page.evaluate(() => {
-      document.getElementById('dynamic-experiment')?.scrollIntoView({ behavior: 'instant', block: 'start' });
-    });
+    await page.getByTestId('mobile-nav-experiment').click();
     await page.waitForTimeout(250);
     await maybeShot(page, '07-mobile-390x844-band2.png');
 
@@ -959,7 +960,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await expect(page.getByTestId('substrate-compatibility-readout')).toContainText('100%');
     await expect(page.getByTestId('substrate-incompatibility-warning')).toHaveCount(0);
 
-    const refPowerVal = page.locator('.live-prediction-bar .prediction-card').nth(2).locator('.prediction-value');
+    const refPowerVal = page.getByTestId('prediction-card-power').locator('.prediction-value');
     const acetPowerNum = parseFloat(await refPowerVal.innerText());
     expect(acetPowerNum).toBeGreaterThan(200);
 
@@ -1021,7 +1022,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await page.getByRole('button', { name: 'Dark Graphite' }).click();
     await page.getByRole('button', { name: 'PL', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
-    await expect(pathwayBox).toContainText('Elektrogeniczna (EET)');
+    await expect(pathwayBox).toContainText('Elektrogenna (EET)');
     await expect(pathwayBox).toContainText('Przenikanie O₂');
     await expect(pathwayBox).toContainText('Konkurencyjna bez-EET');
     await expect(page.getByTestId('exp-bio-pathway-strip')).toContainText('Domknięcie CE + Y');
@@ -1057,7 +1058,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
 
-    const refPowerVal = page.locator('.live-prediction-bar .prediction-card').nth(2).locator('.prediction-value');
+    const refPowerVal = page.getByTestId('prediction-card-power').locator('.prediction-value');
     const thicknessSlider = page.getByTestId('anode-thickness-slider');
     const modeBadge = page.getByTestId('anode-thickness-mode-badge');
     const volumeReadout = page.getByTestId('porous-volume-readout');
