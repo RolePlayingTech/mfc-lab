@@ -57,7 +57,7 @@ export PATH="/home/admin/.local/node-v24.19.0/bin:$PATH"
 node -v   # must satisfy package.json engines.node (^22.12.0 || >=24.0.0)
 ```
 
-[`scripts/run-gates.mjs`](../scripts/run-gates.mjs) checks `process.versions.node` against `package.json` `engines.node` immediately at startup and aborts with exact remediation instructions if launched under `/usr/bin/node` (v20). On hosts with `<= 4` logical CPUs, both `run-gates.mjs` and `npm run test` / `npm run test:ci` cap Vitest to `--maxWorkers=1` so the 2-vCPU host never starves worker threads or triggers spurious 5 s timeouts.
+[`scripts/run-gates.mjs`](../scripts/run-gates.mjs) checks `process.versions.node` against `package.json` `engines.node` immediately at startup and aborts with exact remediation instructions if launched under `/usr/bin/node` (v20). On hosts with `<= 4` logical CPUs, `run-gates.mjs`, `npm run test:ci`, and `npm run verify` cap Vitest to `--maxWorkers=1` so the 2-vCPU host never starves worker threads or triggers spurious 5 s timeouts (while `npm run test` retains Vitest's multi-core default on developer machines).
 
 ---
 
@@ -106,7 +106,7 @@ Run the host deployment script as `admin` (no `sudo` required):
 
 ### What `/usr/local/bin/mfc-lab-deploy` performs
 1. Prepends `/home/admin/.local/node-v24.19.0/bin` to `PATH`.
-2. Runs `typecheck`, `lint`, `vitest --maxWorkers=1`, `vite build`, and `npm run smoke:static` (skipped only if `--skip-verify` is explicitly passed — use `--skip-verify` **only** immediately after a clean full `node scripts/run-gates.mjs` pass on the identical unmodified `HEAD` and `dist/`).
+2. Runs `typecheck`, `lint`, and `vitest --maxWorkers=1` (skipped only if `--skip-verify` is explicitly passed — use `--skip-verify` **only** immediately after a clean full `node scripts/run-gates.mjs` pass on the identical unmodified `HEAD`), and **always** runs `npm run build` (`vite build`) and `npm run smoke:static` before syncing `dist/`.
 3. Rsyncs `dist/` into a new immutable release directory `/srv/mfc-lab/releases/<UTC-stamp>-<short-sha>`, excluding `*.map` and `_headers`.
 4. Pre-compresses assets larger than `1024` bytes into `.gz` siblings for Nginx `gzip_static on`.
 5. Atomically swaps `/srv/mfc-lab/current` to the new release, updates `/srv/mfc-lab/previous` to the prior release, and retains the most recent `5` releases.
@@ -162,7 +162,7 @@ Run a read-only Playwright smoke check against `https://mfc-lab.roleplayingtech.
 ```bash
 cd /var/www/mfc-lab
 export PATH="/home/admin/.local/node-v24.19.0/bin:$PATH"
-node --input-type=module -e "
+node --input-type=module <<'EOF'
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 
@@ -193,18 +193,24 @@ try {
 
   await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 });
   await page.waitForSelector('header.top-bar', { timeout: 15_000 });
-  await page.waitForTimeout(500);
+  await page.waitForSelector('canvas', { timeout: 15_000 });
+  await page.waitForFunction(
+    () => (document.querySelector('[data-metric-id="powerDensity"] .prediction-value')?.textContent ?? '').trim().length > 0,
+    { timeout: 15_000 }
+  );
   assert.equal(workerStatus, 200, 'Expected simulation worker HTTP 200');
   assert.ok((await page.locator('canvas').count()) > 0, 'Expected WebGL canvas');
 
-  const pBefore = (await page.locator('[data-metric-id=\"powerDensity\"] .prediction-value').textContent())?.trim();
+  const pBefore = (await page.locator('[data-metric-id="powerDensity"] .prediction-value').textContent())?.trim();
   assert.ok(pBefore && pBefore.length > 0, 'Missing Band 1 power density');
 
-  await page.locator('#dynamic-experiment button[data-exp-milestone=\"end\"]').click();
-  await page.waitForTimeout(600);
-  const clock = (await page.getByTestId('exp-clock').textContent()) ?? '';
-  assert.ok(clock.includes('30'), 'Expected 30d Band 2 clock, got: ' + clock);
-  const pAfter = (await page.locator('[data-metric-id=\"powerDensity\"] .prediction-value').textContent())?.trim();
+  await page.locator('#dynamic-experiment button[data-exp-milestone="end"]').click();
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="exp-clock"]')?.textContent ?? '').includes('30'),
+    { timeout: 20_000 }
+  );
+  const clock = (await page.getByTestId('exp-clock').textContent())?.trim() ?? '';
+  const pAfter = (await page.locator('[data-metric-id="powerDensity"] .prediction-value').textContent())?.trim();
   assert.equal(pAfter, pBefore, 'Band 1 drifted during Band 2 seek');
 
   await page.getByRole('button', { name: 'EN', exact: true }).click();
@@ -213,7 +219,7 @@ try {
 
   // Emulated mobile viewport horizontal-overflow sanity check (NOT physical mobile hardware)
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(250);
+  await page.waitForFunction(() => window.innerWidth === 390, { timeout: 5_000 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.ok(overflow <= 1, 'Horizontal overflow on 390x844: ' + overflow + 'px');
 
@@ -227,7 +233,7 @@ try {
 } finally {
   await browser.close();
 }
-"
+EOF
 ```
 
 > **Honest verification disclosure:** Live Playwright verification on this Linux host validates desktop Chromium (SwiftShader software WebGL2) and Chromium `390×844` viewport emulation only. Physical iOS Safari, Android Chrome, desktop Firefox/Safari, and hardware GPU frame pacing must be verified separately and reported honestly when untested.

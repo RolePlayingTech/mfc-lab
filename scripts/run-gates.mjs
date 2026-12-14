@@ -174,10 +174,12 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const cpuCount = os.cpus().length;
 const lowCoreHost = cpuCount <= 4;
-const vitestMaxWorkers = lowCoreHost ? 1 : null;
+const vitestMaxWorkers = lowCoreHost ? 1 : 'default';
+// On <=4-core hosts cap Vitest to 1 worker (`npm run verify` -> `test:ci` -> `--maxWorkers=1`);
+// on >4-core hosts use Vitest's multi-core default via `npm run test` so reporting stays truthful.
 const verifyCmd = lowCoreHost
   ? 'npm run typecheck && npm run lint && npx vitest run tests/unit --maxWorkers=1 && npm run build'
-  : 'npm run verify';
+  : 'npm run typecheck && npm run lint && npm run test && npm run build';
 
 const MOBILE_TABLET_PROJECTS = [
   'tablet-landscape',
@@ -224,12 +226,14 @@ const steps = [
         {
           id: 'e2e-firefox',
           cmd: `npx playwright test --project=firefox --reporter=line${grepArg}`,
+          env: { PLAYWRIGHT_XBROWSER: '1' },
           optional: true,
           requiresBrowser: 'firefox',
         },
         {
           id: 'e2e-webkit',
           cmd: `npx playwright test --project=webkit --reporter=line${grepArg}`,
+          env: { PLAYWRIGHT_XBROWSER: '1' },
           optional: true,
           requiresBrowser: 'webkit',
         },
@@ -382,13 +386,39 @@ const formatBrowserStatus = (stepId, browserKey, runFlagHint) => {
 
 const desktopStep = stepById('e2e-chromium');
 const mobileStep = stepById('e2e-mobile-tablet');
+const mobileStepIndex = steps.findIndex((st) => st.id === 'e2e-mobile-tablet');
+let mobileExecutedProjects = [];
+if (mobileStep && mobileStepIndex !== -1 && mobileStep.status !== 'SKIPPED' && mobileStep.status !== 'UNAVAILABLE') {
+  try {
+    const mobileLog = fs.readFileSync(
+      path.join(outDir, `${String(mobileStepIndex).padStart(2, '0')}-e2e-mobile-tablet.log`),
+      'utf8'
+    );
+    mobileExecutedProjects = MOBILE_TABLET_PROJECTS.filter((proj) => mobileLog.includes(`[${proj}]`));
+  } catch {
+    mobileExecutedProjects = [];
+  }
+}
+const mobileMissingProjects = MOBILE_TABLET_PROJECTS.filter((proj) => !mobileExecutedProjects.includes(proj));
+const formatMobileCoverage = () => {
+  if (!mobileStep) {
+    return `NOT RUN (pass --mobile to run matching specs across ${MOBILE_TABLET_PROJECTS.join(', ')} via Playwright emulation)`;
+  }
+  if (mobileExecutedProjects.length > 0) {
+    const executedNote = `executed matching specs in: ${mobileExecutedProjects.join(', ')}`;
+    const emptyNote =
+      mobileMissingProjects.length > 0
+        ? `; 0 matching specs in: ${mobileMissingProjects.join(', ')}`
+        : '';
+    return `${mobileStep.status} (Playwright Chromium viewport/touch emulation — ${executedNote}${emptyNote} — NOT physical hardware)`;
+  }
+  return `${mobileStep.status} (Playwright Chromium viewport/touch emulation across ${MOBILE_TABLET_PROJECTS.join(', ')}; inspect log for matched projects — NOT physical hardware)`;
+};
 const coverageDisclosure = {
   desktopChromium: desktopStep
     ? `${desktopStep.status} (Playwright headless Chromium / SwiftShader software WebGL2 — NOT hardware GPU evidence)`
     : 'NOT RUN',
-  mobileTabletEmulated: mobileStep
-    ? `${mobileStep.status} (Playwright Chromium viewport/touch emulation for ${MOBILE_TABLET_PROJECTS.join(', ')} — NOT physical hardware)`
-    : `NOT RUN (pass --mobile to test ${MOBILE_TABLET_PROJECTS.join(', ')} via Playwright emulation)`,
+  mobileTabletEmulated: formatMobileCoverage(),
   firefox: formatBrowserStatus('e2e-firefox', 'firefox', '--xbrowser'),
   webkit: formatBrowserStatus('e2e-webkit', 'webkit', '--xbrowser'),
   physicalMobileDevices:
@@ -407,7 +437,7 @@ const summary = {
     release: os.release(),
     cpus: cpuCount,
     lowCoreHost,
-    vitestMaxWorkers: vitestMaxWorkers ?? 'default',
+    vitestMaxWorkers,
     node: process.version,
     requiredNodeEngine: requiredNodeRange,
   },
