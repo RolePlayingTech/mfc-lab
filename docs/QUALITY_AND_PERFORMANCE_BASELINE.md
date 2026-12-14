@@ -235,3 +235,43 @@ Measured on the same host (Windows 11 Pro, AMD Ryzen 5 7640HS, Chromium `160.0.8
 | **Hardware Live-Browser Seek (`30d` / `60d`)** | `130.6 ms` / `178.6 ms` | **`126.36 ms` (`237.4 d/s`) / `148.58 ms` (`403.8 d/s`)** | **PASS** (`475×` under `60 s` budget) |
 | **5× Switch+Reset Post-GC Leaks (HW & SW)** | `heap +0.417 MB`, `0` GPU leaks | **HW `heap +0.467 MB` · SW `+0.274 MB` · `DOM -24/-6`, `listeners 0`, `buffers/textures/programs/VAOs/FBOs = 0`** | **PASS** (`0` WebGL resource leaks) |
 | **Untested Environments (Disclosed)** | Firefox, Safari/WebKit, physical mobile, remote HTTPS | **Unchanged — still untested locally** | Disclosed honestly |
+
+---
+
+## 11. 2026-12-14 Production Linux Host Baseline: Scientific Hardening, L2 Solver Speedup, Zero-Leak WebGL & Issue #25 Mobile Lab
+
+Measured on the live production Linux host (`Linux 6.8.0-90-generic` x64, **2 vCPU**, **3.7 GiB RAM** + 8 GiB swap, Virtio virtual GPU, Node `v24.19.0`, Playwright Chromium `1259` headless **SwiftShader software WebGL2**) comparing pre-sprint `cb07a59` baseline against integrated `main` (`27c1aec`). Live production static HTTPS hosting is now active at **`https://mfc-lab.roleplayingtech.com/`** (HTTP/2, Let's Encrypt TLS, HSTS, strict zero-`unsafe-inline` CSP, atomic releases/rollback — see [`docs/OPERATIONS_DEPLOY.md`](OPERATIONS_DEPLOY.md)).
+
+> **Honest environment & hardware disclosure:** All measurements in §11 use **2-vCPU Linux + SwiftShader software WebGL2** (NOT real GPU evidence) and **Playwright Chromium viewport/touch emulation** for `1024×768`, `768×1024`, `390×844`, and `360×740` (NOT physical iOS/Android hardware). **Firefox** (`firefox-1586`) and **WebKit** (`webkit-2405`) binaries are unavailable on this host, and physical-device GPU/thermal/battery checks for Issue `#25` remain explicitly pending.
+
+### 11.1 Headless L2 Solver Speedup (Node `v24.19.0`, 2 vCPU, `carbon-felt` 8 mm, `N=40`, `R_ext=100 Ω`, warm JIT)
+
+Zero accuracy loss: warm-start vs cold-start voltage parity verified **`≤ 8.6 × 10⁻¹³ V`** across `R_ext = 5..5000 Ω`.
+
+| Workload | Baseline (`cb07a59`) | Optimized (`main`) | Speedup |
+|---|---:|---:|---:|
+| Single L2 solve (`includeProfile: true` cold / `false` warm 1% pert.) | `7.17 ms` | **`2.60 ms` / `1.09 ms`** | **`2.8×` / `6.6×`** |
+| 21-pt L2 polarization + peak load refinement | `581.2 ms` | **`56.8 ms`** | **`10.2×`** |
+| 7-day fresh L2 dynamic trajectory (`86,400 s × 7`) | `4,075.8 ms` *(local `4,377.7 ms`)* | **`615.2 ms`** | **`6.6×–7.1×`** |
+| L2 Tier 1A calibration (`experimental-calibration.test.ts`) | `5,543 ms` *(5 s timeout)* | **`1,415 ms`** | **`3.9×`** |
+| L2 Tier 1B calibration (`sci-audit-regressions.test.ts`) | `5,996 ms` *(5 s timeout)* | **`1,546 ms`** | **`3.9×`** |
+
+### 11.2 Verification Gates, Bundle Split & 5× WebGL Disposal (`cb07a59` → `27c1aec`)
+
+| Gate / Metric | Pre-Sprint Baseline (`cb07a59`, Linux 2 vCPU) | Integrated `main` (`27c1aec`, Linux 2 vCPU) | Status / Delta |
+|---|---|---|---|
+| **Unit Tests (`vitest --maxWorkers=1`, Node 24)** | `170/172` *(2 L2 calibration 5 s timeouts, 44.4 s)* | **`192/192` (`17/17` files, `25.67 s`, 0 timeouts)** | **PASS** (`+20` scientific/worker/i18n tests) |
+| **Desktop E2E (`desktop-chromium`, 0 `.nth()`)** | `19/20` *(1 Analyze timeout)* | **`20/21` at `27c1aec`** *(test 1/21 mega-test hit 90 s at L318; timeout raised to 150 s for full gate rerun)* | Pending full rerun on updated SHA |
+| **Emulated Mobile & Tablet E2E (`4` projects)** | `1` mobile-only test (`390×844`) | **`5/5` PASS (`1.2 m`)** across `tablet-landscape`, `tablet-portrait`, `mobile-portrait`, `mobile-compact` | **PASS** *(emulation only, NOT real hardware)* |
+| **Strict Zero-`unsafe-inline` CSP & `npm audit`** | `0` CSP violations · `0` vulnerabilities | **`0` CSP violations · `0` vulnerabilities** | **PASS** |
+| **Eager App Entry (`index-*.js`)** | `680.4 kB` raw / `186.1 kB` gzip | **`448.5 kB` raw / `133.1 kB` gzip** | **PASS (`-34.1%` raw / `-28.5%` gzip)** |
+| **2D / No-WebGL Initial Payload (eager + workers)** | `382.8 kB` gzip | **`329.5 kB` gzip** (`0 B` `vendor-three` in Lab & No-WebGL Showcase) | **PASS (`-13.9%` gzip)** |
+| **3D Initial / All-Runtime Gzip Payload** | `678.9 kB` / `680.6 kB` gzip | **`632.6 kB` / `717.5 kB` gzip** (budget `5,000 kB`) | **PASS (`7.0×` under budget)** |
+| **Air-Cathode Idle (`frameloop="demand"`, SwiftShader)** | `p50=350 ms`, `p95=700 ms`, `70` draws | **`p50=16.7 ms`, `p95=16.7 ms`, `0` draws, `0` tris** | **PASS** (zero idle GPU churn) |
+| **5× Switch+Reset WebGL Leak Gate (post-GC)** | **FAIL**: `buffers +263`, `programs +13`, `VAOs +69` (`7,259` buffers created) | **PASS**: **`buffers 0`, `textures 0`, `programs 0`, `VAOs 0`, `FBOs 0`**, `DOM 0`, `listeners 0`, `heap +0.612 MB` (`4,343` buffers created, **`-40.2%`**) | **PASS (`0` WebGL resource leaks)** |
+| **Visual Inspection (13 + 5 v2 Screenshots)** | Clipped mobile labels, Ch3 overlap, blind mobile sliders, dot decimals in PL | Desktop EN/PL, Tablet `1024×768` 2-col split, Mobile `390×844`/`360×740` sticky KPI + unobstructed 3D peek, Showcase Ch3 6-chapter fit & PL decimal commas verified via `read_file` | **PASS** (0 console/page errors) |
+
+### 11.3 Remaining Scientific & Platform Caveats (Honest Disclosure)
+
+- **Scientific model scope:** Built-in presets remain **illustrative** until calibrated & validated on external wet-lab CSV datasets. Unmodeled mechanisms remain explicitly disclosed in the UI and [`docs/SCIENCE.md`](SCIENCE.md): separator cation-transport / pH-splitting power drop vs Liu & Logan (2004) (`F15`), global `4e⁻` / `1.229 V` thermodynamic reference for `2e⁻`/H₂O₂ & mixed ORR catalysts, *Shewanella* incomplete `4e⁻` lactate-to-acetate oxidation approximated by `12e⁻` complete oxidation, and `CO₂(aq)`/`HCO₃⁻` speciation shifts below `pH ~6.35`.
+- **Platform & hardware coverage:** Live HTTPS production (`https://mfc-lab.roleplayingtech.com/`) is operational, while **Firefox**, **Safari/WebKit**, **physical iOS/Android mobile hardware** (`#25` real-device thermal/battery/touch checklist), and **real desktop GPU profiling on the latest commit** remain explicitly untested locally.

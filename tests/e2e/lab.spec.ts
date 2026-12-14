@@ -18,7 +18,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Band 1 Live Reference independence, Band 2 Time Experiment (fresh/mature, drift interventions, overlay, charts), both reactors, EN/PL, dark theme, mobile & 2D fallback', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(150_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
