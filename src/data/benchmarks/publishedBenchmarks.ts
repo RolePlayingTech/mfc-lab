@@ -111,7 +111,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
     provenance: 'published_table_exact',
     kind: 'summary_condition_table',
     reactorSummaryEn: '28 mL single-chamber air-cathode, 7 cm² projected area, 4 cm spacing, Pt/C 0.5 mg/cm², glucose',
-    reactorSummaryPl: '28 mL jednokomorowy MFC z katodą powietrzną, 7 cm², rozstaw 4 cm, Pt/C 0.5 mg/cm², glukoza',
+    reactorSummaryPl: '28 mL jednokomorowy MFC z katodą powietrzną, 7 cm², rozstaw 4 cm, Pt/C 0,5 mg/cm², glukoza',
     areaBasis: 'cathode_projected',
     anodeAreaM2: 7.0e-4,
     cathodeAreaM2: 7.0e-4,
@@ -313,7 +313,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
   {
     id: 'ahn2013_anode_thickness',
     titleEn: 'Ahn & Logan (2013) — Carbon Felt Anode Thickness (0.32–1.27 cm)',
-    titlePl: 'Ahn i Logan (2013) — Grubość anody z filcu węglowego (0.32–1.27 cm)',
+    titlePl: 'Ahn i Logan (2013) — Grubość anody z filcu węglowego (0,32–1,27 cm)',
     shortCitation: 'Ahn & Logan (2013), Energy & Fuels 27:271–276',
     fullCitation:
       'Ahn, Y., & Logan, B. E. (2013). Altering anode thickness to improve power production in microbial fuel cells with different electrode distances. Energy & Fuels, 27(1), 271–276.',
@@ -321,7 +321,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
     provenance: 'published_table_exact',
     kind: 'summary_condition_table',
     reactorSummaryEn: '28 mL single-chamber air-cathode, 7 cm² carbon felt anodes at 4 cm spacing vs SEA (~0.2 cm)',
-    reactorSummaryPl: '28 mL jednokomorowy MFC, anody z filcu węglowego 7 cm² przy rozstawie 4 cm vs SEA (~0.2 cm)',
+    reactorSummaryPl: '28 mL jednokomorowy MFC, anody z filcu węglowego 7 cm² przy rozstawie 4 cm vs SEA (~0,2 cm)',
     areaBasis: 'anode_projected',
     anodeAreaM2: 7.0e-4,
     cathodeAreaM2: 7.0e-4,
@@ -335,7 +335,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
       {
         conditionId: 'felt_3_2mm_4cm',
         labelEn: 'Carbon felt 3.2 mm (0.32 cm) · 4 cm spacing',
-        labelPl: 'Filc węglowy 3.2 mm (0.32 cm) · rozstaw 4 cm',
+        labelPl: 'Filc węglowy 3,2 mm (0,32 cm) · rozstaw 4 cm',
         reportedMaxPowerMWPerM2: 604,
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
@@ -353,7 +353,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
       {
         conditionId: 'felt_6_4mm_4cm',
         labelEn: 'Carbon felt 6.4 mm (0.64 cm) · 4 cm spacing',
-        labelPl: 'Filc węglowy 6.4 mm (0.64 cm) · rozstaw 4 cm',
+        labelPl: 'Filc węglowy 6,4 mm (0,64 cm) · rozstaw 4 cm',
         reportedMaxPowerMWPerM2: 764,
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
@@ -371,7 +371,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
       {
         conditionId: 'felt_12_7mm_4cm',
         labelEn: 'Carbon felt 12.7 mm (1.27 cm) · 4 cm spacing',
-        labelPl: 'Filc węglowy 12.7 mm (1.27 cm) · rozstaw 4 cm',
+        labelPl: 'Filc węglowy 12,7 mm (1,27 cm) · rozstaw 4 cm',
         reportedMaxPowerMWPerM2: 1048,
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
@@ -389,7 +389,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
       {
         conditionId: 'felt_6_4mm_sea',
         labelEn: 'Carbon felt 6.4 mm · SEA (~0.2 cm gap)',
-        labelPl: 'Filc węglowy 6.4 mm · SEA (szczelina ~0.2 cm)',
+        labelPl: 'Filc węglowy 6,4 mm · SEA (szczelina ~0,2 cm)',
         reportedMaxPowerMWPerM2: 689,
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,

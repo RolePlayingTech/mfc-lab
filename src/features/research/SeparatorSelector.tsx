@@ -8,6 +8,7 @@ import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { resolveMembraneSeparator } from '../../simulation/engine.ts';
 import type { SimulationConfig } from '../../simulation/types.ts';
 import { ProvenanceDrawer, type ProvenanceRowItem } from './ProvenanceDrawer.tsx';
+import { localizeMembraneProvenanceNote } from './researchI18n.ts';
 
 interface SeparatorSelectorProps {
   readonly config: SimulationConfig;
@@ -51,18 +52,53 @@ export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: Sep
       : s.airCathodeNote;
 
   const rows: ProvenanceRowItem[] = [
-    { key: 'areaSpecificResistanceOhmM2', label: fields.membraneAsr, quantity: membrane.areaSpecificResistanceOhmM2, extraNote: membrane.areaSpecificResistanceOhmM2.note },
-    { key: 'oxygenPermeabilityMPerS', label: fields.membranePermeability, quantity: membrane.oxygenPermeabilityMPerS, extraNote: membrane.oxygenPermeabilityMPerS.note },
-    { key: 'referenceThicknessM', label: fields.membraneThickness, quantity: membrane.thickness.reference, extraNote: membrane.thickness.reference.note },
+    {
+      key: 'areaSpecificResistanceOhmM2',
+      label: fields.membraneAsr,
+      quantity: membrane.areaSpecificResistanceOhmM2,
+      extraNote: localizeMembraneProvenanceNote(
+        membrane.id,
+        'areaSpecificResistanceOhmM2',
+        membrane.areaSpecificResistanceOhmM2.note,
+        locale
+      ),
+    },
+    {
+      key: 'oxygenPermeabilityMPerS',
+      label: fields.membranePermeability,
+      quantity: membrane.oxygenPermeabilityMPerS,
+      extraNote: localizeMembraneProvenanceNote(
+        membrane.id,
+        'oxygenPermeabilityMPerS',
+        membrane.oxygenPermeabilityMPerS.note,
+        locale
+      ),
+    },
+    {
+      key: 'referenceThicknessM',
+      label: fields.membraneThickness,
+      quantity: membrane.thickness.reference,
+      extraNote: localizeMembraneProvenanceNote(
+        membrane.id,
+        'referenceThicknessM',
+        membrane.thickness.reference.note,
+        locale
+      ),
+    },
     ...(scaling
       ? [
           {
             key: 'thicknessIndependentAsrFraction',
             label: fields.membraneFixedAsrFraction,
             quantity: scaling.thicknessIndependentAsrFraction,
-            extraNote: [scaling.thicknessIndependentAsrFraction.note, scaling.rangeBasis]
-              .filter(Boolean)
-              .join(' '),
+            extraNote: localizeMembraneProvenanceNote(
+              membrane.id,
+              'thicknessIndependentAsrFraction',
+              [scaling.thicknessIndependentAsrFraction.note, scaling.rangeBasis]
+                .filter(Boolean)
+                .join(' '),
+              locale
+            ),
           },
         ]
       : []),
@@ -181,6 +217,7 @@ export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: Sep
         <ProvenanceDrawer
           testId="provenance-drawer-membrane"
           t={t}
+          locale={locale}
           rows={rows}
           footerSource={membrane.reference}
           footerLicense={membrane.license}

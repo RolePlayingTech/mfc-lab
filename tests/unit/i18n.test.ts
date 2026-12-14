@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectInitialLocale, dictionaries, formatUnit } from '../../src/i18n/index.ts';
+import { PUBLISHED_LITERATURE_BENCHMARKS } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
@@ -8,7 +8,27 @@ import {
   GDL_CATALOG,
   MEMBRANE_MATERIALS,
 } from '../../src/data/catalogs/materials.ts';
-import { formatLengthM, formatLocaleNumber } from '../../src/i18n/format.ts';
+import { MICROBE_CATALOG } from '../../src/data/catalogs/microbes.ts';
+import {
+  localizeCalibrationWarning,
+  localizeCsvIssueCode,
+  localizeCsvValidationIssue,
+  localizeMembraneProvenanceNote,
+  localizePhysicsSanityCheck,
+  localizeUncertaintyParamLabel,
+} from '../../src/features/research/researchI18n.ts';
+import { DEFAULT_MATRIX_SELECTIONS } from '../../src/features/research/SweepsCompareTab.tsx';
+import { SWEEPS_I18N } from '../../src/features/research/sweepsI18n.ts';
+import {
+  formatCompactLocaleNumber,
+  formatExponentialLocale,
+  formatFixedLocale,
+  formatLengthM,
+  formatLocaleNumber,
+  formatSignedLocale,
+} from '../../src/i18n/format.ts';
+import { detectInitialLocale, dictionaries, formatUnit } from '../../src/i18n/index.ts';
+import { type BatchMatrixCategory, getBatchMatrixCatalogOptions } from '../../src/simulation/sweeps.ts';
 
 function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
@@ -22,6 +42,23 @@ function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
     }
   }
   return keys;
+}
+
+function collectStringEntries(
+  obj: Record<string, unknown>,
+  prefix = ''
+): Array<{ path: string; value: string }> {
+  const out: Array<{ path: string; value: string }> = [];
+  for (const key of Object.keys(obj).sort()) {
+    const val = obj[key];
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (typeof val === 'string') {
+      out.push({ path, value: val });
+    } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+      out.push(...collectStringEntries(val as Record<string, unknown>, path));
+    }
+  }
+  return out;
 }
 
 describe('Bilingual i18n dictionary (EN / PL)', () => {
@@ -137,5 +174,173 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
       for (const m of MEMBRANE_MATERIALS) expect(sep.thicknessStates[m.thickness.state].length).toBeGreaterThan(3);
     }
     expect(dictionaries.pl.parameters.separator.thicknessSlider).toBe('Grubość separatora');
+  });
+
+  it('has 100% key parity between English and Polish SWEEPS_I18N dictionaries', () => {
+    const enKeys = collectKeys(SWEEPS_I18N.en as unknown as Record<string, unknown>);
+    const plKeys = collectKeys(SWEEPS_I18N.pl as unknown as Record<string, unknown>);
+    expect(plKeys).toEqual(enKeys);
+    expect(enKeys.length).toBeGreaterThan(100);
+  });
+
+  it('enforces Polish scientific terminology and prevents known mistranslations/typos', () => {
+    const plEntries = [
+      ...collectStringEntries(dictionaries.pl as unknown as Record<string, unknown>, 'pl'),
+      ...collectStringEntries(SWEEPS_I18N.pl as unknown as Record<string, unknown>, 'sweeps.pl'),
+    ];
+    const forbiddenPatterns: ReadonlyArray<{ label: string; regex: RegExp }> = [
+      { label: 'Spadek stały (must be Spadek w matrycy)', regex: /Spadek stały/i },
+      { label: 'Mediary typo', regex: /\bMediary\b/i },
+      { label: 'dwu-elektronowej hyphenation error', regex: /dwu-elektronowej/i },
+      { label: 'elektrogeniczny (must be elektrogenny)', regex: /elektrogeniczn/i },
+      { label: 'nanoprzewody (must be nanodruty)', regex: /nanoprzewod/i },
+      { label: 'Rozstrzelony (must be Rozłożony)', regex: /Rozstrzelon/i },
+      { label: 'Odkładaj 2. warunek (must be Wydziel co 2. warunek)', regex: /Odkładaj 2/i },
+      { label: 'Świeża (~2 gender mismatch)', regex: /Świeża \(~2/ },
+      { label: 'wierność modelu (must be poziom modelu)', regex: /wiernoś/i },
+    ];
+
+    for (const { path, value } of plEntries) {
+      for (const { label, regex } of forbiddenPatterns) {
+        expect(value, `${path} matched forbidden Polish pattern: ${label}`).not.toMatch(regex);
+      }
+      // Allow "(COD)" only in the introductory parameters.initialCod label
+      if (path !== 'pl.parameters.initialCod') {
+        expect(value, `${path} should use ChZT rather than COD in Polish UI`).not.toMatch(/\bCOD\b/);
+      }
+    }
+
+    expect(dictionaries.pl.research.diagnostics.l2Profile.solidDropLabel).toBe('Spadek w matrycy Δφ_s');
+    expect(dictionaries.pl.research.diagnostics.l2Profile.currentSeries).toContain('i_v(x)');
+    expect(dictionaries.en.research.diagnostics.l2Profile.currentSeries).toContain('i_v(x)');
+    expect(dictionaries.pl.experiment.inoculum.fresh).toBe('Świeży (~2,5 µm)');
+    expect(dictionaries.pl.topologies['air-cathode-mfc'].name).toBe('Katoda powietrzna (Air-Cathode)');
+    expect(dictionaries.pl.metrics.openCircuitVoltage).toContain('E_emf');
+    expect(dictionaries.pl.metrics.openCircuitVoltage).toContain('Siła elektromotoryczna');
+    expect(dictionaries.en.metrics.openCircuitVoltage).toContain('E_emf');
+    expect(dictionaries.en.metrics.openCircuitVoltage).toContain('Reversible EMF');
+    expect(dictionaries.pl.research.validation.splitHoldoutCondLabel).toBe(
+      'Wydziel co 2. warunek (walidacja)'
+    );
+    expect(dictionaries.pl.research.materialLabels.cathodes['plain-carbon'].description).toContain(
+      'dwuelektronowej'
+    );
+  });
+
+  it('describes HCO3- single-chamber pH thermodynamics accurately in EN and PL', () => {
+    for (const locale of ['en', 'pl'] as const) {
+      const phNote = dictionaries[locale].parameters.singleChamberPhNote;
+      const regimeNote =
+        dictionaries[locale].research.diagnostics.insensitivityTemplates.single_chamber_shared_ph;
+      expect(phNote).toContain('HCO₃⁻');
+      expect(regimeNote).toContain('HCO₃⁻');
+      expect(phNote).not.toMatch(/zero net EMF|bez kary dla E_emf|brak zmiany siły elektromotorycznej/i);
+      expect(regimeNote).not.toMatch(/zero net EMF|bez kary dla E_emf|brak zmiany siły elektromotorycznej/i);
+    }
+    expect(dictionaries.en.parameters.singleChamberPhNote).toContain('+7.4');
+    expect(dictionaries.en.parameters.singleChamberPhNote).toContain('+14.8');
+    expect(dictionaries.pl.parameters.singleChamberPhNote).toContain('+7,4');
+    expect(dictionaries.pl.parameters.singleChamberPhNote).toContain('+14,8');
+  });
+
+  it('uses Polish comma decimals consistently across formatters, dictionaries, and published benchmark notes', () => {
+    expect(formatFixedLocale(0.512, 2, 'pl')).toBe('0,51');
+    expect(formatFixedLocale(0.512, 2, 'en')).toBe('0.51');
+    expect(formatFixedLocale(-0.0004, 2, 'en')).toBe('0.00');
+    expect(formatFixedLocale(-0.0004, 2, 'pl')).toBe('0,00');
+    expect(formatSignedLocale(-0.0004, 2, 'en')).toBe('0.00');
+    expect(formatSignedLocale(-0.0004, 2, 'pl')).toBe('0,00');
+    expect(formatSignedLocale(1.25, 2, 'pl')).toBe('+1,25');
+    expect(formatSignedLocale(-1.25, 2, 'pl')).toBe('-1,25');
+    expect(formatExponentialLocale(1.23e-5, 2, 'pl')).toBe('1,23e-5');
+    expect(formatCompactLocaleNumber(7100, 'en')).toBe('7100');
+    expect(formatCompactLocaleNumber(0.5, 'pl')).toBe('0,5');
+
+    const plEntries = [
+      ...collectStringEntries(dictionaries.pl as unknown as Record<string, unknown>, 'pl'),
+      ...collectStringEntries(SWEEPS_I18N.pl as unknown as Record<string, unknown>, 'sweeps.pl'),
+    ];
+    for (const { path, value } of plEntries) {
+      // Strip license version strings (e.g., "CC BY 4.0") before checking decimal punctuation.
+      const cleaned = value.replace(/CC BY 4\.0/g, 'CC BY');
+      expect(cleaned, `${path} contains dot decimal in Polish copy`).not.toMatch(/\d\.\d/);
+    }
+
+    for (const benchmark of PUBLISHED_LITERATURE_BENCHMARKS) {
+      expect(benchmark.titlePl).not.toMatch(/\d\.\d/);
+      expect(benchmark.reactorSummaryPl).not.toMatch(/\d\.\d/);
+      expect(benchmark.caveatPl).not.toMatch(/\d\.\d/);
+      for (const cond of benchmark.conditions) {
+        expect(cond.labelPl).not.toMatch(/\d\.\d/);
+      }
+    }
+  });
+
+  it('validates that every DEFAULT_MATRIX_SELECTIONS ID exists in the active catalogs', () => {
+    const categories: readonly BatchMatrixCategory[] = ['anode', 'cathode', 'microbe', 'substrate'];
+    for (const category of categories) {
+      const validIds = new Set(getBatchMatrixCatalogOptions(category).map((opt) => opt.id));
+      for (const id of DEFAULT_MATRIX_SELECTIONS[category]) {
+        expect(validIds.has(id), `DEFAULT_MATRIX_SELECTIONS.${category} contains unknown ID '${id}'`).toBe(true);
+      }
+    }
+    const microbeIds = new Set(MICROBE_CATALOG.map((m) => m.id));
+    expect(DEFAULT_MATRIX_SELECTIONS.microbe).toContain('rhodoferax_ferrireducens_t118');
+    for (const id of DEFAULT_MATRIX_SELECTIONS.microbe) {
+      expect(microbeIds.has(id)).toBe(true);
+    }
+  });
+
+  it('localizes runtime physics checks, CSV issues, calibration warnings, membrane notes, and uncertainty labels in Polish', () => {
+    expect(
+      localizePhysicsSanityCheck(
+        { id: 'mass_conservation', passed: true, detail: '|ΔCOD| = 1.2e-12 kg' },
+        'pl'
+      )
+    ).toBe('|ΔChZT| = 1,2e-12 kg');
+    expect(
+      localizePhysicsSanityCheck(
+        { id: 'voltage_balance', passed: false, detail: 'ΔV = 12.5 mV (supply_limited)' },
+        'pl'
+      )
+    ).toBe('ΔV = 12,5 mV (limit podaży biologicznej)');
+    expect(
+      localizePhysicsSanityCheck(
+        { id: 'voltage_balance', passed: false, detail: 'ΔV = 8.4 mV (transport_limited)' },
+        'pl'
+      )
+    ).toBe('ΔV = 8,4 mV (limit transportu masy)');
+
+    expect(localizeCsvIssueCode('UNIT_AMBIGUOUS', 'pl')).toBe('Niejednoznaczna jednostka');
+    expect(
+      localizeCsvValidationIssue(
+        { code: 'OHMS_LAW_MISMATCH', severity: 'error', rowIndex: 3, message: 'Ohm mismatch' },
+        'pl'
+      )
+    ).toContain('prawa Ohma');
+
+    expect(
+      localizeCalibrationWarning('Optimizer did not converge within iteration limit.', 'pl')
+    ).toContain('nie osiągnął zbieżności');
+    expect(
+      localizeCalibrationWarning('Fisher matrix ill-conditioned (κ_F = 1.5e+08).', 'pl')
+    ).toContain('1,5e+08');
+
+    const nafionNotePl = localizeMembraneProvenanceNote(
+      'nafion-117',
+      'oxygenPermeabilityMPerS',
+      'Prior catalog value 2.0e-6',
+      'pl'
+    );
+    expect(nafionNotePl).toContain('1,3 × 10⁻⁶ m/s');
+    expect(nafionNotePl).not.toMatch(/\d\.\d/);
+
+    const uncLabelPl = localizeUncertaintyParamLabel(
+      'gdl.porosity',
+      'GDL porosity ε_GDL',
+      'pl',
+      dictionaries.pl
+    );
+    expect(uncLabelPl).toBe(dictionaries.pl.parameters.overrideGdlPorosity);
   });
 });

@@ -157,6 +157,14 @@ export const en: TranslationDictionary = {
     anodeThicknessBadgeL0: 'Inactive in L0',
     anodeThicknessBadgeL1: 'Geometry-only in L1 · Coupled 1D FVM in L2',
     anodeThicknessBadgeL2: 'Coupled 1D FVM (N=40)',
+    anodeThicknessFixedNotes: {
+      carbonCloth:
+        'Commercial woven carbon-cloth sheet (reference ≈ 0.35 mm, as supplied): shown for reference only — no adjustable thickness domain documented.',
+      carbonPaper:
+        'Commercial Toray carbon-paper sheet (reference ≈ 0.19 mm, as supplied; solver floor 0.20 mm): shown for reference only — no adjustable thickness domain documented.',
+      graphitePlate:
+        'Dense planar solid graphite plate (open porosity ε = 0, incompressible): shown for reference only — no porous thickness-compression law applies.',
+    },
     anodeThicknessStateLabel: 'Anode compression state',
     anodeThicknessStates: {
       dry_nominal: 'Dry nominal',
@@ -197,7 +205,7 @@ export const en: TranslationDictionary = {
     catholytePh: 'Catholyte pH (pH_c)',
     matchAnolytePh: 'Match pH_a',
     singleChamberPhNote:
-      'Single bulk electrolyte (pH_a = pH_c): both half-cells shift ≈ −59 mV/pH together without a fake bulk voltage penalty; sensitivity tracks microbial f_bio(pH).',
+      'Single bulk electrolyte (pH_a = pH_c): with HCO₃⁻ product stoichiometry (H⁺/e⁻ = 9/8 acetate, 14/12 lactate, 30/24 direct glucose vs cathode 1.0), uniform pH mildly shifts E_emf by +7.4 to +14.8 mV/pH inside the bicarbonate-dominated domain (pH ~6.5–9.0; CO₂(aq) speciation below pK_a1 ≈ 6.35 is not modeled in L1), while biological rate tracks f_bio(pH).',
     hcellPhGradientPrefix: 'Transmembrane ΔpH',
     flowRate: 'Feed flow rate',
     anodeMaterial: 'Anode material (19)',
@@ -527,6 +535,7 @@ export const en: TranslationDictionary = {
       geometry: 'Chamber + spacing geometry',
     },
     fidelitySelector: 'Model level',
+    loadingTabLabel: 'Loading workbench module…',
     provenanceLabel: 'Provenance',
     materialLabels,
     provenanceTags: {
@@ -775,13 +784,13 @@ export const en: TranslationDictionary = {
         computedBadge: 'Computed 1D FVM field (N=40)',
         unavailableTitle: 'Spatial porous-anode profiles require L2 fidelity',
         unavailableBody:
-          'L0 and L1 never fabricate spatial gradients. Switch the model level to L2 – 1D Spatial Anode Model to solve S(x), O₂(x), φ_s(x), φ_l(x), and local j_F(x) across anode thickness.',
+          'L0 and L1 never fabricate spatial gradients. Switch the model level to L2 – 1D Spatial Anode Model to solve S(x), O₂(x), φ_s(x), φ_l(x), and local volumetric current i_v(x) = a_s·j_F(x) across anode thickness.',
         xAxisLabel: 'Depth from collector x (mm)',
         collectorTag: 'Collector (x=0)',
         anolyteFaceTag: 'Bulk face (x=L_a)',
         substrateSeries: 'Substrate S(x) [mg/L]',
         oxygenSeries: 'Dissolved O₂(x) [mg/L]',
-        currentSeries: 'Local j_F(x) [A/m³]',
+        currentSeries: 'Volumetric i_v(x) = a_s·j_F(x) [A/m³]',
         solidDropLabel: 'Solid Δφ_s',
         poreIonicDropLabel: 'Pore ionic Δφ_l',
         anoxicFractionLabel: 'Anoxic depth',
@@ -816,7 +825,7 @@ export const en: TranslationDictionary = {
         ohmic_dominance_masking_kinetics:
           'Ohmic drop ({ohmicMv} mV across {totalOhmicOhm} Ω) dominates combined activation losses ({totalActMv} mV), muting catalyst swaps until spacing shrinks or electrolyte conductivity increases.',
         single_chamber_shared_ph:
-          'Single-chamber bulk pH ({ph}) shifts both half-cells equally (−59 mV/pH) with zero net EMF penalty; pH acts mainly via f_bio(pH) = {bioPhActivityPct}% when supply-constrained.',
+          'Single-chamber bulk pH ({ph}) shifts E_emf only mildly (+7.4 to +14.8 mV/pH from HCO₃⁻ stoichiometry in the pH ~6.5–9.0 bicarbonate domain); pH acts mainly via f_bio(pH) = {bioPhActivityPct}% when supply-constrained.',
       },
       matchedCompare: {
         title: 'Matched-condition material / catalyst overlay',
@@ -992,6 +1001,13 @@ export const en: TranslationDictionary = {
       includeRawRowsLabel: 'Include raw CSV rows in export (off by default for privacy)',
       emptyStatePrompt:
         'Import a local polarization CSV or select a cited literature benchmark / synthetic verification fixture above to begin.',
+      previewComputingNote: 'Evaluating validation preview off-thread…',
+      staleWarning:
+        'Calibration report is stale — topology, model level (L1/L2), or baseline configuration changed since the fit ran. Re-run calibration before applying overrides.',
+      lmNonConvergedNote:
+        'LM optimizer did not converge — applying calibrated overrides is blocked.',
+      csvTooLargeError: 'Selected file exceeds the 5 MB browser safety limit.',
+      csvReadFailedError: 'Could not read or parse the selected CSV file.',
     },
   },
   warnings: {

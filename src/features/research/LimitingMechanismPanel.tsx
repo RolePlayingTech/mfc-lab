@@ -1,4 +1,6 @@
-import type { TranslationDictionary } from '../../i18n/types.ts';
+import { memo } from 'react';
+import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
+import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type {
   InsensitivityFactor,
   LimitingMechanismDiagnosis,
@@ -8,46 +10,48 @@ import type {
 interface LimitingMechanismPanelProps {
   diagnosis: LimitingMechanismDiagnosis;
   t: TranslationDictionary;
+  locale?: Locale;
 }
 
-function formatMetricToken(key: string, value: number): string {
+function formatMetricToken(key: string, value: number, locale: Locale): string {
   if (!Number.isFinite(value)) return '—';
   if (key.endsWith('Pct') || key === 'ph') {
-    return value.toFixed(1);
+    return formatFixedLocale(value, 1, locale);
   }
   if (key === 'ratio' || key === 'loadToOptimumRatio') {
-    return value.toFixed(1);
+    return formatFixedLocale(value, 1, locale);
   }
   if (key.endsWith('Ohm') || key.endsWith('Mv')) {
-    return Math.abs(value) >= 100 ? value.toFixed(0) : value.toFixed(1);
+    return formatFixedLocale(value, Math.abs(value) >= 100 ? 0 : 1, locale);
   }
   if (key.endsWith('Ma') || key.endsWith('Apm2')) {
-    return value.toFixed(2);
+    return formatFixedLocale(value, 2, locale);
   }
-  return value.toFixed(1);
+  return formatFixedLocale(value, 1, locale);
 }
 
 function renderInsensitivityText(
   factor: InsensitivityFactor,
-  t: TranslationDictionary
+  t: TranslationDictionary,
+  locale: Locale
 ): string {
   let template = t.research.diagnostics.insensitivityTemplates[factor.id];
   for (const [key, val] of Object.entries(factor.metrics)) {
-    template = template.replaceAll(`{${key}}`, formatMetricToken(key, val));
+    template = template.replaceAll(`{${key}}`, formatMetricToken(key, val, locale));
   }
   return template;
 }
 
-function formatDeltaPct(val: number | null): string {
+function formatDeltaPct(val: number | null, locale: Locale): string {
   if (val === null || !Number.isFinite(val)) return '—';
-  if (Math.abs(val) < 0.05) return '0.0%';
-  return `${val > 0 ? '+' : ''}${val.toFixed(1)}%`;
+  if (Math.abs(val) < 0.05) return `${formatFixedLocale(0, 1, locale)}%`;
+  return formatSignedLocale(val, 1, locale, '%');
 }
 
-function formatResistance(rOhm: number | null, ohmUnit: string): string {
+function formatResistance(rOhm: number | null, ohmUnit: string, locale: Locale): string {
   if (rOhm === null) return '—';
   if (!Number.isFinite(rOhm)) return `∞ ${ohmUnit}`;
-  return `${rOhm >= 100 ? rOhm.toFixed(0) : rOhm.toFixed(1)} ${ohmUnit}`;
+  return `${formatFixedLocale(rOhm, rOhm >= 100 ? 0 : 1, locale)} ${ohmUnit}`;
 }
 
 function regimeToneClass(regime: LimitingRegimeId): string {
@@ -63,7 +67,11 @@ function regimeToneClass(regime: LimitingRegimeId): string {
   }
 }
 
-export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelProps) {
+export const LimitingMechanismPanel = memo(function LimitingMechanismPanel({
+  diagnosis,
+  t,
+  locale = 'en',
+}: LimitingMechanismPanelProps) {
   const d = t.research.diagnostics;
   const { observedLossLedger, bounds, sensitivities, primaryMechanism, secondaryMechanism } =
     diagnosis;
@@ -84,13 +92,13 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
     {
       key: 'load',
       label: d.sensMatchLoadLabel,
-      observedText: `${(observedLossLedger.availableExternalDropV * 1000).toFixed(1)} ${t.units.millivolts}`,
+      observedText: `${formatFixedLocale(observedLossLedger.availableExternalDropV * 1000, 1, locale)} ${t.units.millivolts}`,
       deltaPct: sensitivities.matchOptimalLoadDeltaPct,
     },
     {
       key: 'ohmic',
       label: d.sensOhmicLabel,
-      observedText: `${(observedLossLedger.ohmicLossV * 1000).toFixed(1)} ${t.units.millivolts}`,
+      observedText: `${formatFixedLocale(observedLossLedger.ohmicLossV * 1000, 1, locale)} ${t.units.millivolts}`,
       deltaPct: sensitivities.ohmicRelief10PctDeltaPct,
     },
     {
@@ -98,7 +106,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
       label: d.sensCathodeKineticLabel,
       observedText: isL0
         ? d.boundNotApplicableL0
-        : `${(observedLossLedger.cathodeActivationLossV * 1000).toFixed(1)} ${t.units.millivolts}`,
+        : `${formatFixedLocale(observedLossLedger.cathodeActivationLossV * 1000, 1, locale)} ${t.units.millivolts}`,
       deltaPct: sensitivities.cathodeKineticRelief10PctDeltaPct,
     },
     {
@@ -106,7 +114,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
       label: d.sensAnodeKineticLabel,
       observedText: isL0
         ? d.boundNotApplicableL0
-        : `${(observedLossLedger.anodeActivationLossV * 1000).toFixed(1)} ${t.units.millivolts}`,
+        : `${formatFixedLocale(observedLossLedger.anodeActivationLossV * 1000, 1, locale)} ${t.units.millivolts}`,
       deltaPct: sensitivities.anodeKineticRelief10PctDeltaPct,
     },
     {
@@ -114,7 +122,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
       label: d.sensGdlTransportLabel,
       observedText: isL0
         ? d.boundNotApplicableL0
-        : `${(observedLossLedger.concentrationLossV * 1000).toFixed(1)} ${t.units.millivolts}`,
+        : `${formatFixedLocale(observedLossLedger.concentrationLossV * 1000, 1, locale)} ${t.units.millivolts}`,
       deltaPct: sensitivities.gdlTransportRelief10PctDeltaPct,
     },
     {
@@ -123,7 +131,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
       observedText: isL0
         ? d.boundNotApplicableL0
         : supplyPct !== null
-          ? `${supplyPct.toFixed(0)}% ${d.capSuffix}`
+          ? `${formatFixedLocale(supplyPct, 0, locale)}% ${d.capSuffix}`
           : '—',
       deltaPct: sensitivities.bioSupplyRelief10PctDeltaPct,
     },
@@ -132,7 +140,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
           {
             key: 'anode_porous',
             label: d.sensAnodePorousLabel,
-            observedText: `${(observedLossLedger.anodeActivationLossV * 1000).toFixed(1)} ${t.units.millivolts}`,
+            observedText: `${formatFixedLocale(observedLossLedger.anodeActivationLossV * 1000, 1, locale)} ${t.units.millivolts}`,
             deltaPct: sensitivities.anodePorousTransportRelief10PctDeltaPct,
           },
         ]
@@ -188,14 +196,14 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
             <small className="bound-sub">
               {bounds.electronSupplyBoundA === null
                 ? '—'
-                : `${(bounds.currentA * 1000).toFixed(2)} / ${(bounds.electronSupplyBoundA * 1000).toFixed(2)} ${t.units.milliamperes}`}
+                : `${formatFixedLocale(bounds.currentA * 1000, 2, locale)} / ${formatFixedLocale(bounds.electronSupplyBoundA * 1000, 2, locale)} ${t.units.milliamperes}`}
             </small>
           </div>
 
           <div className="bound-card">
             <span className="bound-label">{d.boundO2Label}</span>
             <strong className="bound-value" data-testid="bound-o2-val">
-              {o2Pct === null ? d.boundNotApplicableL0 : `${o2Pct.toFixed(0)}%`}
+              {o2Pct === null ? d.boundNotApplicableL0 : `${formatFixedLocale(o2Pct, 0, locale)}%`}
             </strong>
             <div className="bound-meter" aria-hidden="true">
               <div
@@ -206,7 +214,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
             <small className="bound-sub">
               {bounds.oxygenTransportBoundA === null
                 ? '—'
-                : `${(bounds.currentA * 1000).toFixed(2)} / ${(bounds.oxygenTransportBoundA * 1000).toFixed(2)} ${t.units.milliamperes}`}
+                : `${formatFixedLocale(bounds.currentA * 1000, 2, locale)} / ${formatFixedLocale(bounds.oxygenTransportBoundA * 1000, 2, locale)} ${t.units.milliamperes}`}
             </small>
           </div>
 
@@ -216,7 +224,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
               {bounds.isOpenCircuit
                 ? '∞'
                 : bounds.loadToOptimumRatio !== null
-                  ? `${bounds.loadToOptimumRatio.toFixed(2)}×`
+                  ? `${formatFixedLocale(bounds.loadToOptimumRatio, 2, locale)}×`
                   : '—'}
             </strong>
             <div className="bound-meter" aria-hidden="true">
@@ -228,7 +236,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
             <small className="bound-sub">
               {bounds.isOpenCircuit
                 ? t.parameters.openCircuitToggle
-                : `R_opt ${formatResistance(bounds.optimalResistanceOhm, t.units.ohms)} · ${(bounds.loadMatchingFraction * 100).toFixed(0)}% P_max`}
+                : `R_opt ${formatResistance(bounds.optimalResistanceOhm, t.units.ohms, locale)} · ${formatFixedLocale(bounds.loadMatchingFraction * 100, 0, locale)}% P_max`}
             </small>
           </div>
         </div>
@@ -257,7 +265,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
                       : 'diag-delta-muted'
                   }
                 >
-                  {formatDeltaPct(row.deltaPct)}
+                  {formatDeltaPct(row.deltaPct, locale)}
                 </td>
               </tr>
             ))}
@@ -276,7 +284,7 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
           <ul className="insensitivity-list">
             {diagnosis.insensitivityFactors.map((factor) => (
               <li key={factor.id} data-insensitivity-id={factor.id}>
-                {renderInsensitivityText(factor, t)}
+                {renderInsensitivityText(factor, t, locale)}
               </li>
             ))}
           </ul>
@@ -296,4 +304,4 @@ export function LimitingMechanismPanel({ diagnosis, t }: LimitingMechanismPanelP
       </div>
     </section>
   );
-}
+});

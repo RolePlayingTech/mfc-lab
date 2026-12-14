@@ -1,8 +1,14 @@
-import { useMemo, useRef, useState } from 'react';
-import { getAnodeMaterial, getCathodeMaterial } from '../../data/catalogs/materials.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getAnodeMaterial,
+  getCathodeMaterial,
+  getMembraneMaterial,
+} from '../../data/catalogs/materials.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../data/presets.ts';
+import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
-import { cloneConfig } from '../../simulation/engine.ts';
+import { separatorSchematicThickness } from '../../scene/separatorSchematic.ts';
+import { cloneConfig, resolveMembraneSeparator } from '../../simulation/engine.ts';
 import type {
   SweepDynamicHorizonDays,
   SweepMode,
@@ -73,6 +79,26 @@ function resolveDualCase(
   return { label: dict.syncDual.sourceCurrentLive, config: cloneConfig(liveConfig) };
 }
 
+interface SyncDualSessionCache {
+  sourceA: DualSourceId;
+  sourceB: DualSourceId;
+  mode: SweepMode;
+  durationDays: SweepDynamicHorizonDays;
+  inoculum: InoculumConditionId;
+  result: SyncDualCompareResult | null;
+  scrubIndex: number;
+}
+
+const syncDualSessionCache: SyncDualSessionCache = {
+  sourceA: 'live',
+  sourceB: 'preset_hcell',
+  mode: 'reference',
+  durationDays: 30,
+  inoculum: 'fresh',
+  result: null,
+  scrubIndex: 0,
+};
+
 interface MiniTwinSvgProps {
   badge: 'A' | 'B';
   label: string;
@@ -80,6 +106,9 @@ interface MiniTwinSvgProps {
   snapshot: SimulationSnapshot;
   maxBiofilmUm: number;
   maxCodMgPerL: number;
+  t: TranslationDictionary;
+  dict: (typeof SWEEPS_I18N)['en'];
+  locale: Locale;
 }
 
 /**
@@ -92,6 +121,9 @@ function MiniTwinReactorSvg({
   snapshot,
   maxBiofilmUm,
   maxCodMgPerL,
+  t,
+  dict,
+  locale,
 }: MiniTwinSvgProps) {
   const isAir = config.topology === 'air-cathode-mfc';
   const codMgL = snapshot.state.codKgPerM3 * 1000;
@@ -103,9 +135,19 @@ function MiniTwinReactorSvg({
   const anodeThickPx = Math.max(8, Math.min(26, 8 + ((config.anodeThicknessM ?? 0.0064) / 0.03) * 18));
   const spacingPx = Math.max(36, Math.min(76, 32 + (config.electrodeSpacingM / 0.08) * 44));
   const accentColor = badge === 'A' ? 'var(--slot-a-pill)' : 'var(--slot-b-pill)';
-  const anodeName = getAnodeMaterial(config.anodeMaterialId).name;
-  const cathodeName = getCathodeMaterial(config.cathodeMaterialId).name;
+  const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
+  const anodeName = t.research.materialLabels.anodes[anodeMat.id]?.name ?? anodeMat.name;
+  const cathodeName = t.research.materialLabels.cathodes[cathodeMat.id]?.name ?? cathodeMat.name;
   const l2Profile = config.fidelity === 'L2' ? snapshot.l2Profile : null;
+
+  // Single-resolver separator rendering for BOTH H-Cell and Air-Cathode (AGENTS.md §3)
+  const resolvedSep = resolveMembraneSeparator(config);
+  const sepMaterial = getMembraneMaterial(config.membraneMaterialId);
+  const sepSceneThick = resolvedSep.present
+    ? separatorSchematicThickness(resolvedSep.effectiveThicknessM)
+    : 0;
+  const sepWidthPx = resolvedSep.present ? Math.max(3, Math.min(12, sepSceneThick * 220)) : 0;
 
   return (
     <div className={`sync-twin-card ${badge === 'A' ? 'sync-twin-card-a' : 'sync-twin-card-b'}`}>
@@ -115,12 +157,18 @@ function MiniTwinReactorSvg({
         </span>
         <span className="pill">{config.fidelity}</span>
       </div>
-      <svg viewBox="0 0 210 124" className="sweeps-chart-svg" role="img" aria-label={`Reactor ${badge}: ${label}`}>
+      <svg
+        viewBox="0 0 210 124"
+        className="sweeps-chart-svg"
+        role="img"
+        aria-label={`${dict.syncDual.reactorAriaPrefix} ${badge}: ${label}`}
+      >
         {/* External circuit wire + voltage badge */}
         <path d="M 46 38 L 46 14 L 164 14 L 164 38" fill="none" stroke={accentColor} strokeWidth="2.2" />
         <rect x="64" y="4" width="82" height="20" rx="4" fill="var(--surface)" stroke={accentColor} strokeWidth="1.2" />
         <text x="105" y="17" textAnchor="middle" fill="var(--text)" fontSize="8.8" fontWeight="700">
-          {(snapshot.outputs.voltageV * 1000).toFixed(0)} mV · {snapshot.powerDensityMWPerM2.toFixed(1)}
+          {formatFixedLocale(snapshot.outputs.voltageV * 1000, 0, locale)} {t.units.millivolts} ·{' '}
+          {formatFixedLocale(snapshot.powerDensityMWPerM2, 1, locale)}
         </text>
 
         {/* Reactor vessel */}
@@ -136,9 +184,33 @@ function MiniTwinReactorSvg({
           strokeWidth="1.6"
         />
 
-        {/* PEM membrane for H-Cell */}
-        {!isAir && (
-          <rect x="96" y="36" width="8" height="68" fill="#818cf8" fillOpacity="0.6" stroke="#4f46e5" strokeWidth="1" />
+        {/* Separator / membrane for H-Cell (center) OR Air-Cathode (flush against catalyst face) */}
+        {resolvedSep.present && !isAir && (
+          <rect
+            x={100 - sepWidthPx / 2}
+            y="36"
+            width={sepWidthPx}
+            height="68"
+            fill={sepMaterial.color}
+            fillOpacity="0.72"
+            stroke="#4f46e5"
+            strokeWidth="0.9"
+            data-testid={`sync-twin-sep-${badge.toLowerCase()}`}
+          />
+        )}
+        {resolvedSep.present && isAir && (
+          <rect
+            x={162 - sepWidthPx}
+            y="46"
+            width={sepWidthPx}
+            height="48"
+            rx="1"
+            fill={sepMaterial.color}
+            fillOpacity="0.78"
+            stroke="#4f46e5"
+            strokeWidth="0.8"
+            data-testid={`sync-twin-sep-${badge.toLowerCase()}`}
+          />
         )}
 
         {/* Anode electrode */}
@@ -187,16 +259,18 @@ function MiniTwinReactorSvg({
         {/* L2 indicator */}
         {l2Profile && (
           <text x="26" y="100" fill="var(--chart-teal)" fontSize="7.2" fontWeight="700">
-            L2 anoxic {(l2Profile.anoxicFraction * 100).toFixed(0)}%
+            {dict.syncDual.l2AnoxicShort} {formatFixedLocale(l2Profile.anoxicFraction * 100, 0, locale)}%
           </text>
         )}
 
         <text x="105" y="117" textAnchor="middle" fill="var(--muted)" fontSize="7.8">
-          COD {codMgL.toFixed(0)} mg/L · δ_b {snapshot.biofilmThicknessUm.toFixed(1)} µm
+          {t.units.codShort} {formatFixedLocale(codMgL, 0, locale)} {t.units.mgPerL} · δ_b{' '}
+          {formatFixedLocale(snapshot.biofilmThicknessUm, 1, locale)} {t.units.micrometers}
         </text>
       </svg>
       <div className="sweeps-audit-meta">
         {anodeName} / {cathodeName}
+        {resolvedSep.present ? ` · ${locale === 'pl' ? sepMaterial.namePl : sepMaterial.name}` : ''}
       </div>
     </div>
   );
@@ -212,13 +286,27 @@ export function SyncDualReactorCompare({
   const dict = SWEEPS_I18N[locale];
   const overlaySvgRef = useRef<SVGSVGElement>(null);
 
-  const [sourceA, setSourceA] = useState<DualSourceId>('live');
-  const [sourceB, setSourceB] = useState<DualSourceId>('preset_hcell');
-  const [mode, setMode] = useState<SweepMode>('reference');
-  const [durationDays, setDurationDays] = useState<SweepDynamicHorizonDays>(30);
-  const [inoculum, setInoculum] = useState<InoculumConditionId>('fresh');
-  const [result, setResult] = useState<SyncDualCompareResult | null>(null);
-  const [scrubIndex, setScrubIndex] = useState<number>(0);
+  const [sourceA, setSourceA] = useState<DualSourceId>(() => syncDualSessionCache.sourceA);
+  const [sourceB, setSourceB] = useState<DualSourceId>(() => syncDualSessionCache.sourceB);
+  const [mode, setMode] = useState<SweepMode>(() => syncDualSessionCache.mode);
+  const [durationDays, setDurationDays] = useState<SweepDynamicHorizonDays>(
+    () => syncDualSessionCache.durationDays
+  );
+  const [inoculum, setInoculum] = useState<InoculumConditionId>(() => syncDualSessionCache.inoculum);
+  const [result, setResult] = useState<SyncDualCompareResult | null>(
+    () => syncDualSessionCache.result
+  );
+  const [scrubIndex, setScrubIndex] = useState<number>(() => syncDualSessionCache.scrubIndex);
+
+  useEffect(() => {
+    syncDualSessionCache.sourceA = sourceA;
+    syncDualSessionCache.sourceB = sourceB;
+    syncDualSessionCache.mode = mode;
+    syncDualSessionCache.durationDays = durationDays;
+    syncDualSessionCache.inoculum = inoculum;
+    syncDualSessionCache.result = result;
+    syncDualSessionCache.scrubIndex = scrubIndex;
+  }, [sourceA, sourceB, mode, durationDays, inoculum, result, scrubIndex]);
 
   const sourceOptions = useMemo(() => {
     const base: Array<{ id: DualSourceId; label: string }> = [
@@ -313,7 +401,7 @@ export function SyncDualReactorCompare({
 
         <div className="sweeps-form-grid-3">
           <label className="sweeps-field">
-            <span>Mode</span>
+            <span>{dict.common.modeLabel}</span>
             <select value={mode} onChange={(e) => setMode(e.target.value as SweepMode)}>
               <option value="reference">{dict.common.referenceMode}</option>
               <option value="dynamic">{dict.common.dynamicMode}</option>
@@ -327,9 +415,9 @@ export function SyncDualReactorCompare({
                   value={durationDays}
                   onChange={(e) => setDurationDays(Number(e.target.value) as SweepDynamicHorizonDays)}
                 >
-                  <option value={7}>7 d</option>
-                  <option value={14}>14 d</option>
-                  <option value={30}>30 d</option>
+                  <option value={7}>7 {t.experiment.daysUnit}</option>
+                  <option value={14}>14 {t.experiment.daysUnit}</option>
+                  <option value={30}>30 {t.experiment.daysUnit}</option>
                 </select>
               </label>
               <label className="sweeps-field">
@@ -410,6 +498,9 @@ export function SyncDualReactorCompare({
               snapshot={activeSnapA}
               maxBiofilmUm={result.sharedScales.maxBiofilmUm}
               maxCodMgPerL={result.sharedScales.maxCodMgPerL}
+              t={t}
+              dict={dict}
+              locale={locale}
             />
             <MiniTwinReactorSvg
               badge="B"
@@ -418,6 +509,9 @@ export function SyncDualReactorCompare({
               snapshot={activeSnapB}
               maxBiofilmUm={result.sharedScales.maxBiofilmUm}
               maxCodMgPerL={result.sharedScales.maxCodMgPerL}
+              t={t}
+              dict={dict}
+              locale={locale}
             />
           </div>
 
@@ -426,17 +520,18 @@ export function SyncDualReactorCompare({
             <div className="row-between" style={{ fontSize: '0.75rem' }}>
               <span>
                 {result.mode === 'dynamic'
-                  ? `${dict.syncDual.scrubDayLabel}: Day ${(result.sharedKeyframeDays[scrubIndex] ?? 0).toFixed(0)} / ${result.durationDays} d`
+                  ? `${dict.syncDual.scrubDayLabel}: ${t.experiment.events.appliedAtDay} ${formatFixedLocale(result.sharedKeyframeDays[scrubIndex] ?? 0, 0, locale)} / ${result.durationDays} ${t.experiment.daysUnit}`
                   : `${dict.syncDual.scrubLoadLabel}: ${
                       activePolA && Number.isFinite(activePolA.externalResistanceOhm)
-                        ? `${activePolA.externalResistanceOhm.toFixed(0)} Ω`
-                        : 'OCV (∞ Ω)'
+                        ? `${formatFixedLocale(activePolA.externalResistanceOhm, 0, locale)} ${t.units.ohms}`
+                        : t.parameters.openCircuitToggle
                     }`}
               </span>
               {result.mode === 'reference' && activePolA && activePolB && (
                 <span className="muted">
-                  A: {(activePolA.powerDensityWpm2 * 1000).toFixed(1)} · B:{' '}
-                  {(activePolB.powerDensityWpm2 * 1000).toFixed(1)} mW/m²
+                  A: {formatFixedLocale(activePolA.powerDensityWpm2 * 1000, 1, locale)} · B:{' '}
+                  {formatFixedLocale(activePolB.powerDensityWpm2 * 1000, 1, locale)}{' '}
+                  {t.units.milliwattsPerM2}
                 </span>
               )}
             </div>
@@ -484,20 +579,26 @@ export function SyncDualReactorCompare({
                 const scrubX = toX((result.sharedKeyframeDays[scrubIndex] ?? 0) * 86400);
 
                 return (
-                  <svg ref={overlaySvgRef} viewBox={`0 0 ${width} ${height}`} className="sweeps-chart-svg" role="img" aria-label="Synchronized dual power trajectory">
+                  <svg
+                    ref={overlaySvgRef}
+                    viewBox={`0 0 ${width} ${height}`}
+                    className="sweeps-chart-svg"
+                    role="img"
+                    aria-label={dict.syncDual.trajectoryAria}
+                  >
                     <line x1={padL} y1={padT + plotH} x2={width - padR} y2={padT + plotH} stroke="var(--chart-axis)" />
                     <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="var(--chart-axis)" />
                     <path d={pathA} fill="none" stroke="var(--slot-a-pill)" strokeWidth="2.2" />
                     <path d={pathB} fill="none" stroke="var(--slot-b-pill)" strokeWidth="2.2" strokeDasharray="5 3" />
                     <line x1={scrubX} y1={padT} x2={scrubX} y2={padT + plotH} stroke="var(--chart-amber)" strokeWidth="1.4" strokeDasharray="2 2" />
                     <text x={padL - 4} y={padT + 4} textAnchor="end" fill="var(--text)" fontSize="8.8">
-                      {maxP.toFixed(0)}
+                      {formatFixedLocale(maxP, 0, locale)}
                     </text>
                     <text x={padL - 4} y={padT + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="8">
-                      mW/m²
+                      {t.units.milliwattsPerM2}
                     </text>
                     <text x={padL + plotW * 0.5} y={height - 6} textAnchor="middle" fill="var(--muted)" fontSize="8.8">
-                      Time (0 – {maxD} days) · Solid = A, Dashed = B
+                      {dict.syncDual.timeAxisLegend.replace('{maxD}', String(maxD))}
                     </text>
                   </svg>
                 );
@@ -514,7 +615,13 @@ export function SyncDualReactorCompare({
                 .join(' ');
 
               return (
-                <svg ref={overlaySvgRef} viewBox={`0 0 ${width} ${height}`} className="sweeps-chart-svg" role="img" aria-label="Synchronized dual polarization overlay">
+                <svg
+                  ref={overlaySvgRef}
+                  viewBox={`0 0 ${width} ${height}`}
+                  className="sweeps-chart-svg"
+                  role="img"
+                  aria-label={dict.syncDual.polarizationAria}
+                >
                   <line x1={padL} y1={padT + plotH} x2={width - padR} y2={padT + plotH} stroke="var(--chart-axis)" />
                   <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="var(--chart-axis)" />
                   <path d={pathA} fill="none" stroke="var(--slot-a-pill)" strokeWidth="2.2" />
@@ -540,13 +647,13 @@ export function SyncDualReactorCompare({
                     />
                   )}
                   <text x={padL - 4} y={padT + 4} textAnchor="end" fill="var(--text)" fontSize="8.8">
-                    {maxP.toFixed(0)}
+                    {formatFixedLocale(maxP, 0, locale)}
                   </text>
                   <text x={padL - 4} y={padT + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="8">
-                    mW/m²
+                    {t.units.milliwattsPerM2}
                   </text>
                   <text x={padL + plotW * 0.5} y={height - 6} textAnchor="middle" fill="var(--muted)" fontSize="8.8">
-                    j_a (0 – {maxJ.toFixed(2)} A/m²) · Solid = A, Dashed = B
+                    j_a (0 – {formatFixedLocale(maxJ, 2, locale)} {t.units.amperesPerM2}) · {dict.syncDual.lineLegend}
                   </text>
                 </svg>
               );
@@ -566,50 +673,39 @@ export function SyncDualReactorCompare({
               </thead>
               <tbody>
                 <tr>
-                  <td>P/A_a (mW/m²)</td>
-                  <td>{result.caseA.snapshot.powerDensityMWPerM2.toFixed(1)}</td>
-                  <td>{result.caseB.snapshot.powerDensityMWPerM2.toFixed(1)}</td>
+                  <td>P/A_a ({t.units.milliwattsPerM2})</td>
+                  <td>{formatFixedLocale(result.caseA.snapshot.powerDensityMWPerM2, 1, locale)}</td>
+                  <td>{formatFixedLocale(result.caseB.snapshot.powerDensityMWPerM2, 1, locale)}</td>
                   <td className={result.deltas.fixedPowerMWPerM2 >= 0 ? 'delta-pos' : 'delta-neg'}>
-                    {result.deltas.fixedPowerMWPerM2 >= 0 ? '+' : ''}
-                    {result.deltas.fixedPowerMWPerM2.toFixed(1)}
+                    {formatSignedLocale(result.deltas.fixedPowerMWPerM2, 1, locale)}
                   </td>
                 </tr>
                 <tr>
-                  <td>P_max (mW/m²)</td>
-                  <td>{result.caseA.polarizationAnalysis.peakPowerDensityMWpm2.toFixed(1)}</td>
-                  <td>{result.caseB.polarizationAnalysis.peakPowerDensityMWpm2.toFixed(1)}</td>
+                  <td>P_max ({t.units.milliwattsPerM2})</td>
+                  <td>{formatFixedLocale(result.caseA.polarizationAnalysis.peakPowerDensityMWpm2, 1, locale)}</td>
+                  <td>{formatFixedLocale(result.caseB.polarizationAnalysis.peakPowerDensityMWpm2, 1, locale)}</td>
                   <td className={result.deltas.peakPowerMWPerM2 >= 0 ? 'delta-pos' : 'delta-neg'}>
-                    {result.deltas.peakPowerMWPerM2 >= 0 ? '+' : ''}
-                    {result.deltas.peakPowerMWPerM2.toFixed(1)}
+                    {formatSignedLocale(result.deltas.peakPowerMWPerM2, 1, locale)}
                   </td>
                 </tr>
                 <tr>
-                  <td>V (mV)</td>
-                  <td>{(result.caseA.snapshot.outputs.voltageV * 1000).toFixed(0)}</td>
-                  <td>{(result.caseB.snapshot.outputs.voltageV * 1000).toFixed(0)}</td>
-                  <td>
-                    {result.deltas.voltageMv >= 0 ? '+' : ''}
-                    {result.deltas.voltageMv.toFixed(0)}
-                  </td>
+                  <td>V ({t.units.millivolts})</td>
+                  <td>{formatFixedLocale(result.caseA.snapshot.outputs.voltageV * 1000, 0, locale)}</td>
+                  <td>{formatFixedLocale(result.caseB.snapshot.outputs.voltageV * 1000, 0, locale)}</td>
+                  <td>{formatSignedLocale(result.deltas.voltageMv, 0, locale)}</td>
                 </tr>
                 <tr>
-                  <td>R_ohm (Ω)</td>
-                  <td>{result.caseA.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)}</td>
-                  <td>{result.caseB.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(1)}</td>
-                  <td>
-                    {result.deltas.ohmicOhm >= 0 ? '+' : ''}
-                    {result.deltas.ohmicOhm.toFixed(1)}
-                  </td>
+                  <td>R_ohm ({t.units.ohms})</td>
+                  <td>{formatFixedLocale(result.caseA.snapshot.outputs.effectiveInternalResistanceOhm, 1, locale)}</td>
+                  <td>{formatFixedLocale(result.caseB.snapshot.outputs.effectiveInternalResistanceOhm, 1, locale)}</td>
+                  <td>{formatSignedLocale(result.deltas.ohmicOhm, 1, locale)}</td>
                 </tr>
                 {result.deltas.energyMWh !== null && (
                   <tr>
-                    <td>E_cum (mWh)</td>
-                    <td>{result.caseA.cumulativeEnergyMWh.toFixed(2)}</td>
-                    <td>{result.caseB.cumulativeEnergyMWh.toFixed(2)}</td>
-                    <td>
-                      {result.deltas.energyMWh >= 0 ? '+' : ''}
-                      {result.deltas.energyMWh.toFixed(2)}
-                    </td>
+                    <td>E_cum ({t.units.milliwattHours})</td>
+                    <td>{formatFixedLocale(result.caseA.cumulativeEnergyMWh, 2, locale)}</td>
+                    <td>{formatFixedLocale(result.caseB.cumulativeEnergyMWh, 2, locale)}</td>
+                    <td>{formatSignedLocale(result.deltas.energyMWh, 2, locale)}</td>
                   </tr>
                 )}
               </tbody>

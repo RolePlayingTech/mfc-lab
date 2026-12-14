@@ -24,6 +24,8 @@ export interface SweepsI18nDictionary {
     readonly exportSvg: string;
     readonly exportCsv: string;
     readonly exportJson: string;
+    readonly modeLabel: string;
+    readonly toolsTablistAria: string;
     readonly referenceMode: string;
     readonly dynamicMode: string;
     readonly horizonDays: string;
@@ -32,6 +34,13 @@ export interface SweepsI18nDictionary {
     readonly logSpacing: string;
     readonly elapsedPrefix: string;
     readonly workerOffloadedTag: string;
+    readonly dataTableSummary: string;
+    readonly pinnedTag: string;
+    readonly unpinSelection: string;
+    readonly invalidBoundsEmpty: string;
+    readonly invalidBoundsOrder: string;
+    readonly invalidBoundsLog: string;
+    readonly invalidBoundsDomain: string;
   };
   readonly params: Readonly<Record<SweepParameterId, string>>;
   readonly metrics2D: Readonly<Record<Sweep2DMetricId, string>>;
@@ -63,6 +72,7 @@ export interface SweepsI18nDictionary {
     readonly gridSizeLabel: string;
     readonly colormapLabel: string;
     readonly globalOptimum: string;
+    readonly selectedCellTag: string;
     readonly l2RecommendedNote: string;
     readonly hoverCellHint: string;
   };
@@ -81,6 +91,10 @@ export interface SweepsI18nDictionary {
     readonly sortOhmic: string;
     readonly sortEnergy: string;
     readonly heldConstantTitle: string;
+    readonly controlledNoticeGeneral: string;
+    readonly controlledNoticeCathode: string;
+    readonly candidatesCountSuffix: string;
+    readonly chartAriaLabel: string;
     readonly zeroHiddenDiffBadge: string;
     readonly candidateCol: string;
     readonly fixedPowerCol: string;
@@ -113,6 +127,9 @@ export interface SweepsI18nDictionary {
     readonly kpiCeLabel: string;
     readonly kpiOhmicLabel: string;
     readonly baselineTag: string;
+    readonly baselineShort: string;
+    readonly seedShort: string;
+    readonly spearmanAriaLabel: string;
     readonly medianP50Tag: string;
     readonly bandP10P90Tag: string;
     readonly exclusionReasons: Readonly<Record<UncertaintyExclusionReason, string>>;
@@ -134,6 +151,12 @@ export interface SweepsI18nDictionary {
     readonly deltaSummaryTitle: string;
     readonly sharedScaleNotice: string;
     readonly twinSvgNote: string;
+    readonly reactorAriaPrefix: string;
+    readonly l2AnoxicShort: string;
+    readonly trajectoryAria: string;
+    readonly polarizationAria: string;
+    readonly timeAxisLegend: string;
+    readonly lineLegend: string;
   };
 }
 
@@ -154,6 +177,8 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       exportSvg: 'Export SVG',
       exportCsv: 'Export CSV',
       exportJson: 'Provenance JSON',
+      modeLabel: 'Mode',
+      toolsTablistAria: 'Research comparison tools',
       referenceMode: 'Reference (65 µm)',
       dynamicMode: 'Dynamic Run',
       horizonDays: 'Horizon',
@@ -162,6 +187,13 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       logSpacing: 'Log',
       elapsedPrefix: 'Computed in',
       workerOffloadedTag: 'Dedicated Compute Worker',
+      dataTableSummary: 'Accessible data table',
+      pinnedTag: 'Selected',
+      unpinSelection: 'Reset to optimum',
+      invalidBoundsEmpty: 'Enter finite numeric Min and Max sweep bounds.',
+      invalidBoundsOrder: 'Min bound must be strictly less than Max bound.',
+      invalidBoundsLog: 'Logarithmic sweep requires strictly positive bounds (> 0).',
+      invalidBoundsDomain: 'Bounds must stay within the valid physical domain ({min}–{max} {unit}).',
     },
     params: {
       electrodeSpacingM: 'Electrode Spacing',
@@ -212,7 +244,7 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       peakPowerLegend: 'Peak P_max/A_a',
       optimalFixedSummary: 'Best fixed-load P',
       optimalPeakSummary: 'Best P_max',
-      hoverHint: 'Hover or focus points on the curve to inspect V, I, CE, R_ohm & limiting regime.',
+      hoverHint: 'Tap, click, or focus points on the curve (arrow keys supported) to inspect V, I, CE, R_ohm & limiting regime.',
       emptyPrompt: 'Configure bounds and run the 1D parametric sweep in the background compute worker.',
     },
     sweep2d: {
@@ -225,9 +257,10 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       gridSizeLabel: 'Grid (N×N)',
       colormapLabel: 'Palette',
       globalOptimum: 'Optimum Cell',
+      selectedCellTag: 'Selected Cell',
       l2RecommendedNote:
-        'Tip: Switch fidelity to L2 in Parameters tab to resolve 1D porous reaction-diffusion across anode thickness L_a.',
-      hoverCellHint: 'Hover any heatmap cell for exact coordinates, voltage, power, CE, and ohmic drop.',
+        'Tip: Switch model level to L2 in Parameters tab to resolve 1D porous reaction-diffusion across anode thickness L_a.',
+      hoverCellHint: 'Tap, click, or focus any heatmap cell (arrow keys supported) for exact coordinates, voltage, power, CE, and ohmic drop.',
     },
     matrix: {
       title: 'Controlled Comparison Matrix',
@@ -250,6 +283,12 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       sortOhmic: 'Lowest R_ohm',
       sortEnergy: 'Dynamic E_cum',
       heldConstantTitle: 'Held Identical Across All Candidates',
+      controlledNoticeGeneral:
+        'Strictly controlled comparison: all operating, geometry, electrolyte, and non-varied component parameters are held 100% identical across candidates.',
+      controlledNoticeCathode:
+        'Strictly controlled comparison: geometry, spacing, anode, GDL, temperature, pH, conductivity, COD, and R_ext are held identical. Each coated catalyst uses its catalog reference loading L_ref (bare cathodes have L_cat=N/A).',
+      candidatesCountSuffix: 'candidates',
+      chartAriaLabel: 'Controlled batch comparison matrix chart',
       zeroHiddenDiffBadge: 'Zero Hidden Differences',
       candidateCol: 'Candidate',
       fixedPowerCol: 'P (mW/m²)',
@@ -285,6 +324,9 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       kpiCeLabel: 'Instantaneous CE',
       kpiOhmicLabel: 'Internal R_ohm',
       baselineTag: 'Baseline',
+      baselineShort: 'base',
+      seedShort: 'seed',
+      spearmanAriaLabel: 'Spearman rank correlation tornado chart',
       medianP50Tag: 'Median (p50)',
       bandP10P90Tag: 'p10–p90 Range',
       exclusionReasons: {
@@ -313,7 +355,13 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       scrubLoadLabel: 'Synchronized Load Point',
       deltaSummaryTitle: 'Side-by-Side Comparison (B − A)',
       sharedScaleNotice: 'Both twin cross-sections and overlay curves share identical physical scales.',
-      twinSvgNote: 'Schematic 2D cross-section synchronized to solver snapshot (L2 displays computed S(x)).',
+      twinSvgNote: 'Schematic 2D cross-section synchronized to solver snapshot (L2 displays computed anoxic fraction).',
+      reactorAriaPrefix: 'Reactor',
+      l2AnoxicShort: 'L2 anoxic',
+      trajectoryAria: 'Synchronized dual power trajectory',
+      polarizationAria: 'Synchronized dual polarization overlay',
+      timeAxisLegend: 'Time (0 – {maxD} d) · Solid = A, Dashed = B',
+      lineLegend: 'Solid = A, Dashed = B',
     },
   },
   pl: {
@@ -332,6 +380,8 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       exportSvg: 'Eksport SVG',
       exportCsv: 'Eksport CSV',
       exportJson: 'JSON pochodzenia',
+      modeLabel: 'Tryb',
+      toolsTablistAria: 'Narzędzia porównawcze laboratorium',
       referenceMode: 'Referencja (65 µm)',
       dynamicMode: 'Przebieg dynamiczny',
       horizonDays: 'Horyzont',
@@ -340,6 +390,13 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       logSpacing: 'Logarytmiczna',
       elapsedPrefix: 'Obliczono w',
       workerOffloadedTag: 'Dedykowany Worker obliczeniowy',
+      dataTableSummary: 'Dostępna tabela danych',
+      pinnedTag: 'Wybrany punkt',
+      unpinSelection: 'Pokaż optimum',
+      invalidBoundsEmpty: 'Podaj skończone wartości liczbowe Min i Maks.',
+      invalidBoundsOrder: 'Wartość Min musi być ostro mniejsza od Maks.',
+      invalidBoundsLog: 'Skala logarytmiczna wymaga dodatnich granic (> 0).',
+      invalidBoundsDomain: 'Zakres musi mieścić się w fizycznej domenie parametru ({min}–{max} {unit}).',
     },
     params: {
       electrodeSpacingM: 'Rozstaw elektrod',
@@ -390,7 +447,7 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       peakPowerLegend: 'Moc maks. (P_max/A_a)',
       optimalFixedSummary: 'Maks. moc przy R_ext',
       optimalPeakSummary: 'Maks. P_max',
-      hoverHint: 'Najedź na punkt wykresu, aby odczytać V, I, CE, R_ohm i mechanizm ograniczający.',
+      hoverHint: 'Dotknij, kliknij lub użyj klawiatury (strzałki) na punktach wykresu, aby odczytać V, I, CE, R_ohm i mechanizm ograniczający.',
       emptyPrompt: 'Ustaw zakres i uruchom przemiatanie 1D w osobnym workerze obliczeniowym.',
     },
     sweep2d: {
@@ -403,9 +460,10 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       gridSizeLabel: 'Siatka (N×N)',
       colormapLabel: 'Paleta',
       globalOptimum: 'Komórka optymalna',
+      selectedCellTag: 'Wybrana komórka',
       l2RecommendedNote:
-        'Wskazówka: Przełącz wierność na L2 w zakładce Parametry, aby rozwiązać profil 1D reakcji-dyfuzji w grubości anody L_a.',
-      hoverCellHint: 'Najedź na dowolną komórkę, aby odczytać współrzędne, napięcie, moc, CE i stratę omową.',
+        'Wskazówka: Przełącz poziom modelu na L2 w zakładce Parametry, aby rozwiązać profil 1D reakcji-dyfuzji w grubości anody L_a.',
+      hoverCellHint: 'Dotknij, kliknij lub użyj klawiatury na dowolnej komórce mapy, aby odczytać współrzędne, napięcie, moc, CE i stratę omową.',
     },
     matrix: {
       title: 'Kontrolowana macierz porównawcza',
@@ -428,6 +486,12 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       sortOhmic: 'Najniższe R_ohm',
       sortEnergy: 'Energia dynamiczna',
       heldConstantTitle: 'Parametry utrzymane identycznie dla wszystkich kandydatów',
+      controlledNoticeGeneral:
+        'Ściśle kontrolowane porównanie: wszystkie parametry robocze, geometryczne, elektrolitu oraz niezmieniane komponenty są w 100% identyczne dla wszystkich kandydatów.',
+      controlledNoticeCathode:
+        'Ściśle kontrolowane porównanie: geometria, rozstaw, anoda, GDL, temperatura, pH, przewodność, ChZT i R_ext są identyczne. Każdy katalizator powlekany używa katalogowego obciążenia referencyjnego L_ref (gołe katody: L_cat = nd.).',
+      candidatesCountSuffix: 'kandydatów',
+      chartAriaLabel: 'Wykres kontrolowanej macierzy porównawczej',
       zeroHiddenDiffBadge: 'Zero ukrytych różnic',
       candidateCol: 'Kandydat',
       fixedPowerCol: 'P (mW/m²)',
@@ -451,7 +515,7 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       l0UnavailableNote:
         'Propagacja niepewności jest niedostępna w trybie obwodowym L0 (brak aktywnych parametrów katalogowych). Przełącz na L1 lub L2.',
       noRangesNote:
-        'Brak aktywnych parametrów z udokumentowanymi zakresami katalogowymi dla bieżącej topologii i wierności.',
+        'Brak aktywnych parametrów z udokumentowanymi zakresami katalogowymi dla bieżącej topologii i poziomu modelu.',
       ribbonTitle: 'Pasmo niepewności polaryzacji (p10 – p50 – p90)',
       spearmanTitle: 'Czułość rangowa Spearmana (ρ_S względem mocy przy R_ext)',
       spearmanSubtitle: 'Posortowane wg |ρ_S|; słupki dodatnie zwiększają moc, ujemne ją obniżają.',
@@ -463,12 +527,15 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       kpiCeLabel: 'Chwilowe CE',
       kpiOhmicLabel: 'Rezystancja R_ohm',
       baselineTag: 'Bazowa',
+      baselineShort: 'baza',
+      seedShort: 'ziarno',
+      spearmanAriaLabel: 'Wykres tornado korelacji rangowej Spearmana',
       medianP50Tag: 'Mediana (p50)',
       bandP10P90Tag: 'Zakres p10–p90',
       exclusionReasons: {
         no_catalog_range_reported: 'Brak zakresu w katalogu (nie fabrykowany)',
         unknown_value: 'Nieznana wartość w katalogu (null)',
-        inactive_at_current_fidelity: 'Nieaktywne w bieżącej wierności (wymaga L2)',
+        inactive_at_current_fidelity: 'Nieaktywne na bieżącym poziomie modelu (wymaga L2)',
         inactive_for_topology: 'Nie dotyczy bieżącej topologii reaktora',
         inactive_at_25C_reference: 'Nieaktywne dokładnie w 25 °C (lub zmierzone w T roboczym)',
         degenerate_zero_width_range: 'Zerowa szerokość zakresu katalogowego',
@@ -491,7 +558,13 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       scrubLoadLabel: 'Zsynchronizowany punkt obciążenia',
       deltaSummaryTitle: 'Porównanie obok siebie (B − A)',
       sharedScaleNotice: 'Oba przekroje i nałożone wykresy współdzielą identyczne skale fizyczne.',
-      twinSvgNote: 'Schematyczny przekrój 2D zsynchronizowany z solwerem (w L2 pokazuje obliczony profil S(x)).',
+      twinSvgNote: 'Schematyczny przekrój 2D zsynchronizowany z solwerem (w L2 pokazuje obliczoną frakcję beztlenową).',
+      reactorAriaPrefix: 'Reaktor',
+      l2AnoxicShort: 'L2 beztlen.',
+      trajectoryAria: 'Zsynchronizowana trajektoria mocy dwóch reaktorów',
+      polarizationAria: 'Zsynchronizowane nałożenie krzywych polaryzacji dwóch reaktorów',
+      timeAxisLegend: 'Czas (0 – {maxD} d) · Ciągła = A, Przerywana = B',
+      lineLegend: 'Ciągła = A, Przerywana = B',
     },
   },
 };
