@@ -1818,7 +1818,10 @@ function csvEscape(val: string | number | null | undefined): string {
   return s;
 }
 
-function parseCsvRows(text: string, delimiter: ',' | ';'): string[][] {
+function parseCsvRows(
+  text: string,
+  delimiter: ',' | ';'
+): { rows: string[][]; unclosedQuote: boolean } {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -1861,7 +1864,7 @@ function parseCsvRows(text: string, delimiter: ',' | ';'): string[][] {
   }
   row.push(field.trim());
   if (row.some((c) => c.length > 0)) rows.push(row);
-  return rows;
+  return { rows, unclosedQuote: inQuotes };
 }
 
 export function exportCustomAnodesCsv(revisions: readonly CustomAnodeProfileRevision[]): string {
@@ -1953,13 +1956,24 @@ function parseCsvQuantityCell<TUnit extends string>(
     errors.push(`${label}: invalid numeric value "${valStr}"`);
     return makeCustomUnknownQuantity(unit, basis);
   }
-  const status: Exclude<CustomParameterStatus, 'unknown'> =
-    statusStr === 'measured' ||
-    statusStr === 'fitted' ||
-    statusStr === 'assumed' ||
-    statusStr === 'illustrative'
-      ? statusStr
-      : 'measured';
+  if (statusStr.length === 0) {
+    errors.push(
+      `${label}: missing provenance status for numeric value "${valStr}" (must explicitly specify measured, fitted, assumed, or illustrative; never silently assumed measured)`
+    );
+    return makeCustomUnknownQuantity(unit, basis);
+  }
+  if (
+    statusStr !== 'measured' &&
+    statusStr !== 'fitted' &&
+    statusStr !== 'assumed' &&
+    statusStr !== 'illustrative'
+  ) {
+    errors.push(
+      `${label}: invalid provenance status "${(rawStatus ?? '').trim()}" (must be measured, fitted, assumed, illustrative, or unknown)`
+    );
+    return makeCustomUnknownQuantity(unit, basis);
+  }
+  const status: Exclude<CustomParameterStatus, 'unknown'> = statusStr;
 
   return makeCustomQuantity({
     value: num * scaleToSi,
@@ -2007,7 +2021,17 @@ export function importCustomAnodesCsv(
   const firstLine = trimmed.split(/\r?\n/, 1)[0] ?? '';
   const delimiter: ',' | ';' =
     (firstLine.match(/;/g)?.length ?? 0) > (firstLine.match(/,/g)?.length ?? 0) ? ';' : ',';
-  const rows = parseCsvRows(trimmed, delimiter);
+  const parsedCsv = parseCsvRows(trimmed, delimiter);
+  if (parsedCsv.unclosedQuote) {
+    return {
+      ok: false,
+      imported: [],
+      skippedDuplicates: 0,
+      errors: ['Malformed CSV: unclosed double-quoted field.'],
+      warnings: [],
+    };
+  }
+  const rows = parsedCsv.rows;
   if (rows.length < 2) {
     return {
       ok: false,
@@ -2037,7 +2061,8 @@ export function importCustomAnodesCsv(
     };
   }
 
-  // Reject any case-corrupted SI unit headers explicitly (AGENTS.md §3 SI gate)
+  // Reject any case-corrupted OR prefix-mismatched SI unit headers explicitly (AGENTS.md §3 SI gate)
+  const knownCsvHeaders = new Set<string>(CSV_COLUMNS);
   const expectedUnitHeaders = [
     'exchange_current_A_m2',
     'asr_ohm_m2',
@@ -2045,7 +2070,20 @@ export function importCustomAnodesCsv(
     'volumetric_area_m2_m3',
     'effective_conductivity_S_m',
     'reference_thickness_mm',
+    'thickness_min_mm',
+    'thickness_max_mm',
     'bet_m2_g_info_only',
+  ];
+  const siUnitHeaderPrefixes: ReadonlyArray<readonly [string, string]> = [
+    ['exchange_current_', 'exchange_current_A_m2'],
+    ['asr_', 'asr_ohm_m2'],
+    ['contact_asr_', 'contact_asr_ohm_m2'],
+    ['volumetric_area_', 'volumetric_area_m2_m3'],
+    ['effective_conductivity_', 'effective_conductivity_S_m'],
+    ['reference_thickness_', 'reference_thickness_mm'],
+    ['thickness_min_', 'thickness_min_mm'],
+    ['thickness_max_', 'thickness_max_mm'],
+    ['bet_', 'bet_m2_g_info_only'],
   ];
   for (const h of header) {
     const trimmedH = h.trim();
@@ -2060,6 +2098,22 @@ export function importCustomAnodesCsv(
           ],
           warnings: [],
         };
+      }
+    }
+    if (!knownCsvHeaders.has(trimmedH)) {
+      const lowerH = trimmedH.toLowerCase();
+      for (const [prefix, expected] of siUnitHeaderPrefixes) {
+        if (lowerH.startsWith(prefix)) {
+          return {
+            ok: false,
+            imported: [],
+            skippedDuplicates: 0,
+            errors: [
+              `Unsupported SI unit header "${trimmedH}": expected exact canonical header "${expected}" (unit prefixes are strictly case-sensitive and never auto-converted).`,
+            ],
+            warnings: [],
+          };
+        }
       }
     }
   }

@@ -516,6 +516,7 @@
 @media (pointer: coarse), (max-width: 899px) {
   .custom-mat-toggle-btn,
   .custom-mat-action-btn,
+  .custom-mat-archived-toggle,
   .custom-mat-card-actions button,
   .custom-mat-editor-footer button,
   .custom-mat-editor > .row-between button,
@@ -526,7 +527,8 @@
   .custom-mat-field input,
   .custom-mat-field select,
   .custom-mat-param-inputs input,
-  .custom-mat-param-inputs select {
+  .custom-mat-param-inputs select,
+  .custom-mat-source-input {
     min-height: 44px;
     min-width: 44px;
   }

@@ -31,7 +31,7 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     await forceNoWebGL(page);
     await page.addInitScript(() => {
       try {
-        window.localStorage.removeItem('mfc-lab:custom-anode-library:v1');
+        window.localStorage.removeItem('mfc-lab-custom-anodes-v1');
       } catch {
         // Ignore restricted storage contexts.
       }
@@ -136,7 +136,12 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     const exportedPath = await download.path();
     expect(exportedPath).toBeTruthy();
     const exportedJson = await fs.readFile(exportedPath!, 'utf8');
-    expect(exportedJson).toContain('mfc-lab-custom-anodes');
+    const parsedExport = JSON.parse(exportedJson) as {
+      exportType?: string;
+      profiles?: unknown[];
+    };
+    expect(parsedExport.exportType).toBe('mfc-lab-custom-anode-library');
+    expect(Array.isArray(parsedExport.profiles)).toBe(true);
     expect(exportedJson).toContain('rev-1');
     expect(exportedJson).toContain('rev-2');
 

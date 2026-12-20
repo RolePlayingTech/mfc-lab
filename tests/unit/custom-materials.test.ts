@@ -27,6 +27,7 @@ import {
   resolveAnodeThicknessDomain,
 } from '../../src/data/catalogs/materials.ts';
 import { validateExperimentParameterOverride } from '../../src/data/catalogs/provenance.ts';
+import { generateSyntheticPolarizationFixture } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
 import {
   computeMatchedMaterialComparison,
@@ -36,8 +37,10 @@ import {
 import {
   buildCalibrationConfigSignature,
   isCalibrationReportStaleForConfig,
+  runBoundedCalibration,
   type CalibrationReport,
 } from '../../src/simulation/calibration.ts';
+import { parseObservationCsv } from '../../src/simulation/experimentalData.ts';
 import {
   buildManifestCatalogProvenance,
   buildSnapshot,
@@ -637,6 +640,41 @@ describe('Issue #45 — Local Custom Electrode Material Workbench & #6 P1 Single
     expect(badCaseRes.ok).toBe(false);
     expect(badCaseRes.errors[0]).toContain('Case-sensitive SI unit header mismatch');
 
+    // Prefix-mismatched SI unit headers MUST be rejected (never silently dropped to unknown)
+    for (const [fromCol, badCol] of [
+      ['effective_conductivity_S_m', 'effective_conductivity_mS_m'],
+      ['reference_thickness_mm', 'reference_thickness_um'],
+      ['exchange_current_A_m2', 'exchange_current_mA_m2'],
+    ] as const) {
+      const badPrefixRes = importCustomAnodesCsv(csvText.replace(fromCol, badCol));
+      expect(badPrefixRes.ok).toBe(false);
+      expect(badPrefixRes.errors[0]).toContain('Unsupported SI unit header');
+    }
+
+    // Provenance honesty: unrecognized status ("guessed") or empty status on numeric value MUST fail (never silently 'measured')
+    const csvLines = csvText.split('\n');
+    const headerCols = csvLines[0].split(',');
+    const i0StatusIdx = headerCols.indexOf('exchange_current_status');
+    expect(i0StatusIdx).toBeGreaterThan(-1);
+    const row1Cols = csvLines[1].split(',');
+    const badStatusRow = [...row1Cols];
+    badStatusRow[i0StatusIdx] = 'guessed';
+    const badStatusRes = importCustomAnodesCsv([csvLines[0], badStatusRow.join(',')].join('\n'));
+    expect(badStatusRes.ok).toBe(false);
+    expect(badStatusRes.errors.join(' ')).toMatch(/invalid provenance status/i);
+
+    const emptyStatusRow = [...row1Cols];
+    emptyStatusRow[i0StatusIdx] = '';
+    const emptyStatusRes = importCustomAnodesCsv([csvLines[0], emptyStatusRow.join(',')].join('\n'));
+    expect(emptyStatusRes.ok).toBe(false);
+    expect(emptyStatusRes.errors.join(' ')).toMatch(/missing provenance status/i);
+
+    // Malformed CSV with unclosed double quotes MUST be rejected
+    const unclosedQuoteCsv = `${csvLines[0]}\n"unterminated quote row,felt`;
+    const unclosedRes = importCustomAnodesCsv(unclosedQuoteCsv);
+    expect(unclosedRes.ok).toBe(false);
+    expect(unclosedRes.errors[0]).toMatch(/unclosed double-quoted/i);
+
     // LocalStorage persistence & graceful fallback when unavailable/corrupted
     const mem = new Map<string, string>();
     const mockStorage = {
@@ -720,5 +758,76 @@ describe('Issue #45 — Local Custom Electrode Material Workbench & #6 P1 Single
     } finally {
       globalAny.self = prevSelf;
     }
+  });
+
+  it('uses active customAnodeProfile in Tier 1B calibration baseline and canonical thickness resolver during legacy manifest migration', () => {
+    // 1. Calibration Tier 1B `log10_anode_i0` initialValue reads active custom anode i0 (never carbon-cloth fallback)
+    const customRev = makeValidCustomAnode({
+      name: 'High-i0 Calibration Biochar',
+      i0: 0.025, // log10(0.025) ≈ -1.602 (distinct from carbon-cloth 1e-3 => -3.0)
+      sigmaEff: 80,
+    });
+    const customCfg = makeAirConfigWithCustom(customRev, 'L1');
+    const fixture = generateSyntheticPolarizationFixture({
+      seed: 20261220,
+      noiseMv: 1.5,
+      includeHalfCell: true,
+      includeSecondSpacingCondition: false,
+      trueLog10CathodeI0: -2.2,
+      trueLog10AnodeI0: -1.7,
+      trueCathodeContactOhm: 14.0,
+      trueCathodeJLimO2Apm2: 7.0,
+      baseConfig: customCfg,
+    });
+    const ds = parseObservationCsv(fixture.csvText, fixture.mapping, fixture.metadata);
+    expect(ds.accepted).toBe(true);
+
+    const calReport = runBoundedCalibration(ds, customCfg, {
+      tier: 'tier_1b_half_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(calReport.ok).toBe(true);
+    const anodeParam = calReport.fittedParameters.find((p) => p.id === 'log10_anode_i0');
+    expect(anodeParam).toBeDefined();
+    expect(anodeParam!.initialValue).toBeCloseTo(Math.log10(0.025), 4);
+
+    // 2. Legacy migration omitting `anodeThicknessM` routes strictly through canonical resolveAnodeThicknessDomain
+    for (const [id, expectedM] of [
+      ['carbon-paper', 0.00019],
+      ['carbon-cloth', 0.00035],
+      ['graphite-plate', 0.003],
+    ] as const) {
+      const legacyBase = { ...cloneConfig(AIR_CATHODE_MFC_PRESET), schemaVersion: '0.6.0', anodeMaterialId: id };
+      const { anodeThicknessM: _omit, anodeThicknessState: _omitState, ...legacyWithoutThick } = legacyBase;
+      void _omit;
+      void _omitState;
+      const migrated = parseImportedManifestConfig(
+        JSON.stringify({ schemaVersion: '0.6.0', config: legacyWithoutThick }),
+        AIR_CATHODE_MFC_PRESET
+      );
+      expect(migrated.ok).toBe(true);
+      expect(migrated.config?.anodeThicknessM).toBeCloseTo(expectedM, 9);
+    }
+
+    // Migrated custom fixed-thickness anode omitting `anodeThicknessM` adopts its exact documented referenceThicknessM
+    const fixedCustom = makeValidCustomAnode({
+      name: 'Migrated Fixed Custom Sheet',
+      thicknessMode: 'fixed',
+      referenceThicknessM: 0.00075,
+      adjustableRangeM: null,
+    });
+    const fixedCfg = makeAirConfigWithCustom(fixedCustom, 'L2');
+    const { anodeThicknessM: _omitC, anodeThicknessState: _omitCState, ...customWithoutThick } = {
+      ...fixedCfg,
+      schemaVersion: '0.6.0',
+    };
+    void _omitC;
+    void _omitCState;
+    const migratedCustom = parseImportedManifestConfig(
+      JSON.stringify({ schemaVersion: '0.6.0', config: customWithoutThick }),
+      AIR_CATHODE_MFC_PRESET
+    );
+    expect(migratedCustom.ok).toBe(true);
+    expect(migratedCustom.config?.anodeThicknessM).toBeCloseTo(0.00075, 9);
   });
 });

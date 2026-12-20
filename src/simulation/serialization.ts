@@ -11,6 +11,7 @@ import {
   hasAnodeMaterial,
   hasCathodeMaterial,
   hasGdl,
+  resolveAnodeThicknessDomain,
 } from '../data/catalogs/materials.ts';
 import { getDefaultSubstrateForMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
 import {
@@ -573,15 +574,15 @@ export function migrateSimulationConfig(
   const anodeRec = hasAnodeMaterial(resolvedAnodeId, customAnodeProfile)
     ? getAnodeMaterial(resolvedAnodeId, customAnodeProfile)
     : null;
-  const defaultThicknessM =
-    anodeRec?.structureClass === 'brush' ||
-    anodeRec?.structureClass === 'felt' ||
-    anodeRec?.structureClass === 'foam' ||
-    anodeRec?.structureClass === 'granular'
-      ? 0.0064
-      : anodeRec?.structureClass === 'paper'
-        ? 0.0004
-        : 0.0012;
+  const thicknessDomain = anodeRec
+    ? resolveAnodeThicknessDomain(anodeRec, customAnodeProfile)
+    : null;
+  const defaultThicknessM = thicknessDomain
+    ? thicknessDomain.referenceThicknessM
+    : deterministicBase.anodeThicknessM;
+  const defaultThicknessState = thicknessDomain
+    ? (thicknessDomain.fixedState ?? thicknessDomain.defaultState)
+    : 'wet_uncompressed';
   const defaultCollector: SimulationConfig['anodeCollectorGeometry'] =
     anodeRec?.structureClass === 'brush' ? 'titanium_core_spine' : 'back_plate';
 
@@ -590,7 +591,7 @@ export function migrateSimulationConfig(
   const anodeThicknessState =
     incomingCfg.anodeThicknessState !== undefined
       ? incomingCfg.anodeThicknessState
-      : 'wet_uncompressed';
+      : defaultThicknessState;
   const anodeActiveFaces =
     incomingCfg.anodeActiveFaces !== undefined ? incomingCfg.anodeActiveFaces : 1;
   const anodeCollectorGeometry =
