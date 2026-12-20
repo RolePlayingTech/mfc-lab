@@ -273,8 +273,35 @@ function atomicSymlink(targetDir, linkPath) {
   fs.renameSync(tmpLink, linkPath);
 }
 
-function httpRequest(urlStr, { headers = {}, timeoutMs = 10_000 } = {}) {
+function acquireServeRootLock(serveRoot, operation) {
+  fs.mkdirSync(serveRoot, { recursive: true });
+  const lockDir = path.join(serveRoot, '.deploy-lock');
+  try {
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(
+      path.join(lockDir, 'owner.json'),
+      JSON.stringify({ pid: process.pid, operation, startedAtUtc: new Date().toISOString() }) + '\n',
+      'utf8'
+    );
+  } catch (err) {
+    throw new Error(
+      `Could not acquire exclusive serve-root lock at ${lockDir} (${err.message}). ` +
+        'Another deploy or rollback may be running; remove a stale lock only after confirming its owner PID is inactive.'
+    );
+  }
+  return () => {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  };
+}
+
+export function httpRequest(urlStr, { headers = {}, timeoutMs = 10_000 } = {}) {
   const url = new URL(urlStr);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return Promise.reject(new Error(`Unsupported URL protocol: ${url.protocol}`));
+  }
+  if (url.username || url.password) {
+    return Promise.reject(new Error('Credential-bearing URL is forbidden'));
+  }
   const mod = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     const req = mod.request(url, { method: 'GET', headers }, (res) => {
@@ -315,6 +342,10 @@ function checkSecurityHeaders(resHeaders, { label, expectHttps, expectedCache })
       failures.push(`${label}: header "${name}" mismatch (expected "${expected}", got "${actual ?? 'missing'}")`);
     }
   }
+  const actualCsp = String(resHeaders['content-security-policy'] ?? '');
+  if (/unsafe-inline|unsafe-eval/i.test(actualCsp)) {
+    failures.push(`${label}: CSP contains forbidden unsafe-inline/unsafe-eval`);
+  }
   if (expectHttps && !/max-age=\d+/i.test(String(resHeaders['strict-transport-security'] ?? ''))) {
     failures.push(`${label}: missing Strict-Transport-Security on HTTPS endpoint`);
   }
@@ -333,6 +364,35 @@ export async function verifyPostRollbackHttp({ baseUrl, targetReal, manifest, in
   const checked = [];
   const expectHttps = baseUrl.startsWith('https://');
 
+  const refs = [];
+  for (const m of indexHtml.matchAll(/(?:src|href)="([^"]+)"/g)) {
+    refs.push(m[1]);
+  }
+  const entryJsRef =
+    refs.find((r) => /assets\/index-[A-Za-z0-9_-]+\.js$/.test(r)) ??
+    refs.find((r) => /assets\/[^"']+\.js$/.test(r)) ??
+    null;
+  const entryCssRef = refs.find((r) => /assets\/[^"']+\.css$/.test(r)) ?? null;
+
+  const assetsDir = path.join(targetReal, 'assets');
+  const assetFiles = fs.existsSync(assetsDir)
+    ? fs.readdirSync(assetsDir).filter((f) => fs.statSync(path.join(assetsDir, f)).isFile())
+    : [];
+  const jsAssets = assetFiles.filter((f) => f.endsWith('.js')).sort();
+  const workerSet = new Set(
+    jsAssets.filter((f) => /^(?:simulation|compute)\.worker-[A-Za-z0-9_-]+\.js$/.test(f))
+  );
+  for (const jsName of jsAssets) {
+    const text = fs.readFileSync(path.join(assetsDir, jsName), 'utf8');
+    for (const m of text.matchAll(/[A-Za-z0-9_.-]+\.worker-[A-Za-z0-9_-]+\.js/g)) {
+      if (assetFiles.includes(m[0])) workerSet.add(m[0]);
+    }
+  }
+
+  const entryJsFile = entryJsRef ? path.basename(entryJsRef) : jsAssets[0] ?? null;
+  const entryCssFile = entryCssRef ? path.basename(entryCssRef) : null;
+  const jsTargets = [...new Set([...(entryJsFile ? [entryJsFile] : []), ...[...workerSet].sort()])];
+
   // 1. Root /
   try {
     const res = await httpRequest(`${baseUrl}/`, { timeoutMs });
@@ -340,10 +400,42 @@ export async function verifyPostRollbackHttp({ baseUrl, targetReal, manifest, in
     if (res.status !== 200) {
       failures.push(`/ returned HTTP ${res.status} (expected 200)`);
     } else {
+      const ctype = String(res.headers['content-type'] ?? '').toLowerCase();
+      if (!ctype.includes('text/html')) {
+        failures.push(`/ returned unexpected Content-Type "${ctype}" (expected text/html)`);
+      }
       failures.push(...checkSecurityHeaders(res.headers, { label: '/', expectHttps, expectedCache: 'no-cache' }));
+      if (entryJsFile && !res.text.includes(entryJsFile)) {
+        failures.push(`/ HTML does not reference expected entry asset "${entryJsFile}"`);
+      }
     }
   } catch (err) {
     failures.push(`/ request failed: ${err.message}`);
+  }
+
+  // 1b. /favicon.svg if present in target release
+  if (fs.existsSync(path.join(targetReal, 'favicon.svg'))) {
+    try {
+      const res = await httpRequest(`${baseUrl}/favicon.svg`, { timeoutMs });
+      checked.push({ path: '/favicon.svg', status: res.status });
+      if (res.status !== 200) {
+        failures.push(`/favicon.svg returned HTTP ${res.status} (expected 200)`);
+      } else {
+        const ctype = String(res.headers['content-type'] ?? '').toLowerCase();
+        if (!ctype.includes('image/svg+xml')) {
+          failures.push(`/favicon.svg: unexpected Content-Type "${ctype}" (expected image/svg+xml)`);
+        }
+        failures.push(
+          ...checkSecurityHeaders(res.headers, {
+            label: '/favicon.svg',
+            expectHttps,
+            expectedCache: 'no-cache',
+          })
+        );
+      }
+    } catch (err) {
+      failures.push(`/favicon.svg request failed: ${err.message}`);
+    }
   }
 
   // 2. /release-info.json if target release has one
@@ -373,45 +465,81 @@ export async function verifyPostRollbackHttp({ baseUrl, targetReal, manifest, in
     }
   }
 
-  // 3. Entry JS & worker JS if present in target release
-  const jsRefs = [];
-  for (const m of indexHtml.matchAll(/(?:src|href)="([^"]*assets\/[^"']+\.js)"/g)) {
-    jsRefs.push(path.basename(m[1]));
-  }
-  const assetsDir = path.join(targetReal, 'assets');
-  if (fs.existsSync(assetsDir)) {
-    const assetFiles = fs.readdirSync(assetsDir);
-    for (const f of assetFiles) {
-      if (/^(?:simulation|compute)\.worker-[A-Za-z0-9_-]+\.js$/.test(f)) {
-        jsRefs.push(f);
-      }
-    }
-  }
-  for (const jsFile of [...new Set(jsRefs)]) {
+  // 3. Entry JS & discovered worker JS assets (MIME, immutable cache, gzip + Vary when pre-compressed, zero sourceMappingURL)
+  for (const jsFile of jsTargets) {
+    const rel = `assets/${jsFile}`;
     try {
-      const res = await httpRequest(`${baseUrl}/assets/${jsFile}`, {
+      const res = await httpRequest(`${baseUrl}/${rel}`, {
         headers: { 'Accept-Encoding': 'gzip' },
         timeoutMs,
       });
-      checked.push({ path: `/assets/${jsFile}`, status: res.status });
+      checked.push({ path: `/${rel}`, status: res.status });
       if (res.status !== 200) {
-        failures.push(`/assets/${jsFile} returned HTTP ${res.status} (expected 200)`);
+        failures.push(`/${rel} returned HTTP ${res.status} (expected 200)`);
       } else {
+        const ctype = String(res.headers['content-type'] ?? '').toLowerCase();
+        if (!ctype.includes('javascript')) {
+          failures.push(`/${rel}: unexpected Content-Type "${ctype}" (expected javascript)`);
+        }
         failures.push(
           ...checkSecurityHeaders(res.headers, {
-            label: `/assets/${jsFile}`,
+            label: `/${rel}`,
+            expectHttps,
+            expectedCache: 'immutable',
+          })
+        );
+        if (fs.existsSync(path.join(targetReal, `${rel}.gz`))) {
+          const ce = String(res.headers['content-encoding'] ?? '').toLowerCase();
+          if (!ce.includes('gzip')) {
+            failures.push(`/${rel}: expected gzip Content-Encoding for pre-compressed asset, got "${ce || 'none'}"`);
+          }
+          const vary = String(res.headers['vary'] ?? '').toLowerCase();
+          if (!vary.includes('accept-encoding')) {
+            failures.push(`/${rel}: expected Vary: Accept-Encoding for compressed asset, got "${vary || 'missing'}"`);
+          }
+        }
+        if (/\/\/#\s*sourceMappingURL=/.test(res.text)) {
+          failures.push(`/${rel}: contains forbidden public sourceMappingURL comment`);
+        }
+      }
+    } catch (err) {
+      failures.push(`/${rel} request failed: ${err.message}`);
+    }
+  }
+
+  // 3b. Entry CSS if present
+  if (entryCssFile) {
+    const cssRel = `assets/${entryCssFile}`;
+    try {
+      const res = await httpRequest(`${baseUrl}/${cssRel}`, {
+        headers: { 'Accept-Encoding': 'gzip' },
+        timeoutMs,
+      });
+      checked.push({ path: `/${cssRel}`, status: res.status });
+      if (res.status !== 200) {
+        failures.push(`/${cssRel} returned HTTP ${res.status} (expected 200)`);
+      } else {
+        const ctype = String(res.headers['content-type'] ?? '').toLowerCase();
+        if (!ctype.includes('text/css')) {
+          failures.push(`/${cssRel}: unexpected Content-Type "${ctype}" (expected text/css)`);
+        }
+        failures.push(
+          ...checkSecurityHeaders(res.headers, {
+            label: `/${cssRel}`,
             expectHttps,
             expectedCache: 'immutable',
           })
         );
       }
     } catch (err) {
-      failures.push(`/assets/${jsFile} request failed: ${err.message}`);
+      failures.push(`/${cssRel} request failed: ${err.message}`);
     }
   }
 
   // 4. Negative 404 guards
-  for (const negPath of ['/_headers', '/assets/test.js.map']) {
+  const negativePaths = ['/_headers', '/assets/test.js.map'];
+  if (entryJsFile) negativePaths.push(`/assets/${entryJsFile}.map`);
+  for (const negPath of negativePaths) {
     try {
       const res = await httpRequest(`${baseUrl}${negPath}`, { timeoutMs });
       checked.push({ path: negPath, status: res.status });
@@ -427,74 +555,79 @@ export async function verifyPostRollbackHttp({ baseUrl, targetReal, manifest, in
 }
 
 export async function executeRollback(opts) {
-  const { targetReal, releaseId, manifest, indexHtml } = validateRollbackTarget(
-    opts.serveRoot,
-    opts.to,
-    opts.expectedSha
-  );
+  const releaseLock = acquireServeRootLock(opts.serveRoot, 'rollback');
+  try {
+    const { targetReal, releaseId, manifest, indexHtml } = validateRollbackTarget(
+      opts.serveRoot,
+      opts.to,
+      opts.expectedSha
+    );
 
-  const currentReal = resolveCurrentReleaseDir(opts.serveRoot);
-  if (currentReal && currentReal === targetReal) {
-    throw new Error(`Rollback target "${releaseId}" is already the active current release`);
-  }
+    const currentReal = resolveCurrentReleaseDir(opts.serveRoot);
+    if (currentReal && currentReal === targetReal) {
+      throw new Error(`Rollback target "${releaseId}" is already the active current release`);
+    }
 
-  const currentLink = path.join(opts.serveRoot, 'current');
-  const previousLink = path.join(opts.serveRoot, 'previous');
+    const currentLink = path.join(opts.serveRoot, 'current');
+    const previousLink = path.join(opts.serveRoot, 'previous');
 
-  atomicSymlink(targetReal, currentLink);
-  if (currentReal && currentReal !== targetReal && fs.existsSync(path.join(currentReal, 'index.html'))) {
-    atomicSymlink(currentReal, previousLink);
-  } else {
-    try {
-      if (fs.existsSync(previousLink) && fs.realpathSync(previousLink) === targetReal) {
-        fs.rmSync(previousLink, { force: true });
+    atomicSymlink(targetReal, currentLink);
+    if (currentReal && currentReal !== targetReal && fs.existsSync(path.join(currentReal, 'index.html'))) {
+      atomicSymlink(currentReal, previousLink);
+    } else {
+      try {
+        if (fs.existsSync(previousLink) && fs.realpathSync(previousLink) === targetReal) {
+          fs.rmSync(previousLink, { force: true });
+        }
+      } catch {
+        // Ignore broken previous symlink cleanup errors
       }
-    } catch {
-      // Ignore broken previous symlink cleanup errors
     }
-  }
 
-  const logFile = path.join(opts.serveRoot, 'logs', 'deploy-history.log');
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
-  const utc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-  const shaLabel = manifest?.sha ?? 'legacy';
-  fs.appendFileSync(
-    logFile,
-    `${utc} ROLLBACK target=${releaseId} sha=${shaLabel} current=${targetReal} prev=${currentReal ?? 'none'}\n`,
-    'utf8'
-  );
+    const logFile = path.join(opts.serveRoot, 'logs', 'deploy-history.log');
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    const utc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const shaLabel = manifest?.sha ?? 'legacy';
+    fs.appendFileSync(
+      logFile,
+      `${utc} ROLLBACK target=${releaseId} sha=${shaLabel} current=${targetReal} prev=${currentReal ?? 'none'}\n`,
+      'utf8'
+    );
 
-  let verification = null;
-  if (opts.baseUrl) {
-    verification = await verifyPostRollbackHttp({
-      baseUrl: opts.baseUrl,
-      targetReal,
-      manifest,
-      indexHtml,
-      timeoutMs: opts.verifyTimeoutMs,
-    });
-    if (!verification.ok) {
-      const err = new Error(
-        `Post-rollback HTTP verification failed for "${releaseId}":\n  - ${verification.failures.join('\n  - ')}`
-      );
-      err.rollbackResult = {
-        status: 'failed',
-        releaseId,
-        sha: manifest?.sha ?? null,
-        priorReleaseId: currentReal ? path.basename(currentReal) : null,
-        verification,
-      };
-      throw err;
+    let verification = null;
+    if (opts.baseUrl) {
+      verification = await verifyPostRollbackHttp({
+        baseUrl: opts.baseUrl,
+        targetReal,
+        manifest,
+        indexHtml,
+        timeoutMs: opts.verifyTimeoutMs,
+      });
+      if (!verification.ok) {
+        const err = new Error(
+          `Post-rollback HTTP verification failed for "${releaseId}":\n  - ${verification.failures.join('\n  - ')}`
+        );
+        err.rollbackResult = {
+          status: 'failed',
+          releaseId,
+          sha: manifest?.sha ?? null,
+          priorReleaseId: currentReal ? path.basename(currentReal) : null,
+          verification,
+        };
+        throw err;
+      }
     }
-  }
 
-  return {
-    status: 'ok',
-    releaseId,
-    sha: manifest?.sha ?? null,
-    priorReleaseId: currentReal ? path.basename(currentReal) : null,
-    verification,
-  };
+    return {
+      status: 'ok',
+      releaseId,
+      sha: manifest?.sha ?? null,
+      priorReleaseId: currentReal ? path.basename(currentReal) : null,
+      verification,
+    };
+  } finally {
+    releaseLock();
+  }
 }
 
 function printHelp() {

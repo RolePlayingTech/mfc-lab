@@ -78,10 +78,19 @@ const SOFTWARE_RENDERER_PATTERNS = [
   { token: 'vmware', rx: /vmware/i },
   { token: 'virgl', rx: /virgl/i },
   { token: 'parallels', rx: /parallels/i },
+  { token: 'gdi generic', rx: /\bgdi\s+generic\b/i },
 ];
 
 const MASKED_GENERIC_RENDERER_RE =
   /^(?:webkit\s+webgl|webgl(?:\s+\d(?:\.\d)?)?|mozilla|chromium|google(?:\s+inc\.?)?|generic(?:\s+gpu)?|unknown(?:\s+renderer)?|masked|disabled|none|n\/a|angle(?:\s*\(\s*(?:unknown|generic|google(?:\s+inc\.?)?)\s*(?:,\s*(?:unknown|generic)[^)]*)?\))?)$/i;
+
+const GENERIC_OR_AMBIGUOUS_RENDERER_TOKEN_RE =
+  /\b(?:unknown|generic|masked|disabled|fallback|emulat\w*|virtual\w*|dummy|stub|gdi\s+generic)\b/i;
+
+export const DEFAULT_PERFORMANCE_BUDGETS = Object.freeze({
+  hardwareDesktopFrameP95Ms: 20,
+  workerSeek30dP95Ms: 60_000,
+});
 
 const VERIFIED_HARDWARE_GPU_PATTERNS = [
   { vendor: 'NVIDIA', rx: /\b(?:nvidia|geforce|quadro|rtx|gtx|tesla|titan|nouveau)\b/i },
@@ -272,7 +281,11 @@ export function classifyWebGLRenderer(info) {
     };
   }
 
-  if (!unmaskedRenderer || MASKED_GENERIC_RENDERER_RE.test(unmaskedRenderer)) {
+  if (
+    !unmaskedRenderer ||
+    MASKED_GENERIC_RENDERER_RE.test(unmaskedRenderer) ||
+    GENERIC_OR_AMBIGUOUS_RENDERER_TOKEN_RE.test(unmaskedRenderer)
+  ) {
     return {
       classification: 'undisclosed',
       isSoftwareRenderer: false,
@@ -285,17 +298,16 @@ export function classifyWebGLRenderer(info) {
       unmaskedRenderer,
       effectiveVendor,
       effectiveRenderer,
-      unmaskedAvailable: false,
+      unmaskedAvailable: Boolean(unmaskedRenderer) && !MASKED_GENERIC_RENDERER_RE.test(unmaskedRenderer),
       matchedSoftwareTokens: [],
       matchedHardwareVendor: null,
       reason:
-        'WEBGL_debug_renderer_info unmasked renderer is missing or masked; actual hardware GPU backing cannot be established',
+        'WEBGL_debug_renderer_info unmasked renderer is missing, masked, or generic/ambiguous; actual hardware GPU backing cannot be established',
     };
   }
 
-  // Require positive hardware GPU vendor/family identification on disclosed unmasked strings
-  const hardwareSearchSpace = [unmaskedRenderer, unmaskedVendor].filter(Boolean).join(' ');
-  const hwMatch = VERIFIED_HARDWARE_GPU_PATTERNS.find((entry) => entry.rx.test(hardwareSearchSpace));
+  // Require positive hardware GPU identification on unmaskedRenderer itself (never vendor-only!)
+  const hwMatch = VERIFIED_HARDWARE_GPU_PATTERNS.find((entry) => entry.rx.test(unmaskedRenderer));
   if (!hwMatch) {
     return {
       classification: 'undisclosed',
@@ -858,19 +870,24 @@ export function evaluateRendererProfileVerdict(profileInput) {
     launchError = null,
     coldLoad2D = null,
     frameAndDrawCalls = null,
+    workerSeekLiveBrowser = null,
     memoryEvaluation = null,
+    performanceBudgets = DEFAULT_PERFORMANCE_BUDGETS,
     errors = { consoleErrors: [], pageErrors: [], cspViolations: [] },
   } = profileInput;
 
+  const budgets = { ...DEFAULT_PERFORMANCE_BUDGETS, ...performanceBudgets };
   const isHardwareProfile = profileId === 'hardware';
 
   if (launchError) {
-    const reason = `Profile "${profileId}" failed to initialize WebGL2: ${launchError}`;
+    const isVerifiedHw = Boolean(isHardwareProfile && classification?.isVerifiedHardware);
+    const reason = `Profile "${profileId}" failed during execution: ${launchError}`;
     return {
-      verdict: isHardwareProfile ? 'UNAVAILABLE' : 'FAIL',
-      hardwareVerified: false,
+      verdict: isHardwareProfile && !isVerifiedHw ? 'UNAVAILABLE' : 'FAIL',
+      hardwareVerified: isVerifiedHw,
       gatesPassed: false,
       statusReason: reason,
+      evaluatedBudgets: [],
       unavailableMetrics: ['coldLoad', 'frameAndDrawCalls', 'workerSeekLiveBrowser', 'memoryAndDisposal'],
       untestedBudgets: isHardwareProfile
         ? ['hardware_desktop_60fps_p95_20ms', 'hardware_mobile_30fps_p95_40ms', 'hardware_webgl_disposal']
@@ -889,6 +906,7 @@ export function evaluateRendererProfileVerdict(profileInput) {
       hardwareVerified: false,
       gatesPassed: false,
       statusReason: reason,
+      evaluatedBudgets: [],
       unavailableMetrics: ['hardware_frame_time_p50_p95', 'hardware_draw_calls', 'hardware_webgl_disposal'],
       untestedBudgets: [
         'hardware_desktop_60fps_p95_20ms',
@@ -906,6 +924,7 @@ export function evaluateRendererProfileVerdict(profileInput) {
 
   const gateFailures = [];
   const unavailableMetrics = [];
+  const evaluatedBudgets = [];
 
   if ((errors?.consoleErrors?.length ?? 0) > 0) {
     gateFailures.push(`consoleErrors=${errors.consoleErrors.length}`);
@@ -923,12 +942,20 @@ export function evaluateRendererProfileVerdict(profileInput) {
     gateFailures.push(`coldLoad2D fetched 3D chunks: ${coldLoad2D.lazy3dFetched.join(', ')}`);
   }
 
-  if (frameAndDrawCalls && typeof frameAndDrawCalls === 'object') {
+  if (frameAndDrawCalls && typeof frameAndDrawCalls === 'object' && Object.keys(frameAndDrawCalls).length > 0) {
+    if (isHardwareProfile) {
+      evaluatedBudgets.push('hardware_desktop_60fps_p95_20ms');
+    }
     for (const [sceneKey, windowStats] of Object.entries(frameAndDrawCalls)) {
       const n = windowStats?.frameTimeMs?.n ?? windowStats?.frameTimeMs?.count ?? 0;
-      if (n <= 0 || windowStats?.frameTimeMs?.status === 'UNAVAILABLE') {
+      const p95 = windowStats?.frameTimeMs?.p95;
+      if (n <= 0 || windowStats?.frameTimeMs?.status === 'UNAVAILABLE' || typeof p95 !== 'number' || !Number.isFinite(p95)) {
         unavailableMetrics.push(`frameAndDrawCalls.${sceneKey}`);
         gateFailures.push(`frameAndDrawCalls.${sceneKey}: unavailable frame-time series (n=${n})`);
+      } else if (isHardwareProfile && p95 > budgets.hardwareDesktopFrameP95Ms) {
+        gateFailures.push(
+          `frameAndDrawCalls.${sceneKey}: hardware frameTimeMs.p95=${p95}ms > ${budgets.hardwareDesktopFrameP95Ms}ms desktop 60fps budget (n=${n})`
+        );
       }
     }
   } else {
@@ -936,11 +963,33 @@ export function evaluateRendererProfileVerdict(profileInput) {
     gateFailures.push('frameAndDrawCalls missing');
   }
 
+  if (workerSeekLiveBrowser && typeof workerSeekLiveBrowser === 'object' && Object.keys(workerSeekLiveBrowser).length > 0) {
+    evaluatedBudgets.push('worker_seek_30d_p95_60s');
+    for (const [seekKey, seekStats] of Object.entries(workerSeekLiveBrowser)) {
+      const n = seekStats?.n ?? seekStats?.latencyMs?.n ?? seekStats?.latencyMs?.count ?? 0;
+      const p95 = seekStats?.latencyMs?.p95;
+      if (n <= 0 || seekStats?.status === 'UNAVAILABLE' || seekStats?.latencyMs?.status === 'UNAVAILABLE' || typeof p95 !== 'number' || !Number.isFinite(p95)) {
+        unavailableMetrics.push(`workerSeekLiveBrowser.${seekKey}`);
+        gateFailures.push(`workerSeekLiveBrowser.${seekKey}: unavailable seek latency series (n=${n})`);
+      } else if ((seekStats.days === 30 || /30d$/i.test(seekKey)) && p95 > budgets.workerSeek30dP95Ms) {
+        gateFailures.push(
+          `workerSeekLiveBrowser.${seekKey}: 30d seek p95=${p95}ms > ${budgets.workerSeek30dP95Ms}ms budget (n=${n})`
+        );
+      }
+    }
+  } else {
+    unavailableMetrics.push('workerSeekLiveBrowser');
+    gateFailures.push('workerSeekLiveBrowser missing');
+  }
+
   if (!memoryEvaluation) {
     unavailableMetrics.push('memoryAndDisposal');
     gateFailures.push('memoryAndDisposal evaluation missing');
-  } else if (!memoryEvaluation.passed) {
-    gateFailures.push(...(memoryEvaluation.failures ?? ['memoryAndDisposal failed']));
+  } else {
+    evaluatedBudgets.push('memory_and_webgl_disposal_and_retired_contexts');
+    if (!memoryEvaluation.passed) {
+      gateFailures.push(...(memoryEvaluation.failures ?? ['memoryAndDisposal failed']));
+    }
   }
 
   const untestedBudgets = isHardwareProfile
@@ -971,6 +1020,7 @@ export function evaluateRendererProfileVerdict(profileInput) {
         ? `Verified hardware GPU profile passed (${classification.effectiveRenderer})`
         : 'Software WebGL2 parity profile passed (hardware GPU budgets untested)'
       : `Profile "${profileId}" failed: ${gateFailures.join('; ')}`,
+    evaluatedBudgets,
     unavailableMetrics,
     untestedBudgets,
     limitations,
@@ -1769,19 +1819,24 @@ async function runRendererProfile(chromium, baseUrl, profile) {
     };
   }
 
+  let browserVersion = null;
+  let classification = null;
+  let webglSummary = null;
+  const consoleErrors = [];
+  const pageErrors = [];
+  const cspViolations = [];
+  let context = null;
+
   try {
-    const browserVersion = browser.version();
+    browserVersion = browser.version();
 
     // 1. Main 3D Studio Profiling Session — verify WebGL renderer identity FIRST (fail closed for hardware!)
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     await cdp.send('Performance.enable');
     await cdp.send('HeapProfiler.enable');
 
-    const consoleErrors = [];
-    const pageErrors = [];
-    const cspViolations = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') consoleErrors.push(msg.text());
     });
@@ -1863,8 +1918,8 @@ async function runRendererProfile(chromium, baseUrl, profile) {
       };
     }
 
-    const classification = classifyWebGLRenderer(glInit);
-    const webglSummary = {
+    classification = classifyWebGLRenderer(glInit);
+    webglSummary = {
       version: glInit.version,
       vendor: glInit.vendor,
       renderer: glInit.renderer,
@@ -2072,12 +2127,20 @@ async function runRendererProfile(chromium, baseUrl, profile) {
       hCellPlayback,
     };
 
+    const workerSeekLiveBrowser = {
+      airCathode30d: workerSeekAir30d,
+      airCathode60d: workerSeekAir60d,
+      hCell30d: workerSeekHCell30d,
+      hCell60d: workerSeekHCell60d,
+    };
+
     const memoryEvaluation = evaluateMemoryAndDisposal(leakSeries);
     const verdict = evaluateRendererProfileVerdict({
       profileId: profile.id,
       classification,
       coldLoad2D,
       frameAndDrawCalls,
+      workerSeekLiveBrowser,
       memoryEvaluation,
       errors: { consoleErrors, pageErrors, cspViolations },
     });
@@ -2101,12 +2164,7 @@ async function runRendererProfile(chromium, baseUrl, profile) {
         },
       },
       frameAndDrawCalls,
-      workerSeekLiveBrowser: {
-        airCathode30d: workerSeekAir30d,
-        airCathode60d: workerSeekAir60d,
-        hCell30d: workerSeekHCell30d,
-        hCell60d: workerSeekHCell60d,
-      },
+      workerSeekLiveBrowser,
       memoryAndDisposal: {
         cycles: memoryEvaluation.cycles,
         sampleCount: memoryEvaluation.sampleCount,
@@ -2122,6 +2180,37 @@ async function runRendererProfile(chromium, baseUrl, profile) {
         pageErrors,
         cspViolations,
       },
+      ...verdict,
+    };
+  } catch (err) {
+    try {
+      await context?.close();
+    } catch {
+      // Ignore cleanup errors on partial failure
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    const verdict = evaluateRendererProfileVerdict({
+      profileId: profile.id,
+      classification,
+      launchError: msg,
+      errors: { consoleErrors, pageErrors, cspViolations },
+    });
+    return {
+      profileId: profile.id,
+      requestedMode: profile.label,
+      browserVersion,
+      webgl: webglSummary,
+      support: {
+        browserLaunched: true,
+        webgl2: Boolean(webglSummary),
+        unmaskedRendererDisclosed: Boolean(classification?.unmaskedAvailable),
+        verifiedHardwareGpu: Boolean(classification?.isVerifiedHardware),
+      },
+      coldLoad: null,
+      frameAndDrawCalls: null,
+      workerSeekLiveBrowser: null,
+      memoryAndDisposal: null,
+      errors: { consoleErrors, pageErrors, cspViolations },
       ...verdict,
     };
   } finally {
@@ -2155,19 +2244,26 @@ async function main() {
 
   const { chromium, firefox, webkit } = await import('playwright');
 
+  const inspectBrowser = (type) => {
+    try {
+      const executablePath = type.executablePath();
+      return {
+        installed: Boolean(executablePath && fs.existsSync(executablePath)),
+        executablePath,
+      };
+    } catch (err) {
+      return {
+        installed: false,
+        executablePath: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
   const browserMatrix = {
-    chromium: {
-      installed: fs.existsSync(chromium.executablePath()),
-      executablePath: chromium.executablePath(),
-    },
-    firefox: {
-      installed: fs.existsSync(firefox.executablePath()),
-      executablePath: firefox.executablePath(),
-    },
-    webkit: {
-      installed: fs.existsSync(webkit.executablePath()),
-      executablePath: webkit.executablePath(),
-    },
+    chromium: inspectBrowser(chromium),
+    firefox: inspectBrowser(firefox),
+    webkit: inspectBrowser(webkit),
   };
   assert.ok(browserMatrix.chromium.installed, 'Playwright Chromium executable not installed');
 

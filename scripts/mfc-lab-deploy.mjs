@@ -290,6 +290,17 @@ export function parseDeployArgs(argv) {
   }
   defaults.baseUrl = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}`;
 
+  // Restrict --link-node-modules strictly to loopback test URLs (never production!)
+  if (defaults.linkNodeModules !== null) {
+    const host = parsedUrl.hostname.toLowerCase();
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+    if (!isLoopback) {
+      throw new Error(
+        `--link-node-modules is restricted to loopback --base-url fixtures (got host "${parsedUrl.hostname}"); production deploys must run clean npm ci`
+      );
+    }
+  }
+
   return defaults;
 }
 
@@ -354,17 +365,34 @@ export function validateGateSummary(summary, requestedSha) {
     errors.push('diagnostic bypass flag grep is forbidden for deployment');
   }
 
-  // Candidate identity checks audit (when recorded by run-gates.mjs)
-  if (Array.isArray(summary.identityChecks)) {
-    if (summary.identityChecks.length === 0) {
-      errors.push('summary.identityChecks must not be empty');
-    }
+  // Candidate identity checks audit (mandatory: require clean initial + final checkpoints)
+  if (!Array.isArray(summary.identityChecks) || summary.identityChecks.length < 2) {
+    errors.push('summary.identityChecks must be an array with at least initial and final integrity checkpoints');
+  } else {
+    let sawInitial = false;
+    let sawFinal = false;
     for (const chk of summary.identityChecks) {
-      if (!chk || chk.ok !== true || chk.dirty !== false || chk.sha !== requestedSha) {
+      if (!chk || typeof chk !== 'object') {
+        errors.push('summary.identityChecks contains an invalid entry');
+        continue;
+      }
+      if (chk.ok !== true || chk.dirty !== false || chk.sha !== requestedSha) {
         errors.push(
-          `summary.identityChecks entry "${chk?.label ?? 'unknown'}" failed integrity verification`
+          `summary.identityChecks entry "${chk.label ?? 'unknown'}" failed integrity verification`
         );
       }
+      if (chk.label === 'initial' && chk.ok === true && chk.dirty === false && chk.sha === requestedSha) {
+        sawInitial = true;
+      }
+      if (chk.label === 'final' && chk.ok === true && chk.dirty === false && chk.sha === requestedSha) {
+        sawFinal = true;
+      }
+    }
+    if (!sawInitial) {
+      errors.push('summary.identityChecks is missing a valid clean "initial" checkpoint matching requested SHA');
+    }
+    if (!sawFinal) {
+      errors.push('summary.identityChecks is missing a valid clean "final" checkpoint matching requested SHA');
     }
   }
 
@@ -377,8 +405,10 @@ export function validateGateSummary(summary, requestedSha) {
         errors.push('summary.results contains an invalid step entry');
         continue;
       }
-      if (!step.optional && step.status !== 'PASS') {
-        errors.push(`required gate step "${step.id}" did not pass (status=${step.status})`);
+      if (!step.optional && (step.status !== 'PASS' || step.code !== 0)) {
+        errors.push(
+          `required gate step "${step.id}" did not pass cleanly (status=${step.status}, code=${step.code})`
+        );
       }
     }
 
@@ -386,8 +416,15 @@ export function validateGateSummary(summary, requestedSha) {
       const found = summary.results.find((r) => r && r.id === stepId);
       if (!found) {
         errors.push(`missing required gate step "${stepId}" in summary.results`);
-      } else if (found.status !== 'PASS') {
-        errors.push(`required gate step "${stepId}" has status "${found.status}" (expected PASS)`);
+      } else {
+        if (found.optional === true) {
+          errors.push(`required gate step "${stepId}" must not be marked optional`);
+        }
+        if (found.status !== 'PASS' || found.code !== 0) {
+          errors.push(
+            `required gate step "${stepId}" did not pass cleanly (status=${found.status}, code=${found.code})`
+          );
+        }
       }
     }
 
@@ -399,24 +436,47 @@ export function validateGateSummary(summary, requestedSha) {
         errors.push(`missing required Playwright project "${project}" in summary.results`);
         continue;
       }
-      if (match.status !== 'PASS') {
-        errors.push(`required Playwright project "${project}" has status "${match.status}" (expected PASS)`);
+      if (match.optional === true) {
+        errors.push(`required Playwright project "${project}" must not be marked optional`);
+      }
+      if (match.status !== 'PASS' || match.code !== 0) {
+        errors.push(
+          `required Playwright project "${project}" did not pass cleanly (status=${match.status}, code=${match.code})`
+        );
       }
       const cov = match.coverage;
       const passed = cov.passed;
-      const failed = cov.failed ?? 0;
-      const unexpected = cov.unexpected ?? 0;
-      const flaky = cov.flaky ?? 0;
+      const total = cov.total;
+      const unexpected = cov.unexpected;
+      const flaky = cov.flaky;
+      const skipped = cov.skipped ?? 0;
+      const expectedFailures = cov.expectedFailures ?? 0;
+
       if (!Number.isInteger(passed) || passed <= 0) {
-        errors.push(`required Playwright project "${project}" must have passed > 0 (got ${passed})`);
+        errors.push(`required Playwright project "${project}" must have integer passed > 0 (got ${passed})`);
       }
-      if (failed !== 0 || unexpected !== 0 || flaky !== 0) {
+      if (!Number.isInteger(total) || total <= 0) {
+        errors.push(`required Playwright project "${project}" must have integer total > 0 (got ${total})`);
+      }
+      if (!Number.isInteger(unexpected) || unexpected !== 0) {
+        errors.push(`required Playwright project "${project}" must have integer unexpected === 0 (got ${unexpected})`);
+      }
+      if (!Number.isInteger(flaky) || flaky !== 0) {
+        errors.push(`required Playwright project "${project}" must have integer flaky === 0 (got ${flaky})`);
+      }
+      if (cov.failed !== undefined && (!Number.isInteger(cov.failed) || cov.failed !== 0)) {
+        errors.push(`required Playwright project "${project}" must have integer failed === 0 (got ${cov.failed})`);
+      }
+      if (!Number.isInteger(skipped) || skipped < 0 || !Number.isInteger(expectedFailures) || expectedFailures < 0) {
+        errors.push(`required Playwright project "${project}" has invalid skipped/expectedFailures counts`);
+      } else if (
+        Number.isInteger(passed) &&
+        Number.isInteger(total) &&
+        passed + skipped + expectedFailures !== total
+      ) {
         errors.push(
-          `required Playwright project "${project}" has failures/flakiness (failed=${failed}, unexpected=${unexpected}, flaky=${flaky})`
+          `required Playwright project "${project}" coverage totals do not sum cleanly (passed=${passed} + skipped=${skipped} + expectedFailures=${expectedFailures} !== total=${total})`
         );
-      }
-      if (typeof cov.total === 'number' && cov.total < passed) {
-        errors.push(`required Playwright project "${project}" has invalid total (${cov.total}) < passed (${passed})`);
       }
     }
   }
@@ -713,11 +773,13 @@ export function collectReleaseAssets(releaseDir) {
   const entryJsFile = entryJsRef ? path.basename(entryJsRef) : jsAssets[0] ?? null;
   const entryCssFile = entryCssRef ? path.basename(entryCssRef) : null;
   const workerFiles = [...workerSet].sort();
+  const hasFavicon = fs.existsSync(path.join(releaseDir, 'favicon.svg'));
 
   return {
     entryJsFile,
     entryCssFile,
     workerFiles,
+    hasFavicon,
     hasGzFor(relAsset) {
       return fs.existsSync(path.join(releaseDir, `${relAsset}.gz`));
     },
@@ -815,6 +877,8 @@ export async function verifyServedDeployment({
   expectedManifest,
   headersPolicy,
   timeoutMs = 10_000,
+  requireManifest = true,
+  requireWorker = true,
 }) {
   const failures = [];
   const checked = [];
@@ -824,56 +888,58 @@ export async function verifyServedDeployment({
   if (!assets.entryJsFile) {
     failures.push('Release contains no entry JS asset under assets/');
   }
-  if (assets.workerFiles.length === 0) {
+  if (requireWorker && assets.workerFiles.length === 0) {
     failures.push('Release contains no hashed Web Worker JS asset under assets/');
   }
 
-  // 1. Verify /release-info.json matches exact SHA & releaseId
-  try {
-    const manifestUrl = `${baseUrl}/release-info.json`;
-    const res = await httpRequest(manifestUrl, { timeoutMs });
-    checked.push({ path: '/release-info.json', status: res.status });
-    if (res.status !== 200) {
-      failures.push(`/release-info.json returned HTTP ${res.status} (expected 200)`);
-    } else {
-      failures.push(
-        ...assertSecurityHeaders(res.headers, headersPolicy, {
-          label: '/release-info.json',
-          expectHttps,
-          expectedCacheControl: 'no-cache',
-        })
-      );
-      let parsed;
-      try {
-        parsed = JSON.parse(res.text);
-      } catch (err) {
-        failures.push(`/release-info.json is not valid JSON: ${err.message}`);
+  // 1. Verify /release-info.json matches exact SHA & releaseId (required for #48+ releases)
+  if (requireManifest || expectedManifest) {
+    try {
+      const manifestUrl = `${baseUrl}/release-info.json`;
+      const res = await httpRequest(manifestUrl, { timeoutMs });
+      checked.push({ path: '/release-info.json', status: res.status });
+      if (res.status !== 200) {
+        failures.push(`/release-info.json returned HTTP ${res.status} (expected 200)`);
+      } else {
+        failures.push(
+          ...assertSecurityHeaders(res.headers, headersPolicy, {
+            label: '/release-info.json',
+            expectHttps,
+            expectedCacheControl: 'no-cache',
+          })
+        );
+        let parsed;
+        try {
+          parsed = JSON.parse(res.text);
+        } catch (err) {
+          failures.push(`/release-info.json is not valid JSON: ${err.message}`);
+        }
+        if (parsed && expectedManifest) {
+          if (parsed.sha !== expectedManifest.sha) {
+            failures.push(
+              `/release-info.json sha mismatch: expected ${expectedManifest.sha}, got ${parsed.sha}`
+            );
+          }
+          if (parsed.releaseId !== expectedManifest.releaseId) {
+            failures.push(
+              `/release-info.json releaseId mismatch: expected ${expectedManifest.releaseId}, got ${parsed.releaseId}`
+            );
+          }
+          if (expectedManifest.shortSha && parsed.shortSha !== expectedManifest.shortSha) {
+            failures.push(
+              `/release-info.json shortSha mismatch: expected ${expectedManifest.shortSha}, got ${parsed.shortSha}`
+            );
+          }
+          if (expectedManifest.gateRunId && parsed.gateRunId !== expectedManifest.gateRunId) {
+            failures.push(
+              `/release-info.json gateRunId mismatch: expected ${expectedManifest.gateRunId}, got ${parsed.gateRunId}`
+            );
+          }
+        }
       }
-      if (parsed) {
-        if (parsed.sha !== expectedManifest.sha) {
-          failures.push(
-            `/release-info.json sha mismatch: expected ${expectedManifest.sha}, got ${parsed.sha}`
-          );
-        }
-        if (parsed.releaseId !== expectedManifest.releaseId) {
-          failures.push(
-            `/release-info.json releaseId mismatch: expected ${expectedManifest.releaseId}, got ${parsed.releaseId}`
-          );
-        }
-        if (parsed.shortSha !== expectedManifest.shortSha) {
-          failures.push(
-            `/release-info.json shortSha mismatch: expected ${expectedManifest.shortSha}, got ${parsed.shortSha}`
-          );
-        }
-        if (parsed.gateRunId !== expectedManifest.gateRunId) {
-          failures.push(
-            `/release-info.json gateRunId mismatch: expected ${expectedManifest.gateRunId}, got ${parsed.gateRunId}`
-          );
-        }
-      }
+    } catch (err) {
+      failures.push(`/release-info.json request failed: ${err.message}`);
     }
-  } catch (err) {
-    failures.push(`/release-info.json request failed: ${err.message}`);
   }
 
   // 2. Verify root / HTML + headers + expected entry asset reference
@@ -901,6 +967,31 @@ export async function verifyServedDeployment({
     }
   } catch (err) {
     failures.push(`/ request failed: ${err.message}`);
+  }
+
+  // 2b. Verify /favicon.svg when present in staged release (parity with legacy host deploy check)
+  if (assets.hasFavicon) {
+    try {
+      const res = await httpRequest(`${baseUrl}/favicon.svg`, { timeoutMs });
+      checked.push({ path: '/favicon.svg', kind: 'favicon', status: res.status });
+      if (res.status !== 200) {
+        failures.push(`/favicon.svg returned HTTP ${res.status} (expected 200)`);
+      } else {
+        const ctype = String(res.headers['content-type'] ?? '').toLowerCase();
+        if (!ctype.includes('image/svg+xml')) {
+          failures.push(`/favicon.svg: unexpected Content-Type "${ctype}" (expected image/svg+xml)`);
+        }
+        failures.push(
+          ...assertSecurityHeaders(res.headers, headersPolicy, {
+            label: '/favicon.svg',
+            expectHttps,
+            expectedCacheControl: 'no-cache',
+          })
+        );
+      }
+    } catch (err) {
+      failures.push(`/favicon.svg request failed: ${err.message}`);
+    }
   }
 
   // 3. Verify hashed entry JS asset (+ CSS if present) & Web Worker JS assets
@@ -999,20 +1090,73 @@ export async function verifyServedDeployment({
   return { ok: failures.length === 0, failures, checked };
 }
 
-function resolveValidReleaseDir(serveRoot, linkPath) {
+/**
+ * Strictly validate that a release symlink/path resolves to an identified known-good release
+ * inside `<serveRoot>/releases/` (valid HTML, zero leaked `.map`/`_headers`, valid `release-info.json` if present).
+ */
+export function validateKnownGoodReleaseDir(serveRoot, linkOrDirPath) {
   try {
-    if (!fs.existsSync(linkPath)) return null;
-    const real = fs.realpathSync(linkPath);
+    if (!fs.existsSync(linkOrDirPath)) return null;
+    const real = fs.realpathSync(linkOrDirPath);
     const releasesDir = fs.existsSync(path.join(serveRoot, 'releases'))
       ? fs.realpathSync(path.join(serveRoot, 'releases'))
       : path.resolve(serveRoot, 'releases');
     if (!real.startsWith(releasesDir + path.sep)) return null;
     if (!fs.statSync(real).isDirectory()) return null;
-    if (!fs.existsSync(path.join(real, 'index.html'))) return null;
-    return real;
+
+    const releaseId = path.basename(real);
+    const indexPath = path.join(real, 'index.html');
+    if (!fs.existsSync(indexPath) || !fs.statSync(indexPath).isFile()) return null;
+    const indexHtml = fs.readFileSync(indexPath, 'utf8');
+    if (indexHtml.trim().length === 0 || !/<(?:!doctype\s+html|html|script|link|div)\b/i.test(indexHtml)) {
+      return null;
+    }
+
+    const forbidden = walkFiles(real).filter(
+      (f) => f.rel.toLowerCase().endsWith('.map') || path.basename(f.rel).toLowerCase() === '_headers'
+    );
+    if (forbidden.length > 0) return null;
+
+    let manifest = null;
+    const manifestPath = path.join(real, 'release-info.json');
+    if (fs.existsSync(manifestPath)) {
+      if (!fs.statSync(manifestPath).isFile()) return null;
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      if (!SHA40_RE.test(String(parsed.sha ?? ''))) return null;
+      if (typeof parsed.releaseId !== 'string' || parsed.releaseId !== releaseId) return null;
+      manifest = parsed;
+    }
+
+    return { dir: real, releaseId, manifest };
   } catch {
     return null;
   }
+}
+
+function resolveValidReleaseDir(serveRoot, linkPath) {
+  return validateKnownGoodReleaseDir(serveRoot, linkPath)?.dir ?? null;
+}
+
+function acquireServeRootLock(serveRoot, operation) {
+  fs.mkdirSync(serveRoot, { recursive: true });
+  const lockDir = path.join(serveRoot, '.deploy-lock');
+  try {
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(
+      path.join(lockDir, 'owner.json'),
+      JSON.stringify({ pid: process.pid, operation, startedAtUtc: new Date().toISOString() }) + '\n',
+      'utf8'
+    );
+  } catch (err) {
+    throw new Error(
+      `Could not acquire exclusive serve-root lock at ${lockDir} (${err.message}). ` +
+        'Another deploy or rollback may be running; remove a stale lock only after confirming its owner PID is inactive.'
+    );
+  }
+  return () => {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  };
 }
 
 function atomicSymlink(targetDir, linkPath) {
@@ -1064,9 +1208,25 @@ function formatUtcStamp(date = new Date()) {
 export async function deployRelease(opts) {
   enforceNodeEngine(DEFAULT_NODE_ENGINE);
 
-  // 1. Validate immutable gate summary.json BEFORE touching repo or serveRoot
-  if (!fs.existsSync(opts.summary) || !fs.statSync(opts.summary).isFile()) {
+  // 1. Validate immutable gate summary.json BEFORE touching repo or serveRoot (reject symlinks!)
+  let summaryLstat;
+  try {
+    summaryLstat = fs.lstatSync(opts.summary);
+  } catch {
     throw new Error(`Summary file not found: ${opts.summary}`);
+  }
+  if (summaryLstat.isSymbolicLink()) {
+    throw new Error(`--summary must not be a symlink: ${opts.summary}`);
+  }
+  if (!summaryLstat.isFile()) {
+    throw new Error(`--summary must be a regular file: ${opts.summary}`);
+  }
+  try {
+    if (fs.lstatSync(path.dirname(opts.summary)).isSymbolicLink()) {
+      throw new Error(`--summary parent directory must not be a symlink: ${path.dirname(opts.summary)}`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('must not be a symlink')) throw err;
   }
   const resolvedSummaryReal = fs.realpathSync(opts.summary);
   if (resolvedSummaryReal.split(/[/\\]+/).some((seg) => /^latest(?:\.json)?$/i.test(seg))) {
@@ -1088,6 +1248,9 @@ export async function deployRelease(opts) {
   assertCleanGitIdentity(opts.repo, opts.sha, 'source repo');
   verifyFreshRemoteMatchesSha(opts.repo, opts.remote, opts.branch, opts.sha);
 
+  // Acquire exclusive <serve-root>/.deploy-lock to prevent concurrent deploy/rollback races
+  const releaseLock = acquireServeRootLock(opts.serveRoot, 'deploy');
+
   // 3. Build & static-smoke strictly from a clean isolated temporary git worktree at exact <sha>
   fs.mkdirSync(opts.worktreeParent, { recursive: true });
   const tempRoot = fs.mkdtempSync(path.join(opts.worktreeParent, 'mfc-lab-deploy-'));
@@ -1107,234 +1270,245 @@ export async function deployRelease(opts) {
   let compressedFiles = [];
 
   try {
-    const wtAdd = runGit(opts.repo, ['worktree', 'add', '--detach', worktreeDir, opts.sha]);
-    if (wtAdd.status !== 0) {
-      throw new Error(`Failed to create isolated git worktree at ${opts.sha}: ${wtAdd.stderr.trim()}`);
-    }
-
-    assertCleanGitIdentity(worktreeDir, opts.sha, 'isolated worktree');
-
-    // Enforce repo's declared engines.node
-    const pkgPath = path.join(worktreeDir, 'package.json');
-    if (fs.existsSync(pkgPath)) {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      if (typeof pkg?.engines?.node === 'string' && pkg.engines.node.trim()) {
-        enforceNodeEngine(pkg.engines.node.trim());
+    try {
+      const wtAdd = runGit(opts.repo, ['worktree', 'add', '--detach', worktreeDir, opts.sha]);
+      if (wtAdd.status !== 0) {
+        throw new Error(`Failed to create isolated git worktree at ${opts.sha}: ${wtAdd.stderr.trim()}`);
       }
-    }
 
-    // Parse & verify canonical public/_headers inside exact checked-out commit
-    const headersPath = path.join(worktreeDir, 'public', '_headers');
-    if (!fs.existsSync(headersPath)) {
-      throw new Error('Checked-out commit is missing public/_headers');
-    }
-    headersPolicy = parseHeadersPolicy(fs.readFileSync(headersPath, 'utf8'));
+      assertCleanGitIdentity(worktreeDir, opts.sha, 'isolated worktree');
 
-    // Dependency installation inside isolated worktree
-    if (opts.linkNodeModules) {
-      if (!fs.existsSync(opts.linkNodeModules) || !fs.statSync(opts.linkNodeModules).isDirectory()) {
-        throw new Error(`--link-node-modules target is not a valid directory: ${opts.linkNodeModules}`);
-      }
-      fs.symlinkSync(opts.linkNodeModules, path.join(worktreeDir, 'node_modules'));
-    } else {
-      const ciRes = runNpm(worktreeDir, ['ci', '--no-audit', '--no-fund']);
-      if (ciRes.status !== 0) {
-        throw new Error(`npm ci failed in isolated worktree (exit ${ciRes.status}):\n${ciRes.stderr || ciRes.stdout}`);
-      }
-    }
-
-    const buildRes = runNpm(worktreeDir, ['run', 'build']);
-    if (buildRes.status !== 0) {
-      throw new Error(`npm run build failed in isolated worktree (exit ${buildRes.status}):\n${buildRes.stderr || buildRes.stdout}`);
-    }
-
-    const distDir = path.join(worktreeDir, 'dist');
-    if (!fs.existsSync(path.join(distDir, 'index.html'))) {
-      throw new Error('Isolated worktree build did not produce dist/index.html');
-    }
-
-    const smokeRes = runNpm(worktreeDir, ['run', 'smoke:static']);
-    if (smokeRes.status !== 0) {
-      throw new Error(
-        `npm run smoke:static failed in isolated worktree (exit ${smokeRes.status}):\n${smokeRes.stderr || smokeRes.stdout}`
-      );
-    }
-
-    // 4. Stage immutable release directory (excluding *.map and _headers)
-    fs.mkdirSync(releasesDir, { recursive: true });
-    fs.mkdirSync(logsDir, { recursive: true });
-
-    const now = new Date();
-    const shortSha = opts.sha.slice(0, 7);
-    let candidateRelId = `${formatUtcStamp(now)}-${shortSha}`;
-    let counter = 1;
-    while (fs.existsSync(path.join(releasesDir, candidateRelId))) {
-      candidateRelId = `${formatUtcStamp(now)}-${shortSha}-${counter++}`;
-    }
-    releaseId = candidateRelId;
-    releaseDir = path.join(releasesDir, releaseId);
-    stagingDir = path.join(releasesDir, `.staging-${releaseId}-${process.pid}`);
-    fs.rmSync(stagingDir, { recursive: true, force: true });
-
-    copyDistFiltered(distDir, stagingDir);
-
-    releaseInfo = {
-      schema: 'mfc-lab-release-info-v1',
-      sha: opts.sha,
-      shortSha,
-      releaseId,
-      deployedAtUtc: now.toISOString(),
-      gateRunId,
-    };
-    fs.writeFileSync(
-      path.join(stagingDir, 'release-info.json'),
-      `${JSON.stringify(releaseInfo, null, 2)}\n`,
-      'utf8'
-    );
-
-    compressedFiles = precompressAssets(stagingDir);
-    normalizePosixPermissions(stagingDir);
-
-    // Double-check zero forbidden files leaked into staged release
-    const leaked = walkFiles(stagingDir).filter(
-      (f) => f.rel.toLowerCase().endsWith('.map') || path.basename(f.rel).toLowerCase() === '_headers'
-    );
-    if (leaked.length > 0) {
-      throw new Error(`Forbidden files leaked into staged release: ${leaked.map((f) => f.rel).join(', ')}`);
-    }
-
-    // Confirm staged release has entry JS + hashed worker asset before swap
-    const stagedAssets = collectReleaseAssets(stagingDir);
-    if (!stagedAssets.entryJsFile) {
-      throw new Error('Staged release is missing hashed entry JS asset');
-    }
-    if (stagedAssets.workerFiles.length === 0) {
-      throw new Error('Staged release is missing hashed Web Worker JS asset');
-    }
-
-    // Re-verify source repo cleanliness & HEAD right before publishing release dir
-    assertCleanGitIdentity(opts.repo, opts.sha, 'source repo pre-swap');
-
-    fs.renameSync(stagingDir, releaseDir);
-    stagingDir = null;
-  } catch (err) {
-    if (stagingDir) fs.rmSync(stagingDir, { recursive: true, force: true });
-    throw err;
-  } finally {
-    runGit(opts.repo, ['worktree', 'remove', '--force', worktreeDir]);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-    runGit(opts.repo, ['worktree', 'prune']);
-  }
-
-  // 5. Atomic symlink swap compatible with /srv/mfc-lab/{current,previous}
-  const currentLink = path.join(opts.serveRoot, 'current');
-  const previousLink = path.join(opts.serveRoot, 'previous');
-  const priorCurrent = resolveValidReleaseDir(opts.serveRoot, currentLink);
-  const priorPrevious = resolveValidReleaseDir(opts.serveRoot, previousLink);
-
-  if (priorCurrent && priorCurrent !== releaseDir) {
-    atomicSymlink(priorCurrent, previousLink);
-  }
-  atomicSymlink(releaseDir, currentLink);
-
-  const swapUtc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-  appendDeployLog(
-    logFile,
-    `${swapUtc} DEPLOY release=${releaseId} sha=${opts.sha} gateRunId=${gateRunId} prev=${priorCurrent ?? 'none'}`
-  );
-
-  // 6. Post-deploy live HTTP/HTTPS verification
-  const verification = await verifyServedDeployment({
-    baseUrl: opts.baseUrl,
-    releaseDir,
-    expectedManifest: releaseInfo,
-    headersPolicy,
-    timeoutMs: opts.verifyTimeoutMs,
-  });
-
-  if (!verification.ok) {
-    let rolledBack = false;
-    let rollbackError = null;
-    let rollbackVerified = null;
-
-    if (opts.autoRollback && priorCurrent) {
-      try {
-        atomicSymlink(priorCurrent, currentLink);
-        if (priorPrevious && priorPrevious !== priorCurrent) {
-          atomicSymlink(priorPrevious, previousLink);
-        } else {
-          fs.rmSync(previousLink, { force: true });
+      // Enforce repo's declared engines.node
+      const pkgPath = path.join(worktreeDir, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        if (typeof pkg?.engines?.node === 'string' && pkg.engines.node.trim()) {
+          enforceNodeEngine(pkg.engines.node.trim());
         }
-        const rbUtc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-        appendDeployLog(
-          logFile,
-          `${rbUtc} ROLLBACK_AUTO failedRelease=${releaseId} restored=${priorCurrent}`
-        );
-        rolledBack = true;
+      }
 
-        // Verify restored prior release responds cleanly
-        const restoredRoot = await httpRequest(`${opts.baseUrl}/`, { timeoutMs: opts.verifyTimeoutMs });
-        rollbackVerified = restoredRoot.status === 200;
-        const priorManifestPath = path.join(priorCurrent, 'release-info.json');
-        if (rollbackVerified && fs.existsSync(priorManifestPath)) {
-          const expectedPrior = JSON.parse(fs.readFileSync(priorManifestPath, 'utf8'));
-          const priorRes = await httpRequest(`${opts.baseUrl}/release-info.json`, {
-            timeoutMs: opts.verifyTimeoutMs,
-          });
-          if (priorRes.status === 200) {
-            const livePrior = JSON.parse(priorRes.text);
-            rollbackVerified =
-              livePrior.sha === expectedPrior.sha && livePrior.releaseId === expectedPrior.releaseId;
-          } else {
-            rollbackVerified = false;
+      // Parse & verify canonical public/_headers inside exact checked-out commit
+      const headersPath = path.join(worktreeDir, 'public', '_headers');
+      if (!fs.existsSync(headersPath)) {
+        throw new Error('Checked-out commit is missing public/_headers');
+      }
+      headersPolicy = parseHeadersPolicy(fs.readFileSync(headersPath, 'utf8'));
+
+      // Dependency installation inside isolated worktree
+      if (opts.linkNodeModules) {
+        if (!fs.existsSync(opts.linkNodeModules) || !fs.statSync(opts.linkNodeModules).isDirectory()) {
+          throw new Error(`--link-node-modules target is not a valid directory: ${opts.linkNodeModules}`);
+        }
+        fs.symlinkSync(opts.linkNodeModules, path.join(worktreeDir, 'node_modules'));
+      } else {
+        const ciRes = runNpm(worktreeDir, ['ci', '--no-audit', '--no-fund']);
+        if (ciRes.status !== 0) {
+          throw new Error(`npm ci failed in isolated worktree (exit ${ciRes.status}):\n${ciRes.stderr || ciRes.stdout}`);
+        }
+      }
+
+      const buildRes = runNpm(worktreeDir, ['run', 'build']);
+      if (buildRes.status !== 0) {
+        throw new Error(`npm run build failed in isolated worktree (exit ${buildRes.status}):\n${buildRes.stderr || buildRes.stdout}`);
+      }
+
+      const distDir = path.join(worktreeDir, 'dist');
+      if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+        throw new Error('Isolated worktree build did not produce dist/index.html');
+      }
+
+      const smokeRes = runNpm(worktreeDir, ['run', 'smoke:static']);
+      if (smokeRes.status !== 0) {
+        throw new Error(
+          `npm run smoke:static failed in isolated worktree (exit ${smokeRes.status}):\n${smokeRes.stderr || smokeRes.stdout}`
+        );
+      }
+
+      // 4. Stage immutable release directory (excluding *.map and _headers)
+      fs.mkdirSync(releasesDir, { recursive: true });
+      fs.mkdirSync(logsDir, { recursive: true });
+
+      const now = new Date();
+      const shortSha = opts.sha.slice(0, 7);
+      let candidateRelId = `${formatUtcStamp(now)}-${shortSha}`;
+      let counter = 1;
+      while (fs.existsSync(path.join(releasesDir, candidateRelId))) {
+        candidateRelId = `${formatUtcStamp(now)}-${shortSha}-${counter++}`;
+      }
+      releaseId = candidateRelId;
+      releaseDir = path.join(releasesDir, releaseId);
+      stagingDir = path.join(releasesDir, `.staging-${releaseId}-${process.pid}`);
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+
+      copyDistFiltered(distDir, stagingDir);
+
+      releaseInfo = {
+        schema: 'mfc-lab-release-info-v1',
+        sha: opts.sha,
+        shortSha,
+        releaseId,
+        deployedAtUtc: now.toISOString(),
+        gateRunId,
+      };
+      fs.writeFileSync(
+        path.join(stagingDir, 'release-info.json'),
+        `${JSON.stringify(releaseInfo, null, 2)}\n`,
+        'utf8'
+      );
+
+      compressedFiles = precompressAssets(stagingDir);
+      normalizePosixPermissions(stagingDir);
+
+      // Double-check zero forbidden files leaked into staged release
+      const leaked = walkFiles(stagingDir).filter(
+        (f) => f.rel.toLowerCase().endsWith('.map') || path.basename(f.rel).toLowerCase() === '_headers'
+      );
+      if (leaked.length > 0) {
+        throw new Error(`Forbidden files leaked into staged release: ${leaked.map((f) => f.rel).join(', ')}`);
+      }
+
+      // Confirm staged release has entry JS + hashed worker asset before swap
+      const stagedAssets = collectReleaseAssets(stagingDir);
+      if (!stagedAssets.entryJsFile) {
+        throw new Error('Staged release is missing hashed entry JS asset');
+      }
+      if (stagedAssets.workerFiles.length === 0) {
+        throw new Error('Staged release is missing hashed Web Worker JS asset');
+      }
+
+      // Re-verify BOTH local repo cleanliness/HEAD AND freshly fetched remote branch right before swap (prevents TOCTOU race!)
+      assertCleanGitIdentity(opts.repo, opts.sha, 'source repo pre-swap');
+      verifyFreshRemoteMatchesSha(opts.repo, opts.remote, opts.branch, opts.sha);
+
+      fs.renameSync(stagingDir, releaseDir);
+      stagingDir = null;
+    } catch (err) {
+      if (stagingDir) fs.rmSync(stagingDir, { recursive: true, force: true });
+      throw err;
+    } finally {
+      runGit(opts.repo, ['worktree', 'remove', '--force', worktreeDir]);
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+      runGit(opts.repo, ['worktree', 'prune']);
+    }
+
+    // 5. Atomic symlink swap compatible with /srv/mfc-lab/{current,previous}
+    const currentLink = path.join(opts.serveRoot, 'current');
+    const previousLink = path.join(opts.serveRoot, 'previous');
+    const priorCurrentInfo = validateKnownGoodReleaseDir(opts.serveRoot, currentLink);
+    const priorPreviousInfo = validateKnownGoodReleaseDir(opts.serveRoot, previousLink);
+    const priorCurrent = priorCurrentInfo?.dir ?? null;
+    const priorPrevious = priorPreviousInfo?.dir ?? null;
+
+    if (priorCurrent && priorCurrent !== releaseDir) {
+      atomicSymlink(priorCurrent, previousLink);
+    }
+    atomicSymlink(releaseDir, currentLink);
+
+    const swapUtc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    appendDeployLog(
+      logFile,
+      `${swapUtc} DEPLOY release=${releaseId} sha=${opts.sha} gateRunId=${gateRunId} prev=${priorCurrent ?? 'none'}`
+    );
+
+    // 6. Post-deploy live HTTP/HTTPS verification
+    const verification = await verifyServedDeployment({
+      baseUrl: opts.baseUrl,
+      releaseDir,
+      expectedManifest: releaseInfo,
+      headersPolicy,
+      timeoutMs: opts.verifyTimeoutMs,
+      requireManifest: true,
+      requireWorker: true,
+    });
+
+    if (!verification.ok) {
+      let rolledBack = false;
+      let rollbackError = null;
+      let rollbackVerified = false;
+      let rollbackVerification = null;
+
+      if (opts.autoRollback && priorCurrent) {
+        // Re-validate prior release right before rolling back (rollback ONLY to verified known-good release)
+        const verifiedPrior = validateKnownGoodReleaseDir(opts.serveRoot, priorCurrent);
+        if (!verifiedPrior) {
+          rollbackError = `Prior release "${priorCurrent}" failed known-good integrity check; refusing unsafe auto-rollback`;
+        } else {
+          try {
+            atomicSymlink(verifiedPrior.dir, currentLink);
+            if (priorPrevious && priorPrevious !== verifiedPrior.dir) {
+              atomicSymlink(priorPrevious, previousLink);
+            } else {
+              fs.rmSync(previousLink, { force: true });
+            }
+            const rbUtc = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+            appendDeployLog(
+              logFile,
+              `${rbUtc} ROLLBACK_AUTO failedRelease=${releaseId} restored=${verifiedPrior.dir}`
+            );
+            rolledBack = true;
+
+            // Full fail-closed post-rollback HTTP verification (CSP/headers, assets, workers, 404 guards, manifest if present)
+            rollbackVerification = await verifyServedDeployment({
+              baseUrl: opts.baseUrl,
+              releaseDir: verifiedPrior.dir,
+              expectedManifest: verifiedPrior.manifest,
+              headersPolicy,
+              timeoutMs: opts.verifyTimeoutMs,
+              requireManifest: Boolean(verifiedPrior.manifest),
+              requireWorker: false,
+            });
+            rollbackVerified = rollbackVerification.ok;
+          } catch (err) {
+            rollbackError = err instanceof Error ? err.message : String(err);
           }
         }
-      } catch (err) {
-        rollbackError = err instanceof Error ? err.message : String(err);
       }
+
+      const result = {
+        status: 'failed',
+        phase: 'post-deploy-verification',
+        releaseId,
+        sha: opts.sha,
+        gateRunId,
+        verification,
+        autoRollbackAttempted: Boolean(opts.autoRollback && priorCurrent),
+        rolledBack,
+        restoredReleaseId: rolledBack ? path.basename(priorCurrent) : null,
+        rollbackVerified,
+        rollbackVerification,
+        rollbackError,
+      };
+      const error = new Error(
+        `Post-deploy verification failed for ${releaseId}:\n  - ${verification.failures.join('\n  - ')}` +
+          (rolledBack
+            ? `\nAutomatically rolled back current -> ${path.basename(priorCurrent)} (verified=${rollbackVerified}).`
+            : opts.autoRollback
+              ? `\nAuto-rollback unavailable (no verified prior release).${rollbackError ? ` Error: ${rollbackError}` : ''}`
+              : '\nAuto-rollback disabled (--no-auto-rollback). Run mfc-lab-rollback --to previous immediately.')
+      );
+      error.deployResult = result;
+      throw error;
     }
 
-    const result = {
-      status: 'failed',
-      phase: 'post-deploy-verification',
+    // 7. Prune old releases ONLY after post-deploy verification passes
+    const pruned = pruneOldReleases(opts.serveRoot, opts.keepReleases);
+
+    return {
+      status: 'ok',
       releaseId,
       sha: opts.sha,
+      shortSha: releaseInfo.shortSha,
       gateRunId,
+      deployedAtUtc: releaseInfo.deployedAtUtc,
+      priorReleaseId: priorCurrent ? path.basename(priorCurrent) : null,
+      installMode: opts.linkNodeModules ? 'linked-node-modules' : 'npm-ci',
+      compressedCount: compressedFiles.length,
+      prunedReleases: pruned,
       verification,
-      autoRollbackAttempted: Boolean(opts.autoRollback && priorCurrent),
-      rolledBack,
-      restoredReleaseId: rolledBack ? path.basename(priorCurrent) : null,
-      rollbackVerified,
-      rollbackError,
     };
-    const error = new Error(
-      `Post-deploy verification failed for ${releaseId}:\n  - ${verification.failures.join('\n  - ')}` +
-        (rolledBack
-          ? `\nAutomatically rolled back current -> ${path.basename(priorCurrent)} (verified=${rollbackVerified}).`
-          : opts.autoRollback
-            ? `\nAuto-rollback unavailable (no verified prior release).${rollbackError ? ` Error: ${rollbackError}` : ''}`
-            : '\nAuto-rollback disabled (--no-auto-rollback). Run mfc-lab-rollback --to previous immediately.')
-    );
-    error.deployResult = result;
-    throw error;
+  } finally {
+    releaseLock();
   }
-
-  // 7. Prune old releases ONLY after post-deploy verification passes
-  const pruned = pruneOldReleases(opts.serveRoot, opts.keepReleases);
-
-  return {
-    status: 'ok',
-    releaseId,
-    sha: opts.sha,
-    shortSha: releaseInfo.shortSha,
-    gateRunId,
-    deployedAtUtc: releaseInfo.deployedAtUtc,
-    priorReleaseId: priorCurrent ? path.basename(priorCurrent) : null,
-    installMode: opts.linkNodeModules ? 'linked-node-modules' : 'npm-ci',
-    compressedCount: compressedFiles.length,
-    prunedReleases: pruned,
-    verification,
-  };
 }
 
 function printHelp() {

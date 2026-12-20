@@ -13,14 +13,14 @@ import {
   summarizeSeries,
 } from '../../scripts/perf-baseline.mjs';
 
-function makeHealthyFrameWindows() {
+function makeHealthyFrameWindows(frameMs = 16.6) {
   const win = {
     sampleSize: 45,
     drawCallSampleSize: 45,
     status: 'MEASURED',
-    frameTimeMs: summarizeSeries(Array.from({ length: 45 }, () => 16.6)),
-    fpsAtP50: 60.2,
-    fpsAtP95: 60.2,
+    frameTimeMs: summarizeSeries(Array.from({ length: 45 }, () => frameMs)),
+    fpsAtP50: Math.round((1000 / frameMs) * 10) / 10,
+    fpsAtP95: Math.round((1000 / frameMs) * 10) / 10,
     drawCallsPerFrame: summarizeSeries(Array.from({ length: 45 }, () => 32)),
   };
   return {
@@ -29,6 +29,24 @@ function makeHealthyFrameWindows() {
     airCathodePlayback: win,
     hCellIdle: win,
     hCellPlayback: win,
+  };
+}
+
+function makeHealthyWorkerSeek(seek30dMs = 180) {
+  const mk = (days, ms) => ({
+    days,
+    runs: 3,
+    n: 3,
+    status: 'MEASURED',
+    latencyMs: summarizeSeries([ms, ms, ms]),
+    throughputSimDaysPerSecP50: Math.round((days / (ms / 1000)) * 10) / 10,
+    throughputSimDaysPerSecMean: Math.round((days / (ms / 1000)) * 10) / 10,
+  });
+  return {
+    airCathode30d: mk(30, seek30dMs),
+    airCathode60d: mk(60, seek30dMs * 1.8),
+    hCell30d: mk(30, seek30dMs * 0.7),
+    hCell60d: mk(60, seek30dMs * 1.3),
   };
 }
 
@@ -149,6 +167,13 @@ test('classifyWebGLRenderer rejects software fallbacks and masked/undisclosed re
         unmaskedRenderer: 'ANGLE (Generic GPU)',
       },
     },
+    {
+      name: 'Windows GDI Generic OpenGL software rasterizer',
+      info: {
+        unmaskedVendor: 'Microsoft Corporation',
+        unmaskedRenderer: 'GDI Generic',
+      },
+    },
   ];
 
   for (const tc of softwareCases) {
@@ -170,6 +195,18 @@ test('classifyWebGLRenderer rejects software fallbacks and masked/undisclosed re
     { name: 'empty strings', info: { vendor: '', renderer: '', unmaskedVendor: '', unmaskedRenderer: '' } },
     { name: 'ANGLE Unknown', info: { unmaskedVendor: 'Google Inc.', unmaskedRenderer: 'ANGLE (Unknown, Unknown)' } },
     { name: 'unrecognized generic string', info: { unmaskedVendor: 'Acme', unmaskedRenderer: 'Generic Accelerator 1.0' } },
+    {
+      name: 'vendor-only Intel with generic renderer must NOT pass as verified hardware',
+      info: { unmaskedVendor: 'Google Inc. (Intel)', unmaskedRenderer: 'ANGLE (Intel, Generic)' },
+    },
+    {
+      name: 'vendor-only Intel with Unknown Device must NOT pass as verified hardware',
+      info: { unmaskedVendor: 'Google Inc. (Intel)', unmaskedRenderer: 'ANGLE (Intel, Unknown Device)' },
+    },
+    {
+      name: 'vendor-only NVIDIA with unrecognized renderer string must NOT pass as verified hardware',
+      info: { unmaskedVendor: 'NVIDIA Corporation', unmaskedRenderer: 'Unrecognized Adapter' },
+    },
   ];
 
   for (const tc of undisclosedCases) {
@@ -271,7 +308,8 @@ test('--renderer hardware rejects SwiftShader/masked renderer as UNAVAILABLE and
     profileId: 'swiftshader',
     classification: swClass,
     coldLoad2D: { errors: [], lazy3dFetched: [] },
-    frameAndDrawCalls: makeHealthyFrameWindows(),
+    frameAndDrawCalls: makeHealthyFrameWindows(145),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(),
     memoryEvaluation: healthyMem,
   });
   assert.equal(swVerdict.verdict, 'PASS');
@@ -301,7 +339,8 @@ test('--renderer hardware rejects SwiftShader/masked renderer as UNAVAILABLE and
     profileId: 'swiftshader',
     classification: swClass,
     coldLoad2D: { errors: ['boom'], lazy3dFetched: [] },
-    frameAndDrawCalls: makeHealthyFrameWindows(),
+    frameAndDrawCalls: makeHealthyFrameWindows(145),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(),
     memoryEvaluation: healthyMem,
   });
   assert.equal(swFail.verdict, 'FAIL');
@@ -321,11 +360,45 @@ test('--renderer hardware rejects SwiftShader/masked renderer as UNAVAILABLE and
     profileId: 'hardware',
     classification: hwClass,
     coldLoad2D: { errors: [], lazy3dFetched: [] },
-    frameAndDrawCalls: makeHealthyFrameWindows(),
+    frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(),
     memoryEvaluation: healthyMem,
   });
   assert.equal(hwVerifiedVerdict.verdict, 'PASS');
   assert.equal(hwVerifiedVerdict.hardwareVerified, true);
+  assert.equal(hwVerifiedVerdict.evaluatedBudgets.includes('hardware_desktop_60fps_p95_20ms'), true);
+  assert.equal(hwVerifiedVerdict.evaluatedBudgets.includes('worker_seek_30d_p95_60s'), true);
+
+  // 5b. Verified hardware GPU that misses desktop 60fps (p95 = 80ms > 20ms) MUST FAIL (never VERIFIED_PASS!)
+  const hwSlowVerdict = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: { errors: [], lazy3dFetched: [] },
+    frameAndDrawCalls: makeHealthyFrameWindows(80.0),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(),
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(hwSlowVerdict.verdict, 'FAIL');
+  assert.equal(hwSlowVerdict.hardwareVerified, true);
+  assert.match(hwSlowVerdict.gateFailures.join('\n'), /p95=80ms > 20ms/);
+
+  const hwSlowReport = evaluateOverallPerfReport({
+    rendererMode: 'hardware',
+    bundle: OK_BUNDLE,
+    profiles: [{ profileId: 'hardware', ...hwSlowVerdict }],
+  });
+  assert.equal(hwSlowReport.overallVerdict, 'FAIL');
+  assert.equal(hwSlowReport.overallPassed, false);
+  assert.equal(hwSlowReport.hardwareGpuStatus, 'VERIFIED_FAIL');
+
+  // 5c. Verified hardware GPU with mid-run runtime failure -> FAIL (not silently UNAVAILABLE or PASS)
+  const hwMidRunFail = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    launchError: 'Timeout waiting for exp-clock during cycle_3',
+  });
+  assert.equal(hwMidRunFail.verdict, 'FAIL');
+  assert.equal(hwMidRunFail.hardwareVerified, true);
 
   const bothPassReport = evaluateOverallPerfReport({
     rendererMode: 'both',
@@ -351,7 +424,7 @@ test('--renderer hardware rejects SwiftShader/masked renderer as UNAVAILABLE and
   assert.equal(swOnlyReport.untestedBudgets.includes('hardware_desktop_60fps_p95_20ms'), true);
 });
 
-test('summarizeSeries and profile verdict separate empty/unavailable metrics from PASS', () => {
+test('summarizeSeries and profile verdict separate empty/unavailable metrics and enforce worker seek budgets', () => {
   const empty = summarizeSeries([]);
   assert.equal(empty.n, 0);
   assert.equal(empty.status, 'UNAVAILABLE');
@@ -363,19 +436,62 @@ test('summarizeSeries and profile verdict separate empty/unavailable metrics fro
   assert.equal(measured.status, 'MEASURED');
   assert.equal(measured.p50, 20);
 
+  const swClass = classifyWebGLRenderer({ unmaskedRenderer: 'SwiftShader' });
+  const healthyMem = evaluateMemoryAndDisposal(makeHealthyLeakSamples());
+
   const framesWithUnavailable = {
     ...makeHealthyFrameWindows(),
     airCathodeOrbit: { sampleSize: 0, status: 'UNAVAILABLE', frameTimeMs: empty },
   };
   const verdict = evaluateRendererProfileVerdict({
     profileId: 'swiftshader',
-    classification: classifyWebGLRenderer({ unmaskedRenderer: 'SwiftShader' }),
+    classification: swClass,
     coldLoad2D: { errors: [], lazy3dFetched: [] },
     frameAndDrawCalls: framesWithUnavailable,
-    memoryEvaluation: evaluateMemoryAndDisposal(makeHealthyLeakSamples()),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(),
+    memoryEvaluation: healthyMem,
   });
   assert.equal(verdict.verdict, 'FAIL');
   assert.equal(verdict.unavailableMetrics.includes('frameAndDrawCalls.airCathodeOrbit'), true);
+
+  // Missing workerSeekLiveBrowser fails closed
+  const missingSeek = evaluateRendererProfileVerdict({
+    profileId: 'swiftshader',
+    classification: swClass,
+    coldLoad2D: { errors: [], lazy3dFetched: [] },
+    frameAndDrawCalls: makeHealthyFrameWindows(),
+    workerSeekLiveBrowser: null,
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(missingSeek.verdict, 'FAIL');
+  assert.equal(missingSeek.unavailableMetrics.includes('workerSeekLiveBrowser'), true);
+
+  // Unavailable/empty worker seek entry (n=0) fails closed
+  const emptySeek = evaluateRendererProfileVerdict({
+    profileId: 'swiftshader',
+    classification: swClass,
+    coldLoad2D: { errors: [], lazy3dFetched: [] },
+    frameAndDrawCalls: makeHealthyFrameWindows(),
+    workerSeekLiveBrowser: {
+      ...makeHealthyWorkerSeek(),
+      airCathode30d: { days: 30, runs: 3, n: 0, status: 'UNAVAILABLE', latencyMs: empty },
+    },
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(emptySeek.verdict, 'FAIL');
+  assert.equal(emptySeek.unavailableMetrics.includes('workerSeekLiveBrowser.airCathode30d'), true);
+
+  // Slow 30d worker seek (> 60_000ms budget) fails closed
+  const slowSeek = evaluateRendererProfileVerdict({
+    profileId: 'swiftshader',
+    classification: swClass,
+    coldLoad2D: { errors: [], lazy3dFetched: [] },
+    frameAndDrawCalls: makeHealthyFrameWindows(),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(75_000),
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(slowSeek.verdict, 'FAIL');
+  assert.match(slowSeek.gateFailures.join('\n'), /75000ms > 60000ms budget/);
 });
 
 test('evaluateRetiredContexts independently catches early retained FBO/RBO/geometry/texture/program handles across multiple retired scenes', () => {

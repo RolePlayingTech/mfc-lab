@@ -138,7 +138,9 @@ async function startMockNginxServer(serveRoot) {
     exposeSourceMap: false,
     exposeHeadersFile: false,
     breakWorker: false,
+    breakFavicon: false,
     wrongManifestSha: null,
+    wrongManifestShaOnlyForSha: null,
     rootStatus: null,
   };
 
@@ -188,6 +190,12 @@ async function startMockNginxServer(serveRoot) {
       return;
     }
 
+    if (faults.breakFavicon && pathname === '/favicon.svg') {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('Injected favicon failure');
+      return;
+    }
+
     const currentLink = path.join(serveRoot, 'current');
     if (!fs.existsSync(currentLink)) {
       res.writeHead(503, { 'Content-Type': 'text/plain' });
@@ -228,13 +236,20 @@ async function startMockNginxServer(serveRoot) {
       Vary: 'Accept-Encoding',
     };
 
-    if (pathname === '/release-info.json' && faults.wrongManifestSha) {
+    if (pathname === '/release-info.json' && (faults.wrongManifestSha || faults.wrongManifestShaOnlyForSha)) {
       const orig = JSON.parse(fs.readFileSync(target, 'utf8'));
-      const tampered = Buffer.from(JSON.stringify({ ...orig, sha: faults.wrongManifestSha }));
-      headers['Content-Length'] = String(tampered.length);
-      res.writeHead(200, headers);
-      res.end(tampered);
-      return;
+      const shouldTamper =
+        Boolean(faults.wrongManifestSha) ||
+        (faults.wrongManifestShaOnlyForSha && orig.sha === faults.wrongManifestShaOnlyForSha);
+      if (shouldTamper) {
+        const tampered = Buffer.from(
+          JSON.stringify({ ...orig, sha: faults.wrongManifestSha ?? 'e'.repeat(40) })
+        );
+        headers['Content-Length'] = String(tampered.length);
+        res.writeHead(200, headers);
+        res.end(tampered);
+        return;
+      }
     }
 
     const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
@@ -338,6 +353,13 @@ async function createDeployFixture(t) {
       process.exit(0);
     }
     if (joined === 'run build') {
+      if (process.env.MFC_DEPLOY_ADVANCE_REMOTE_DIR) {
+        const other = process.env.MFC_DEPLOY_ADVANCE_REMOTE_DIR;
+        fs.writeFileSync(path.join(other, 'version.txt'), 'concurrent-remote-advance\\n');
+        execFileSync('git', ['add', 'version.txt'], { cwd: other });
+        execFileSync('git', ['commit', '-m', 'concurrent remote push during build'], { cwd: other });
+        execFileSync('git', ['push', 'origin', 'main'], { cwd: other });
+      }
       const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
       const short = sha.slice(0, 8);
       const ver = fs.readFileSync(path.join(cwd, 'version.txt'), 'utf8').trim();
@@ -521,6 +543,42 @@ test('validateGateSummary rejects stale, diagnostic, identityChanged, and incomp
   hasFlaky.results.find((r) => r.coverage?.project === 'desktop-chromium').coverage.flaky = 1;
   assert.equal(validateGateSummary(hasFlaky, sha).ok, false);
 
+  // Omitted identityChecks or missing final checkpoint -> fail closed
+  const noIdentityChecks = makeValidSummary(sha);
+  delete noIdentityChecks.identityChecks;
+  assert.equal(validateGateSummary(noIdentityChecks, sha).ok, false);
+
+  const missingFinalIdentity = makeValidSummary(sha, {
+    identityChecks: [{ label: 'initial', ok: true, sha, branch: 'main', dirty: false }],
+  });
+  assert.equal(validateGateSummary(missingFinalIdentity, sha).ok, false);
+
+  // Missing unexpected/flaky or broken total sum -> fail closed
+  const missingUnexpected = makeValidSummary(sha);
+  delete missingUnexpected.results.find((r) => r.coverage?.project === 'mobile-compact').coverage.unexpected;
+  assert.equal(validateGateSummary(missingUnexpected, sha).ok, false);
+
+  const missingFlaky = makeValidSummary(sha);
+  delete missingFlaky.results.find((r) => r.coverage?.project === 'mobile-compact').coverage.flaky;
+  assert.equal(validateGateSummary(missingFlaky, sha).ok, false);
+
+  const mismatchedTotal = makeValidSummary(sha);
+  mismatchedTotal.results.find((r) => r.coverage?.project === 'tablet-landscape').coverage.total = 99;
+  assert.equal(validateGateSummary(mismatchedTotal, sha).ok, false);
+
+  // Spoofed optional: true or non-zero exit code on required steps -> fail closed
+  const spoofedOptionalCore = makeValidSummary(sha);
+  spoofedOptionalCore.results.find((r) => r.id === 'verify').optional = true;
+  assert.equal(validateGateSummary(spoofedOptionalCore, sha).ok, false);
+
+  const spoofedOptionalE2e = makeValidSummary(sha);
+  spoofedOptionalE2e.results.find((r) => r.coverage?.project === 'desktop-chromium').optional = true;
+  assert.equal(validateGateSummary(spoofedOptionalE2e, sha).ok, false);
+
+  const nonZeroCoreCode = makeValidSummary(sha);
+  nonZeroCoreCode.results.find((r) => r.id === 'smoke-static').code = 1;
+  assert.equal(validateGateSummary(nonZeroCoreCode, sha).ok, false);
+
   // Missing mandatory device-coverage disclosure
   const noDisclosure = makeValidSummary(sha, {
     coverageDisclosure: {
@@ -553,12 +611,59 @@ test('deploy CLI rejects missing/malformed --sha, missing --summary, and mutable
     ['--sha', f.sha1, '--summary', latestPath],
     ['--sha', f.sha1, '--summary', path.join(f.tmp, 'gate-logs', 'LATEST')],
     ['--sha', f.sha1, '--summary', validSummary, '--unknown-flag'],
+    // --link-node-modules must NEVER be allowed against non-loopback production URLs
+    [
+      '--sha',
+      f.sha1,
+      '--summary',
+      validSummary,
+      '--base-url',
+      'https://mfc-lab.roleplayingtech.com',
+      '--link-node-modules',
+      f.linkedModules,
+    ],
   ];
 
   for (const argv of badArgSets) {
     const res = await f.runDeploy(argv);
     assert.equal(res.status, 2, `Expected exit 2 for argv [${argv.join(' ')}], got ${res.status}: ${res.stderr}`);
   }
+
+  // Symlinked summary file and symlinked run directory must be rejected fail-closed
+  const symlinkSummary = path.join(f.tmp, 'cur-summary.json');
+  fs.symlinkSync(validSummary, symlinkSummary);
+  const resSymFile = await f.runDeploy([
+    '--sha',
+    f.sha1,
+    '--summary',
+    symlinkSummary,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+  ]);
+  assert.notEqual(resSymFile.status, 0);
+  assert.match(resSymFile.stderr, /must not be a symlink/);
+
+  const symlinkDir = path.join(f.tmp, 'cur-run');
+  fs.symlinkSync(path.dirname(validSummary), symlinkDir);
+  const resSymDir = await f.runDeploy([
+    '--sha',
+    f.sha1,
+    '--summary',
+    path.join(symlinkDir, 'summary.json'),
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+  ]);
+  assert.notEqual(resSymDir.status, 0);
+  assert.match(resSymDir.stderr, /must not be a symlink/);
+
   assert.equal(fs.existsSync(path.join(f.serveRoot, 'current')), false);
 });
 
@@ -653,6 +758,12 @@ test('clean happy-path deploy builds in isolated worktree, writes non-secret rel
   assert.equal(out1.sha, f.sha1);
   assert.equal(out1.installMode, 'npm-ci');
   assert.equal(out1.verification.ok, true);
+  assert.equal(
+    out1.verification.checked.some((c) => c.path === '/favicon.svg' && c.status === 200),
+    true,
+    'expected /favicon.svg probe when favicon.svg is present'
+  );
+  assert.equal(fs.existsSync(path.join(f.serveRoot, '.deploy-lock')), false, '.deploy-lock must be released');
 
   // Confirm npm ci, build, and smoke:static ran strictly inside isolated temp worktree (NEVER f.repo!)
   const npmCalls = f.readNpmLog();
@@ -763,7 +874,8 @@ test('failed post-deploy verification triggers automatic atomic rollback to veri
   assert.equal(r1.status, 0, r1.stderr);
   const out1 = JSON.parse(r1.stdout);
 
-  // Prepare release 2, then inject live post-deploy verification failure (broken worker + exposed .map + weak CSP)
+  // Case A: Persistent server fault (broken worker + exposed .map + weak CSP stays active during rollback!)
+  // Auto-rollback restores current -> release 1, AND rollbackVerified MUST be false (never fails open!)
   const sha2 = f.commitAndPush('release-v2-bad-live-headers');
   const summary2 = f.writeSummary('run-2/summary.json', makeValidSummary(sha2, { stamp: '2026-12-20T16-12-00-000Z' }));
 
@@ -791,17 +903,51 @@ test('failed post-deploy verification triggers automatic atomic rollback to veri
   assert.equal(out2.status, 'failed');
   assert.equal(out2.rolledBack, true);
   assert.equal(out2.restoredReleaseId, out1.releaseId);
-  assert.equal(out2.rollbackVerified, true);
+  assert.equal(
+    out2.rollbackVerified,
+    false,
+    'rollbackVerified must be false when CSP/sourceMap/worker faults persist on live server'
+  );
+  assert.ok(out2.rollbackVerification.failures.length >= 3);
 
   // Active symlink MUST be back on release 1, and deploy-history.log records ROLLBACK_AUTO
   assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out1.releaseId);
   const logText = fs.readFileSync(path.join(f.serveRoot, 'logs', 'deploy-history.log'), 'utf8');
   assert.match(logText, /ROLLBACK_AUTO/);
 
-  // Also test --no-auto-rollback followed by explicit mfc-lab-rollback --to previous
+  // Case B: Release-specific failure (only release 2's manifest SHA is corrupted; restoring release 1 is fully healthy!)
   f.httpSrv.faults.corruptCsp = false;
   f.httpSrv.faults.exposeSourceMap = false;
   f.httpSrv.faults.breakWorker = false;
+  f.httpSrv.faults.wrongManifestShaOnlyForSha = sha2;
+
+  const r2RelSpecific = await f.runDeploy([
+    '--sha',
+    sha2,
+    '--summary',
+    summary2,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.notEqual(r2RelSpecific.status, 0);
+  const outRelSpecific = JSON.parse(r2RelSpecific.stdout);
+  assert.equal(outRelSpecific.rolledBack, true);
+  assert.equal(outRelSpecific.restoredReleaseId, out1.releaseId);
+  assert.equal(
+    outRelSpecific.rollbackVerified,
+    true,
+    'rollbackVerified must be true once clean release 1 is restored and passes full HTTP verification'
+  );
+  assert.equal(outRelSpecific.rollbackVerification.ok, true);
+
+  // Case C: --no-auto-rollback followed by explicit mfc-lab-rollback --to previous
+  f.httpSrv.faults.wrongManifestShaOnlyForSha = null;
   f.httpSrv.faults.wrongManifestSha = 'f'.repeat(40);
 
   const r2NoAuto = await f.runDeploy([
@@ -954,7 +1100,7 @@ test('mfc-lab-rollback validates targets strictly and supports both manifest and
   assert.notEqual(rLegacyWithSha.status, 0);
   assert.match(rLegacyWithSha.stderr, /no release-info\.json/);
 
-  // Post-rollback HTTP verification failure returns non-zero
+  // Post-rollback HTTP verification failure returns non-zero (CSP & favicon checks)
   f.httpSrv.faults.corruptCsp = true;
   const rHttpFail = await f.runRollback([
     '--to',
@@ -967,4 +1113,62 @@ test('mfc-lab-rollback validates targets strictly and supports both manifest and
   assert.notEqual(rHttpFail.status, 0);
   assert.match(rHttpFail.stderr, /Post-rollback HTTP verification failed/);
   f.httpSrv.faults.corruptCsp = false;
+});
+
+test('deploy blocks pre-swap remote TOCTOU advance and both deploy/rollback enforce exclusive .deploy-lock', async (t) => {
+  const f = await createDeployFixture(t);
+  const summary1 = f.writeSummary('run-1/summary.json', makeValidSummary(f.sha1));
+
+  // 1. Held .deploy-lock blocks both deploy and rollback fail-closed
+  const lockDir = path.join(f.serveRoot, '.deploy-lock');
+  fs.mkdirSync(lockDir, { recursive: true });
+  const lockedDeploy = await f.runDeploy([
+    '--sha',
+    f.sha1,
+    '--summary',
+    summary1,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.notEqual(lockedDeploy.status, 0);
+  assert.match(lockedDeploy.stderr, /exclusive serve-root lock/);
+
+  const lockedRollback = await f.runRollback(['--to', 'previous', '--serve-root', f.serveRoot]);
+  assert.notEqual(lockedRollback.status, 0);
+  assert.match(lockedRollback.stderr, /exclusive serve-root lock/);
+  fs.rmSync(lockDir, { recursive: true, force: true });
+
+  // 2. Concurrent push to origin/main DURING build triggers pre-swap TOCTOU rejection (current untouched, lock released!)
+  const otherClone = path.join(f.tmp, 'other-clone');
+  git(f.tmp, 'clone', '-b', 'main', f.remote, otherClone);
+  git(otherClone, 'config', 'user.name', 'Other Author');
+  git(otherClone, 'config', 'user.email', 'other@example.invalid');
+
+  const resToctou = await f.runDeploy(
+    [
+      '--sha',
+      f.sha1,
+      '--summary',
+      summary1,
+      '--repo',
+      f.repo,
+      '--serve-root',
+      f.serveRoot,
+      '--base-url',
+      f.httpSrv.baseUrl,
+      '--link-node-modules',
+      f.linkedModules,
+    ],
+    { MFC_DEPLOY_ADVANCE_REMOTE_DIR: otherClone }
+  );
+  assert.notEqual(resToctou.status, 0);
+  assert.match(resToctou.stderr, /Freshly fetched origin\/main .* does not match requested --sha/);
+  assert.equal(fs.existsSync(path.join(f.serveRoot, 'current')), false);
+  assert.equal(fs.existsSync(lockDir), false, '.deploy-lock must be released after TOCTOU failure');
 });
