@@ -1,25 +1,38 @@
 import {
+  cloneCustomAnodeProfile,
+  isCustomAnodeId,
+  validateCustomAnodeProfile,
+} from '../data/catalogs/customMaterials.ts';
+import {
   ANODE_SURFACE_TREATMENTS,
   CATALOG_SCHEMA_VERSION,
-  getAnodeMaterial,
   getCathodeMaterial,
   getDefaultGdlForTopology,
   getGdl,
   getMembraneMaterial,
   getSurfaceTreatment,
-  hasAnodeMaterial,
+  hasBuiltInAnodeMaterial,
   hasCathodeAssemblyPreset,
   hasCathodeMaterial,
   hasGdl,
   hasMembraneMaterial,
   hasSurfaceTreatment,
   isAnodeSurfaceTreatment,
+  resolveAnodeMaterial,
+  resolveAnodeThickness,
+  resolveAnodeThicknessDomain,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
 import {
+  type CathodeResearchOverridePath,
   deriveTafelSlopeMvPerDecade,
   type ExperimentParameterOverride,
   type ManifestCatalogProvenance,
+  RESEARCH_OVERRIDE_SPECS as CATHODE_RESEARCH_OVERRIDE_SPECS,
+  type ResearchOverridePath,
+  type ResearchOverrideSpec,
+  resolveCanonicalOverridePath,
+  stripScopedResearchOverrides,
   validateExperimentParameterOverride,
 } from '../data/catalogs/provenance.ts';
 import {
@@ -69,10 +82,19 @@ import {
 export {
   ANODE_THICKNESS_MAX_M,
   ANODE_THICKNESS_MIN_M,
+  CATHODE_RESEARCH_OVERRIDE_SPECS,
   computePorousElectrodeGeometry,
   DEFAULT_L2_MESH_NODES,
+  resolveAnodeMaterial,
   resolveAnodePorousProperties,
+  resolveAnodeThickness,
+  resolveAnodeThicknessDomain,
+  resolveCanonicalOverridePath,
+  stripScopedResearchOverrides,
+  type CathodeResearchOverridePath,
   type PorousElectrodeGeometry,
+  type ResearchOverridePath,
+  type ResearchOverrideSpec,
   type ResolvedAnodePorousProperties,
 };
 
@@ -247,162 +269,6 @@ export function computeHalfCellThermodynamics(params: {
     nernstSlopeVPerPh,
     substrateDepletedFloorActive,
   };
-}
-
-export type CathodeResearchOverridePath =
-  | 'cathode.transferCoefficientAlpha'
-  | 'gdl.porosity'
-  | 'gdl.waterSaturation'
-  | 'gdl.catalystLiquidFilmM'
-  | 'gdl.contactAsrOhmM2'
-  | 'cathode.contactResistanceOhm'
-  | 'gdl.thicknessM'
-  | 'gdl.tortuosity'
-  | 'membrane.areaSpecificResistanceOhmM2'
-  | 'microbe.activityMultiplier'
-  | 'cathode.exchangeCurrentDensityApm2'
-  | 'cathode.limitingCurrentDensityApm2'
-  | 'anode.exchangeCurrentDensityApm2'
-  | 'anode.porosity'
-  | 'anode.tortuosity'
-  | 'anode.volumetricAreaM2PerM3'
-  | 'anode.effectiveConductivitySPerM'
-  | 'anode.substrateDiffusivityM2PerS';
-
-export type ResearchOverridePath = CathodeResearchOverridePath;
-
-export interface ResearchOverrideSpec {
-  readonly canonicalPath: CathodeResearchOverridePath;
-  readonly aliases: readonly string[];
-  readonly unit: string;
-  readonly validRange: readonly [number, number];
-}
-
-export const CATHODE_RESEARCH_OVERRIDE_SPECS: Readonly<
-  Record<CathodeResearchOverridePath, ResearchOverrideSpec>
-> = {
-  'cathode.transferCoefficientAlpha': {
-    canonicalPath: 'cathode.transferCoefficientAlpha',
-    aliases: ['cathodeTransferCoefficientAlpha'],
-    unit: '1',
-    validRange: [0.15, 0.85],
-  },
-  'gdl.porosity': {
-    canonicalPath: 'gdl.porosity',
-    aliases: ['gdlPorosity'],
-    unit: '1',
-    validRange: [0.1, 0.95],
-  },
-  'gdl.waterSaturation': {
-    canonicalPath: 'gdl.waterSaturation',
-    aliases: ['gdlWaterSaturation'],
-    unit: '1',
-    validRange: [0.0, 0.95],
-  },
-  'gdl.catalystLiquidFilmM': {
-    canonicalPath: 'gdl.catalystLiquidFilmM',
-    aliases: ['gdlCatalystLiquidFilmM', 'catalystLiquidFilmM'],
-    unit: 'm',
-    validRange: [1e-7, 5e-4],
-  },
-  'gdl.contactAsrOhmM2': {
-    canonicalPath: 'gdl.contactAsrOhmM2',
-    aliases: ['gdlContactAsrOhmM2'],
-    unit: 'Ω·m²',
-    validRange: [1e-6, 0.05],
-  },
-  'cathode.contactResistanceOhm': {
-    canonicalPath: 'cathode.contactResistanceOhm',
-    aliases: ['cathodeContactResistanceOhm'],
-    unit: 'Ω',
-    validRange: [0, 200],
-  },
-  'gdl.thicknessM': {
-    canonicalPath: 'gdl.thicknessM',
-    aliases: ['gdlThicknessM'],
-    unit: 'm',
-    validRange: [5e-5, 5e-3],
-  },
-  'gdl.tortuosity': {
-    canonicalPath: 'gdl.tortuosity',
-    aliases: ['gdlTortuosity'],
-    unit: '1',
-    validRange: [1.0, 10.0],
-  },
-  'membrane.areaSpecificResistanceOhmM2': {
-    canonicalPath: 'membrane.areaSpecificResistanceOhmM2',
-    aliases: ['membraneAreaSpecificResistanceOhmM2', 'membraneAsrOhmM2'],
-    unit: 'Ω·m²',
-    validRange: [0, 0.2],
-  },
-  'microbe.activityMultiplier': {
-    canonicalPath: 'microbe.activityMultiplier',
-    aliases: ['microbeActivityMultiplier'],
-    unit: '1',
-    validRange: [0.05, 5.0],
-  },
-  'cathode.exchangeCurrentDensityApm2': {
-    canonicalPath: 'cathode.exchangeCurrentDensityApm2',
-    aliases: ['cathodeExchangeCurrentDensityApm2'],
-    unit: 'A/m²',
-    validRange: [1e-6, 1.0],
-  },
-  'cathode.limitingCurrentDensityApm2': {
-    canonicalPath: 'cathode.limitingCurrentDensityApm2',
-    aliases: ['cathodeLimitingCurrentDensityApm2', 'jLimO2Apm2'],
-    unit: 'A/m²',
-    validRange: [0.1, 50.0],
-  },
-  'anode.exchangeCurrentDensityApm2': {
-    canonicalPath: 'anode.exchangeCurrentDensityApm2',
-    aliases: ['anodeExchangeCurrentDensityApm2'],
-    unit: 'A/m²',
-    validRange: [1e-6, 10.0],
-  },
-  'anode.porosity': {
-    canonicalPath: 'anode.porosity',
-    aliases: ['anodePorosity'],
-    unit: '1',
-    validRange: [0.05, 0.99],
-  },
-  'anode.tortuosity': {
-    canonicalPath: 'anode.tortuosity',
-    aliases: ['anodeTortuosity'],
-    unit: '1',
-    validRange: [1.0, 10.0],
-  },
-  'anode.volumetricAreaM2PerM3': {
-    canonicalPath: 'anode.volumetricAreaM2PerM3',
-    aliases: ['anodeVolumetricAreaM2PerM3'],
-    unit: 'm²/m³',
-    validRange: [100, 100000],
-  },
-  'anode.effectiveConductivitySPerM': {
-    canonicalPath: 'anode.effectiveConductivitySPerM',
-    aliases: ['anodeEffectiveConductivitySPerM'],
-    unit: 'S/m',
-    validRange: [0.05, 50000],
-  },
-  'anode.substrateDiffusivityM2PerS': {
-    canonicalPath: 'anode.substrateDiffusivityM2PerS',
-    aliases: ['anodeSubstrateDiffusivityM2PerS'],
-    unit: 'm²/s',
-    validRange: [1e-11, 5e-8],
-  },
-} as const;
-
-const OVERRIDE_ALIAS_TO_CANONICAL = new Map<string, CathodeResearchOverridePath>();
-for (const spec of Object.values(CATHODE_RESEARCH_OVERRIDE_SPECS)) {
-  OVERRIDE_ALIAS_TO_CANONICAL.set(spec.canonicalPath, spec.canonicalPath);
-  for (const alias of spec.aliases) {
-    OVERRIDE_ALIAS_TO_CANONICAL.set(alias, spec.canonicalPath);
-  }
-}
-
-export function resolveCanonicalOverridePath(
-  path: string
-): CathodeResearchOverridePath | null {
-  return OVERRIDE_ALIAS_TO_CANONICAL.get(path.trim()) ?? null;
 }
 
 export interface ResolvedResearchOverrides {
@@ -811,12 +677,20 @@ export function computeEquivalentActiveBiomassKgPerM3(
 }
 
 /**
- * Deep-clones a SimulationConfig (preserving nested geometry and researchOverrides immutability).
+ * Deep-clones a SimulationConfig (preserving nested geometry, customAnodeProfile,
+ * and researchOverrides immutability).
  */
 export function cloneConfig(config: SimulationConfig): SimulationConfig {
   return {
     ...config,
     geometry: { ...config.geometry },
+    ...(config.customAnodeProfile !== undefined
+      ? {
+          customAnodeProfile: config.customAnodeProfile
+            ? cloneCustomAnodeProfile(config.customAnodeProfile)
+            : null,
+        }
+      : {}),
     ...(Array.isArray(config.researchOverrides)
       ? {
           researchOverrides: config.researchOverrides.map((ov) =>
@@ -847,7 +721,8 @@ function resolveAnodeTreatment(surfaceTreatmentId: string) {
 export function buildManifestCatalogProvenance(
   config: SimulationConfig
 ): ManifestCatalogProvenance {
-  const anode = getAnodeMaterial(config.anodeMaterialId);
+  const resolvedAnode = resolveAnodeMaterial(config);
+  const anode = resolvedAnode.record;
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
@@ -861,6 +736,20 @@ export function buildManifestCatalogProvenance(
       name: anode.name,
       source: anode.reference,
       license: anode.license,
+      ...(resolvedAnode.isCustom && resolvedAnode.customProfile
+        ? {
+            isCustom: true,
+            customRevisionId: resolvedAnode.customProfile.revisionId,
+            customRevisionNumber: resolvedAnode.customProfile.revisionNumber,
+            customContentHash: resolvedAnode.customProfile.contentHash,
+            fallbackReferenceAnodeId: resolvedAnode.customProfile.fallbackReferenceAnodeId,
+            ...(resolvedAnode.inheritedParameters.length > 0
+              ? {
+                  inheritedUnknownParameters: resolvedAnode.inheritedParameters.map((p) => p.key),
+                }
+              : {}),
+          }
+        : {}),
       keyStatuses: {
         betSpecificAreaM2PerG: anode.betSpecificAreaM2PerG.status,
         bioAccessibleAreaFactor: anode.bioAccessibleAreaFactor.status,
@@ -1090,7 +979,8 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
     };
   }
 
-  const anode = getAnodeMaterial(config.anodeMaterialId);
+  const resolvedAnode = resolveAnodeMaterial(config);
+  const anode = resolvedAnode.record;
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
   const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
@@ -1116,6 +1006,7 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
   const anodeAsrBase = anode.areaSpecificResistanceOhmM2.value ?? 0.0005;
   const treatmentResistanceFactor = Math.max(0.25, treatment.resistanceFactor.value ?? 1.0);
   const anodeAsr = anodeAsrBase * treatmentResistanceFactor;
+  const extraCustomContactAsr = resolvedAnode.extraContactAsrOhmM2;
 
   const refLoading = cathode.referenceLoadingMgPerCm2.value;
   const isZeroLoadingCoated =
@@ -1127,8 +1018,12 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
     ? (bareCarbon.areaSpecificResistanceOhmM2.value ?? 0.0002)
     : (cathode.areaSpecificResistanceOhmM2.value ?? 0.0002);
   const gdlContactAsr = overrides.gdlContactAsrOhmM2 ?? gdl.contactAsrOhmM2.value ?? 1.5e-4;
-  // In L2, porous anode solid/pore conduction is resolved explicitly by the 1D FVM (avoid double-counting anode ASR)
-  const anodeSheetOhm = config.fidelity === 'L2' ? 0 : anodeAsr / anodeArea;
+  // In L2, porous anode solid/pore conduction is resolved explicitly by the 1D FVM (avoid double-counting anode ASR;
+  // explicit external custom collector contact ASR still applies cleanly in both L1 and L2).
+  const anodeSheetOhm =
+    config.fidelity === 'L2'
+      ? extraCustomContactAsr / anodeArea
+      : (anodeAsr + extraCustomContactAsr) / anodeArea;
   const electrodesOhm = anodeSheetOhm + (cathodeCatAsr + gdlContactAsr) / cathodeArea;
 
   // Wire, terminal clip, and current-collector junction resistance (overridable in Research Mode)
@@ -1200,7 +1095,7 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     config.anodeThicknessM > ANODE_THICKNESS_MAX_M
   ) {
     errors.push(
-      `anodeThicknessM must be within [${ANODE_THICKNESS_MIN_M}, ${ANODE_THICKNESS_MAX_M}] m (0.2–30 mm)`
+      `anodeThicknessM must be within [${ANODE_THICKNESS_MIN_M}, ${ANODE_THICKNESS_MAX_M}] m (0.15–30 mm)`
     );
   }
   if (!VALID_THICKNESS_STATES.has(String(config.anodeThicknessState))) {
@@ -1323,9 +1218,68 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     errors.push('catholytePh must be within [2, 12]');
   }
 
-  // Catalog integrity validation (reject unknown IDs or cathode-only treatments on the anode)
-  if (!hasAnodeMaterial(config.anodeMaterialId)) {
-    errors.push(`unknown anodeMaterialId: ${config.anodeMaterialId}`);
+  // Catalog & custom-anode integrity validation (reject unknown IDs, missing inline custom profiles,
+  // unknown solver params without explicit fallback, or cathode-only treatments on the anode)
+  let anodeValidForThicknessCheck = false;
+  if (isCustomAnodeId(config.anodeMaterialId)) {
+    if (!config.customAnodeProfile) {
+      errors.push(
+        `custom anodeMaterialId "${config.anodeMaterialId}" requires an inline customAnodeProfile revision`
+      );
+    } else if (config.customAnodeProfile.profileId !== config.anodeMaterialId) {
+      errors.push(
+        `customAnodeProfile.profileId "${config.customAnodeProfile.profileId}" does not match anodeMaterialId "${config.anodeMaterialId}"`
+      );
+    } else {
+      const customCheck = validateCustomAnodeProfile(config.customAnodeProfile, {
+        fidelity: config.fidelity,
+        verifyContentHash: true,
+      });
+      if (!customCheck.valid) {
+        errors.push(...customCheck.errors);
+      } else {
+        anodeValidForThicknessCheck = true;
+        warnings.push(...customCheck.warnings);
+      }
+    }
+  } else {
+    if (!hasBuiltInAnodeMaterial(config.anodeMaterialId)) {
+      errors.push(`unknown anodeMaterialId: ${config.anodeMaterialId}`);
+    } else {
+      anodeValidForThicknessCheck = true;
+    }
+    if (config.customAnodeProfile !== undefined && config.customAnodeProfile !== null) {
+      errors.push(
+        `customAnodeProfile was supplied ("${String(config.customAnodeProfile.profileId)}") while anodeMaterialId is built-in "${config.anodeMaterialId}"`
+      );
+    }
+  }
+
+  // Single-resolver anode thickness domain check (AGENTS.md §3, #6 P1 & #45)
+  if (
+    anodeValidForThicknessCheck &&
+    Number.isFinite(config.anodeThicknessM) &&
+    config.anodeThicknessM >= ANODE_THICKNESS_MIN_M &&
+    config.anodeThicknessM <= ANODE_THICKNESS_MAX_M
+  ) {
+    const resolvedThickness = resolveAnodeThickness(config);
+    if (resolvedThickness.adjustable && resolvedThickness.requestedThicknessIgnored) {
+      const [lo, hi] = resolvedThickness.adjustableRangeM ?? [
+        ANODE_THICKNESS_MIN_M,
+        ANODE_THICKNESS_MAX_M,
+      ];
+      errors.push(
+        `anodeThicknessM (${config.anodeThicknessM} m) must be within [${lo}, ${hi}] m for anode "${config.anodeMaterialId}"`
+      );
+    } else if (!resolvedThickness.adjustable && resolvedThickness.requestedThicknessIgnored) {
+      if (resolvedThickness.isCustom) {
+        errors.push(
+          `anodeThicknessM is fixed at ${resolvedThickness.referenceThicknessM} m (${(resolvedThickness.referenceThicknessM * 1000).toFixed(2)} mm) for custom anode "${config.anodeMaterialId}"`
+        );
+      } else if (config.fidelity !== 'L0') {
+        warnings.push('fixed_anode_thickness_reference_applied');
+      }
+    }
   }
   if (!hasCathodeMaterial(config.cathodeMaterialId)) {
     errors.push(`unknown cathodeMaterialId: ${config.cathodeMaterialId}`);
@@ -1693,7 +1647,8 @@ interface PrecomputedL1Context {
 
 function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Context {
   const rawOhmicBreakdown = computeOhmicBreakdown(config);
-  const anode = getAnodeMaterial(config.anodeMaterialId);
+  const resolvedAnode = resolveAnodeMaterial(config);
+  const anode = resolvedAnode.record;
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
   const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);

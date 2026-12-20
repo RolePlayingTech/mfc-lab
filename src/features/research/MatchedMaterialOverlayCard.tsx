@@ -129,6 +129,17 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
 
           {result && (
             <>
+              {result.strippedOverrides && result.strippedOverrides.length > 0 && (
+                <div
+                  className="inline-info"
+                  style={{ marginTop: 6, marginBottom: 4 }}
+                  data-testid="matched-compare-stripped-overrides"
+                >
+                  {mc.strippedOverridesNotice}{' '}
+                  <code>{result.strippedOverrides.join(', ')}</code>
+                </div>
+              )}
+
               <div className="compare-badges" style={{ marginTop: 7, marginBottom: 6 }}>
                 <span className="pill pill-a">
                   {mc.activeBaselineTag}:{' '}
@@ -140,6 +151,7 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
                     mc.bareCatalystTag,
                     locale
                   )}
+                  {result.sideA.customRevisionId ? ` [${result.sideA.customRevisionId}]` : ''}
                 </span>
                 <span className="pill pill-b">
                   {mc.overlayTag}:{' '}
@@ -151,6 +163,7 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
                     mc.bareCatalystTag,
                     locale
                   )}
+                  {result.sideB.customRevisionId ? ` [${result.sideB.customRevisionId}]` : ''}
                 </span>
               </div>
 

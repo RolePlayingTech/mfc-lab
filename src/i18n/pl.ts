@@ -114,7 +114,7 @@ export const pl: TranslationDictionary = {
       carbonCloth:
         'Handlowa tkanina węglowa (grubość referencyjna ≈ 0,35 mm, w stanie dostawy): wartość informacyjna — brak udokumentowanego zakresu regulacji grubości.',
       carbonPaper:
-        'Handlowy papier węglowy Toray (grubość referencyjna ≈ 0,19 mm, w stanie dostawy; próg solwera 0,20 mm): wartość informacyjna — brak zakresu regulacji grubości.',
+        'Handlowy papier węglowy Toray (grubość referencyjna ≈ 0,19 mm, w stanie dostawy): wartość informacyjna — brak udokumentowanego zakresu regulacji grubości.',
       graphitePlate:
         'Lita, nieprzepuszczalna płyta grafitowa (grubość referencyjna 3,0 mm, sucha nominalna; porowatość otwarta ε = 0, nieściśliwa): wartość informacyjna — prawo porowatego ściskania nie dotyczy.',
     },
@@ -1090,6 +1090,8 @@ export const pl: TranslationDictionary = {
         fixedLoadVoltageRow: 'Napięcie dla R_ext',
         limitingRegimeRow: 'Główne ograniczenie',
         computingNote: 'Obliczanie przebiegu w wątku roboczym…',
+        strippedOverridesNotice:
+          'Aktywne nadpisania badawcze dla porównywanego komponentu zostały odizolowane z A i B, aby nie maskowały różnic materiałowych:',
       },
     },
     runs: {
@@ -1285,6 +1287,10 @@ export const pl: TranslationDictionary = {
       'Kolektor płytowy z tyłu przy 2 aktywnych powierzchniach jest fizycznie sprzeczny: tylna płyta blokuje dostęp elektrolitu przy x = 0.',
     electrodeSpacingExceedsChamberDepth:
       'Rozstaw elektrod przekracza głębokość komory; elektrody nie mieszczą się w zadeklarowanym wymiarze reaktora.',
+    fixedAnodeThicknessReferenceApplied:
+      'Wybrana anoda płytowa/arkuszowa ma stałą grubość referencyjną; solwer stosuje udokumentowaną grubość referencyjną zamiast poprzedniej wartości suwaka.',
+    customAnodeInheritedUnknownParameters:
+      'Aktywna własna anoda dziedziczy co najmniej jeden nieznany parametr solwera z jawnie wybranego materiału bazowego.',
     webglFallbackActive: 'WebGL2 jest niedostępny — przełączono na schemat 2D.',
     invalidManifest: 'Zaimportowany manifest JSON nie przeszedł walidacji parametrów.',
   },

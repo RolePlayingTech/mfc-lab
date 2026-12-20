@@ -772,6 +772,7 @@ export interface TranslationDictionary {
         fixedLoadVoltageRow: string;
         limitingRegimeRow: string;
         computingNote: string;
+        strippedOverridesNotice: string;
       };
     };
     runs: {
@@ -946,6 +947,8 @@ export interface TranslationDictionary {
     substrateDepletedNernstFloor: string;
     backPlateTwoActiveFaces: string;
     electrodeSpacingExceedsChamberDepth: string;
+    fixedAnodeThicknessReferenceApplied: string;
+    customAnodeInheritedUnknownParameters: string;
     webglFallbackActive: string;
     invalidManifest: string;
   };

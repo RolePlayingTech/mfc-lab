@@ -94,6 +94,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
   const pointRefs = useRef<Array<SVGGElement | null>>([]);
   const pts = result.points;
   const spec = ALL_SWEEP_PARAMETER_SPECS[result.parameterId];
+  const axisUnit = result.displayUnit ?? spec.displayUnit;
   const codShort = t?.units.codShort ?? (locale === 'pl' ? 'ChZT' : 'COD');
 
   useEffect(() => {
@@ -340,7 +341,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
               tabIndex={idx === rovingIdx ? 0 : -1}
               data-testid={`sweep-1d-point-${idx}`}
               aria-pressed={isPinned}
-              aria-label={`${dict.params[result.parameterId]} ${fmtAxisNum(pt.displayValue, locale)} ${spec.displayUnit}: ${formatFixedLocale(pt.powerDensityMWPerM2, 1, locale)} mW/m², ${formatFixedLocale(pt.voltageV * 1000, 0, locale)} mV`}
+              aria-label={`${dict.params[result.parameterId]} ${fmtAxisNum(pt.displayValue, locale)} ${axisUnit}: ${formatFixedLocale(pt.powerDensityMWPerM2, 1, locale)} mW/m², ${formatFixedLocale(pt.voltageV * 1000, 0, locale)} mV`}
               style={{ cursor: 'pointer' }}
               onPointerDown={() => setPinnedIdx(idx)}
               onClick={() => setPinnedIdx(idx)}
@@ -385,7 +386,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
           fontSize="9.5"
           fontWeight="600"
         >
-          {dict.params[result.parameterId]} ({spec.displayUnit})
+          {dict.params[result.parameterId]} ({axisUnit})
         </text>
       </svg>
 
@@ -404,7 +405,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
           <span>
             <strong>
               {pinnedIdx !== null ? `${dict.common.pinnedTag}: ` : `${dict.sweep1d.optimalFixedSummary}: `}
-              {fmtAxisNum(activePt.displayValue, locale)} {spec.displayUnit}
+              {fmtAxisNum(activePt.displayValue, locale)} {axisUnit}
             </strong>
           </span>
           <span>
@@ -464,7 +465,7 @@ export const Sweep1DChart = memo(function Sweep1DChart({
             <thead>
               <tr>
                 <th>
-                  {dict.params[result.parameterId]} ({spec.displayUnit})
+                  {dict.params[result.parameterId]} ({axisUnit})
                 </th>
                 <th>P/A_a (mW/m²)</th>
                 {hasPeak && <th>P_max (mW/m²)</th>}
@@ -544,6 +545,8 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
 
   const xSpec = ALL_SWEEP_PARAMETER_SPECS[result.xParam];
   const ySpec = ALL_SWEEP_PARAMETER_SPECS[result.yParam];
+  const xAxisUnit = result.xDisplayUnit ?? xSpec.displayUnit;
+  const yAxisUnit = result.yDisplayUnit ?? ySpec.displayUnit;
   const width = 410;
   const height = 248;
   const padL = 48;
@@ -645,7 +648,7 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
               tabIndex={isRoving ? 0 : -1}
               data-testid={`sweep-2d-cell-${cell.xi}-${cell.yi}`}
               aria-pressed={isPinned}
-              aria-label={`${dict.params[result.xParam]} ${fmtAxisNum(cell.xDisplay, locale)} ${xSpec.displayUnit}, ${dict.params[result.yParam]} ${fmtAxisNum(cell.yDisplay, locale)} ${ySpec.displayUnit}: ${formatMetric(cell.metricValue)}`}
+              aria-label={`${dict.params[result.xParam]} ${fmtAxisNum(cell.xDisplay, locale)} ${xAxisUnit}, ${dict.params[result.yParam]} ${fmtAxisNum(cell.yDisplay, locale)} ${yAxisUnit}: ${formatMetric(cell.metricValue)}`}
               x={x}
               y={y}
               width={cellW + 0.4}
@@ -716,7 +719,7 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
           fontSize="9.5"
           fontWeight="600"
         >
-          {dict.params[result.xParam]} ({xSpec.displayUnit})
+          {dict.params[result.xParam]} ({xAxisUnit})
         </text>
 
         {/* Y ticks */}
@@ -738,7 +741,7 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
           fontWeight="600"
           transform={`rotate(-90 11 ${padT + plotH * 0.5})`}
         >
-          {dict.params[result.yParam]} ({ySpec.displayUnit})
+          {dict.params[result.yParam]} ({yAxisUnit})
         </text>
 
         {/* Colorbar */}
@@ -771,8 +774,8 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
             <strong>
               {activeSelection ? dict.sweep2d.selectedCellTag : dict.sweep2d.globalOptimum}:
             </strong>{' '}
-            {fmtAxisNum(shownCell.xDisplay, locale)} {xSpec.displayUnit} ×{' '}
-            {fmtAxisNum(shownCell.yDisplay, locale)} {ySpec.displayUnit}
+            {fmtAxisNum(shownCell.xDisplay, locale)} {xAxisUnit} ×{' '}
+            {fmtAxisNum(shownCell.yDisplay, locale)} {yAxisUnit}
           </span>
           <span>
             <strong>{formatMetric(shownCell.metricValue)}</strong>
@@ -805,10 +808,10 @@ export const Sweep2DHeatmap = memo(function Sweep2DHeatmap({
             <thead>
               <tr>
                 <th>
-                  {dict.params[result.xParam]} ({xSpec.displayUnit})
+                  {dict.params[result.xParam]} ({xAxisUnit})
                 </th>
                 <th>
-                  {dict.params[result.yParam]} ({ySpec.displayUnit})
+                  {dict.params[result.yParam]} ({yAxisUnit})
                 </th>
                 <th>{dict.metrics2D[result.metric]}</th>
                 <th>V (mV)</th>

@@ -161,7 +161,7 @@ export const en: TranslationDictionary = {
       carbonCloth:
         'Commercial woven carbon-cloth sheet (reference ≈ 0.35 mm, as supplied): shown for reference only — no adjustable thickness domain documented.',
       carbonPaper:
-        'Commercial Toray carbon-paper sheet (reference ≈ 0.19 mm, as supplied; solver floor 0.20 mm): shown for reference only — no adjustable thickness domain documented.',
+        'Commercial Toray carbon-paper sheet (reference ≈ 0.19 mm, as supplied): shown for reference only — no adjustable thickness domain documented.',
       graphitePlate:
         'Dense planar solid graphite plate (reference 3.0 mm, dry nominal; open porosity ε = 0, incompressible): shown for reference only — no porous thickness-compression law applies.',
     },
@@ -846,6 +846,8 @@ export const en: TranslationDictionary = {
         fixedLoadVoltageRow: 'Fixed-load V(R_ext)',
         limitingRegimeRow: 'Primary bottleneck',
         computingNote: 'Computing matched sweep in worker…',
+        strippedOverridesNotice:
+          'Active component-scoped research overrides were stripped from both A and B so catalog differences are not masked:',
       },
     },
     runs: {
@@ -1041,6 +1043,10 @@ export const en: TranslationDictionary = {
       'Back-plate collector with 2 active faces is physically inconsistent: the sealed back plate blocks electrolyte contact on face x = 0.',
     electrodeSpacingExceedsChamberDepth:
       'Electrode spacing exceeds chamber depth; spacing cannot physically fit inside the declared chamber dimension.',
+    fixedAnodeThicknessReferenceApplied:
+      'Selected sheet/plate anode has a fixed reference thickness; solver uses its documented reference thickness instead of the prior slider value.',
+    customAnodeInheritedUnknownParameters:
+      'Active custom anode inherits one or more unknown solver parameters from its explicitly chosen reference baseline.',
     webglFallbackActive: 'WebGL2 unavailable — switched to accessible 2D schematic.',
     invalidManifest: 'Imported manifest JSON failed configuration validation.',
   },

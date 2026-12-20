@@ -1,3 +1,9 @@
+import {
+  cloneCustomAnodeProfile,
+  type CustomAnodeProfileRevision,
+  isCustomAnodeId,
+  validateCustomAnodeProfile,
+} from '../data/catalogs/customMaterials.ts';
 import { CATALOG_SCHEMA_VERSION } from '../data/catalogs/materials.ts';
 import {
   AIR_CATHODE_MFC_PRESET,
@@ -378,6 +384,18 @@ function normalizeIncomingConfig(
       return { ok: false, error: ovCheck.errors.join('; ') };
     }
   }
+  if (config.customAnodeProfile !== undefined && config.customAnodeProfile !== null) {
+    const customCheck = validateCustomAnodeProfile(config.customAnodeProfile, {
+      fidelity:
+        config.fidelity === 'L0' || config.fidelity === 'L1' || config.fidelity === 'L2'
+          ? config.fidelity
+          : 'L2',
+      verifyContentHash: true,
+    });
+    if (!customCheck.valid) {
+      return { ok: false, error: customCheck.errors.join('; ') };
+    }
+  }
   const cloned = cloneConfig(config);
   const ver = cloned.schemaVersion as string | undefined;
   if (
@@ -454,6 +472,17 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
             return;
           }
         }
+        if (cmd.patch.customAnodeProfile !== undefined && cmd.patch.customAnodeProfile !== null) {
+          const nextFidelity = cmd.patch.fidelity ?? liveConfig.fidelity;
+          const customCheck = validateCustomAnodeProfile(cmd.patch.customAnodeProfile, {
+            fidelity: nextFidelity,
+            verifyContentHash: true,
+          });
+          if (!customCheck.valid) {
+            emitError(customCheck.errors.join('; '), reqId);
+            return;
+          }
+        }
         const mergedGeometry = cmd.patch.geometry
           ? { ...liveConfig.geometry, ...cmd.patch.geometry }
           : { ...liveConfig.geometry };
@@ -462,6 +491,18 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           ...cmd.patch,
           geometry: mergedGeometry,
         };
+        // Keep inline customAnodeProfile cleanly synchronized when switching between built-in and custom anodes
+        if (
+          cmd.patch.anodeMaterialId !== undefined &&
+          !isCustomAnodeId(cmd.patch.anodeMaterialId) &&
+          cmd.patch.customAnodeProfile === undefined
+        ) {
+          candidate.customAnodeProfile = null;
+        } else if (candidate.customAnodeProfile) {
+          candidate.customAnodeProfile = cloneCustomAnodeProfile(
+            candidate.customAnodeProfile as CustomAnodeProfileRevision
+          );
+        }
         if (cmd.patch.electrodeAreaM2 !== undefined) {
           if (cmd.patch.anodeAreaM2 === undefined) {
             candidate.anodeAreaM2 = cmd.patch.electrodeAreaM2;

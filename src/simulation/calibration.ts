@@ -2249,6 +2249,17 @@ export function buildCalibrationConfigSignature(config: SimulationConfig): strin
     seed: canonicalNumberToken(config.seed),
     provenance: config.provenance,
     anodeMaterialId: config.anodeMaterialId,
+    customAnodeProfile: config.customAnodeProfile
+      ? {
+          profileId: config.customAnodeProfile.profileId,
+          revisionId: config.customAnodeProfile.revisionId,
+          revisionNumber: config.customAnodeProfile.revisionNumber,
+          contentHash: config.customAnodeProfile.contentHash,
+          fallbackReferenceAnodeId: config.customAnodeProfile.fallbackReferenceAnodeId,
+          structureClass: config.customAnodeProfile.structureClass,
+          solverParameters: config.customAnodeProfile.solverParameters,
+        }
+      : null,
     cathodeMaterialId: config.cathodeMaterialId,
     surfaceTreatmentId: config.surfaceTreatmentId,
     membraneMaterialId: config.membraneMaterialId,

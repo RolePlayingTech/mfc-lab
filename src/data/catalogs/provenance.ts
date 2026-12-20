@@ -129,6 +129,12 @@ export interface ManifestCatalogSelectionSummary {
   readonly source: string;
   readonly license: string;
   readonly keyStatuses: Readonly<Record<string, ValueProvenanceStatus>>;
+  readonly isCustom?: boolean;
+  readonly customRevisionId?: string;
+  readonly customRevisionNumber?: number;
+  readonly customContentHash?: string;
+  readonly fallbackReferenceAnodeId?: string | null;
+  readonly inheritedUnknownParameters?: readonly string[];
 }
 
 export interface ManifestCatalogProvenance {
@@ -235,8 +241,245 @@ export function validateProvenancedQuantity(
   return errors;
 }
 
+export type ResearchOverrideScope =
+  | 'anode'
+  | 'cathode'
+  | 'gdl'
+  | 'membrane'
+  | 'microbe'
+  | 'substrate'
+  | 'hardware';
+
+export type ResearchOverridePath =
+  | 'cathode.transferCoefficientAlpha'
+  | 'gdl.porosity'
+  | 'gdl.waterSaturation'
+  | 'gdl.catalystLiquidFilmM'
+  | 'gdl.contactAsrOhmM2'
+  | 'cathode.contactResistanceOhm'
+  | 'gdl.thicknessM'
+  | 'gdl.tortuosity'
+  | 'membrane.areaSpecificResistanceOhmM2'
+  | 'microbe.activityMultiplier'
+  | 'cathode.exchangeCurrentDensityApm2'
+  | 'cathode.limitingCurrentDensityApm2'
+  | 'anode.exchangeCurrentDensityApm2'
+  | 'anode.porosity'
+  | 'anode.tortuosity'
+  | 'anode.volumetricAreaM2PerM3'
+  | 'anode.effectiveConductivitySPerM'
+  | 'anode.substrateDiffusivityM2PerS';
+
+export type CathodeResearchOverridePath = ResearchOverridePath;
+
+export interface ResearchOverrideSpec {
+  readonly canonicalPath: ResearchOverridePath;
+  readonly scope: ResearchOverrideScope;
+  readonly aliases: readonly string[];
+  readonly unit: string;
+  readonly validRange: readonly [number, number];
+}
+
+export const RESEARCH_OVERRIDE_SPECS: Readonly<
+  Record<ResearchOverridePath, ResearchOverrideSpec>
+> = {
+  'cathode.transferCoefficientAlpha': {
+    canonicalPath: 'cathode.transferCoefficientAlpha',
+    scope: 'cathode',
+    aliases: ['cathodeTransferCoefficientAlpha'],
+    unit: '1',
+    validRange: [0.15, 0.85],
+  },
+  'gdl.porosity': {
+    canonicalPath: 'gdl.porosity',
+    scope: 'gdl',
+    aliases: ['gdlPorosity'],
+    unit: '1',
+    validRange: [0.1, 0.95],
+  },
+  'gdl.waterSaturation': {
+    canonicalPath: 'gdl.waterSaturation',
+    scope: 'gdl',
+    aliases: ['gdlWaterSaturation'],
+    unit: '1',
+    validRange: [0.0, 0.95],
+  },
+  'gdl.catalystLiquidFilmM': {
+    canonicalPath: 'gdl.catalystLiquidFilmM',
+    scope: 'gdl',
+    aliases: ['gdlCatalystLiquidFilmM', 'catalystLiquidFilmM'],
+    unit: 'm',
+    validRange: [1e-7, 5e-4],
+  },
+  'gdl.contactAsrOhmM2': {
+    canonicalPath: 'gdl.contactAsrOhmM2',
+    scope: 'gdl',
+    aliases: ['gdlContactAsrOhmM2'],
+    unit: 'Ω·m²',
+    validRange: [1e-6, 0.05],
+  },
+  'cathode.contactResistanceOhm': {
+    canonicalPath: 'cathode.contactResistanceOhm',
+    scope: 'hardware',
+    aliases: ['cathodeContactResistanceOhm'],
+    unit: 'Ω',
+    validRange: [0, 200],
+  },
+  'gdl.thicknessM': {
+    canonicalPath: 'gdl.thicknessM',
+    scope: 'gdl',
+    aliases: ['gdlThicknessM'],
+    unit: 'm',
+    validRange: [5e-5, 5e-3],
+  },
+  'gdl.tortuosity': {
+    canonicalPath: 'gdl.tortuosity',
+    scope: 'gdl',
+    aliases: ['gdlTortuosity'],
+    unit: '1',
+    validRange: [1.0, 10.0],
+  },
+  'membrane.areaSpecificResistanceOhmM2': {
+    canonicalPath: 'membrane.areaSpecificResistanceOhmM2',
+    scope: 'membrane',
+    aliases: ['membraneAreaSpecificResistanceOhmM2', 'membraneAsrOhmM2'],
+    unit: 'Ω·m²',
+    validRange: [0, 0.2],
+  },
+  'microbe.activityMultiplier': {
+    canonicalPath: 'microbe.activityMultiplier',
+    scope: 'microbe',
+    aliases: ['microbeActivityMultiplier'],
+    unit: '1',
+    validRange: [0.05, 5.0],
+  },
+  'cathode.exchangeCurrentDensityApm2': {
+    canonicalPath: 'cathode.exchangeCurrentDensityApm2',
+    scope: 'cathode',
+    aliases: ['cathodeExchangeCurrentDensityApm2'],
+    unit: 'A/m²',
+    validRange: [1e-6, 1.0],
+  },
+  'cathode.limitingCurrentDensityApm2': {
+    canonicalPath: 'cathode.limitingCurrentDensityApm2',
+    scope: 'cathode',
+    aliases: ['cathodeLimitingCurrentDensityApm2', 'jLimO2Apm2'],
+    unit: 'A/m²',
+    validRange: [0.1, 50.0],
+  },
+  'anode.exchangeCurrentDensityApm2': {
+    canonicalPath: 'anode.exchangeCurrentDensityApm2',
+    scope: 'anode',
+    aliases: ['anodeExchangeCurrentDensityApm2'],
+    unit: 'A/m²',
+    validRange: [1e-6, 10.0],
+  },
+  'anode.porosity': {
+    canonicalPath: 'anode.porosity',
+    scope: 'anode',
+    aliases: ['anodePorosity'],
+    unit: '1',
+    validRange: [0.05, 0.99],
+  },
+  'anode.tortuosity': {
+    canonicalPath: 'anode.tortuosity',
+    scope: 'anode',
+    aliases: ['anodeTortuosity'],
+    unit: '1',
+    validRange: [1.0, 10.0],
+  },
+  'anode.volumetricAreaM2PerM3': {
+    canonicalPath: 'anode.volumetricAreaM2PerM3',
+    scope: 'anode',
+    aliases: ['anodeVolumetricAreaM2PerM3'],
+    unit: 'm²/m³',
+    validRange: [100, 100000],
+  },
+  'anode.effectiveConductivitySPerM': {
+    canonicalPath: 'anode.effectiveConductivitySPerM',
+    scope: 'anode',
+    aliases: ['anodeEffectiveConductivitySPerM'],
+    unit: 'S/m',
+    validRange: [0.05, 50000],
+  },
+  'anode.substrateDiffusivityM2PerS': {
+    canonicalPath: 'anode.substrateDiffusivityM2PerS',
+    scope: 'substrate',
+    aliases: ['anodeSubstrateDiffusivityM2PerS'],
+    unit: 'm²/s',
+    validRange: [1e-11, 5e-8],
+  },
+} as const;
+
+const OVERRIDE_ALIAS_TO_CANONICAL = new Map<string, ResearchOverridePath>();
+for (const spec of Object.values(RESEARCH_OVERRIDE_SPECS)) {
+  OVERRIDE_ALIAS_TO_CANONICAL.set(spec.canonicalPath, spec.canonicalPath);
+  for (const alias of spec.aliases) {
+    OVERRIDE_ALIAS_TO_CANONICAL.set(alias, spec.canonicalPath);
+  }
+}
+
+export function resolveCanonicalOverridePath(path: string): ResearchOverridePath | null {
+  if (typeof path !== 'string') return null;
+  return OVERRIDE_ALIAS_TO_CANONICAL.get(path.trim()) ?? null;
+}
+
+export function isKnownResearchOverridePath(path: string): boolean {
+  return resolveCanonicalOverridePath(path) !== null;
+}
+
+export type ComparisonOverrideCategory = 'anode' | 'cathode' | 'microbe' | 'substrate';
+
+export interface StrippedOverridesResult {
+  readonly kept: readonly ExperimentParameterOverride[] | undefined;
+  readonly strippedPaths: readonly string[];
+}
+
+/**
+ * Strips component-scoped researchOverrides for the varied component during matched material
+ * comparisons or controlled batch matrices so active overrides never silently force compared
+ * materials to share identical kinetics/porous transport properties (#6 P1).
+ */
+export function stripScopedResearchOverrides(
+  overrides: readonly ExperimentParameterOverride[] | undefined,
+  variedCategory: ComparisonOverrideCategory
+): StrippedOverridesResult {
+  if (!Array.isArray(overrides) || overrides.length === 0) {
+    return { kept: undefined, strippedPaths: [] };
+  }
+  const kept: ExperimentParameterOverride[] = [];
+  const strippedPaths: string[] = [];
+
+  for (const ov of overrides) {
+    const canonical = resolveCanonicalOverridePath(ov.parameterPath);
+    const scope = canonical ? RESEARCH_OVERRIDE_SPECS[canonical].scope : null;
+    const shouldStrip =
+      (variedCategory === 'anode' && scope === 'anode') ||
+      (variedCategory === 'cathode' && scope === 'cathode') ||
+      (variedCategory === 'microbe' && scope === 'microbe') ||
+      (variedCategory === 'substrate' && scope === 'substrate');
+    if (shouldStrip) {
+      const label = canonical ?? ov.parameterPath;
+      if (!strippedPaths.includes(label)) {
+        strippedPaths.push(label);
+      }
+    } else {
+      kept.push({
+        ...ov,
+        ...(ov.validRange ? { validRange: [ov.validRange[0], ov.validRange[1]] as const } : {}),
+      });
+    }
+  }
+
+  return {
+    kept: kept.length > 0 ? kept : undefined,
+    strippedPaths,
+  };
+}
+
 /**
  * Validates an ExperimentParameterOverride before storing in a manifest or applying in Research Mode.
+ * Strictly rejects unknown/typoed parameterPath values (#6 P1) so no-op overrides can never pass silently.
  */
 export function validateExperimentParameterOverride(
   override: ExperimentParameterOverride
@@ -247,6 +490,20 @@ export function validateExperimentParameterOverride(
   }
   if (typeof override.parameterPath !== 'string' || override.parameterPath.trim().length === 0) {
     errors.push('parameterPath must be non-empty');
+  } else {
+    const canonical = resolveCanonicalOverridePath(override.parameterPath);
+    if (!canonical) {
+      errors.push(
+        `unknown researchOverrides parameterPath "${override.parameterPath}" (not a supported solver override)`
+      );
+    } else if (Number.isFinite(override.overrideValue)) {
+      const [specLo, specHi] = RESEARCH_OVERRIDE_SPECS[canonical].validRange;
+      if (override.overrideValue < specLo || override.overrideValue > specHi) {
+        errors.push(
+          `${override.parameterPath}: overrideValue ${override.overrideValue} outside domain [${specLo}, ${specHi}]`
+        );
+      }
+    }
   }
   if (!Number.isFinite(override.overrideValue)) {
     errors.push(`${override.parameterPath}: overrideValue must be finite`);

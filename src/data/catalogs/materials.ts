@@ -25,9 +25,24 @@
  */
 
 import {
+  CUSTOM_ANODE_THICKNESS_MAX_M,
+  CUSTOM_ANODE_THICKNESS_MIN_M,
+  type CustomAnodeProfileDraft,
+  type CustomAnodeProfileRevision,
+  type CustomAnodeQuantity,
+  type CustomAnodeThicknessBasis,
+  type CustomInheritedParameterDisclosure,
+  isCustomAnodeId,
+  makeCustomQuantity,
+  makeCustomUnknownQuantity,
+  mapCustomStatusToCatalogStatus,
+  validateCustomAnodeProfile,
+} from './customMaterials.ts';
+import {
   CATALOG_SCHEMA_VERSION,
   deriveTafelSlopeMvPerDecade,
   type ProvenancedQuantity,
+  type QuantityPhysicalBasis,
   unknownQuantity,
   UPSTREAM_PROVENANCE,
   type ValueProvenanceStatus,
@@ -2786,8 +2801,846 @@ const MEMBRANE_BY_ID = new Map(MEMBRANE_MATERIALS.map((m) => [m.id, m]));
 const GDL_BY_ID = new Map(GDL_CATALOG.map((g) => [g.id, g]));
 const ASSEMBLY_PRESET_BY_ID = new Map(CATHODE_ASSEMBLY_PRESETS.map((p) => [p.id, p]));
 
-export function hasAnodeMaterial(id: string): boolean {
+export interface BuiltInPorousAnodeDefaults {
+  readonly porosity: number;
+  readonly tortuosity: number;
+  readonly volumetricAreaM2PerM3: number;
+  readonly effectiveConductivitySPerM: number;
+}
+
+/**
+ * Single source of truth for built-in material porous L2 defaults (consumed by both
+ * `l2PorousAnode.ts` and custom-anode baseline inheritance — zero duplicated numbers).
+ */
+export function getBuiltInPorousAnodeDefaults(
+  anodeId: string,
+  structureClass: string,
+  asrOhmM2: number,
+  bioAccessFactor: number
+): BuiltInPorousAnodeDefaults {
+  if (anodeId === 'stainless-mesh') {
+    return {
+      porosity: 0.75,
+      tortuosity: 1.4,
+      volumetricAreaM2PerM3: 1800,
+      effectiveConductivitySPerM: 2000,
+    };
+  }
+  if (anodeId === 'biochar') {
+    return {
+      porosity: 0.48,
+      tortuosity: 2.6,
+      volumetricAreaM2PerM3: 2400,
+      effectiveConductivitySPerM: 2.5,
+    };
+  }
+
+  switch (structureClass) {
+    case 'felt':
+      return {
+        porosity: 0.92,
+        tortuosity: 1.5,
+        volumetricAreaM2PerM3: 8000,
+        effectiveConductivitySPerM: 6,
+      };
+    case 'brush':
+      return {
+        porosity: 0.95,
+        tortuosity: 1.35,
+        volumetricAreaM2PerM3: 7100,
+        effectiveConductivitySPerM: 120,
+      };
+    case 'foam':
+      return {
+        porosity: 0.9,
+        tortuosity: 1.45,
+        volumetricAreaM2PerM3: 9000,
+        effectiveConductivitySPerM: 150,
+      };
+    case 'cloth':
+      return {
+        porosity: 0.78,
+        tortuosity: 1.9,
+        volumetricAreaM2PerM3: 4500,
+        effectiveConductivitySPerM: 90,
+      };
+    case 'paper':
+      return {
+        porosity: 0.78,
+        tortuosity: 2.1,
+        volumetricAreaM2PerM3: 3500,
+        effectiveConductivitySPerM: 110,
+      };
+    case 'granular':
+      return {
+        porosity: 0.45,
+        tortuosity: 2.5,
+        volumetricAreaM2PerM3: 3200,
+        effectiveConductivitySPerM: 12,
+      };
+    case 'coated': {
+      const asrScale = 0.00015 / Math.max(2e-5, asrOhmM2);
+      return {
+        porosity: 0.75,
+        tortuosity: 1.8,
+        volumetricAreaM2PerM3: Math.round(
+          4800 * Math.max(0.6, Math.min(1.5, bioAccessFactor / 2.5))
+        ),
+        effectiveConductivitySPerM: Math.min(600, Math.max(40, 140 * asrScale)),
+      };
+    }
+    case 'planar':
+    default:
+      return {
+        porosity: 0.0,
+        tortuosity: 2.8,
+        volumetricAreaM2PerM3: 0,
+        effectiveConductivitySPerM: 500,
+      };
+  }
+}
+
+export interface AnodeThicknessDomain {
+  readonly referenceThicknessM: number;
+  readonly adjustable: boolean;
+  readonly adjustableRangeM: readonly [number, number] | null;
+  readonly fixedState: CustomAnodeThicknessBasis | null;
+  readonly defaultState: CustomAnodeThicknessBasis;
+  readonly noteKey?: 'carbonCloth' | 'carbonPaper' | 'graphitePlate';
+  readonly basisNote: string;
+}
+
+const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDomain>> = {
+  'carbon-cloth': {
+    referenceThicknessM: 0.00035,
+    adjustable: false,
+    adjustableRangeM: null,
+    fixedState: 'wet_uncompressed',
+    defaultState: 'wet_uncompressed',
+    noteKey: 'carbonCloth',
+    basisNote:
+      'Commercial woven carbon-cloth sheet (reference 0.35 mm, as supplied): no documented adjustable thickness domain.',
+  },
+  'carbon-paper': {
+    referenceThicknessM: 0.00019,
+    adjustable: false,
+    adjustableRangeM: null,
+    fixedState: 'wet_uncompressed',
+    defaultState: 'wet_uncompressed',
+    noteKey: 'carbonPaper',
+    basisNote:
+      'Commercial Toray TGP-H carbon-paper sheet (reference 0.19 mm, as supplied): no documented adjustable thickness domain.',
+  },
+  'graphite-plate': {
+    referenceThicknessM: 0.003,
+    adjustable: false,
+    adjustableRangeM: null,
+    fixedState: 'dry_nominal',
+    defaultState: 'dry_nominal',
+    noteKey: 'graphitePlate',
+    basisNote:
+      'Dense planar solid graphite plate (reference 3.0 mm, dry nominal; ε = 0, incompressible): no porous thickness-compression law applies.',
+  },
+};
+
+function getBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): AnodeThicknessDomain {
+  const fixed = FIXED_BUILT_IN_ANODE_THICKNESS[material.id];
+  if (fixed) return fixed;
+
+  if (material.id === 'carbon-felt') {
+    return {
+      referenceThicknessM: 0.0064,
+      adjustable: true,
+      adjustableRangeM: [0.0005, CUSTOM_ANODE_THICKNESS_MAX_M],
+      fixedState: null,
+      defaultState: 'wet_uncompressed',
+      basisNote:
+        'PAN-derived porous carbon felt (Ahn & Logan 2013 tested 3.2–12.7 mm; adjustable 0.5–30 mm wet uncompressed/compressed).',
+    };
+  }
+  if (material.id === 'graphite-brush') {
+    return {
+      referenceThicknessM: 0.0064,
+      adjustable: true,
+      adjustableRangeM: [0.0005, CUSTOM_ANODE_THICKNESS_MAX_M],
+      fixedState: null,
+      defaultState: 'wet_uncompressed',
+      basisNote:
+        'Twisted 3D graphite fiber brush effective depth (adjustable 0.5–30 mm, wet uncompressed).',
+    };
+  }
+
+  const refByClass =
+    material.structureClass === 'felt' ||
+    material.structureClass === 'brush' ||
+    material.structureClass === 'foam' ||
+    material.structureClass === 'granular'
+      ? 0.0064
+      : material.structureClass === 'paper'
+        ? 0.00019
+        : material.structureClass === 'planar'
+          ? 0.003
+          : 0.0012;
+
+  return {
+    referenceThicknessM: refByClass,
+    adjustable: true,
+    adjustableRangeM: [0.0002, CUSTOM_ANODE_THICKNESS_MAX_M],
+    fixedState: null,
+    defaultState: 'wet_uncompressed',
+    basisNote: 'Adjustable porous/structured anode thickness domain (0.2–30 mm).',
+  };
+}
+
+/**
+ * Single canonical resolver for anode material thickness domain (built-in or custom).
+ * Used across `validateConfig`, `computePorousElectrodeGeometry`, `sweeps.ts`,
+ * `analytics.ts`, `uncertainty.ts`, and UI controls (`AGENTS.md` §3).
+ */
+export function resolveAnodeThicknessDomain(
+  materialOrId: AnodeMaterialRecord | string,
+  customProfile?: CustomAnodeProfileRevision | null
+): AnodeThicknessDomain {
+  const id = typeof materialOrId === 'string' ? materialOrId : materialOrId.id;
+  if (customProfile && customProfile.profileId === id) {
+    const sp = customProfile.solverParameters;
+    const fallbackRec =
+      customProfile.fallbackReferenceAnodeId && ANODE_BY_ID.has(customProfile.fallbackReferenceAnodeId)
+        ? ANODE_BY_ID.get(customProfile.fallbackReferenceAnodeId)!
+        : null;
+    const fallbackDomain = fallbackRec ? getBuiltInAnodeThicknessDomain(fallbackRec) : null;
+    const refVal =
+      sp.referenceThicknessM.status !== 'unknown' && sp.referenceThicknessM.value !== null
+        ? sp.referenceThicknessM.value
+        : (fallbackDomain?.referenceThicknessM ?? 0.005);
+    const basis = sp.thicknessBasis;
+
+    if (sp.thicknessMode === 'fixed') {
+      return {
+        referenceThicknessM: refVal,
+        adjustable: false,
+        adjustableRangeM: null,
+        fixedState: basis,
+        defaultState: basis,
+        basisNote: `Custom fixed thickness (${(refVal * 1000).toFixed(2)} mm, ${basis}).`,
+      };
+    }
+
+    const range: readonly [number, number] = sp.adjustableThicknessRangeM
+      ? [
+          Math.max(CUSTOM_ANODE_THICKNESS_MIN_M, sp.adjustableThicknessRangeM[0]),
+          Math.min(CUSTOM_ANODE_THICKNESS_MAX_M, sp.adjustableThicknessRangeM[1]),
+        ]
+      : [CUSTOM_ANODE_THICKNESS_MIN_M, CUSTOM_ANODE_THICKNESS_MAX_M];
+
+    return {
+      referenceThicknessM: Math.min(range[1], Math.max(range[0], refVal)),
+      adjustable: true,
+      adjustableRangeM: range,
+      fixedState: null,
+      defaultState: basis,
+      basisNote: `Custom adjustable thickness domain (${(range[0] * 1000).toFixed(2)}–${(range[1] * 1000).toFixed(1)} mm, ${basis}).`,
+    };
+  }
+
+  const record =
+    typeof materialOrId === 'string'
+      ? (ANODE_BY_ID.get(materialOrId) ?? ANODE_MATERIALS[0])
+      : materialOrId;
+  return getBuiltInAnodeThicknessDomain(record);
+}
+
+function projectCustomQuantityToCatalog<TUnit extends string>(
+  qty: CustomAnodeQuantity<TUnit>,
+  fallback: ProvenancedQuantity<TUnit>,
+  physicalBasis: QuantityPhysicalBasis,
+  fallbackRecord: AnodeMaterialRecord | null,
+  fallbackNumericOverride?: number
+): {
+  readonly quantity: ProvenancedQuantity<TUnit>;
+  readonly inherited: boolean;
+  readonly inheritedValue: number | null;
+} {
+  if (qty.status !== 'unknown' && qty.value !== null && Number.isFinite(qty.value)) {
+    const status = mapCustomStatusToCatalogStatus(qty.status);
+    const methodPrefix = qty.status === 'assumed' ? '[Assumed] ' : '';
+    return {
+      quantity: {
+        value: qty.value,
+        unit: qty.unit,
+        ...(qty.range ? { range: [qty.range[0], qty.range[1]] as const } : {}),
+        ...(qty.uncertainty !== undefined ? { uncertainty: qty.uncertainty } : {}),
+        basis: physicalBasis,
+        conditions: qty.conditions || 'User-defined local Air-Cathode anode measurement/profile',
+        method: `${methodPrefix}${qty.method || 'Local user entry'}`,
+        status,
+        source: qty.source || 'Local custom anode profile',
+        license: 'user-local',
+        ...(qty.note ? { note: qty.note } : {}),
+      },
+      inherited: false,
+      inheritedValue: null,
+    };
+  }
+
+  if (fallbackRecord) {
+    const val = fallbackNumericOverride !== undefined ? fallbackNumericOverride : fallback.value;
+    if (val !== null && Number.isFinite(val)) {
+      return {
+        quantity: {
+          ...fallback,
+          value: val,
+          unit: qty.unit,
+          basis: physicalBasis,
+          source: `Inherited from ${fallbackRecord.name} (${fallbackRecord.id}); ${fallback.source}`,
+          note: `Explicitly inherited for unknown custom parameter from baseline "${fallbackRecord.name}".`,
+        },
+        inherited: true,
+        inheritedValue: val,
+      };
+    }
+  }
+
+  return {
+    quantity: unknownQuantity({
+      unit: qty.unit,
+      basis: physicalBasis,
+      conditions: qty.conditions || 'Not measured / unknown in custom anode profile',
+      method: 'Unknown (not zero)',
+      source: 'Local custom anode profile',
+      license: 'user-local',
+      note: qty.note || 'Unknown parameter — never silently treated as 0.',
+    }),
+    inherited: false,
+    inheritedValue: null,
+  };
+}
+
+export interface ResolvedAnodeMaterial {
+  readonly record: AnodeMaterialRecord;
+  readonly isCustom: boolean;
+  readonly customProfile: CustomAnodeProfileRevision | null;
+  readonly thicknessDomain: AnodeThicknessDomain;
+  readonly inheritedParameters: readonly CustomInheritedParameterDisclosure[];
+  /** Additional custom anode/collector contact ASR [Ω·m²] (0 for built-in records where lumped in ASR). */
+  readonly extraContactAsrOhmM2: number;
+  /** Explicit custom pore tortuosity τ_a (null for built-in records, which use porous defaults). */
+  readonly customTortuosity: number | null;
+  readonly customTortuosityStatus: ValueProvenanceStatus | null;
+}
+
+function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): ResolvedAnodeMaterial {
+  const sp = profile.solverParameters;
+  const ch = profile.characterization;
+  const fallbackRec =
+    profile.fallbackReferenceAnodeId && ANODE_BY_ID.has(profile.fallbackReferenceAnodeId)
+      ? ANODE_BY_ID.get(profile.fallbackReferenceAnodeId)!
+      : null;
+  const fallbackDefaults = fallbackRec
+    ? getBuiltInPorousAnodeDefaults(
+        fallbackRec.id,
+        fallbackRec.structureClass,
+        fallbackRec.areaSpecificResistanceOhmM2.value ?? 0.0005,
+        fallbackRec.bioAccessibleAreaFactor.value ?? 2.0
+      )
+    : null;
+  const fallbackThicknessDomain = fallbackRec ? getBuiltInAnodeThicknessDomain(fallbackRec) : null;
+
+  const inheritedParameters: CustomInheritedParameterDisclosure[] = [];
+  const pushInherited = (
+    key: CustomInheritedParameterDisclosure['key'],
+    val: number,
+    unit: string
+  ) => {
+    if (!fallbackRec) return;
+    inheritedParameters.push({
+      key,
+      inheritedValue: val,
+      unit,
+      fromReferenceId: fallbackRec.id,
+      fromReferenceName: fallbackRec.name,
+    });
+  };
+
+  const fallbackOrDefaultRec = fallbackRec ?? ANODE_MATERIALS[0];
+
+  const i0Res = projectCustomQuantityToCatalog(
+    sp.exchangeCurrentDensityApm2,
+    fallbackOrDefaultRec.exchangeCurrentDensityApm2,
+    'projected_area',
+    fallbackRec
+  );
+  if (i0Res.inherited && i0Res.inheritedValue !== null) {
+    pushInherited('exchangeCurrentDensityApm2', i0Res.inheritedValue, 'A/m²');
+  }
+
+  const alphaRes = projectCustomQuantityToCatalog(
+    sp.transferCoefficientAlpha,
+    fallbackOrDefaultRec.transferCoefficientAlpha,
+    'kinetic_apparent',
+    fallbackRec
+  );
+  if (alphaRes.inherited && alphaRes.inheritedValue !== null) {
+    pushInherited('transferCoefficientAlpha', alphaRes.inheritedValue, '1');
+  }
+
+  const bioRes = projectCustomQuantityToCatalog(
+    sp.bioAccessibleAreaFactor,
+    fallbackOrDefaultRec.bioAccessibleAreaFactor,
+    'bio_accessible_ratio',
+    fallbackRec
+  );
+  if (bioRes.inherited && bioRes.inheritedValue !== null) {
+    pushInherited('bioAccessibleAreaFactor', bioRes.inheritedValue, '1');
+  }
+
+  const asrRes = projectCustomQuantityToCatalog(
+    sp.areaSpecificResistanceOhmM2,
+    fallbackOrDefaultRec.areaSpecificResistanceOhmM2,
+    'projected_area',
+    fallbackRec
+  );
+  if (asrRes.inherited && asrRes.inheritedValue !== null) {
+    pushInherited('areaSpecificResistanceOhmM2', asrRes.inheritedValue, 'Ω·m²');
+  }
+
+  let extraContactAsrOhmM2 = 0;
+  if (sp.contactResistanceOhmM2.status !== 'unknown' && sp.contactResistanceOhmM2.value !== null) {
+    extraContactAsrOhmM2 = Math.max(0, sp.contactResistanceOhmM2.value);
+  } else if (fallbackRec) {
+    extraContactAsrOhmM2 = 0;
+    pushInherited('contactResistanceOhmM2', 0, 'Ω·m²');
+  }
+
+  const porRes = projectCustomQuantityToCatalog(
+    sp.porosity,
+    fallbackOrDefaultRec.porosity,
+    'porous_void_fraction',
+    fallbackRec,
+    fallbackRec ? (fallbackRec.porosity.value ?? fallbackDefaults?.porosity) : undefined
+  );
+  if (porRes.inherited && porRes.inheritedValue !== null) {
+    pushInherited('porosity', porRes.inheritedValue, '1');
+  }
+
+  let customTortuosity: number | null = null;
+  let customTortuosityStatus: ValueProvenanceStatus | null = null;
+  if (sp.tortuosity.status !== 'unknown' && sp.tortuosity.value !== null) {
+    customTortuosity = sp.tortuosity.value;
+    customTortuosityStatus = mapCustomStatusToCatalogStatus(sp.tortuosity.status);
+  } else if (fallbackRec && fallbackDefaults) {
+    customTortuosity = fallbackDefaults.tortuosity;
+    customTortuosityStatus = 'illustrative';
+    pushInherited('tortuosity', fallbackDefaults.tortuosity, '1');
+  }
+
+  const volRes = projectCustomQuantityToCatalog(
+    sp.volumetricSurfaceAreaM2PerM3,
+    fallbackOrDefaultRec.volumetricSurfaceAreaM2PerM3,
+    'volumetric_electrode',
+    fallbackRec,
+    fallbackRec
+      ? (fallbackRec.volumetricSurfaceAreaM2PerM3.value ?? fallbackDefaults?.volumetricAreaM2PerM3)
+      : undefined
+  );
+  if (volRes.inherited && volRes.inheritedValue !== null) {
+    pushInherited('volumetricSurfaceAreaM2PerM3', volRes.inheritedValue, 'm²/m³');
+  }
+
+  const sigmaRes = projectCustomQuantityToCatalog(
+    sp.effectiveSolidConductivitySPerM,
+    fallbackOrDefaultRec.effectivePorousConductivitySPerM,
+    'effective_porous_wet',
+    fallbackRec,
+    fallbackRec
+      ? (fallbackRec.effectivePorousConductivitySPerM.value ??
+        fallbackDefaults?.effectiveConductivitySPerM)
+      : undefined
+  );
+  if (sigmaRes.inherited && sigmaRes.inheritedValue !== null) {
+    pushInherited('effectiveSolidConductivitySPerM', sigmaRes.inheritedValue, 'S/m');
+  }
+
+  if (
+    (sp.referenceThicknessM.status === 'unknown' || sp.referenceThicknessM.value === null) &&
+    fallbackRec &&
+    fallbackThicknessDomain
+  ) {
+    pushInherited('referenceThicknessM', fallbackThicknessDomain.referenceThicknessM, 'm');
+  }
+
+  // Informational BET & wetting metadata (strictly quarantined from solver equations!)
+  const betQty: ProvenancedQuantity<'m²/g'> =
+    ch.betSpecificAreaM2PerG &&
+    ch.betSpecificAreaM2PerG.status !== 'unknown' &&
+    ch.betSpecificAreaM2PerG.value !== null
+      ? {
+          value: ch.betSpecificAreaM2PerG.value,
+          unit: 'm²/g',
+          basis: 'BET_N2',
+          conditions: ch.measurementConditions || 'Dry powder N₂ adsorption (info-only)',
+          method: 'N₂ BET (strictly information-only — never coupled to solver)',
+          status: mapCustomStatusToCatalogStatus(ch.betSpecificAreaM2PerG.status),
+          source: ch.betSpecificAreaM2PerG.source || ch.sourceCitationOrLink || 'Local lab metadata',
+          license: 'user-local',
+          note: 'Informational characterization only — NEVER coupled into L1/L2 solver outputs.',
+        }
+      : unknownQuantity({
+          unit: 'm²/g',
+          basis: 'BET_N2',
+          conditions: 'Dry N₂ adsorption (info-only)',
+          method: 'Not entered',
+          source: 'Local custom anode profile',
+          license: 'user-local',
+          note: 'Informational characterization only — NEVER coupled into solver.',
+        });
+
+  const wettingQty: ProvenancedQuantity<'deg'> =
+    typeof ch.wettabilityContactAngleDeg === 'number' &&
+    Number.isFinite(ch.wettabilityContactAngleDeg)
+      ? {
+          value: ch.wettabilityContactAngleDeg,
+          unit: 'deg',
+          basis: 'surface_wetting',
+          conditions: ch.measurementConditions || 'Sessile-drop water contact angle (info-only)',
+          method: 'Local characterization metadata (info-only)',
+          status: profile.isIllustrativeTemplate ? 'illustrative' : 'measured',
+          source: ch.sourceCitationOrLink || 'Local custom anode profile',
+          license: 'user-local',
+        }
+      : unknownQuantity({
+          unit: 'deg',
+          basis: 'surface_wetting',
+          conditions: 'Sessile-drop water contact angle',
+          method: 'Not entered',
+          source: 'Local custom anode profile',
+          license: 'user-local',
+        });
+
+  const warnings: string[] = [];
+  if (profile.isIllustrativeTemplate) {
+    warnings.push(
+      'Illustrative template — hypothetical example parameters, NOT measured laboratory data.'
+    );
+  }
+  if (inheritedParameters.length > 0 && fallbackRec) {
+    warnings.push(
+      `Inherited unknown parameter(s) from ${fallbackRec.name}: ${inheritedParameters.map((p) => p.key).join(', ')}.`
+    );
+  }
+
+  const record: AnodeMaterialRecord = {
+    id: profile.profileId,
+    name: profile.name,
+    structureClass: profile.structureClass,
+    betSpecificAreaM2PerG: betQty,
+    bioAccessibleAreaFactor: bioRes.quantity,
+    volumetricSurfaceAreaM2PerM3: volRes.quantity,
+    porosity: porRes.quantity,
+    bulkSolidConductivitySPerM: unknownQuantity({
+      unit: 'S/m',
+      basis: 'bulk_solid',
+      conditions: 'Intrinsic dense solid conductivity',
+      method: 'Not specified separately (solver uses effective porous σ_eff)',
+      source: 'Local custom anode profile',
+      license: 'user-local',
+    }),
+    effectivePorousConductivitySPerM: sigmaRes.quantity,
+    wettingContactAngleDeg: wettingQty,
+    biocompatibility: unknownQuantity({
+      unit: '1',
+      basis: 'bio_interface',
+      conditions: 'Standardized anodic biofilm assay',
+      method: 'Not specified (never inferred from precursor or material name)',
+      source: 'Local custom anode profile',
+      license: 'user-local',
+    }),
+    attachmentAffinity: unknownQuantity({
+      unit: '1',
+      basis: 'bio_interface',
+      conditions: 'Initial electrogen adhesion assay',
+      method: 'Not specified (never inferred from precursor or material name)',
+      source: 'Local custom anode profile',
+      license: 'user-local',
+    }),
+    areaSpecificResistanceOhmM2: asrRes.quantity,
+    exchangeCurrentDensityApm2: i0Res.quantity,
+    transferCoefficientAlpha: alphaRes.quantity,
+    costPerSquareMeterUsd: unknownQuantity({
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'Local custom material',
+      method: 'Not specified',
+      source: 'Local custom anode profile',
+      license: 'user-local',
+    }),
+    reportedPeakPowerContextMWPerM2: unknownQuantity({
+      unit: 'mW/m²',
+      basis: 'context_only_unlike_cells',
+      conditions: 'Context-only field',
+      method: 'Not applicable',
+      source: 'Local custom anode profile',
+      license: 'user-local',
+      contextOnly: true,
+    }),
+    color: profile.color,
+    notes:
+      ch.labNotes ||
+      (ch.precursor
+        ? `Custom local anode (precursor info-only: ${ch.precursor}; ${profile.revisionId}).`
+        : `Custom local anode profile (${profile.revisionId}).`),
+    reference:
+      ch.sourceCitationOrLink ||
+      `Local custom profile ${profile.profileId} (${profile.revisionId}, hash ${profile.contentHash.slice(0, 8)})`,
+    license: 'user-local',
+    warnings,
+  };
+
+  return {
+    record,
+    isCustom: true,
+    customProfile: profile,
+    thicknessDomain: resolveAnodeThicknessDomain(record, profile),
+    inheritedParameters,
+    extraContactAsrOhmM2,
+    customTortuosity,
+    customTortuosityStatus,
+  };
+}
+
+export function hasBuiltInAnodeMaterial(id: string): boolean {
   return ANODE_BY_ID.has(id);
+}
+
+export function hasAnodeMaterial(
+  id: string,
+  customProfile?: CustomAnodeProfileRevision | null
+): boolean {
+  if (ANODE_BY_ID.has(id)) return true;
+  if (customProfile && customProfile.profileId === id && isCustomAnodeId(id)) {
+    return validateCustomAnodeProfile(customProfile, { fidelity: 'L0', verifyContentHash: true }).valid;
+  }
+  return false;
+}
+
+/**
+ * Backwards-compatible anode material lookup supporting both built-in catalog IDs
+ * and inline immutable `CustomAnodeProfileRevision` objects (#45).
+ */
+export function getAnodeMaterial(
+  id: string,
+  customProfile?: CustomAnodeProfileRevision | null
+): AnodeMaterialRecord {
+  if (customProfile && customProfile.profileId === id) {
+    return buildResolvedCustomAnode(customProfile).record;
+  }
+  return ANODE_BY_ID.get(id) ?? ANODE_MATERIALS[0];
+}
+
+/**
+ * Canonical single resolver for the active anode material from a SimulationConfig
+ * (built-in catalog OR inline immutable custom anode revision).
+ */
+export function resolveAnodeMaterial(config: {
+  readonly anodeMaterialId: string;
+  readonly customAnodeProfile?: CustomAnodeProfileRevision | null;
+}): ResolvedAnodeMaterial {
+  if (
+    config.customAnodeProfile &&
+    config.customAnodeProfile.profileId === config.anodeMaterialId
+  ) {
+    return buildResolvedCustomAnode(config.customAnodeProfile);
+  }
+  const record = ANODE_BY_ID.get(config.anodeMaterialId) ?? ANODE_MATERIALS[0];
+  return {
+    record,
+    isCustom: false,
+    customProfile: null,
+    thicknessDomain: getBuiltInAnodeThicknessDomain(record),
+    inheritedParameters: [],
+    extraContactAsrOhmM2: 0,
+    customTortuosity: null,
+    customTortuosityStatus: null,
+  };
+}
+
+export interface ResolvedAnodeThickness {
+  readonly anodeMaterialId: string;
+  readonly isCustom: boolean;
+  readonly referenceThicknessM: number;
+  readonly effectiveThicknessM: number;
+  readonly adjustable: boolean;
+  readonly adjustableRangeM: readonly [number, number] | null;
+  readonly requestedThicknessM: number;
+  readonly requestedThicknessIgnored: boolean;
+  readonly effectiveThicknessState: CustomAnodeThicknessBasis;
+  readonly domain: AnodeThicknessDomain;
+}
+
+/**
+ * Single canonical resolver for anode thickness L_a [m] & compression basis across
+ * solver (`computePorousElectrodeGeometry`, L2 FVM), sweeps, tornado, uncertainty, and UI.
+ * Fixed-thickness sheets/plates (`carbon-cloth` 0.35 mm, `carbon-paper` 0.19 mm,
+ * `graphite-plate` 3.0 mm, and custom fixed profiles) ALWAYS resolve to their documented
+ * `referenceThicknessM` and NEVER extrapolate to arbitrary slider values.
+ */
+export function resolveAnodeThickness(config: {
+  readonly anodeMaterialId: string;
+  readonly customAnodeProfile?: CustomAnodeProfileRevision | null;
+  readonly anodeThicknessM: number;
+  readonly anodeThicknessState?: CustomAnodeThicknessBasis;
+}): ResolvedAnodeThickness {
+  const resolvedMat = resolveAnodeMaterial(config);
+  const domain = resolvedMat.thicknessDomain;
+  const requested = Number.isFinite(config.anodeThicknessM)
+    ? config.anodeThicknessM
+    : domain.referenceThicknessM;
+
+  if (!domain.adjustable) {
+    const ignored = Math.abs(requested - domain.referenceThicknessM) > 1e-6;
+    return {
+      anodeMaterialId: resolvedMat.record.id,
+      isCustom: resolvedMat.isCustom,
+      referenceThicknessM: domain.referenceThicknessM,
+      effectiveThicknessM: domain.referenceThicknessM,
+      adjustable: false,
+      adjustableRangeM: null,
+      requestedThicknessM: requested,
+      requestedThicknessIgnored: ignored,
+      effectiveThicknessState: domain.fixedState ?? domain.defaultState,
+      domain,
+    };
+  }
+
+  const [lo, hi] = domain.adjustableRangeM ?? [
+    CUSTOM_ANODE_THICKNESS_MIN_M,
+    CUSTOM_ANODE_THICKNESS_MAX_M,
+  ];
+  const inDomain = requested >= lo - 1e-12 && requested <= hi + 1e-12;
+  const effectiveThicknessM = inDomain ? requested : Math.min(hi, Math.max(lo, requested));
+
+  return {
+    anodeMaterialId: resolvedMat.record.id,
+    isCustom: resolvedMat.isCustom,
+    referenceThicknessM: domain.referenceThicknessM,
+    effectiveThicknessM,
+    adjustable: true,
+    adjustableRangeM: [lo, hi],
+    requestedThicknessM: requested,
+    requestedThicknessIgnored: !inDomain,
+    effectiveThicknessState: config.anodeThicknessState ?? domain.defaultState,
+    domain,
+  };
+}
+
+/**
+ * Duplicates any built-in catalog anode into a `CustomAnodeProfileDraft` preserving exact
+ * catalog values, units, ranges, and provenance (unknown catalog quantities stay `unknown`!).
+ */
+export function createCustomAnodeDraftFromBuiltIn(
+  builtInId: string,
+  customName?: string
+): CustomAnodeProfileDraft {
+  const rec = ANODE_BY_ID.get(builtInId) ?? ANODE_MATERIALS[0];
+  const domain = getBuiltInAnodeThicknessDomain(rec);
+  const defaults = getBuiltInPorousAnodeDefaults(
+    rec.id,
+    rec.structureClass,
+    rec.areaSpecificResistanceOhmM2.value ?? 0.0005,
+    rec.bioAccessibleAreaFactor.value ?? 2.0
+  );
+  const mapBuiltInStatus = (
+    s: ValueProvenanceStatus
+  ): 'measured' | 'fitted' | 'assumed' | 'illustrative' | 'unknown' => {
+    if (s === 'literature_range') return 'illustrative';
+    return s;
+  };
+  const copyQty = <TUnit extends string>(
+    q: ProvenancedQuantity<TUnit>,
+    fallbackBasis: string
+  ): CustomAnodeQuantity<TUnit> => {
+    if (q.status === 'unknown' || q.value === null) {
+      return makeCustomUnknownQuantity(q.unit, fallbackBasis, q.note);
+    }
+    const mapped = mapBuiltInStatus(q.status);
+    if (mapped === 'unknown') {
+      return makeCustomUnknownQuantity(q.unit, fallbackBasis, q.note);
+    }
+    return makeCustomQuantity({
+      value: q.value,
+      unit: q.unit,
+      status: mapped,
+      basis: q.basis,
+      source: `Duplicated from built-in ${rec.name} (${rec.id}); ${q.source}`,
+      method: q.method,
+      conditions: q.conditions,
+      ...(q.range ? { range: q.range } : {}),
+      ...(q.note ? { note: q.note } : {}),
+    });
+  };
+
+  return {
+    name: customName?.trim() || `${rec.name} (custom copy)`,
+    sampleCode: `${rec.id.toUpperCase()}-COPY`,
+    structureClass: rec.structureClass,
+    color: rec.color,
+    isIllustrativeTemplate: false,
+    fallbackReferenceAnodeId: rec.id,
+    solverParameters: {
+      exchangeCurrentDensityApm2: copyQty(rec.exchangeCurrentDensityApm2, 'projected_area'),
+      transferCoefficientAlpha: copyQty(rec.transferCoefficientAlpha, 'kinetic_apparent'),
+      bioAccessibleAreaFactor: copyQty(rec.bioAccessibleAreaFactor, 'bio_accessible_ratio'),
+      areaSpecificResistanceOhmM2: copyQty(rec.areaSpecificResistanceOhmM2, 'projected_area'),
+      contactResistanceOhmM2: makeCustomQuantity({
+        value: 0,
+        unit: 'Ω·m²',
+        status: 'assumed',
+        basis: 'projected_area',
+        source: `Lumped in ${rec.name} projected-area ASR baseline`,
+      }),
+      porosity: copyQty(rec.porosity, 'porous_void_fraction'),
+      tortuosity: makeCustomQuantity({
+        value: defaults.tortuosity,
+        unit: '1',
+        status: 'assumed',
+        basis: 'porous_void_fraction',
+        source: `MFC Lab L2 structural default for ${rec.name} (${rec.structureClass})`,
+      }),
+      volumetricSurfaceAreaM2PerM3: copyQty(rec.volumetricSurfaceAreaM2PerM3, 'volumetric_electrode'),
+      effectiveSolidConductivitySPerM: copyQty(
+        rec.effectivePorousConductivitySPerM,
+        'effective_porous_wet'
+      ),
+      referenceThicknessM: makeCustomQuantity({
+        value: domain.referenceThicknessM,
+        unit: 'm',
+        status: 'illustrative',
+        basis: domain.defaultState,
+        source: `Built-in ${rec.name} reference thickness (${domain.basisNote})`,
+      }),
+      thicknessMode: domain.adjustable ? 'adjustable' : 'fixed',
+      thicknessBasis: domain.defaultState,
+      adjustableThicknessRangeM: domain.adjustableRangeM
+        ? [domain.adjustableRangeM[0], domain.adjustableRangeM[1]]
+        : null,
+    },
+    characterization: {
+      precursor: '',
+      batchId: '',
+      variantLabel: `Based on ${rec.name}`,
+      pyrolysisTempC: null,
+      pyrolysisAtmosphere: '',
+      activationTreatment: '',
+      betSpecificAreaM2PerG: copyQty(rec.betSpecificAreaM2PerG, 'BET_N2'),
+      ramanIdIgRatio: null,
+      elementalComposition: '',
+      wettabilityContactAngleDeg: rec.wettingContactAngleDeg.value,
+      bulkDensityKgPerM3: null,
+      measurementConditions: '',
+      sourceCitationOrLink: rec.reference,
+      labNotes: rec.notes,
+    },
+  };
 }
 
 export function hasCathodeMaterial(id: string): boolean {
@@ -2814,10 +3667,6 @@ export function hasGdl(id: string): boolean {
 
 export function hasCathodeAssemblyPreset(id: string): boolean {
   return ASSEMBLY_PRESET_BY_ID.has(id);
-}
-
-export function getAnodeMaterial(id: string): AnodeMaterialRecord {
-  return ANODE_BY_ID.get(id) ?? ANODE_MATERIALS[0];
 }
 
 export function getCathodeMaterial(id: string): CathodeCatalystFormulationRecord {

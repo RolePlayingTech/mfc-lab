@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CustomAnodeProfileRevision } from '../../data/catalogs/customMaterials.ts';
 import { getMicrobe } from '../../data/catalogs/microbes.ts';
 import { formatCompactLocaleNumber, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
@@ -58,6 +59,8 @@ export type SweepsSubTabId = 'ab-runs' | 'sweeps' | 'matrix' | 'uncertainty' | '
 export interface SweepsCompareTabProps {
   liveConfig: SimulationConfig;
   isLiveUpdating?: boolean;
+  saveDisabled?: boolean;
+  customAnodeProfiles?: readonly CustomAnodeProfileRevision[];
   runs: SavedRun[];
   slotAId: string | null;
   slotBId: string | null;
@@ -159,6 +162,8 @@ export function resetSweepsSessionStore(): void {
 export function SweepsCompareTab({
   liveConfig,
   isLiveUpdating = false,
+  saveDisabled,
+  customAnodeProfiles = [],
   runs,
   slotAId,
   slotBId,
@@ -325,16 +330,15 @@ export function SweepsCompareTab({
     [liveConfig, param1D]
   );
 
-  // Keep membraneThicknessM input bounds synced when the active separator material changes
-  // (React render-time state adjustment pattern; avoids cascading setState inside useEffect).
-  if (syncedMembraneId !== liveConfig.membraneMaterialId) {
-    setSyncedMembraneId(liveConfig.membraneMaterialId);
-    if (param1D === 'membraneThicknessM') {
-      const nextDomain = resolveSweepParameterDomain(liveConfig, 'membraneThicknessM');
+  // Keep membraneThicknessM / anodeThicknessM input bounds & display units synced when active material changes
+  const syncedAxisKey = `${liveConfig.membraneMaterialId}|${liveConfig.anodeMaterialId}|${liveConfig.customAnodeProfile?.revisionId ?? ''}`;
+  if (syncedMembraneId !== syncedAxisKey) {
+    setSyncedMembraneId(syncedAxisKey);
+    if (param1D === 'membraneThicknessM' || param1D === 'anodeThicknessM') {
+      const nextDomain = resolveSweepParameterDomain(liveConfig, param1D);
       if (nextDomain.adjustable) {
-        const spec = ALL_SWEEP_PARAMETER_SPECS.membraneThicknessM;
-        setMin1DText(String(Number(spec.toDisplay(nextDomain.min).toPrecision(4))));
-        setMax1DText(String(Number(spec.toDisplay(nextDomain.max).toPrecision(4))));
+        setMin1DText(String(Number(nextDomain.toDisplay(nextDomain.min).toPrecision(4))));
+        setMax1DText(String(Number(nextDomain.toDisplay(nextDomain.max).toPrecision(4))));
       }
     }
   }
@@ -345,7 +349,10 @@ export function SweepsCompareTab({
         valid: false,
         minVal: Number.NaN,
         maxVal: Number.NaN,
-        error: dict.common.axisUnavailableSeparator,
+        error:
+          param1D === 'anodeThicknessM'
+            ? dict.common.axisUnavailableAnode
+            : dict.common.axisUnavailableSeparator,
       };
     }
     const minStr = min1DText.trim().replace(',', '.');
@@ -364,14 +371,14 @@ export function SweepsCompareTab({
     if (spacing1D === 'log' && (minVal <= 0 || maxVal <= 0)) {
       return { valid: false, minVal, maxVal, error: dict.common.invalidBoundsLog };
     }
-    const minSi = spec1D.fromDisplay(minVal);
-    const maxSi = spec1D.fromDisplay(maxVal);
+    const minSi = domain1D.fromDisplay(minVal);
+    const maxSi = domain1D.fromDisplay(maxVal);
     const boundLo = Math.max(spec1D.hardMin, domain1D.min);
     const boundHi = Math.min(spec1D.hardMax, domain1D.max);
     const tol = Math.max(1e-9, Math.abs(boundHi - boundLo) * 1e-6);
     if (minSi < boundLo - tol || maxSi > boundHi + tol) {
-      const loDisp = formatCompactLocaleNumber(spec1D.toDisplay(boundLo), locale);
-      const hiDisp = formatCompactLocaleNumber(spec1D.toDisplay(boundHi), locale);
+      const loDisp = formatCompactLocaleNumber(domain1D.toDisplay(boundLo), locale);
+      const hiDisp = formatCompactLocaleNumber(domain1D.toDisplay(boundHi), locale);
       return {
         valid: false,
         minVal,
@@ -379,32 +386,33 @@ export function SweepsCompareTab({
         error: dict.common.invalidBoundsDomain
           .replace('{min}', loDisp)
           .replace('{max}', hiDisp)
-          .replace('{unit}', spec1D.displayUnit),
+          .replace('{unit}', domain1D.displayUnit),
       };
     }
     return { valid: true, minVal, maxVal, error: null };
-  }, [min1DText, max1DText, spacing1D, spec1D, domain1D, dict.common, locale]);
+  }, [min1DText, max1DText, spacing1D, spec1D, domain1D, param1D, dict.common, locale]);
 
   const handleParam1DChange = (nextId: SweepAxisId) => {
     const spec = ALL_SWEEP_PARAMETER_SPECS[nextId];
     const nextDomain = resolveSweepParameterDomain(liveConfig, nextId);
-    const lo = nextId === 'membraneThicknessM' && nextDomain.adjustable ? nextDomain.min : spec.defaultMin;
-    const hi = nextId === 'membraneThicknessM' && nextDomain.adjustable ? nextDomain.max : spec.defaultMax;
+    const useDomainBounds =
+      (nextId === 'membraneThicknessM' || nextId === 'anodeThicknessM') && nextDomain.adjustable;
+    const lo = useDomainBounds ? nextDomain.min : spec.defaultMin;
+    const hi = useDomainBounds ? nextDomain.max : spec.defaultMax;
     setParam1D(nextId);
-    setMin1DText(String(Number(spec.toDisplay(lo).toPrecision(4))));
-    setMax1DText(String(Number(spec.toDisplay(hi).toPrecision(4))));
+    setMin1DText(String(Number(nextDomain.toDisplay(lo).toPrecision(4))));
+    setMax1DText(String(Number(nextDomain.toDisplay(hi).toPrecision(4))));
     setSpacing1D(spec.recommendedSpacing);
   };
 
   const handleRunSweep1D = () => {
     if (!sweep1DBoundsCheck.valid) return;
-    const spec = ALL_SWEEP_PARAMETER_SPECS[param1D];
     compute.runSweep1D(
       {
         baseConfig: liveConfig,
         parameterId: param1D,
-        min: spec.fromDisplay(sweep1DBoundsCheck.minVal),
-        max: spec.fromDisplay(sweep1DBoundsCheck.maxVal),
+        min: domain1D.fromDisplay(sweep1DBoundsCheck.minVal),
+        max: domain1D.fromDisplay(sweep1DBoundsCheck.maxVal),
         steps: Math.max(2, Math.min(41, steps1D)),
         spacing: spacing1D,
         mode: mode1D,
@@ -433,8 +441,15 @@ export function SweepsCompareTab({
     () => resolveSweepParameterDomain(liveConfig, yParam2D),
     [liveConfig, yParam2D]
   );
-  const sweep2DUnavailableError =
-    !xDomain2D.adjustable || !yDomain2D.adjustable ? dict.common.axisUnavailableSeparator : null;
+  const sweep2DUnavailableError = !xDomain2D.adjustable
+    ? xParam2D === 'anodeThicknessM'
+      ? dict.common.axisUnavailableAnode
+      : dict.common.axisUnavailableSeparator
+    : !yDomain2D.adjustable
+      ? yParam2D === 'anodeThicknessM'
+        ? dict.common.axisUnavailableAnode
+        : dict.common.axisUnavailableSeparator
+      : null;
 
   const handleRunSweep2D = () => {
     if (sweep2DUnavailableError) return;
@@ -486,10 +501,30 @@ export function SweepsCompareTab({
     );
   };
 
-  const matrixCatalogOptions = useMemo(
-    () => getBatchMatrixCatalogOptions(matrixCategory),
-    [matrixCategory]
-  );
+  const availableCustomMatrixProfiles = useMemo(() => {
+    const byId = new Map<string, CustomAnodeProfileRevision>();
+    for (const p of customAnodeProfiles) {
+      byId.set(p.profileId, p);
+    }
+    if (liveConfig.customAnodeProfile) {
+      byId.set(liveConfig.customAnodeProfile.profileId, liveConfig.customAnodeProfile);
+    }
+    return Array.from(byId.values());
+  }, [customAnodeProfiles, liveConfig.customAnodeProfile]);
+
+  const matrixCatalogOptions = useMemo(() => {
+    const baseOpts = getBatchMatrixCatalogOptions(matrixCategory);
+    if (matrixCategory !== 'anode' || availableCustomMatrixProfiles.length === 0) {
+      return baseOpts;
+    }
+    return [
+      ...availableCustomMatrixProfiles.map((p) => ({
+        id: p.profileId,
+        name: `${p.name} [${dict.matrix.customAnodesTag} · ${p.revisionId}]`,
+      })),
+      ...baseOpts,
+    ];
+  }, [matrixCategory, availableCustomMatrixProfiles, dict.matrix.customAnodesTag]);
 
   const handleMatrixCategoryChange = (cat: BatchMatrixCategory) => {
     setMatrixCategory(cat);
@@ -513,6 +548,9 @@ export function SweepsCompareTab({
         baseConfig: liveConfig,
         category: matrixCategory,
         itemIds: selectedMatrixIds,
+        ...(matrixCategory === 'anode' && availableCustomMatrixProfiles.length > 0
+          ? { customAnodeProfiles: availableCustomMatrixProfiles }
+          : {}),
         includeDynamic: matrixIncludeDynamic,
         dynamicHorizonDays: matrixHorizon,
       },
@@ -632,7 +670,7 @@ export function SweepsCompareTab({
           slotAId={slotAId}
           slotBId={slotBId}
           onSaveCurrent={onSaveCurrent}
-          saveDisabled={isLiveUpdating}
+          saveDisabled={saveDisabled ?? isLiveUpdating}
           onQuickPairCompare={onQuickPairCompare}
           onAssignA={onAssignA}
           onAssignB={onAssignB}
@@ -661,11 +699,14 @@ export function SweepsCompareTab({
                   onChange={(e) => handleParam1DChange(e.target.value as SweepAxisId)}
                   data-testid="sweep-1d-param-select"
                 >
-                  {ALL_SWEEP_PARAMETER_LIST.map((sp) => (
-                    <option key={sp.id} value={sp.id}>
-                      {dict.params[sp.id]} ({sp.displayUnit})
-                    </option>
-                  ))}
+                  {ALL_SWEEP_PARAMETER_LIST.map((sp) => {
+                    const axisUnit = resolveSweepParameterDomain(liveConfig, sp.id).displayUnit;
+                    return (
+                      <option key={sp.id} value={sp.id}>
+                        {dict.params[sp.id]} ({axisUnit})
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
 
@@ -681,7 +722,7 @@ export function SweepsCompareTab({
             <div className="sweeps-form-grid-3">
               <label className="sweeps-field">
                 <span>
-                  {dict.sweep1d.minLabel} ({spec1D.displayUnit})
+                  {dict.sweep1d.minLabel} ({domain1D.displayUnit})
                 </span>
                 <input
                   type="number"
@@ -693,7 +734,7 @@ export function SweepsCompareTab({
               </label>
               <label className="sweeps-field">
                 <span>
-                  {dict.sweep1d.maxLabel} ({spec1D.displayUnit})
+                  {dict.sweep1d.maxLabel} ({domain1D.displayUnit})
                 </span>
                 <input
                   type="number"
@@ -1107,6 +1148,12 @@ export function SweepsCompareTab({
                 {matrixResult.category === 'cathode'
                   ? dict.matrix.controlledNoticeCathode
                   : dict.matrix.controlledNoticeGeneral}
+                {matrixResult.strippedOverrides && matrixResult.strippedOverrides.length > 0 && (
+                  <div style={{ marginTop: 4 }} data-testid="matrix-stripped-overrides">
+                    {dict.matrix.strippedOverridesNotice}{' '}
+                    <code>{matrixResult.strippedOverrides.join(', ')}</code>
+                  </div>
+                )}
               </div>
 
               <ControlledMatrixChart
@@ -1147,7 +1194,7 @@ export function SweepsCompareTab({
                         t,
                         {
                           category: matrixResult.category,
-                          anodeThicknessMm: matrixResult.heldConstant.anodeThicknessM * 1000,
+                          anodeThicknessMm: row.evaluatedConfig.anodeThicknessM * 1000,
                           anodeAreaCm2: matrixResult.heldConstant.anodeAreaM2 * 1e4,
                           surfaceTreatmentId: matrixResult.heldConstant.surfaceTreatmentId,
                           gdlId: matrixResult.heldConstant.gdlId,

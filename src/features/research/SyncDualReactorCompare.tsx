@@ -3,6 +3,7 @@ import {
   getAnodeMaterial,
   getCathodeMaterial,
   getMembraneMaterial,
+  resolveAnodeThicknessDomain,
 } from '../../data/catalogs/materials.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../data/presets.ts';
 import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
@@ -60,6 +61,12 @@ function resolveDualCase(
   if (sourceId === 'live_plate_anode') {
     const cfg = cloneConfig(liveConfig);
     cfg.anodeMaterialId = 'graphite-plate';
+    cfg.customAnodeProfile = null;
+    const plateDomain = resolveAnodeThicknessDomain('graphite-plate');
+    cfg.anodeThicknessM = plateDomain.referenceThicknessM;
+    if (plateDomain.fixedState) {
+      cfg.anodeThicknessState = plateDomain.fixedState;
+    }
     return { label: dict.syncDual.sourceAltAnode, config: cfg };
   }
   if (sourceId === 'live_plain_cathode') {
@@ -135,7 +142,7 @@ function MiniTwinReactorSvg({
   const anodeThickPx = Math.max(8, Math.min(26, 8 + ((config.anodeThicknessM ?? 0.0064) / 0.03) * 18));
   const spacingPx = Math.max(36, Math.min(76, 32 + (config.electrodeSpacingM / 0.08) * 44));
   const accentColor = badge === 'A' ? 'var(--slot-a-pill)' : 'var(--slot-b-pill)';
-  const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
   const anodeName = t.research.materialLabels.anodes[anodeMat.id]?.name ?? anodeMat.name;
   const cathodeName = t.research.materialLabels.cathodes[cathodeMat.id]?.name ?? cathodeMat.name;

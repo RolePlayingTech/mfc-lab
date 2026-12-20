@@ -3,8 +3,15 @@ import {
   generateSyntheticPolarizationFixture,
   getPublishedBenchmarkById,
 } from '../../src/data/benchmarks/publishedBenchmarks.ts';
-import { ANODE_MATERIALS, GDL_CATALOG, getAnodeMaterial } from '../../src/data/catalogs/materials.ts';
+import {
+  ANODE_MATERIALS,
+  GDL_CATALOG,
+  getAnodeMaterial,
+  resolveAnodeThickness,
+  resolveAnodeThicknessDomain,
+} from '../../src/data/catalogs/materials.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import { computeMatchedMaterialComparison } from '../../src/simulation/analytics.ts';
 import {
   buildGroupEvaluationConfig,
   runBoundedCalibration,
@@ -606,5 +613,110 @@ describe('SCI-08 & SCI-10: L2 surface treatments, biochar σ_eff, geometry warni
     // Averaged temperature (25 + 31) / 2 = 28 °C = 301.15 K and averaged pH (7.0 + 7.4) / 2 = 7.2
     expect(r1000.temperatureK).toBeCloseTo(301.15, 3);
     expect(r1000.ph).toBeCloseTo(7.2, 3);
+  });
+});
+
+describe('Board #6 P1: Single-resolver anode thickness, strict override path validation & comparison isolation', () => {
+  it('enforces canonical fixed thicknesses (cloth 0.35 mm, paper 0.19 mm, plate 3.0 mm) via single resolver in L2', () => {
+    const expectedFixed: ReadonlyArray<readonly [string, number]> = [
+      ['carbon-cloth', 0.00035],
+      ['carbon-paper', 0.00019],
+      ['graphite-plate', 0.003],
+    ];
+    for (const [id, refM] of expectedFixed) {
+      const dom = resolveAnodeThicknessDomain(getAnodeMaterial(id));
+      expect(dom.adjustable).toBe(false);
+      expect(dom.referenceThicknessM).toBeCloseTo(refM, 9);
+
+      const cfg: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        fidelity: 'L2',
+        anodeMaterialId: id,
+        anodeThicknessM: 0.015, // stale non-reference thickness
+      };
+      const resolved = resolveAnodeThickness(cfg);
+      expect(resolved.effectiveThicknessM).toBeCloseTo(refM, 9);
+      expect(resolved.requestedThicknessIgnored).toBe(true);
+
+      const geom = computePorousElectrodeGeometry(cfg);
+      expect(geom.anodeThicknessM).toBeCloseTo(refM, 9);
+      expect(validateConfig(cfg).warnings).toContain('fixed_anode_thickness_reference_applied');
+    }
+
+    // Adjustable felt rejects out-of-range thickness cleanly
+    const badFelt: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L2',
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.08, // > 30 mm upper bound
+    };
+    const vBad = validateConfig(badFelt);
+    expect(vBad.valid).toBe(false);
+    expect(vBad.errors.join(' ')).toMatch(/anodeThicknessM|outside/i);
+  });
+
+  it('rejects unknown/typoed researchOverrides paths in validateConfig and manifest import', () => {
+    const badCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      researchOverrides: [
+        {
+          parameterPath: 'anode.nonExistentTypoParam',
+          overrideValue: 1.0,
+          unit: '1',
+          status: 'illustrative',
+          source: 'typo test',
+        },
+      ],
+    };
+    const v = validateConfig(badCfg);
+    expect(v.valid).toBe(false);
+    expect(v.errors.join(' ')).toMatch(/unknown researchOverrides parameterPath/i);
+
+    const imported = parseImportedManifestConfig(
+      JSON.stringify({ schemaVersion: badCfg.schemaVersion, config: badCfg }),
+      AIR_CATHODE_MFC_PRESET
+    );
+    expect(imported.ok).toBe(false);
+    expect(imported.errors.join(' ')).toMatch(/unknown researchOverrides parameterPath/i);
+  });
+
+  it('strips component-scoped researchOverrides in computeMatchedMaterialComparison while keeping unrelated overrides intact', () => {
+    const cfgWithBoth: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      anodeMaterialId: 'carbon-felt',
+      cathodeMaterialId: 'pt-c',
+      researchOverrides: [
+        {
+          parameterPath: 'anode.exchangeCurrentDensityApm2',
+          overrideValue: 0.08,
+          unit: 'A/m²',
+          status: 'illustrative',
+          source: 'anode override',
+        },
+        {
+          parameterPath: 'cathode.exchangeCurrentDensityApm2',
+          overrideValue: 0.02,
+          unit: 'A/m²',
+          status: 'illustrative',
+          source: 'cathode override',
+        },
+      ],
+    };
+
+    const anodeCmp = computeMatchedMaterialComparison(cfgWithBoth, 'anode', 'graphite-brush', 0);
+    expect(anodeCmp.strippedOverrides).toEqual(['anode.exchangeCurrentDensityApm2']);
+    expect(anodeCmp.sideA.config.researchOverrides?.map((o) => o.parameterPath)).toEqual([
+      'cathode.exchangeCurrentDensityApm2',
+    ]);
+    expect(anodeCmp.sideB.config.researchOverrides?.map((o) => o.parameterPath)).toEqual([
+      'cathode.exchangeCurrentDensityApm2',
+    ]);
+
+    const cathodeCmp = computeMatchedMaterialComparison(cfgWithBoth, 'cathode', 'mno2', 0);
+    expect(cathodeCmp.strippedOverrides).toEqual(['cathode.exchangeCurrentDensityApm2']);
+    expect(cathodeCmp.sideA.config.researchOverrides?.map((o) => o.parameterPath)).toEqual([
+      'anode.exchangeCurrentDensityApm2',
+    ]);
   });
 });

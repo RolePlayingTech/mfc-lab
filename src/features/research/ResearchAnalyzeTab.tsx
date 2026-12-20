@@ -65,7 +65,7 @@ export function ResearchAnalyzeTab({
   onCompareMaterialChange,
   onScrollToExperiment,
 }: ResearchAnalyzeTabProps) {
-  const { liveConfig: config, reference } = sim;
+  const { liveConfig: config, resolvedLiveConfig, reference, canSaveReference } = sim;
   const {
     snapshot,
     polarization,
@@ -102,30 +102,32 @@ export function ResearchAnalyzeTab({
   };
 
   const handleExportJson = () => {
+    if (!canSaveReference) return;
     const manifest: ExperimentManifest = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
       kind: 'reference',
-      config,
-      catalogProvenance: buildManifestCatalogProvenance(config),
-      ...(config.researchOverrides && config.researchOverrides.length > 0
-        ? { parameterOverrides: config.researchOverrides }
+      config: resolvedLiveConfig,
+      catalogProvenance: buildManifestCatalogProvenance(resolvedLiveConfig),
+      ...(resolvedLiveConfig.researchOverrides && resolvedLiveConfig.researchOverrides.length > 0
+        ? { parameterOverrides: resolvedLiveConfig.researchOverrides }
         : {}),
       latestSnapshot: snapshot,
       polarization,
     };
     downloadBlobSafe(
-      `mfc-lab-${config.topology}-manifest.json`,
+      `mfc-lab-${resolvedLiveConfig.topology}-manifest.json`,
       serializeSimulationJson(manifest, 2),
       'application/json'
     );
   };
 
   const handleExportPolarizationCsv = () => {
+    if (!canSaveReference) return;
     downloadBlobSafe(
-      `mfc-lab-${config.topology}-polarization.csv`,
-      formatPolarizationCsv(polarization, config, refScale),
+      `mfc-lab-${resolvedLiveConfig.topology}-polarization.csv`,
+      formatPolarizationCsv(polarization, resolvedLiveConfig, refScale),
       'text/csv'
     );
   };
@@ -566,10 +568,10 @@ export function ResearchAnalyzeTab({
 
       <section className="card">
         <div className="export-row-3">
-          <button type="button" onClick={handleExportJson}>
+          <button type="button" disabled={!canSaveReference} onClick={handleExportJson}>
             {t.research.exportJson}
           </button>
-          <button type="button" onClick={handleExportPolarizationCsv}>
+          <button type="button" disabled={!canSaveReference} onClick={handleExportPolarizationCsv}>
             {t.research.exportCsv}
           </button>
           <button type="button" onClick={() => fileInputRef.current?.click()}>

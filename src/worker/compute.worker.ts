@@ -8,6 +8,7 @@ import {
   evaluateControlledMatrixRow,
   evaluateSweep1DPoint,
   evaluateSweep2DCell,
+  finalizeControlledBatchMatrixResult,
   finalizeSweep1DResult,
   finalizeSweep2DResult,
   finalizeSyncDualCompareResult,
@@ -51,7 +52,6 @@ import {
   DEFAULT_L2_MESH_NODES,
   evaluateCircuit,
   resolveCanonicalOverridePath,
-  resolveElectrodeAreas,
 } from '../simulation/engine.ts';
 import { createL2Workspace } from '../simulation/l2PorousAnode.ts';
 import type {
@@ -292,36 +292,12 @@ function runChunkedBatchMatrix(jobId: number, request: ControlledMatrixRequest):
         return;
       }
 
-      const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(request.baseConfig);
-      const result: ControlledMatrixResult = {
-        category: request.category,
+      const result = finalizeControlledBatchMatrixResult(
+        request,
         rows,
-        heldConstant: {
-          topology: request.baseConfig.topology,
-          fidelity: request.baseConfig.fidelity,
-          externalResistanceOhm: request.baseConfig.externalResistanceOhm,
-          temperatureK: request.baseConfig.temperatureK,
-          ph: request.baseConfig.ph,
-          anodeAreaM2,
-          cathodeAreaM2,
-          electrodeSpacingM: request.baseConfig.electrodeSpacingM,
-          anodeThicknessM: request.baseConfig.anodeThicknessM,
-          electrolyteConductivitySPerM: request.baseConfig.electrolyteConductivitySPerM,
-          initialCodKgPerM3: request.baseConfig.initialCodKgPerM3,
-          gdlId: request.baseConfig.gdlId,
-          membraneMaterialId: request.baseConfig.membraneMaterialId,
-          membraneThicknessM: request.baseConfig.membraneThicknessM ?? null,
-          surfaceTreatmentId: request.baseConfig.surfaceTreatmentId,
-        },
-        controlledConditionsNotice:
-          request.category === 'cathode'
-            ? 'Strictly controlled comparison: geometry, spacing, anode, GDL, temperature, pH, conductivity, COD, and R_ext are held identical. Each coated catalyst uses its catalog reference loading L_ref (bare cathodes have L_cat=N/A).'
-            : 'Strictly controlled comparison: all operating, geometry, electrolyte, and non-varied component parameters are held 100% identical across candidates.',
-        includeDynamic: Boolean(request.includeDynamic),
-        dynamicHorizonDays: request.includeDynamic ? (request.dynamicHorizonDays ?? 30) : null,
-        aborted: false,
-        elapsedMs: Date.now() - t0,
-      };
+        false,
+        Date.now() - t0
+      );
       completeJob(jobId);
       post({ type: 'result', jobId, kind: 'batchMatrix', result });
     } catch (err) {
