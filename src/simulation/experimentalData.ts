@@ -183,6 +183,10 @@ export interface ReplicateGroup {
   readonly timeS?: number;
   readonly splitRole: SplitRole;
   readonly n: number;
+  /** Independent valid sample counts per observable for WLS weights & DoF (Issue #39) */
+  readonly nCell: number;
+  readonly nAnode: number;
+  readonly nCathode: number;
   readonly rowIndices: readonly number[];
 
   readonly voltageMeanV: number;
@@ -232,7 +236,9 @@ export type ValidationIssueCode =
   | 'UNDER_CONSTRAINED_LOAD_RANGE'
   | 'REPLICATE_COVARIATE_MISMATCH'
   | 'UNIT_AMBIGUOUS'
-  | 'POLARITY_FLIPPED';
+  | 'POLARITY_FLIPPED'
+  | 'INVALID_SPLIT_ROLE'
+  | 'MIXED_SPLIT_ROLE_CONFLICT';
 
 export interface ObservationValidationIssue {
   readonly severity: 'error' | 'warning';
@@ -252,6 +258,12 @@ export interface ObservationDataset {
   readonly issues: readonly ObservationValidationIssue[];
   readonly accepted: boolean;
   readonly contentHash: string;
+  /** True when the CSV explicitly specified calibration/validation split roles */
+  readonly hasExplicitSplitRoles: boolean;
+  /** Number of rows explicitly excluded via splitRole === 'excluded' before replicate aggregation */
+  readonly excludedRowCount: number;
+  /** Immutable snapshot of the exact column/unit mapping used to parse this dataset */
+  readonly mappingSnapshot?: CsvColumnMapping;
 }
 
 export interface ParsedCsvGrid {
@@ -480,8 +492,33 @@ export function parseRfc4180Csv(
 }
 
 /**
+ * Boundary-anchored, strictly CASE-SENSITIVE SI unit token matcher on raw CSV headers.
+ * Requires a unit delimiter before the token (never matching a bare quantity symbol like "V" or "I")
+ * and prevents 10^9x prefix confusion (MW vs mW, MA vs mA, MS vs mS, MOhm vs mOhm) as well as
+ * unanchored substring false positives (e.g. "mm" inside "summary" or "s/m" inside "mS/m").
+ */
+function hasCaseSensitiveUnitToken(raw: string, unitRegexSource: string): boolean {
+  return new RegExp(`[\\s_(\\[\\-]${unitRegexSource}(?:$|[\\s_)\\]])`).test(raw);
+}
+
+/**
+ * Matches standalone (non-density) unit tokens while rejecting compound denominators
+ * immediately following an underscore (e.g., rejects matching bare "mA" in "j_mA_L" or "uA" in "j_uA_m2").
+ */
+function hasStandaloneUnitToken(raw: string, unitRegexSource: string): boolean {
+  return new RegExp(
+    `[\\s_(\\[\\-]${unitRegexSource}(?:$|[\\s)\\]]|_(?!(?:[cm]?m[2²3³]|L\\b|l\\b|cm\\b|m\\b|s\\b)))`
+  ).test(raw);
+}
+
+function hasWordUnitToken(raw: string, wordRegexSource: string): boolean {
+  return new RegExp(`[\\s_(\\[\\-]${wordRegexSource}(?:$|[\\s_)\\]])`, 'i').test(raw);
+}
+
+/**
  * Suggests column mapping and explicit units from CSV headers without silently guessing
- * ambiguous bare headers (flags them in `ambiguousUnitColumns` so callers/UI can confirm).
+ * ambiguous bare headers or case-folded SI prefixes (flags them in `ambiguousUnitColumns`
+ * so callers/UI must confirm an explicit unit before acceptance).
  */
 export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapping {
   const ambiguous: string[] = [];
@@ -500,6 +537,7 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
   let anodePotentialColumn: string | undefined;
   let cathodePotentialColumn: string | undefined;
   let halfCellVoltageUnit: VoltageUnit | undefined;
+  let halfCellUnitAmbiguous = false;
   let temperatureColumn: string | undefined;
   let temperatureUnit: TemperatureUnit | undefined;
   let phColumn: string | undefined;
@@ -512,6 +550,20 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
   let conditionColumn: string | undefined;
   let replicateColumn: string | undefined;
   let splitColumn: string | undefined;
+
+  const parseVoltageUnitCaseSensitive = (raw: string): VoltageUnit | undefined => {
+    // Reject unsupported mega/kilo/giga/micro/ambiguous casing explicitly
+    if (hasCaseSensitiveUnitToken(raw, '(?:MV|kV|GV|uV|[µμ]V|mv)')) {
+      return undefined;
+    }
+    if (hasCaseSensitiveUnitToken(raw, 'mV') || hasWordUnitToken(raw, 'millivolts?')) {
+      return 'mV';
+    }
+    if (hasCaseSensitiveUnitToken(raw, 'V') || hasWordUnitToken(raw, 'volts?')) {
+      return 'V';
+    }
+    return undefined;
+  };
 
   for (const h of headers) {
     const raw = h.trim();
@@ -531,65 +583,84 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
       continue;
     }
 
-    // Half-cell potentials (check before whole-cell voltage!; case-sensitive SI prefix check on raw header)
+    // Half-cell potentials (check before whole-cell voltage!; strict case-sensitive SI prefix)
     if (!anodePotentialColumn && /(e_an|anode_pot|e_anode|vanode)/.test(norm)) {
       anodePotentialColumn = h;
-      if (/(?:^|[\s_([/])MV(?:$|[\s_)\]/])/.test(raw)) ambiguous.push(h);
-      else if (
-        /(?:^|[\s_([/])mV(?:$|[\s_)\]/])|_mv\b|\(mv\)/.test(raw) ||
-        /millivolt/i.test(raw)
-      )
-        halfCellVoltageUnit = 'mV';
-      else if (/_v\b|\(v\)|vs_/.test(norm)) halfCellVoltageUnit = halfCellVoltageUnit ?? 'V';
-      else ambiguous.push(h);
+      const inferredUnit = parseVoltageUnitCaseSensitive(raw);
+      if (inferredUnit) {
+        if (!halfCellUnitAmbiguous) {
+          if (halfCellVoltageUnit !== undefined && halfCellVoltageUnit !== inferredUnit) {
+            halfCellUnitAmbiguous = true;
+            halfCellVoltageUnit = undefined;
+            ambiguous.push(h);
+          } else {
+            halfCellVoltageUnit = inferredUnit;
+          }
+        }
+      } else {
+        halfCellUnitAmbiguous = true;
+        halfCellVoltageUnit = undefined;
+        ambiguous.push(h);
+      }
       continue;
     }
     if (!cathodePotentialColumn && /(e_cat|cathode_pot|e_cathode|vcathode)/.test(norm)) {
       cathodePotentialColumn = h;
-      if (/(?:^|[\s_([/])MV(?:$|[\s_)\]/])/.test(raw)) ambiguous.push(h);
-      else if (
-        /(?:^|[\s_([/])mV(?:$|[\s_)\]/])|_mv\b|\(mv\)/.test(raw) ||
-        /millivolt/i.test(raw)
-      )
-        halfCellVoltageUnit = 'mV';
-      else if (/_v\b|\(v\)|vs_/.test(norm)) halfCellVoltageUnit = halfCellVoltageUnit ?? 'V';
-      else ambiguous.push(h);
+      const inferredUnit = parseVoltageUnitCaseSensitive(raw);
+      if (inferredUnit) {
+        if (!halfCellUnitAmbiguous) {
+          if (halfCellVoltageUnit !== undefined && halfCellVoltageUnit !== inferredUnit) {
+            halfCellUnitAmbiguous = true;
+            halfCellVoltageUnit = undefined;
+            ambiguous.push(h);
+          } else {
+            halfCellVoltageUnit = inferredUnit;
+          }
+        }
+      } else {
+        halfCellUnitAmbiguous = true;
+        halfCellVoltageUnit = undefined;
+        ambiguous.push(h);
+      }
       continue;
     }
 
-    // Cell voltage (strict case-sensitive SI prefix: mV vs ambiguous MV)
-    if (!voltageColumn && /^(v|v_cell|voltage|cell_voltage|u|e_cell)/.test(norm)) {
+    // Cell voltage (strict case-sensitive SI prefix: mV vs unsupported MV/kV/uV; boundary-anchored column name)
+    if (!voltageColumn && /^(?:v|v_cell|voltage|cell_voltage|u|e_cell)(?:$|[\s_([-])/.test(norm)) {
       voltageColumn = h;
-      if (/(?:^|[\s_([/])MV(?:$|[\s_)\]/])/.test(raw)) ambiguous.push(h);
-      else if (
-        /(?:^|[\s_([/])mV(?:$|[\s_)\]/])|_mv\b|\(mv\)/.test(raw) ||
-        /millivolt/i.test(raw)
-      )
-        voltageUnit = 'mV';
-      else if (/(_v\b|\(v\)|_volt)/.test(norm)) voltageUnit = 'V';
+      const inferredUnit = parseVoltageUnitCaseSensitive(raw);
+      if (inferredUnit) voltageUnit = inferredUnit;
       else ambiguous.push(h);
       continue;
     }
 
     // External resistance (strict case-sensitive SI prefix check on raw header to prevent 10^9x mOhm/MOhm error!)
-    if (!resistanceColumn && /^(r|r_ext|rext|resistance|load|r_load)/.test(norm)) {
+    if (!resistanceColumn && /^(?:r|r_ext|rext|resistance|load|r_load)(?:$|[\s_([-])/.test(norm)) {
       resistanceColumn = h;
       if (
-        /(?:^|[\s_([/])M(?:Ω|Ohm|ohm|[_-]?[Oo]hm)(?:$|[\s_)\]/])/.test(raw) ||
+        hasCaseSensitiveUnitToken(raw, '(?:G|u|[µμ]|K)(?:Ω|[Oo]hm)') ||
+        /(?:^|[\s_([/-])(?:G|u|[µμ]|K)(?:Ω|Ohm|ohm)(?:$|[\s_)\]/])/.test(raw)
+      ) {
+        ambiguous.push(h);
+      } else if (
+        /(?:^|[\s_([/-])M(?:Ω|Ohm|ohm|[_-]?[Oo]hm)(?:$|[\s_)\]/])/.test(raw) ||
         /mega[_-]?ohm/i.test(raw)
       ) {
         resistanceUnit = 'Mohm';
       } else if (
-        /(?:^|[\s_([/])m(?:Ω|Ohm|[_-]?Ohm)(?:$|[\s_)\]/])/.test(raw) ||
+        /(?:^|[\s_([/-])m(?:Ω|Ohm|[_-]?Ohm)(?:$|[\s_)\]/])/.test(raw) ||
         /milli[_-]?ohm/i.test(raw)
       ) {
         resistanceUnit = 'mohm';
-      } else if (/(?:^|[\s_([/])[mM][_-]?(?:[oO][hH][mM])(?:$|[\s_)\]/])/.test(raw)) {
-        // Any remaining m/M-prefixed ohm casing (e.g. "mohm", "MOHM", "mOHM") is ambiguous between mΩ and MΩ: never guess 10^9x or leak to Ω!
+      } else if (/(?:^|[\s_([/-])[mM][_-]?(?:[oO][hH][mM])(?:$|[\s_)\]/])/.test(raw)) {
+        // Any remaining m/M-prefixed ohm casing (e.g. "mohm", "MOHM", "mOHM") is ambiguous between mΩ and MΩ
         ambiguous.push(h);
-      } else if (/(kohm|k_ohm|kω)/.test(norm)) {
+      } else if (
+        /(?:^|[\s_([/-])k(?:Ω|Ohm|ohm|[_-]?[Oo]hm)(?:$|[\s_)\]/])/.test(raw) ||
+        /kilo[_-]?ohm/i.test(raw)
+      ) {
         resistanceUnit = 'kohm';
-      } else if (/(ohm|ω)/.test(norm)) {
+      } else if (/(?:^|[\s_([/-])(?:Ω|Ohm|ohm)(?:$|[\s_)\]/])/.test(raw)) {
         resistanceUnit = 'ohm';
       } else {
         ambiguous.push(h);
@@ -597,28 +668,42 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
       continue;
     }
 
-    // Current or current density (case-sensitive check for ambiguous MA; supports uA / µA U+00B5 / μA U+03BC)
-    if (!currentColumn && /^(i|i_cell|current|j|j_an|j_cat|current_density)/.test(norm)) {
+    // Current or current density (strict case-sensitive SI prefix check on raw; supports u / µ U+00B5 / μ U+03BC)
+    if (
+      !currentColumn &&
+      /^(?:i|i_cell|current|j|j_an|j_cat|current_density)(?:$|[\s_([-])/.test(norm)
+    ) {
       currentColumn = h;
-      if (/(?:^|[\s_([/])MA(?:$|[\s_)\]/])/.test(raw)) {
+      // Reject unsupported mega/giga/kilo current & current-density units (MA, MA/m2, MA/cm2, kA, etc.) explicitly
+      if (
+        /(?:^|[\s_([/-])[MGk]A(?:[/_](?:c?m(?:2|²|\^2)|m(?:3|³|\^3)|[Ll]))?(?:$|[\s_)\]])/.test(
+          raw
+        )
+      ) {
         ambiguous.push(h);
-      } else if (/(ua_cm2|[µμ]a_cm2|ua\/cm2|[µμ]a\/cm[2²])/.test(norm)) {
+      } else if (hasCaseSensitiveUnitToken(raw, '(?:u|[µμ])A[/_]cm(?:2|²|\\^2)')) {
         currentUnit = 'uA/cm2';
-      } else if (/(ma_cm2|ma\/cm2|ma\/cm[2²])/.test(norm)) {
+      } else if (hasCaseSensitiveUnitToken(raw, 'mA[/_]cm(?:2|²|\\^2)')) {
         currentUnit = 'mA/cm2';
-      } else if (/(ma_m2|ma\/m2|ma\/m[2²])/.test(norm)) {
+      } else if (hasCaseSensitiveUnitToken(raw, 'mA[/_]m(?:2|²|\\^2)')) {
         currentUnit = 'mA/m2';
-      } else if (/(a_m3|a\/m3|a\/m[3³])/.test(norm)) {
+      } else if (hasCaseSensitiveUnitToken(raw, 'A[/_]m(?:3|³|\\^3)')) {
         currentUnit = 'A/m3';
-      } else if (/(a_m2|a\/m2|a\/m[2²]|apm2)/.test(norm)) {
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'A[/_]m(?:2|²|\\^2)') ||
+        hasCaseSensitiveUnitToken(raw, 'Apm2')
+      ) {
         currentUnit = 'A/m2';
       } else if (
-        /(?:^|[\s_([/])[uµμ]A(?:$|[\s_)\]/])|(?:_ua\b|\(ua\)|_[µμ]a\b|\([µμ]a\))/.test(raw)
+        // Reject unsupported micro/milli density variants (e.g. uA/m2, mA/L, mA/m3) before bare-unit match
+        hasCaseSensitiveUnitToken(raw, '(?:u|[µμ]|m)?A[/_](?:c?m(?:2|²|\\^2)|m(?:3|³|\\^3)|[Ll])')
       ) {
+        ambiguous.push(h);
+      } else if (hasStandaloneUnitToken(raw, '(?:u|[µμ])A')) {
         currentUnit = 'uA';
-      } else if (/(?:^|[\s_([/])mA(?:$|[\s_)\]/])|(?:_ma\b|\(ma\))/.test(raw)) {
+      } else if (hasStandaloneUnitToken(raw, 'mA')) {
         currentUnit = 'mA';
-      } else if (/(_a\b|\(a\))/.test(norm)) {
+      } else if (hasStandaloneUnitToken(raw, 'A')) {
         currentUnit = 'A';
       } else {
         ambiguous.push(h);
@@ -626,48 +711,116 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
       continue;
     }
 
-    // Power or power density
-    if (!powerColumn && /^(p|p_cell|power|p_dens|power_density)/.test(norm)) {
+    // Power or power density (strict case-sensitive SI prefix check on raw: MW != mW, supports uW/µW/μW)
+    if (
+      !powerColumn &&
+      /^(?:p|p_cell|power|p_dens|power_density)(?:$|[\s_([-])/.test(norm)
+    ) {
       powerColumn = h;
-      if (/(mw_cm2|mw\/cm2|mw\/cm²)/.test(norm)) powerUnit = 'mW/cm2';
-      else if (/(mw_m2|mw\/m2|mw\/m²|mwpm2)/.test(norm)) powerUnit = 'mW/m2';
-      else if (/(w_m2|w\/m2|w\/m²|wpm2)/.test(norm)) powerUnit = 'W/m2';
-      else if (/(mw_l|mw\/l)/.test(norm)) powerUnit = 'mW/L';
-      else if (/(w_m3|w\/m3|w\/m³|wpm3)/.test(norm)) powerUnit = 'W/m3';
-      else if (/(uw|µw)/.test(norm)) powerUnit = 'uW';
-      else if (/(_mw\b|\(mw\))/.test(norm)) powerUnit = 'mW';
-      else if (/(_w\b|\(w\))/.test(norm)) powerUnit = 'W';
-      else ambiguous.push(h);
+      // Reject unsupported mega/giga/kilo power & density units (MW, MW/m2, MW/cm2, MW/L, kW, etc.) explicitly
+      if (
+        /(?:^|[\s_([/-])[MGk]W(?:[/_](?:c?m(?:2|²|\^2)|m(?:3|³|\^3)|[Ll]))?(?:$|[\s_)\]])/.test(
+          raw
+        )
+      ) {
+        ambiguous.push(h);
+      } else if (hasCaseSensitiveUnitToken(raw, 'mW[/_]cm(?:2|²|\\^2)')) {
+        powerUnit = 'mW/cm2';
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'mW[/_]m(?:2|²|\\^2)') ||
+        hasCaseSensitiveUnitToken(raw, 'mWpm2')
+      ) {
+        powerUnit = 'mW/m2';
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'W[/_]m(?:2|²|\\^2)') ||
+        hasCaseSensitiveUnitToken(raw, 'Wpm2')
+      ) {
+        powerUnit = 'W/m2';
+      } else if (hasCaseSensitiveUnitToken(raw, 'mW[/_][Ll]')) {
+        powerUnit = 'mW/L';
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'W[/_]m(?:3|³|\\^3)') ||
+        hasCaseSensitiveUnitToken(raw, 'Wpm3')
+      ) {
+        powerUnit = 'W/m3';
+      } else if (
+        // Reject unsupported power density forms (uW/m2, uW/cm2, mW/m3, W/cm2, W/L, etc.) before bare-unit match
+        hasCaseSensitiveUnitToken(raw, '(?:u|[µμ]|m)?W[/_](?:c?m(?:2|²|\\^2)|m(?:3|³|\\^3)|[Ll])')
+      ) {
+        ambiguous.push(h);
+      } else if (hasStandaloneUnitToken(raw, '(?:u|[µμ])W')) {
+        powerUnit = 'uW';
+      } else if (hasStandaloneUnitToken(raw, 'mW')) {
+        powerUnit = 'mW';
+      } else if (hasStandaloneUnitToken(raw, 'W')) {
+        powerUnit = 'W';
+      } else {
+        ambiguous.push(h);
+      }
       continue;
     }
 
-    // Time
-    if (!timeColumn && /^(t|time|elapsed)/.test(norm)) {
-      timeColumn = h;
-      if (/(_d\b|day|days)/.test(norm)) timeUnit = 'd';
-      else if (/(_h\b|hr|hour)/.test(norm)) timeUnit = 'h';
-      else if (/(_min\b|minute)/.test(norm)) timeUnit = 'min';
-      else if (/(_s\b|sec)/.test(norm)) timeUnit = 's';
-      else ambiguous.push(h);
-      continue;
-    }
-
-    // COD
-    if (!codColumn && /^(cod|s_cod|substrate)/.test(norm)) {
-      codColumn = h;
-      if (/(mg_l|mg\/l|mgl)/.test(norm)) codUnit = 'mg/L';
-      else if (/(g_l|g\/l)/.test(norm)) codUnit = 'g/L';
-      else if (/(kg_m3|kg\/m3|kg\/m³)/.test(norm)) codUnit = 'kg/m3';
-      else ambiguous.push(h);
-      continue;
-    }
-
-    // Temperature
-    if (!temperatureColumn && /^(temp|temperature|t_c|t_k)/.test(norm)) {
+    // Temperature (check BEFORE time so "temp", "temperature", "T_C", "T_K", "T (°C)", "T (K)" never match "t"!)
+    if (
+      !temperatureColumn &&
+      (/^(?:temp|temperature|t_c|t_k)(?:$|[\s_([-])/.test(norm) ||
+        /^T[\s_([-]*(?:°?C|degC|K)(?:$|[\s_)\]])/.test(raw))
+    ) {
       temperatureColumn = h;
-      if (/(_k\b|\(k\))/.test(norm)) temperatureUnit = 'K';
-      else if (/(_c\b|\(c\)|°c)/.test(norm)) temperatureUnit = 'C';
+      if (hasCaseSensitiveUnitToken(raw, 'K')) temperatureUnit = 'K';
+      else if (hasCaseSensitiveUnitToken(raw, '°?C') || hasCaseSensitiveUnitToken(raw, 'degC'))
+        temperatureUnit = 'C';
       else ambiguous.push(h);
+      continue;
+    }
+
+    // Time (case-sensitive sub-second prefix guard: ms/µs/μs rejected as unsupported)
+    if (!timeColumn && /^(?:t|time|elapsed)(?:$|[\s_([-])/.test(norm)) {
+      timeColumn = h;
+      if (hasCaseSensitiveUnitToken(raw, '(?:m|u|[µμ]|M)s')) {
+        ambiguous.push(h);
+      } else if (hasCaseSensitiveUnitToken(raw, 'd') || hasWordUnitToken(raw, 'days?')) {
+        timeUnit = 'd';
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'h') ||
+        hasCaseSensitiveUnitToken(raw, 'hr') ||
+        hasWordUnitToken(raw, 'hours?')
+      ) {
+        timeUnit = 'h';
+      } else if (hasCaseSensitiveUnitToken(raw, 'min') || hasWordUnitToken(raw, 'minutes?')) {
+        timeUnit = 'min';
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 's') ||
+        hasCaseSensitiveUnitToken(raw, 'sec') ||
+        hasWordUnitToken(raw, 'seconds?')
+      ) {
+        timeUnit = 's';
+      } else {
+        ambiguous.push(h);
+      }
+      continue;
+    }
+
+    // COD (strict case-sensitive mass prefixes: reject Mg/L, ug/L, µg/L, μg/L)
+    if (!codColumn && /^(?:cod|s_cod|substrate)(?:$|[\s_([-])/.test(norm)) {
+      codColumn = h;
+      if (hasCaseSensitiveUnitToken(raw, '(?:M|u|[µμ])g[/_][Ll]')) {
+        ambiguous.push(h);
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'mg[/_][Ll]') ||
+        hasCaseSensitiveUnitToken(raw, 'mgL')
+      ) {
+        codUnit = 'mg/L';
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'g[/_][Ll]') ||
+        hasCaseSensitiveUnitToken(raw, 'gL')
+      ) {
+        codUnit = 'g/L';
+      } else if (hasCaseSensitiveUnitToken(raw, 'kg[/_]m(?:3|³|\\^3)')) {
+        codUnit = 'kg/m3';
+      } else {
+        ambiguous.push(h);
+      }
       continue;
     }
 
@@ -677,23 +830,44 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
       continue;
     }
 
-    // Conductivity
+    // Conductivity (strict case-sensitive SI prefix: MS/cm != mS/cm, mS/m != S/m, supports uS/µS/μS per cm)
     if (!conductivityColumn && /(cond|sigma)/.test(norm)) {
       conductivityColumn = h;
-      if (/(ms_cm|ms\/cm)/.test(norm)) conductivityUnit = 'mS/cm';
-      else if (/(us_cm|µs_cm|us\/cm|µs\/cm)/.test(norm)) conductivityUnit = 'uS/cm';
-      else if (/(s_m|s\/m|spm)/.test(norm)) conductivityUnit = 'S/m';
-      else ambiguous.push(h);
+      if (
+        hasCaseSensitiveUnitToken(raw, '(?:M|G|k)S[/_](?:cm|m)') ||
+        hasCaseSensitiveUnitToken(raw, '(?:m|u|[µμ])S[/_]m') ||
+        hasCaseSensitiveUnitToken(raw, 'S[/_]cm')
+      ) {
+        ambiguous.push(h);
+      } else if (hasCaseSensitiveUnitToken(raw, 'mS[/_]cm')) {
+        conductivityUnit = 'mS/cm';
+      } else if (hasCaseSensitiveUnitToken(raw, '(?:u|[µμ])S[/_]cm')) {
+        conductivityUnit = 'uS/cm';
+      } else if (
+        hasCaseSensitiveUnitToken(raw, 'S[/_]m') ||
+        hasCaseSensitiveUnitToken(raw, 'Spm')
+      ) {
+        conductivityUnit = 'S/m';
+      } else {
+        ambiguous.push(h);
+      }
       continue;
     }
 
-    // Electrode spacing
+    // Electrode spacing (strictly boundary-anchored & case-sensitive: "summary" != mm, "(M)" != m, "µm" != m)
     if (!spacingColumn && /(spacing|distance|d_ac|gap)/.test(norm)) {
       spacingColumn = h;
-      if (/(mm)/.test(norm)) spacingUnit = 'mm';
-      else if (/(cm)/.test(norm)) spacingUnit = 'cm';
-      else if (/(_m\b|\(m\))/.test(norm)) spacingUnit = 'm';
-      else ambiguous.push(h);
+      if (hasCaseSensitiveUnitToken(raw, '(?:u|[µμ]|n|k|M|d)m') || hasCaseSensitiveUnitToken(raw, 'M')) {
+        ambiguous.push(h);
+      } else if (hasCaseSensitiveUnitToken(raw, 'mm')) {
+        spacingUnit = 'mm';
+      } else if (hasCaseSensitiveUnitToken(raw, 'cm')) {
+        spacingUnit = 'cm';
+      } else if (hasCaseSensitiveUnitToken(raw, 'm')) {
+        spacingUnit = 'm';
+      } else {
+        ambiguous.push(h);
+      }
       continue;
     }
 
@@ -899,18 +1073,27 @@ function sampleMeanAndSd(values: readonly number[]): {
 
 /**
  * Aggregates accepted canonical SI points sharing identical (conditionId, externalResistanceOhm, timeS)
- * into replicate groups with exact sample mean, sample SD (n-1), min, max, and immutable rowIndices.
- * Averages numeric operating covariates across replicates and emits a warning when replicates in the
- * same group carry conflicting covariates (SCI-10).
+ * into replicate groups with exact sample mean, sample SD (n-1), min, max, immutable rowIndices,
+ * and independent per-observable sample counts (nCell, nAnode, nCathode).
+ *
+ * Scientific integrity invariants (Issue #39, AGENTS.md §3):
+ * - Explicitly `excluded` rows are filtered OUT BEFORE replicate aggregation, statistics, and covariate checks
+ *   (while preserved verbatim in `rawRows` and `canonicalPoints`).
+ * - Groups mixing `calibration` and `validation` rows at the exact same (conditionId, R_ext, timeS)
+ *   emit a severity-'error' `MIXED_SPLIT_ROLE_CONFLICT` AND are strictly segregated by role so validation
+ *   observations can NEVER leak into calibration statistics.
  */
 export function aggregateReplicates(
   points: readonly CanonicalObservationPoint[],
   issuesOut?: ObservationValidationIssue[]
 ): ReplicateGroup[] {
+  // Filter explicitly excluded rows BEFORE any replicate grouping, statistics, or covariate averaging.
+  const activePoints = points.filter((pt) => pt.splitRole !== 'excluded');
+
   const buckets = new Map<string, CanonicalObservationPoint[]>();
   const keyOrder: string[] = [];
 
-  for (const pt of points) {
+  for (const pt of activePoints) {
     const key = `${pt.conditionId}|R=${resistanceKey(pt.externalResistanceOhm)}|t=${timeKey(pt.timeS)}`;
     const existing = buckets.get(key);
     if (existing) {
@@ -953,9 +1136,11 @@ export function aggregateReplicates(
     return stat.mean;
   };
 
-  const groups: ReplicateGroup[] = [];
-  for (const key of keyOrder) {
-    const list = buckets.get(key)!;
+  const buildGroupFromList = (
+    groupKey: string,
+    list: readonly CanonicalObservationPoint[],
+    splitRole: SplitRole
+  ): ReplicateGroup => {
     const first = list[0];
     const vStat = sampleMeanAndSd(list.map((p) => p.cellVoltageV));
     const iStat = sampleMeanAndSd(list.map((p) => p.currentA));
@@ -976,24 +1161,18 @@ export function aggregateReplicates(
     const catStat = catPots.length > 0 ? sampleMeanAndSd(catPots) : null;
     const codStat = cods.length > 0 ? sampleMeanAndSd(cods) : null;
 
-    const splitRole: SplitRole = list.every((p) => p.splitRole === 'validation')
-      ? 'validation'
-      : list.every((p) => p.splitRole === 'excluded')
-        ? 'excluded'
-        : 'calibration';
-
     const temperatureK = aggregateCovariate(
       list,
-      key,
+      groupKey,
       'temperature',
       'K',
       (p) => p.temperatureK,
       0.5
     );
-    const ph = aggregateCovariate(list, key, 'pH', 'pH', (p) => p.ph, 0.1);
+    const ph = aggregateCovariate(list, groupKey, 'pH', 'pH', (p) => p.ph, 0.1);
     const conductivitySpm = aggregateCovariate(
       list,
-      key,
+      groupKey,
       'conductivity',
       'S/m',
       (p) => p.conductivitySpm,
@@ -1002,20 +1181,23 @@ export function aggregateReplicates(
     );
     const electrodeSpacingM = aggregateCovariate(
       list,
-      key,
+      groupKey,
       'electrode spacing',
       'm',
       (p) => p.electrodeSpacingM,
       1e-4
     );
 
-    groups.push({
-      groupKey: key,
+    return {
+      groupKey,
       conditionId: first.conditionId,
       externalResistanceOhm: first.externalResistanceOhm,
       timeS: first.timeS,
       splitRole,
       n: list.length,
+      nCell: list.length,
+      nAnode: anPots.length,
+      nCathode: catPots.length,
       rowIndices: list.map((p) => p.rowIndex),
 
       voltageMeanV: vStat.mean,
@@ -1045,7 +1227,32 @@ export function aggregateReplicates(
       ph,
       conductivitySpm,
       electrodeSpacingM,
-    });
+    };
+  };
+
+  const groups: ReplicateGroup[] = [];
+  for (const key of keyOrder) {
+    const list = buckets.get(key)!;
+    const calRows = list.filter((p) => p.splitRole === 'calibration');
+    const valRows = list.filter((p) => p.splitRole === 'validation');
+
+    if (calRows.length > 0 && valRows.length > 0) {
+      if (issuesOut) {
+        issuesOut.push({
+          severity: 'error',
+          code: 'MIXED_SPLIT_ROLE_CONFLICT',
+          rowIndex: valRows[0].rowIndex,
+          message: `Replicate group "${key}" mixes calibration (rows ${calRows.map((p) => p.rowIndex).join(', ')}) and validation (rows ${valRows.map((p) => p.rowIndex).join(', ')}) roles at the same condition/load/time; assign a single consistent split role per replicate group to prevent train/validation leakage.`,
+        });
+      }
+      // Keep segregated by role so validation rows can NEVER leak into calibration statistics
+      groups.push(buildGroupFromList(`${key}|split=calibration`, calRows, 'calibration'));
+      groups.push(buildGroupFromList(`${key}|split=validation`, valRows, 'validation'));
+    } else if (valRows.length > 0) {
+      groups.push(buildGroupFromList(key, valRows, 'validation'));
+    } else if (calRows.length > 0) {
+      groups.push(buildGroupFromList(key, calRows, 'calibration'));
+    }
   }
 
   return groups;
@@ -1184,6 +1391,13 @@ export function parseObservationCsv(
   const grid = parseRfc4180Csv(csvText, mapping.delimiter ?? 'auto');
   issues.push(...grid.issues);
 
+  const mappingSnapshot: CsvColumnMapping = Object.freeze({
+    ...mapping,
+    ...(mapping.ambiguousUnitColumns
+      ? { ambiguousUnitColumns: Object.freeze([...mapping.ambiguousUnitColumns]) }
+      : {}),
+  });
+
   if (!grid.ok) {
     return {
       metadata,
@@ -1195,6 +1409,9 @@ export function parseObservationCsv(
       issues,
       accepted: false,
       contentHash,
+      hasExplicitSplitRoles: false,
+      excludedRowCount: 0,
+      mappingSnapshot,
     };
   }
 
@@ -1332,6 +1549,14 @@ export function parseObservationCsv(
   }
 
   const codIdx = checkColExists(mapping.codColumn, 'codColumn', false);
+  if (codIdx >= 0 && !mapping.codUnit) {
+    issues.push({
+      severity: 'error',
+      code: 'UNIT_AMBIGUOUS',
+      column: mapping.codColumn,
+      message: 'COD unit (mg/L, g/L, or kg/m³) must be specified explicitly.',
+    });
+  }
   const anPotIdx = checkColExists(mapping.anodePotentialColumn, 'anodePotentialColumn', false);
   const catPotIdx = checkColExists(mapping.cathodePotentialColumn, 'cathodePotentialColumn', false);
 
@@ -1343,11 +1568,43 @@ export function parseObservationCsv(
         'Half-cell potential columns require an explicit reference electrode (SHE, Ag/AgCl sat. KCl, Ag/AgCl 3M KCl, or SCE).',
     });
   }
+  if ((anPotIdx >= 0 || catPotIdx >= 0) && !mapping.halfCellVoltageUnit) {
+    issues.push({
+      severity: 'error',
+      code: 'UNIT_AMBIGUOUS',
+      column: mapping.anodePotentialColumn ?? mapping.cathodePotentialColumn,
+      message: 'Half-cell potential unit (V or mV) must be specified explicitly.',
+    });
+  }
 
   const tempIdx = checkColExists(mapping.temperatureColumn, 'temperatureColumn', false);
+  if (tempIdx >= 0 && !mapping.temperatureUnit) {
+    issues.push({
+      severity: 'error',
+      code: 'UNIT_AMBIGUOUS',
+      column: mapping.temperatureColumn,
+      message: 'Temperature unit (°C or K) must be specified explicitly.',
+    });
+  }
   const phIdx = checkColExists(mapping.phColumn, 'phColumn', false);
   const condIdx = checkColExists(mapping.conductivityColumn, 'conductivityColumn', false);
+  if (condIdx >= 0 && !mapping.conductivityUnit) {
+    issues.push({
+      severity: 'error',
+      code: 'UNIT_AMBIGUOUS',
+      column: mapping.conductivityColumn,
+      message: 'Conductivity unit (S/m, mS/cm, or µS/cm) must be specified explicitly.',
+    });
+  }
   const spacingIdx = checkColExists(mapping.spacingColumn, 'spacingColumn', false);
+  if (spacingIdx >= 0 && !mapping.spacingUnit) {
+    issues.push({
+      severity: 'error',
+      code: 'UNIT_AMBIGUOUS',
+      column: mapping.spacingColumn,
+      message: 'Electrode spacing unit (m, cm, or mm) must be specified explicitly.',
+    });
+  }
   const ceIdx = checkColExists(mapping.ceColumn, 'ceColumn', false);
   const condIdIdx = checkColExists(mapping.conditionColumn, 'conditionColumn', false);
   const repIdx = checkColExists(mapping.replicateColumn, 'replicateColumn', false);
@@ -1364,6 +1621,9 @@ export function parseObservationCsv(
       issues,
       accepted: false,
       contentHash,
+      hasExplicitSplitRoles: false,
+      excludedRowCount: 0,
+      mappingSnapshot,
     };
   }
 
@@ -1387,16 +1647,30 @@ export function parseObservationCsv(
 
     let splitRole: SplitRole = 'calibration';
     if (splitIdx >= 0 && cells[splitIdx].length > 0) {
-      const sNorm = cells[splitIdx].toLowerCase();
-      if (sNorm === 'validation' || sNorm === 'val' || sNorm === 'test' || sNorm === 'held_out') {
+      const sNorm = cells[splitIdx].toLowerCase().replace(/[\s-]+/g, '_');
+      if (
+        sNorm === 'validation' ||
+        sNorm === 'val' ||
+        sNorm === 'test' ||
+        sNorm === 'held_out' ||
+        sNorm === 'holdout'
+      ) {
         splitRole = 'validation';
         hasExplicitSplitColumnValues = true;
       } else if (sNorm === 'excluded' || sNorm === 'exclude' || sNorm === 'ignore') {
         splitRole = 'excluded';
-        hasExplicitSplitColumnValues = true;
       } else if (sNorm === 'calibration' || sNorm === 'cal' || sNorm === 'train') {
         splitRole = 'calibration';
         hasExplicitSplitColumnValues = true;
+      } else {
+        issues.push({
+          severity: 'error',
+          code: 'INVALID_SPLIT_ROLE',
+          rowIndex,
+          column: mapping.splitColumn,
+          message: `Row ${rowIndex}: unrecognized split role "${cells[splitIdx]}". Use calibration/train, validation/held_out, or excluded.`,
+        });
+        rowHasError = true;
       }
     }
 
@@ -1886,14 +2160,24 @@ export function parseObservationCsv(
     }
   }
 
+  const excludedRowCount = canonicalPoints.filter((p) => p.splitRole === 'excluded').length;
   const rawGroups = aggregateReplicates(canonicalPoints, issues);
   const splitGroups = assignCalibrationValidationSplit(
     rawGroups,
     hasExplicitSplitColumnValues ? 'manual' : defaultSplitStrategy
   );
 
+  if (canonicalPoints.length > 0 && splitGroups.length === 0) {
+    issues.push({
+      severity: 'error',
+      code: 'MALFORMED_CSV',
+      message: 'All observation rows were marked excluded; at least one active calibration/validation row is required.',
+    });
+  }
+
   if (metadata.kind === 'polarization' && splitGroups.length > 0) {
     const finiteLoads = splitGroups
+      .filter((g) => g.splitRole !== 'excluded')
       .map((g) => g.externalResistanceOhm)
       .filter((r): r is number => r !== undefined && Number.isFinite(r) && r > 0);
     if (finiteLoads.length < 5) {
@@ -1915,7 +2199,10 @@ export function parseObservationCsv(
     }
   }
 
-  const accepted = !issues.some((i) => i.severity === 'error') && canonicalPoints.length > 0;
+  const accepted =
+    !issues.some((i) => i.severity === 'error') &&
+    canonicalPoints.length > 0 &&
+    splitGroups.length > 0;
 
   return {
     metadata,
@@ -1927,5 +2214,8 @@ export function parseObservationCsv(
     issues,
     accepted,
     contentHash,
+    hasExplicitSplitRoles: hasExplicitSplitColumnValues,
+    excludedRowCount,
+    mappingSnapshot,
   };
 }

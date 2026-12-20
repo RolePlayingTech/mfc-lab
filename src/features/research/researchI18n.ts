@@ -1,6 +1,7 @@
 import { getMembraneMaterial } from '../../data/catalogs/materials.ts';
 import { formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
+import type { ApplicabilityViolationDetail } from '../../simulation/calibration.ts';
 import type { ObservationValidationIssue, ValidationIssueCode } from '../../simulation/experimentalData.ts';
 import type { PhysicsCheckItem } from '../../simulation/types.ts';
 
@@ -78,6 +79,8 @@ const CSV_ISSUE_CODE_LABELS_PL: Readonly<Record<ValidationIssueCode, string>> = 
   REPLICATE_COVARIATE_MISMATCH: 'Niezgodne kowarianty w replikatach',
   UNIT_AMBIGUOUS: 'Niejednoznaczna jednostka',
   POLARITY_FLIPPED: 'Odwrócona polaryzacja',
+  INVALID_SPLIT_ROLE: 'Nieprawidłowa rola podziału',
+  MIXED_SPLIT_ROLE_CONFLICT: 'Konflikt mieszanych ról podziału',
 };
 
 export function localizeCsvIssueCode(code: ValidationIssueCode, locale: Locale): string {
@@ -137,6 +140,10 @@ export function localizeCsvValidationIssue(
       return `Jednostka w kolumnie${colSuffix} jest niejednoznaczna — potwierdź ją w sekcji mapowania jednostek poniżej.`;
     case 'POLARITY_FLIPPED':
       return 'Zastosowano odwrócenie znaku napięcia i prądu (odwrócone przewody woltomierza).';
+    case 'INVALID_SPLIT_ROLE':
+      return `${rowPrefix}Nierozpoznana rola podziału${colSuffix} — użyj calibration/train, validation/held_out lub excluded.`;
+    case 'MIXED_SPLIT_ROLE_CONFLICT':
+      return `${rowPrefix}Grupa replikatów miesza role kalibracji i walidacji dla tego samego warunku/obciążenia — przypisz jedną spójną rolę, aby uniknąć przecieku danych.`;
     default:
       return localizeNumericText(msg, locale);
   }
@@ -182,8 +189,230 @@ export function localizeCalibrationWarning(warning: string, locale: Locale): str
   if (weakValMatch) {
     return `Słabe dopasowanie na zbiorze walidacyjnym (R²_V = ${localizeNumericText(weakValMatch[1], locale)}, RMSE_V = ${localizeNumericText(weakValMatch[2], locale)} mV wobec kalibracji ${localizeNumericText(weakValMatch[3], locale)} mV); nie traktuj dopasowania jako prognozy poza tym zbiorem.`;
   }
+  const manualReassignMatch = warning.match(
+    /Imported CSV explicit split roles were reassigned by explicitly requested automatic split strategy "([^"]+)"/
+  );
+  if (manualReassignMatch) {
+    const strat =
+      manualReassignMatch[1] === 'holdout_condition'
+        ? 'wydzielenie warunku'
+        : 'naprzemienne obciążenia';
+    return `Jawne role podziału z pliku CSV zostały zastąpione przez wybraną ręcznie strategię automatyczną (${strat}).`;
+  }
   return localizeNumericText(warning, locale);
 }
+
+/**
+ * Formats an applicability domain violation detail with exact differing inputs in EN or PL
+ * using locale-aware decimal punctuation (Issue #40).
+ */
+export function localizeApplicabilityViolation(
+  detail: ApplicabilityViolationDetail,
+  locale: Locale
+): string {
+  const fmt = (v: number | undefined, digits: number) =>
+    v !== undefined && Number.isFinite(v) ? formatFixedLocale(v, digits, locale) : '—';
+
+  if (locale === 'en') {
+    return detail.messageEn;
+  }
+
+  switch (detail.kind) {
+    case 'topology':
+      return `Topologia (${String(detail.currentValue)} ≠ ${String(detail.domainValue)})`;
+    case 'fidelity':
+      return `Poziom modelu (${String(detail.currentValue)} ≠ ${String(detail.domainValue)})`;
+    case 'anode_area': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      const dom = typeof detail.domainValue === 'number' ? detail.domainValue : undefined;
+      const ratio = cur !== undefined && dom !== undefined && dom > 0 ? cur / dom : undefined;
+      return `Powierzchnia anody A_a (${fmt(cur, 2)} cm² wobec skalibrowanej ${fmt(dom, 2)} cm², ${fmt(ratio, 2)}×)`;
+    }
+    case 'cathode_area': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      const dom = typeof detail.domainValue === 'number' ? detail.domainValue : undefined;
+      const ratio = cur !== undefined && dom !== undefined && dom > 0 ? cur / dom : undefined;
+      return `Powierzchnia katody A_c (${fmt(cur, 2)} cm² wobec skalibrowanej ${fmt(dom, 2)} cm², ${fmt(ratio, 2)}×)`;
+    }
+    case 'area_ratio': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      const dom = typeof detail.domainValue === 'number' ? detail.domainValue : undefined;
+      return `Stosunek powierzchni A_c/A_a (${fmt(cur, 2)} wobec skalibrowanego ${fmt(dom, 2)})`;
+    }
+    case 'volume': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      const dom = typeof detail.domainValue === 'number' ? detail.domainValue : undefined;
+      return `Objętość reaktora V (${fmt(cur, 1)} mL wobec skalibrowanej ${fmt(dom, 1)} mL)`;
+    }
+    case 'temperature': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      return `Temperatura T (${fmt(cur, 1)} °C poza zakresem ${fmt(detail.domainMin, 1)}–${fmt(detail.domainMax, 1)} °C)`;
+    }
+    case 'ph': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      return `Odczyn pH (${fmt(cur, 1)} poza zakresem ${fmt(detail.domainMin, 1)}–${fmt(detail.domainMax, 1)})`;
+    }
+    case 'ocv_unsupported':
+      return detail.domainMin !== undefined && detail.domainMax !== undefined
+        ? `Obciążenie R_ext (OCV / ∞ Ω wykracza poza kalibrację wyłącznie na obciążeniach skończonych ${fmt(detail.domainMin, 0)}–${fmt(detail.domainMax, 0)} Ω; brak zmierzonego OCV)`
+        : 'Obciążenie R_ext (OCV / ∞ Ω nie ma potwierdzenia w danych kalibracyjnych — brak pomiaru OCV)';
+    case 'finite_load_unsupported': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      return `Obciążenie R_ext (${fmt(cur, 0)} Ω wykracza poza dane kalibracyjne zawierające wyłącznie OCV)`;
+    }
+    case 'r_ext_out_of_range': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      const hiTxt =
+        detail.domainMax !== undefined && !Number.isFinite(detail.domainMax)
+          ? 'OCV'
+          : `${fmt(detail.domainMax, 0)} Ω`;
+      return `Obciążenie R_ext (${fmt(cur, 0)} Ω poza zakresem ${fmt(detail.domainMin, 0)}–${hiTxt})`;
+    }
+    case 'spacing': {
+      const cur = typeof detail.currentValue === 'number' ? detail.currentValue : undefined;
+      return `Rozstaw elektrod (${fmt(cur, 1)} cm poza zakresem ${fmt(detail.domainMin, 1)}–${fmt(detail.domainMax, 1)} cm)`;
+    }
+  }
+}
+
+export interface ValidationExtraDictionary {
+  readonly selectUnitPlaceholder: string;
+  readonly unitConfirmRequiredBadge: string;
+  readonly halfCellVoltageUnitLabel: string;
+  readonly temperatureUnitLabel: string;
+  readonly conductivityUnitLabel: string;
+  readonly spacingUnitLabel: string;
+  readonly codUnitLabel: string;
+  readonly timeUnitLabel: string;
+  readonly splitManualLabel: string;
+  readonly splitManualUnavailableHint: string;
+  readonly excludedRowsLabel: string;
+  readonly manualSplitActiveNote: string;
+  readonly previewErrorTitle: string;
+  readonly previewCancelledMessage: string;
+  readonly previewWorkerFailedMessage: string;
+  readonly previewRetryBtn: string;
+  readonly calibrationCancelledByEditNote: string;
+  readonly reportProvenanceTitle: string;
+  readonly staleReportBadge: string;
+  readonly exportBlockedStaleNote: string;
+  readonly exportHistoricalSnapshotBtn: string;
+  readonly domainGeometryLabel: string;
+  readonly domainOcvSupportLabel: string;
+  readonly domainOcvMeasured: string;
+  readonly domainOcvFiniteOnly: string;
+  readonly domainViolationsTitle: string;
+  readonly tapInspectHint: string;
+  readonly unpinPointBtn: string;
+  readonly dataTableSummary: string;
+  readonly colCondition: string;
+  readonly colSplit: string;
+  readonly colLoad: string;
+  readonly colReplicates: string;
+  readonly colCurrentDensity: string;
+  readonly colVoltage: string;
+  readonly colPower: string;
+  readonly colObsPredVoltage: string;
+  readonly colVoltageResidual: string;
+  readonly colPowerResidual: string;
+  readonly colZScore: string;
+  readonly splitCalShort: string;
+  readonly splitValShort: string;
+  readonly ocvShort: string;
+}
+
+export const VALIDATION_EXTRA_I18N: Readonly<Record<Locale, ValidationExtraDictionary>> = {
+  en: {
+    selectUnitPlaceholder: 'Select unit…',
+    unitConfirmRequiredBadge: 'Confirm unit',
+    halfCellVoltageUnitLabel: 'Half-cell V unit',
+    temperatureUnitLabel: 'Temperature unit',
+    conductivityUnitLabel: 'Conductivity unit',
+    spacingUnitLabel: 'Spacing unit',
+    codUnitLabel: 'COD unit',
+    timeUnitLabel: 'Time unit',
+    splitManualLabel: 'Manual (CSV)',
+    splitManualUnavailableHint: 'Available when the imported CSV includes explicit calibration/validation split roles.',
+    excludedRowsLabel: 'Excluded rows',
+    manualSplitActiveNote: 'Preserving explicit calibration/validation split roles from CSV; excluded rows removed prior to replicate statistics.',
+    previewErrorTitle: 'Validation preview failed — prior results were cleared to prevent showing stale data.',
+    previewCancelledMessage: 'Validation preview job was cancelled before completing.',
+    previewWorkerFailedMessage: 'Validation preview worker encountered an error.',
+    previewRetryBtn: 'Retry Preview',
+    calibrationCancelledByEditNote: 'In-flight calibration was cancelled because inputs changed.',
+    reportProvenanceTitle: 'Report input provenance',
+    staleReportBadge: 'Stale for current inputs',
+    exportBlockedStaleNote: 'Current-session export and apply are blocked because inputs changed since this fit ran. Re-run calibration or export the original historical snapshot.',
+    exportHistoricalSnapshotBtn: 'Export Original Historical Snapshot (JSON)',
+    domainGeometryLabel: 'Geometry (A_a / A_c / V)',
+    domainOcvSupportLabel: 'OCV support',
+    domainOcvMeasured: 'Observed OCV included',
+    domainOcvFiniteOnly: 'Finite loads only (no measured OCV)',
+    domainViolationsTitle: 'Differing inputs outside calibrated domain',
+    tapInspectHint: 'Tap a point or use Tab + Arrow keys to inspect exact values.',
+    unpinPointBtn: 'Clear selection',
+    dataTableSummary: 'Accessible data table',
+    colCondition: 'Condition',
+    colSplit: 'Split',
+    colLoad: 'R_ext (Ω)',
+    colReplicates: 'n',
+    colCurrentDensity: 'j (A/m²)',
+    colVoltage: 'V ± SD (mV)',
+    colPower: 'P ± SD (mW/m²)',
+    colObsPredVoltage: 'V obs / pred (mV)',
+    colVoltageResidual: 'ΔV (mV)',
+    colPowerResidual: 'ΔP (mW/m²)',
+    colZScore: 'z',
+    splitCalShort: 'Cal',
+    splitValShort: 'Val',
+    ocvShort: 'OCV',
+  },
+  pl: {
+    selectUnitPlaceholder: 'Wybierz jednostkę…',
+    unitConfirmRequiredBadge: 'Potwierdź jednostkę',
+    halfCellVoltageUnitLabel: 'Jednostka półogniw',
+    temperatureUnitLabel: 'Jednostka temp.',
+    conductivityUnitLabel: 'Jednostka przewodn.',
+    spacingUnitLabel: 'Jednostka rozstawu',
+    codUnitLabel: 'Jednostka ChZT',
+    timeUnitLabel: 'Jednostka czasu',
+    splitManualLabel: 'Ręczny (z CSV)',
+    splitManualUnavailableHint: 'Dostępny, gdy plik CSV zawiera jawne role podziału (kalibracja/walidacja).',
+    excludedRowsLabel: 'Wykluczone wiersze',
+    manualSplitActiveNote: 'Zachowano jawne role podziału z pliku CSV; wykluczone wiersze usunięto przed statystyką replikatów.',
+    previewErrorTitle: 'Podgląd walidacji nie powiódł się — poprzednie wyniki wyczyszczono, aby nie wyświetlać nieaktualnych danych.',
+    previewCancelledMessage: 'Zadanie podglądu walidacji zostało anulowane przed zakończeniem.',
+    previewWorkerFailedMessage: 'Wątek roboczy podglądu walidacji zgłosił błąd.',
+    previewRetryBtn: 'Ponów podgląd',
+    calibrationCancelledByEditNote: 'Trwająca kalibracja została anulowana po zmianie parametrów wejściowych.',
+    reportProvenanceTitle: 'Pochodzenie wejść raportu',
+    staleReportBadge: 'Nieaktualny dla bieżących wejść',
+    exportBlockedStaleNote: 'Zastosowanie i bieżący eksport są zablokowane, ponieważ dane wejściowe zmieniły się od czasu dopasowania. Uruchom kalibrację ponownie lub wyeksportuj oryginalny zrzut historyczny.',
+    exportHistoricalSnapshotBtn: 'Eksportuj oryginalny zrzut historyczny (JSON)',
+    domainGeometryLabel: 'Geometria (A_a / A_c / V)',
+    domainOcvSupportLabel: 'Zakres OCV',
+    domainOcvMeasured: 'Uwzględniono zmierzone OCV',
+    domainOcvFiniteOnly: 'Tylko skończone obciążenia (brak pomiaru OCV)',
+    domainViolationsTitle: 'Parametry wykraczające poza skalibrowaną domenę',
+    tapInspectHint: 'Dotknij punktu lub użyj klawiszy Tab i strzałek, aby odczytać dokładne wartości.',
+    unpinPointBtn: 'Wyczyść wybór',
+    dataTableSummary: 'Dostępna tabela danych',
+    colCondition: 'Warunek',
+    colSplit: 'Podział',
+    colLoad: 'R_ext (Ω)',
+    colReplicates: 'n',
+    colCurrentDensity: 'j (A/m²)',
+    colVoltage: 'V ± SD (mV)',
+    colPower: 'P ± SD (mW/m²)',
+    colObsPredVoltage: 'V pom. / prog. (mV)',
+    colVoltageResidual: 'ΔV (mV)',
+    colPowerResidual: 'ΔP (mW/m²)',
+    colZScore: 'z',
+    splitCalShort: 'Kalib.',
+    splitValShort: 'Walid.',
+    ocvShort: 'OCV',
+  },
+};
 
 /**
  * Polish translations for membrane/separator catalogue `.note` and `scaling.rangeBasis`
