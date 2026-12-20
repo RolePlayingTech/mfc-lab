@@ -1,10 +1,10 @@
 import {
-  getAnodeMaterial,
   getCathodeMaterial,
   getDefaultGdlForTopology,
   getGdl,
   getMembraneMaterial,
   hasGdl,
+  resolveAnodeMaterial,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe } from '../data/catalogs/microbes.ts';
 import type {
@@ -344,7 +344,7 @@ export function extractSourcedUncertaintyParameters(
     return { sampled, excluded };
   }
 
-  const anode = getAnodeMaterial(config.anodeMaterialId);
+  const anode = resolveAnodeMaterial(config).record;
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
   const membrane = getMembraneMaterial(config.membraneMaterialId);

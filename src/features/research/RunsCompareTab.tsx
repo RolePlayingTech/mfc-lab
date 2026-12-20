@@ -61,7 +61,12 @@ export function RunsCompareTab({
           >
             + {t.research.runs.saveCurrent}
           </button>
-          <button type="button" onClick={onQuickPairCompare}>
+          <button
+            type="button"
+            disabled={saveDisabled}
+            title={saveDisabled ? MOBILE_COPY[locale].stickyKpi.saveWaitingTitle : undefined}
+            onClick={onQuickPairCompare}
+          >
             ⇄ {t.research.runs.quickPairCompare}
           </button>
         </div>
@@ -189,14 +194,20 @@ export function RunsCompareTab({
         ) : (
           <div className="runs-list">
             {runs.map((run) => {
-              const anode = getAnodeMaterial(run.config.anodeMaterialId);
+              const anode = getAnodeMaterial(
+                run.config.anodeMaterialId,
+                run.config.customAnodeProfile
+              );
               const cathode = getCathodeMaterial(run.config.cathodeMaterialId);
               const anodeLabel = t.research.materialLabels.anodes[anode.id]?.name ?? anode.name;
+              const customRevBadge = run.config.customAnodeProfile
+                ? ` [${run.config.customAnodeProfile.revisionId}]`
+                : '';
               const cathodeLabel =
                 t.research.materialLabels.cathodes[cathode.id]?.name ?? cathode.name;
               const isExpRun = run.kind === 'experiment' || (run.history && run.history.length > 1);
               return (
-                <div className="run-item" key={run.id}>
+                <div className="run-item" key={run.id} data-testid={`saved-run-item-${run.id}`}>
                   <div className="run-item-head">
                     <strong>{run.name}</strong>
                     <span className="pill">
@@ -208,7 +219,8 @@ export function RunsCompareTab({
                     <span className="pill">
                       {isExpRun ? t.research.runs.kindExperiment : t.research.runs.kindReference}
                     </span>{' '}
-                    {t.topologies[run.config.topology].shortName} · {anodeLabel} / {cathodeLabel}
+                    {t.topologies[run.config.topology].shortName} · {anodeLabel}
+                    {customRevBadge} / {cathodeLabel}
                     {isExpRun
                       ? ` · ${formatFixedLocale(run.snapshot.state.timeS / 86400, 1, locale)} ${t.experiment.daysUnit}`
                       : ''}

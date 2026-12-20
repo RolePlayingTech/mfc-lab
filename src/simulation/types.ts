@@ -1,3 +1,4 @@
+import type { CustomAnodeProfileRevision } from '../data/catalogs/customMaterials.ts';
 import type {
   CatalogSchemaVersion,
   ExperimentParameterOverride,
@@ -150,6 +151,13 @@ export interface SimulationConfig {
 
   /** Material & biological catalog selections (from open Messai-io catalogs) */
   anodeMaterialId: string;
+  /**
+   * Inline immutable custom anode revision (GitHub Issue #45).
+   * Required whenever `anodeMaterialId` starts with `custom-anode:` so Web Workers,
+   * SavedRuns, exported manifests, and calibration signatures stay 100% self-contained
+   * and immutable after subsequent edits or archiving in the local library.
+   */
+  customAnodeProfile?: CustomAnodeProfileRevision | null;
   cathodeMaterialId: string;
   surfaceTreatmentId: string;
   membraneMaterialId: string;
@@ -194,7 +202,7 @@ export interface SimulationConfig {
   electrodeAreaM2?: number;
   /** Electrode spacing [m] (e.g. 0.04 m = 4 cm for H-cell, 0.02 m = 2 cm for Air-Cathode) */
   electrodeSpacingM: number;
-  /** Physical anode material thickness L_a [m] (0.0002..0.030 m; strictly distinct from biofilm thickness δ_b) */
+  /** Physical anode material thickness L_a [m] (0.00015..0.030 m; strictly distinct from biofilm thickness δ_b) */
   anodeThicknessM: number;
   /** Measurement / compression state of anodeThicknessM */
   anodeThicknessState: AnodeThicknessState;
@@ -778,6 +786,9 @@ export type MatchedMaterialCompareKind = 'anode' | 'cathode';
 export interface MatchedMaterialCompareSide {
   materialId: string;
   materialName: string;
+  isCustom?: boolean;
+  customRevisionId?: string | null;
+  inheritedUnknownParameters?: readonly string[];
   catalystLoadingMgPerCm2: number | null;
   config: SimulationConfig;
   snapshot: SimulationSnapshot;
@@ -791,6 +802,8 @@ export interface MatchedMaterialCompareResult {
   baseGeneration: number;
   sideA: MatchedMaterialCompareSide;
   sideB: MatchedMaterialCompareSide;
+  /** Component-scoped researchOverrides stripped from both sides so overrides never corrupt material comparisons (#6 P1). */
+  strippedOverrides?: readonly string[];
   deltaFixedLoadPowerMWpm2: number;
   deltaFixedLoadPowerPct: number | null;
   deltaPeakPowerMWpm2: number;

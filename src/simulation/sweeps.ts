@@ -1,4 +1,9 @@
 import {
+  cloneCustomAnodeProfile,
+  type CustomAnodeProfileRevision,
+  isCustomAnodeId,
+} from '../data/catalogs/customMaterials.ts';
+import {
   ANODE_MATERIALS,
   CATHODE_CATALYST_FORMULATIONS,
   getAnodeMaterial,
@@ -6,8 +11,11 @@ import {
   getMembraneMaterial,
   hasAnodeMaterial,
   hasCathodeMaterial,
+  resolveAnodeMaterial,
+  resolveAnodeThicknessDomain,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe, hasMicrobe, MICROBE_CATALOG } from '../data/catalogs/microbes.ts';
+import { stripScopedResearchOverrides } from '../data/catalogs/provenance.ts';
 import {
   analyzePolarizationCurve,
   classifyDominantLoss,
@@ -92,7 +100,7 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     displayUnit: 'mm',
     defaultMin: 0.0005,
     defaultMax: 0.02,
-    hardMin: 0.0002,
+    hardMin: 0.00015,
     hardMax: 0.03,
     recommendedSpacing: 'linear',
     toDisplay: (v) => v * 1000,
@@ -233,12 +241,17 @@ export interface ResolvedSweepAxisDomain {
   readonly max: number;
   readonly adjustable: boolean;
   readonly displayUnit: string;
+  readonly toDisplay: (siValue: number) => number;
+  readonly fromDisplay: (displayValue: number) => number;
 }
 
 /**
- * Resolves the physically valid sweep domain for a config & sweep axis.
- * For `membraneThicknessM`, strictly respects the active separator's catalog `adjustableRangeM`
- * (e.g. Nafion 117: 51–183 µm; Porous Ceramic: 3–8.5 mm; Ultrex/membraneless: adjustable = false).
+ * Resolves the physically valid sweep domain & display unit for a config & sweep axis.
+ * - `membraneThicknessM`: respects active separator's catalog `adjustableRangeM` and uses
+ *   `mm` for millimetre-scale ceramic separators (>= 1 mm) vs `µm` for polymer membranes (#6 §3).
+ * - `anodeThicknessM`: routes through canonical `resolveAnodeThicknessDomain` so fixed-thickness
+ *   sheets/plates (`carbon-cloth`, `carbon-paper`, `graphite-plate`, fixed custom anodes) report
+ *   `adjustable: false` instead of allowing arbitrary thickness sweeps (#6 P1).
  */
 export function resolveSweepParameterDomain(
   config: SimulationConfig,
@@ -249,19 +262,47 @@ export function resolveSweepParameterDomain(
     const scaling = membrane.thickness.scaling;
     if (membrane.id !== 'membraneless' && scaling) {
       const [lo, hi] = scaling.adjustableRangeM;
+      const useMm = hi >= 1e-3;
       return {
         min: lo,
         max: hi,
         adjustable: true,
-        displayUnit: hi >= 1e-3 ? 'mm' : 'µm',
+        displayUnit: useMm ? 'mm' : 'µm',
+        toDisplay: useMm ? (v) => v * 1e3 : (v) => v * 1e6,
+        fromDisplay: useMm ? (d) => d * 1e-3 : (d) => d * 1e-6,
       };
     }
     const ref = membrane.thickness.reference.value ?? 0;
+    const useMm = ref >= 1e-3;
     return {
       min: ref,
       max: ref,
       adjustable: false,
-      displayUnit: ref >= 1e-3 ? 'mm' : 'µm',
+      displayUnit: useMm ? 'mm' : 'µm',
+      toDisplay: useMm ? (v) => v * 1e3 : (v) => v * 1e6,
+      fromDisplay: useMm ? (d) => d * 1e-3 : (d) => d * 1e-6,
+    };
+  }
+  if (parameterId === 'anodeThicknessM') {
+    const resolvedAnode = resolveAnodeMaterial(config);
+    const domain = resolvedAnode.thicknessDomain;
+    if (domain.adjustable && domain.adjustableRangeM) {
+      return {
+        min: domain.adjustableRangeM[0],
+        max: domain.adjustableRangeM[1],
+        adjustable: true,
+        displayUnit: 'mm',
+        toDisplay: (v) => v * 1e3,
+        fromDisplay: (d) => d * 1e-3,
+      };
+    }
+    return {
+      min: domain.referenceThicknessM,
+      max: domain.referenceThicknessM,
+      adjustable: false,
+      displayUnit: 'mm',
+      toDisplay: (v) => v * 1e3,
+      fromDisplay: (d) => d * 1e-3,
     };
   }
   const spec = ALL_SWEEP_PARAMETER_SPECS[parameterId];
@@ -270,6 +311,8 @@ export function resolveSweepParameterDomain(
     max: spec.hardMax,
     adjustable: true,
     displayUnit: spec.displayUnit,
+    toDisplay: spec.toDisplay,
+    fromDisplay: spec.fromDisplay,
   };
 }
 
@@ -296,7 +339,7 @@ export function applySweepParameter(
       next.electrodeSpacingM = clamped;
       break;
     case 'anodeThicknessM':
-      next.anodeThicknessM = clamped;
+      next.anodeThicknessM = domain.adjustable ? clamped : domain.min;
       break;
     case 'externalResistanceOhm':
       next.externalResistanceOhm = clamped;
@@ -405,6 +448,8 @@ export interface Sweep1DPoint {
 
 export interface Sweep1DResult<P extends SweepAxisId = SweepParameterId> {
   readonly parameterId: P;
+  /** Resolved display unit for the swept axis (e.g. 'mm' for ceramic separator vs 'µm' for Nafion). */
+  readonly displayUnit: string;
   readonly mode: SweepMode;
   readonly spacing: 'linear' | 'log';
   readonly dynamicHorizonDays: SweepDynamicHorizonDays | null;
@@ -449,7 +494,7 @@ export function evaluateSweep1DPoint<P extends SweepAxisId = SweepParameterId>(
   paramValue: number,
   index: number
 ): Sweep1DPoint {
-  const spec = ALL_SWEEP_PARAMETER_SPECS[request.parameterId];
+  const domain = resolveSweepParameterDomain(request.baseConfig, request.parameterId);
   const cfg = applySweepParameter(request.baseConfig, request.parameterId, paramValue);
   const computePol = request.computePolarization ?? request.mode === 'reference';
   const horizonDays: SweepDynamicHorizonDays = request.dynamicHorizonDays ?? 30;
@@ -501,7 +546,7 @@ export function evaluateSweep1DPoint<P extends SweepAxisId = SweepParameterId>(
   return {
     index,
     paramValue,
-    displayValue: spec.toDisplay(paramValue),
+    displayValue: domain.toDisplay(paramValue),
     voltageV: snap.outputs.voltageV,
     currentA: snap.outputs.currentA,
     currentDensityApm2: snap.outputs.currentDensityApm2,
@@ -560,8 +605,10 @@ export function finalizeSweep1DResult<P extends SweepAxisId = SweepParameterId>(
     }
   }
 
+  const domain = resolveSweepParameterDomain(request.baseConfig, request.parameterId);
   return {
     parameterId: request.parameterId,
+    displayUnit: domain.displayUnit,
     mode: request.mode,
     spacing,
     dynamicHorizonDays: request.mode === 'dynamic' ? (request.dynamicHorizonDays ?? 30) : null,
@@ -725,6 +772,8 @@ export interface Sweep2DResult<
 > {
   readonly xParam: PX;
   readonly yParam: PY;
+  readonly xDisplayUnit: string;
+  readonly yDisplayUnit: string;
   readonly metric: Sweep2DMetricId;
   readonly xValues: readonly number[];
   readonly yValues: readonly number[];
@@ -750,8 +799,8 @@ export function evaluateSweep2DCell<
   xi: number,
   yi: number
 ): Sweep2DCell {
-  const xSpec = ALL_SWEEP_PARAMETER_SPECS[request.xParam];
-  const ySpec = ALL_SWEEP_PARAMETER_SPECS[request.yParam];
+  const xDomain = resolveSweepParameterDomain(request.baseConfig, request.xParam);
+  const yDomain = resolveSweepParameterDomain(request.baseConfig, request.yParam);
   const cfg1 = applySweepParameter(request.baseConfig, request.xParam, xValue);
   const cfg = applySweepParameter(cfg1, request.yParam, yValue);
   const refState = createDevelopedReferenceState(cfg);
@@ -793,8 +842,8 @@ export function evaluateSweep2DCell<
     yi,
     xValue,
     yValue,
-    xDisplay: xSpec.toDisplay(xValue),
-    yDisplay: ySpec.toDisplay(yValue),
+    xDisplay: xDomain.toDisplay(xValue),
+    yDisplay: yDomain.toDisplay(yValue),
     metricValue,
     powerDensityMWPerM2,
     peakPowerMWPerM2,
@@ -852,8 +901,8 @@ export function finalizeSweep2DResult<
   aborted: boolean,
   elapsedMs: number
 ): Sweep2DResult<PX, PY> {
-  const xSpec = ALL_SWEEP_PARAMETER_SPECS[request.xParam];
-  const ySpec = ALL_SWEEP_PARAMETER_SPECS[request.yParam];
+  const xDomain = resolveSweepParameterDomain(request.baseConfig, request.xParam);
+  const yDomain = resolveSweepParameterDomain(request.baseConfig, request.yParam);
   let minMetric = Number.POSITIVE_INFINITY;
   let maxMetric = Number.NEGATIVE_INFINITY;
   let optimalCell: Sweep2DCell | null = null;
@@ -876,11 +925,13 @@ export function finalizeSweep2DResult<
   return {
     xParam: request.xParam,
     yParam: request.yParam,
+    xDisplayUnit: xDomain.displayUnit,
+    yDisplayUnit: yDomain.displayUnit,
     metric: request.metric,
     xValues,
     yValues,
-    xDisplayValues: xValues.map((v) => xSpec.toDisplay(v)),
-    yDisplayValues: yValues.map((v) => ySpec.toDisplay(v)),
+    xDisplayValues: xValues.map((v) => xDomain.toDisplay(v)),
+    yDisplayValues: yValues.map((v) => yDomain.toDisplay(v)),
     cells,
     minMetric: Number.isFinite(minMetric) ? minMetric : 0,
     maxMetric: Number.isFinite(maxMetric) ? maxMetric : 0,
@@ -930,6 +981,8 @@ export interface ControlledMatrixRequest {
   readonly baseConfig: SimulationConfig;
   readonly category: BatchMatrixCategory;
   readonly itemIds: readonly string[];
+  /** Optional inline custom anode profiles available when `category === 'anode'` (#45). */
+  readonly customAnodeProfiles?: readonly CustomAnodeProfileRevision[];
   readonly includeDynamic?: boolean;
   readonly dynamicHorizonDays?: SweepDynamicHorizonDays;
   readonly initialCondition?: InoculumConditionId;
@@ -985,6 +1038,8 @@ export interface ControlledMatrixResult {
   readonly rows: readonly ControlledMatrixRow[];
   readonly heldConstant: ControlledMatrixHeldConstantSummary;
   readonly controlledConditionsNotice: string;
+  /** Component-scoped researchOverrides stripped across all candidates to prevent silent corruption (#6 P1). */
+  readonly strippedOverrides: readonly string[];
   readonly includeDynamic: boolean;
   readonly dynamicHorizonDays: SweepDynamicHorizonDays | null;
   readonly aborted: boolean;
@@ -1016,18 +1071,55 @@ export function evaluateControlledMatrixRow(
   itemId: string
 ): ControlledMatrixRow {
   const cfg = cloneConfig(request.baseConfig);
+  // Strip component-scoped researchOverrides for the varied category so active overrides
+  // never silently force compared materials/microbes/substrates to share identical kinetics (#6 P1).
+  const { kept: isolatedOverrides } = stripScopedResearchOverrides(
+    cfg.researchOverrides,
+    request.category
+  );
+  cfg.researchOverrides = isolatedOverrides ? [...isolatedOverrides] : undefined;
+
   let name = itemId;
   let baselineDisclosure = 'Matched operating, geometry & auxiliary settings held identical.';
 
   switch (request.category) {
     case 'anode': {
-      if (!hasAnodeMaterial(itemId)) {
+      const customMatch =
+        isCustomAnodeId(itemId)
+          ? (request.customAnodeProfiles?.find((p) => p.profileId === itemId) ??
+            (request.baseConfig.customAnodeProfile?.profileId === itemId
+              ? request.baseConfig.customAnodeProfile
+              : null))
+          : null;
+      if (!hasAnodeMaterial(itemId, customMatch)) {
         throw new Error(`Unknown anode material id: ${itemId}`);
       }
-      const mat = getAnodeMaterial(itemId);
+      const mat = getAnodeMaterial(itemId, customMatch);
       cfg.anodeMaterialId = mat.id;
-      name = mat.name;
-      baselineDisclosure = `Shared L_a=${(cfg.anodeThicknessM * 1000).toFixed(1)} mm, A_a=${(cfg.anodeAreaM2 * 1e4).toFixed(0)} cm², treatment=${cfg.surfaceTreatmentId}`;
+      cfg.customAnodeProfile = customMatch ? cloneCustomAnodeProfile(customMatch) : null;
+      const domain = resolveAnodeThicknessDomain(mat, cfg.customAnodeProfile);
+      let thicknessTag: string;
+      if (!domain.adjustable) {
+        cfg.anodeThicknessM = domain.referenceThicknessM;
+        if (domain.fixedState) {
+          cfg.anodeThicknessState = domain.fixedState;
+        }
+        thicknessTag = `Fixed sheet reference L_a=${(cfg.anodeThicknessM * 1000).toFixed(2)} mm`;
+      } else if (
+        domain.adjustableRangeM &&
+        (cfg.anodeThicknessM < domain.adjustableRangeM[0] ||
+          cfg.anodeThicknessM > domain.adjustableRangeM[1])
+      ) {
+        cfg.anodeThicknessM = Math.min(
+          domain.adjustableRangeM[1],
+          Math.max(domain.adjustableRangeM[0], cfg.anodeThicknessM)
+        );
+        thicknessTag = `Domain-clamped L_a=${(cfg.anodeThicknessM * 1000).toFixed(1)} mm`;
+      } else {
+        thicknessTag = `Shared L_a=${(cfg.anodeThicknessM * 1000).toFixed(1)} mm`;
+      }
+      name = customMatch ? `${mat.name} (${customMatch.revisionId})` : mat.name;
+      baselineDisclosure = `${thicknessTag}, A_a=${(cfg.anodeAreaM2 * 1e4).toFixed(0)} cm², treatment=${cfg.surfaceTreatmentId}`;
       break;
     }
     case 'cathode': {
@@ -1133,6 +1225,63 @@ export function evaluateControlledMatrixRow(
 }
 
 /**
+ * Shared finalizer for controlled batch matrix results (consumed by both `runControlledBatchMatrix`
+ * and `compute.worker.ts` — eliminating `#6` §2 worker duplication).
+ */
+export function finalizeControlledBatchMatrixResult(
+  request: ControlledMatrixRequest,
+  rows: readonly ControlledMatrixRow[],
+  aborted: boolean,
+  elapsedMs: number
+): ControlledMatrixResult {
+  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(request.baseConfig);
+  const { strippedPaths } = stripScopedResearchOverrides(
+    request.baseConfig.researchOverrides,
+    request.category
+  );
+
+  const heldConstant: ControlledMatrixHeldConstantSummary = {
+    topology: request.baseConfig.topology,
+    fidelity: request.baseConfig.fidelity,
+    externalResistanceOhm: request.baseConfig.externalResistanceOhm,
+    temperatureK: request.baseConfig.temperatureK,
+    ph: request.baseConfig.ph,
+    anodeAreaM2,
+    cathodeAreaM2,
+    electrodeSpacingM: request.baseConfig.electrodeSpacingM,
+    anodeThicknessM: request.baseConfig.anodeThicknessM,
+    electrolyteConductivitySPerM: request.baseConfig.electrolyteConductivitySPerM,
+    initialCodKgPerM3: request.baseConfig.initialCodKgPerM3,
+    gdlId: request.baseConfig.gdlId,
+    membraneMaterialId: request.baseConfig.membraneMaterialId,
+    membraneThicknessM: request.baseConfig.membraneThicknessM ?? null,
+    surfaceTreatmentId: request.baseConfig.surfaceTreatmentId,
+  };
+
+  const baseNotice =
+    request.category === 'cathode'
+      ? 'Strictly controlled comparison: geometry, spacing, anode, GDL, temperature, pH, conductivity, COD, and R_ext are held identical. Each coated catalyst uses its catalog reference loading L_ref (bare cathodes have L_cat=N/A).'
+      : 'Strictly controlled comparison: all operating, geometry, electrolyte, and non-varied component parameters are held 100% identical across candidates (fixed-thickness sheets use their documented reference thickness).';
+
+  const controlledConditionsNotice =
+    strippedPaths.length > 0
+      ? `${baseNotice} Stripped ${request.category}-scoped research overrides so active overrides do not mask candidate differences: ${strippedPaths.join(', ')}.`
+      : baseNotice;
+
+  return {
+    category: request.category,
+    rows,
+    heldConstant,
+    controlledConditionsNotice,
+    strippedOverrides: strippedPaths,
+    includeDynamic: Boolean(request.includeDynamic),
+    dynamicHorizonDays: request.includeDynamic ? (request.dynamicHorizonDays ?? 30) : null,
+    aborted,
+    elapsedMs,
+  };
+}
+
+/**
  * Controlled comparison of 2–8 candidates under strictly identical operating, geometry,
  * electrolyte, and auxiliary parameters (zero hidden differences).
  */
@@ -1158,40 +1307,7 @@ export function runControlledBatchMatrix(
     hooks?.onProgress?.(i + 1, uniqueIds.length);
   }
 
-  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(request.baseConfig);
-  const heldConstant: ControlledMatrixHeldConstantSummary = {
-    topology: request.baseConfig.topology,
-    fidelity: request.baseConfig.fidelity,
-    externalResistanceOhm: request.baseConfig.externalResistanceOhm,
-    temperatureK: request.baseConfig.temperatureK,
-    ph: request.baseConfig.ph,
-    anodeAreaM2,
-    cathodeAreaM2,
-    electrodeSpacingM: request.baseConfig.electrodeSpacingM,
-    anodeThicknessM: request.baseConfig.anodeThicknessM,
-    electrolyteConductivitySPerM: request.baseConfig.electrolyteConductivitySPerM,
-    initialCodKgPerM3: request.baseConfig.initialCodKgPerM3,
-    gdlId: request.baseConfig.gdlId,
-    membraneMaterialId: request.baseConfig.membraneMaterialId,
-    membraneThicknessM: request.baseConfig.membraneThicknessM ?? null,
-    surfaceTreatmentId: request.baseConfig.surfaceTreatmentId,
-  };
-
-  const controlledConditionsNotice =
-    request.category === 'cathode'
-      ? 'Strictly controlled comparison: geometry, spacing, anode, GDL, temperature, pH, conductivity, COD, and R_ext are held identical. Each coated catalyst uses its catalog reference loading L_ref (bare cathodes have L_cat=N/A).'
-      : 'Strictly controlled comparison: all operating, geometry, electrolyte, and non-varied component parameters are held 100% identical across candidates.';
-
-  return {
-    category: request.category,
-    rows,
-    heldConstant,
-    controlledConditionsNotice,
-    includeDynamic: Boolean(request.includeDynamic),
-    dynamicHorizonDays: request.includeDynamic ? (request.dynamicHorizonDays ?? 30) : null,
-    aborted,
-    elapsedMs: Date.now() - t0,
-  };
+  return finalizeControlledBatchMatrixResult(request, rows, aborted, Date.now() - t0);
 }
 
 // ============================================================================

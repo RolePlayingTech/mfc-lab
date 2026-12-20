@@ -9,6 +9,7 @@ import {
   MEMBRANE_MATERIALS,
 } from '../../src/data/catalogs/materials.ts';
 import { MICROBE_CATALOG } from '../../src/data/catalogs/microbes.ts';
+import { CUSTOM_MATERIALS_I18N } from '../../src/features/research/customMaterialsI18n.ts';
 import {
   localizeCalibrationWarning,
   localizeCsvIssueCode,
@@ -180,17 +181,28 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     expect(dictionaries.pl.parameters.separator.thicknessSlider).toBe('Grubość separatora');
   });
 
-  it('has 100% key parity between English and Polish SWEEPS_I18N dictionaries', () => {
+  it('has 100% key parity between English and Polish SWEEPS_I18N and CUSTOM_MATERIALS_I18N dictionaries', () => {
     const enKeys = collectKeys(SWEEPS_I18N.en as unknown as Record<string, unknown>);
     const plKeys = collectKeys(SWEEPS_I18N.pl as unknown as Record<string, unknown>);
     expect(plKeys).toEqual(enKeys);
     expect(enKeys.length).toBeGreaterThan(100);
+
+    const customEnKeys = collectKeys(CUSTOM_MATERIALS_I18N.en as unknown as Record<string, unknown>);
+    const customPlKeys = collectKeys(CUSTOM_MATERIALS_I18N.pl as unknown as Record<string, unknown>);
+    expect(customPlKeys).toEqual(customEnKeys);
+    expect(customEnKeys.length).toBeGreaterThan(90);
+    expect(CUSTOM_MATERIALS_I18N.en.sectionTitle).toBe('My materials');
+    expect(CUSTOM_MATERIALS_I18N.pl.sectionTitle).toBe('Moje materiały');
   });
 
   it('enforces Polish scientific terminology and prevents known mistranslations/typos', () => {
     const plEntries = [
       ...collectStringEntries(dictionaries.pl as unknown as Record<string, unknown>, 'pl'),
       ...collectStringEntries(SWEEPS_I18N.pl as unknown as Record<string, unknown>, 'sweeps.pl'),
+      ...collectStringEntries(
+        CUSTOM_MATERIALS_I18N.pl as unknown as Record<string, unknown>,
+        'customMaterials.pl'
+      ),
     ];
     const forbiddenPatterns: ReadonlyArray<{ label: string; regex: RegExp }> = [
       { label: 'Spadek stały (must be Spadek w matrycy)', regex: /Spadek stały/i },
@@ -263,6 +275,10 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     const plEntries = [
       ...collectStringEntries(dictionaries.pl as unknown as Record<string, unknown>, 'pl'),
       ...collectStringEntries(SWEEPS_I18N.pl as unknown as Record<string, unknown>, 'sweeps.pl'),
+      ...collectStringEntries(
+        CUSTOM_MATERIALS_I18N.pl as unknown as Record<string, unknown>,
+        'customMaterials.pl'
+      ),
     ];
     for (const { path, value } of plEntries) {
       // Strip license version strings (e.g., "CC BY 4.0") before checking decimal punctuation.

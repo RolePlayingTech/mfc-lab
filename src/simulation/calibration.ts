@@ -24,11 +24,11 @@ import {
 } from '../data/benchmarks/publishedBenchmarks.ts';
 import { createL2Workspace, type L2Workspace } from './l2PorousAnode.ts';
 import {
-  getAnodeMaterial,
   getCathodeMaterial,
   getDefaultGdlForTopology,
   getGdl,
   hasGdl,
+  resolveAnodeMaterial,
 } from '../data/catalogs/materials.ts';
 import {
   CATALOG_SCHEMA_VERSION,
@@ -567,7 +567,7 @@ const CALIBRATION_PARAM_DEFS: Readonly<Record<CalibrationParameterId, Calibratio
     toPhysical: (x) => Math.pow(10, x),
     fromConfig: (cfg) => {
       const ov = resolveResearchOverrides(cfg.researchOverrides);
-      const an = getAnodeMaterial(cfg.anodeMaterialId);
+      const an = resolveAnodeMaterial(cfg).record;
       const val =
         ov.anodeExchangeCurrentDensityApm2 ??
         an.exchangeCurrentDensityApm2.value ??
@@ -2249,6 +2249,17 @@ export function buildCalibrationConfigSignature(config: SimulationConfig): strin
     seed: canonicalNumberToken(config.seed),
     provenance: config.provenance,
     anodeMaterialId: config.anodeMaterialId,
+    customAnodeProfile: config.customAnodeProfile
+      ? {
+          profileId: config.customAnodeProfile.profileId,
+          revisionId: config.customAnodeProfile.revisionId,
+          revisionNumber: config.customAnodeProfile.revisionNumber,
+          contentHash: config.customAnodeProfile.contentHash,
+          fallbackReferenceAnodeId: config.customAnodeProfile.fallbackReferenceAnodeId,
+          structureClass: config.customAnodeProfile.structureClass,
+          solverParameters: config.customAnodeProfile.solverParameters,
+        }
+      : null,
     cathodeMaterialId: config.cathodeMaterialId,
     surfaceTreatmentId: config.surfaceTreatmentId,
     membraneMaterialId: config.membraneMaterialId,

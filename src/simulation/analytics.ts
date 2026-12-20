@@ -1,10 +1,17 @@
 import {
-  getAnodeMaterial,
+  cloneCustomAnodeProfile,
+  type CustomAnodeProfileRevision,
+  isCustomAnodeId,
+} from '../data/catalogs/customMaterials.ts';
+import {
   getCathodeMaterial,
   hasAnodeMaterial,
   hasCathodeMaterial,
+  resolveAnodeMaterial,
+  resolveAnodeThicknessDomain,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe } from '../data/catalogs/microbes.ts';
+import { stripScopedResearchOverrides } from '../data/catalogs/provenance.ts';
 import { sheToAgAgClV } from './constants.ts';
 import { createL2Workspace, DEFAULT_L2_MESH_NODES } from './l2PorousAnode.ts';
 import {
@@ -158,13 +165,22 @@ export function computeSensitivityTornado(
   ];
 
   if (config.fidelity === 'L2') {
-    specs.push({
-      parameterId: 'anodeThicknessM',
-      lowLabel: '-50%',
-      highLabel: '+80%',
-      lowPower: evalPowerMW({ anodeThicknessM: Math.max(0.0002, config.anodeThicknessM * 0.5) }),
-      highPower: evalPowerMW({ anodeThicknessM: Math.min(0.03, config.anodeThicknessM * 1.8) }),
-    });
+    const resolvedAnode = resolveAnodeMaterial(config);
+    const tDomain = resolvedAnode.thicknessDomain;
+    if (tDomain.adjustable && tDomain.adjustableRangeM) {
+      const [loM, hiM] = tDomain.adjustableRangeM;
+      specs.push({
+        parameterId: 'anodeThicknessM',
+        lowLabel: '-50%',
+        highLabel: '+80%',
+        lowPower: evalPowerMW({
+          anodeThicknessM: Math.max(loM, Math.min(hiM, config.anodeThicknessM * 0.5)),
+        }),
+        highPower: evalPowerMW({
+          anodeThicknessM: Math.max(loM, Math.min(hiM, config.anodeThicknessM * 1.8)),
+        }),
+      });
+    }
   }
 
   return specs
@@ -658,6 +674,21 @@ export function diffExperimentConfig(
       category: 'structural',
       previousValue: prevOvSig,
       currentValue: currOvSig,
+    });
+  }
+
+  const prevCustomSig = experimentConfig.customAnodeProfile
+    ? `${experimentConfig.customAnodeProfile.profileId}@${experimentConfig.customAnodeProfile.revisionId}:${experimentConfig.customAnodeProfile.contentHash}`
+    : 'none';
+  const currCustomSig = liveConfig.customAnodeProfile
+    ? `${liveConfig.customAnodeProfile.profileId}@${liveConfig.customAnodeProfile.revisionId}:${liveConfig.customAnodeProfile.contentHash}`
+    : 'none';
+  if (prevCustomSig !== currCustomSig) {
+    fields.push({
+      key: 'customAnodeProfile',
+      category: 'structural',
+      previousValue: prevCustomSig,
+      currentValue: currCustomSig,
     });
   }
 
@@ -1318,6 +1349,38 @@ export function diagnoseLimitingMechanism(
   };
 }
 
+function applyMatchedAnodeSelection(
+  cfg: SimulationConfig,
+  materialId: string,
+  customProfile?: CustomAnodeProfileRevision | null
+): void {
+  cfg.anodeMaterialId = materialId;
+  if (isCustomAnodeId(materialId) && customProfile && customProfile.profileId === materialId) {
+    cfg.customAnodeProfile = cloneCustomAnodeProfile(customProfile);
+  } else if (
+    isCustomAnodeId(materialId) &&
+    cfg.customAnodeProfile &&
+    cfg.customAnodeProfile.profileId === materialId
+  ) {
+    cfg.customAnodeProfile = cloneCustomAnodeProfile(cfg.customAnodeProfile);
+  } else {
+    cfg.customAnodeProfile = null;
+  }
+
+  const domain = resolveAnodeThicknessDomain(materialId, cfg.customAnodeProfile);
+  if (!domain.adjustable) {
+    cfg.anodeThicknessM = domain.referenceThicknessM;
+    if (domain.fixedState) {
+      cfg.anodeThicknessState = domain.fixedState;
+    }
+  } else if (domain.adjustableRangeM) {
+    const [lo, hi] = domain.adjustableRangeM;
+    if (cfg.anodeThicknessM < lo || cfg.anodeThicknessM > hi) {
+      cfg.anodeThicknessM = Math.min(hi, Math.max(lo, cfg.anodeThicknessM));
+    }
+  }
+}
+
 function buildMatchedCompareSide(
   cfg: SimulationConfig,
   kind: MatchedMaterialCompareKind
@@ -1328,14 +1391,26 @@ function buildMatchedCompareSide(
   const polarizationAnalysis = analyzePolarizationCurve(refState, cfg, polarization);
   const limitingDiagnosis = diagnoseLimitingMechanism(cfg, refState, snapshot, polarization);
   const materialId = kind === 'anode' ? cfg.anodeMaterialId : cfg.cathodeMaterialId;
+  const resolvedAnode = kind === 'anode' ? resolveAnodeMaterial(cfg) : null;
   const materialName =
     kind === 'anode'
-      ? getAnodeMaterial(materialId).name
+      ? resolvedAnode!.record.name
       : getCathodeMaterial(materialId).name;
 
   return {
     materialId,
     materialName,
+    ...(kind === 'anode' && resolvedAnode?.isCustom && resolvedAnode.customProfile
+      ? {
+          isCustom: true,
+          customRevisionId: resolvedAnode.customProfile.revisionId,
+          ...(resolvedAnode.inheritedParameters.length > 0
+            ? {
+                inheritedUnknownParameters: resolvedAnode.inheritedParameters.map((p) => p.key),
+              }
+            : {}),
+        }
+      : {}),
     catalystLoadingMgPerCm2: kind === 'cathode' ? cfg.catalystLoadingMgPerCm2 : null,
     config: cloneConfig(cfg),
     snapshot,
@@ -1345,23 +1420,41 @@ function buildMatchedCompareSide(
   };
 }
 
+export interface MatchedCompareCustomOptions {
+  readonly baseCustomProfile?: CustomAnodeProfileRevision | null;
+  readonly compareCustomProfile?: CustomAnodeProfileRevision | null;
+}
+
 /**
- * Evaluates two anode materials OR two cathode catalysts under identical active configuration
- * and frozen developed-biofilm reference state, returning full whole-cell + half-cell sweeps,
- * fixed-load KPIs, peak-power (P_max, R_opt) KPIs, and limiting-mechanism diagnoses for both A & B.
+ * Evaluates two anode materials (built-in or custom) OR two cathode catalysts under identical
+ * active configuration and frozen developed-biofilm reference state, stripping component-scoped
+ * researchOverrides for the varied component (#6 P1) so active overrides never silently corrupt
+ * material comparisons.
  */
 export function computeMatchedMaterialComparison(
   baseConfig: SimulationConfig,
   kind: MatchedMaterialCompareKind,
   compareMaterialId: string,
   baseGeneration = 0,
-  baseMaterialId?: string
+  baseMaterialId?: string,
+  customOptions?: MatchedCompareCustomOptions
 ): MatchedMaterialCompareResult {
+  const resolvedBaseCustom =
+    customOptions?.baseCustomProfile !== undefined
+      ? customOptions.baseCustomProfile
+      : baseConfig.customAnodeProfile ?? null;
+  const resolvedCompareCustom =
+    customOptions?.compareCustomProfile !== undefined
+      ? customOptions.compareCustomProfile
+      : baseConfig.customAnodeProfile?.profileId === compareMaterialId
+        ? baseConfig.customAnodeProfile
+        : null;
+
   if (kind === 'anode') {
-    if (!hasAnodeMaterial(compareMaterialId)) {
+    if (!hasAnodeMaterial(compareMaterialId, resolvedCompareCustom)) {
       throw new Error(`Unknown comparison anodeMaterialId: ${compareMaterialId}`);
     }
-    if (baseMaterialId !== undefined && !hasAnodeMaterial(baseMaterialId)) {
+    if (baseMaterialId !== undefined && !hasAnodeMaterial(baseMaterialId, resolvedBaseCustom)) {
       throw new Error(`Unknown baseline anodeMaterialId: ${baseMaterialId}`);
     }
   } else {
@@ -1373,21 +1466,30 @@ export function computeMatchedMaterialComparison(
     }
   }
 
+  // Strip component-scoped overrides for the varied component so active overrides never mask material diffs (#6 P1)
+  const { kept: isolatedOverrides, strippedPaths } = stripScopedResearchOverrides(
+    baseConfig.researchOverrides,
+    kind
+  );
+
   const configA = cloneConfig(baseConfig);
+  configA.researchOverrides = isolatedOverrides ? [...isolatedOverrides] : undefined;
   if (baseMaterialId !== undefined) {
     if (kind === 'anode') {
-      configA.anodeMaterialId = baseMaterialId;
+      applyMatchedAnodeSelection(configA, baseMaterialId, resolvedBaseCustom);
     } else if (baseMaterialId !== configA.cathodeMaterialId) {
       configA.cathodeMaterialId = baseMaterialId;
       configA.cathodeAssemblyPresetId = null;
       configA.catalystLoadingMgPerCm2 =
         getCathodeMaterial(baseMaterialId).referenceLoadingMgPerCm2.value;
     }
+  } else if (kind === 'anode' && resolvedBaseCustom && configA.anodeMaterialId === resolvedBaseCustom.profileId) {
+    applyMatchedAnodeSelection(configA, configA.anodeMaterialId, resolvedBaseCustom);
   }
 
   const configB = cloneConfig(configA);
   if (kind === 'anode') {
-    configB.anodeMaterialId = compareMaterialId;
+    applyMatchedAnodeSelection(configB, compareMaterialId, resolvedCompareCustom);
   } else if (compareMaterialId !== configA.cathodeMaterialId) {
     configB.cathodeMaterialId = compareMaterialId;
     configB.cathodeAssemblyPresetId = null;
@@ -1410,6 +1512,7 @@ export function computeMatchedMaterialComparison(
     baseGeneration,
     sideA,
     sideB,
+    ...(strippedPaths.length > 0 ? { strippedOverrides: strippedPaths } : {}),
     deltaFixedLoadPowerMWpm2: pFixB - pFixA,
     deltaFixedLoadPowerPct: pFixA > 1e-6 ? ((pFixB - pFixA) / pFixA) * 100 : null,
     deltaPeakPowerMWpm2: pPeakB - pPeakA,

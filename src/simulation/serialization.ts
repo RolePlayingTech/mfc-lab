@@ -1,4 +1,9 @@
 import {
+  cloneCustomAnodeProfile,
+  type CustomAnodeProfileRevision,
+  validateCustomAnodeProfile,
+} from '../data/catalogs/customMaterials.ts';
+import {
   CATALOG_SCHEMA_VERSION,
   getAnodeMaterial,
   getCathodeMaterial,
@@ -6,6 +11,7 @@ import {
   hasAnodeMaterial,
   hasCathodeMaterial,
   hasGdl,
+  resolveAnodeThicknessDomain,
 } from '../data/catalogs/materials.ts';
 import { getDefaultSubstrateForMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
 import {
@@ -353,6 +359,28 @@ export function validateStrictCurrentSimulationConfig(
     errors.push(`${label}.cathodeAssemblyPresetId must be null or a string when provided`);
   }
 
+  let validatedCustomAnodeProfile: CustomAnodeProfileRevision | null | undefined;
+  if (raw.customAnodeProfile !== undefined) {
+    if (raw.customAnodeProfile === null) {
+      validatedCustomAnodeProfile = null;
+    } else {
+      const customCheck = validateCustomAnodeProfile(raw.customAnodeProfile, {
+        fidelity:
+          raw.fidelity === 'L0' || raw.fidelity === 'L1' || raw.fidelity === 'L2'
+            ? raw.fidelity
+            : 'L2',
+        verifyContentHash: true,
+      });
+      if (!customCheck.valid) {
+        errors.push(...customCheck.errors.map((e) => `${label}.customAnodeProfile: ${e}`));
+      } else {
+        validatedCustomAnodeProfile = cloneCustomAnodeProfile(
+          raw.customAnodeProfile as CustomAnodeProfileRevision
+        );
+      }
+    }
+  }
+
   let validatedConfigOverrides: ExperimentParameterOverride[] | undefined;
   if (raw.researchOverrides !== undefined) {
     const ovCheck = validateUntrustedOverrides(raw.researchOverrides, `${label}.researchOverrides`);
@@ -382,6 +410,9 @@ export function validateStrictCurrentSimulationConfig(
     seed: raw.seed as number,
     provenance: raw.provenance as SimulationConfig['provenance'],
     anodeMaterialId: raw.anodeMaterialId as string,
+    ...(validatedCustomAnodeProfile !== undefined
+      ? { customAnodeProfile: validatedCustomAnodeProfile }
+      : {}),
     cathodeMaterialId: raw.cathodeMaterialId as string,
     surfaceTreatmentId: raw.surfaceTreatmentId as string,
     membraneMaterialId: raw.membraneMaterialId as string,
@@ -532,17 +563,26 @@ export function migrateSimulationConfig(
         : deterministicBase.substrateType;
 
   // Material-appropriate defaults for v0.7.0 porous anode geometry (never leaking session thickness/conventions)
+  const customAnodeProfile =
+    incomingCfg.customAnodeProfile !== undefined && incomingCfg.customAnodeProfile !== null
+      ? cloneCustomAnodeProfile(incomingCfg.customAnodeProfile)
+      : incomingCfg.customAnodeProfile === null
+        ? null
+        : undefined;
+
   const resolvedAnodeId = incomingCfg.anodeMaterialId ?? deterministicBase.anodeMaterialId;
-  const anodeRec = hasAnodeMaterial(resolvedAnodeId) ? getAnodeMaterial(resolvedAnodeId) : null;
-  const defaultThicknessM =
-    anodeRec?.structureClass === 'brush' ||
-    anodeRec?.structureClass === 'felt' ||
-    anodeRec?.structureClass === 'foam' ||
-    anodeRec?.structureClass === 'granular'
-      ? 0.0064
-      : anodeRec?.structureClass === 'paper'
-        ? 0.0004
-        : 0.0012;
+  const anodeRec = hasAnodeMaterial(resolvedAnodeId, customAnodeProfile)
+    ? getAnodeMaterial(resolvedAnodeId, customAnodeProfile)
+    : null;
+  const thicknessDomain = anodeRec
+    ? resolveAnodeThicknessDomain(anodeRec, customAnodeProfile)
+    : null;
+  const defaultThicknessM = thicknessDomain
+    ? thicknessDomain.referenceThicknessM
+    : deterministicBase.anodeThicknessM;
+  const defaultThicknessState = thicknessDomain
+    ? (thicknessDomain.fixedState ?? thicknessDomain.defaultState)
+    : 'wet_uncompressed';
   const defaultCollector: SimulationConfig['anodeCollectorGeometry'] =
     anodeRec?.structureClass === 'brush' ? 'titanium_core_spine' : 'back_plate';
 
@@ -551,7 +591,7 @@ export function migrateSimulationConfig(
   const anodeThicknessState =
     incomingCfg.anodeThicknessState !== undefined
       ? incomingCfg.anodeThicknessState
-      : 'wet_uncompressed';
+      : defaultThicknessState;
   const anodeActiveFaces =
     incomingCfg.anodeActiveFaces !== undefined ? incomingCfg.anodeActiveFaces : 1;
   const anodeCollectorGeometry =
@@ -619,6 +659,7 @@ export function migrateSimulationConfig(
       incomingCfg.airSideOxygenMoleFraction ?? deterministicBase.airSideOxygenMoleFraction,
     deriveInternalResistance:
       incomingCfg.deriveInternalResistance ?? deterministicBase.deriveInternalResistance,
+    ...(customAnodeProfile !== undefined ? { customAnodeProfile } : {}),
     geometry: {
       ...deterministicBase.geometry,
       ...incomingGeom,
@@ -791,6 +832,21 @@ export function parseImportedManifestConfig(
       if (incomingRaw.geometry !== undefined && !isPlainObject(incomingRaw.geometry)) {
         errors.push('config.geometry must be a plain object when provided');
         delete sanitizedIncoming.geometry;
+      }
+      if (incomingRaw.customAnodeProfile !== undefined && incomingRaw.customAnodeProfile !== null) {
+        const customCheck = validateCustomAnodeProfile(incomingRaw.customAnodeProfile, {
+          fidelity:
+            incomingRaw.fidelity === 'L0' ||
+            incomingRaw.fidelity === 'L1' ||
+            incomingRaw.fidelity === 'L2'
+              ? incomingRaw.fidelity
+              : 'L1',
+          verifyContentHash: true,
+        });
+        if (!customCheck.valid) {
+          errors.push(...customCheck.errors.map((e) => `config.customAnodeProfile: ${e}`));
+          delete sanitizedIncoming.customAnodeProfile;
+        }
       }
       if (incomingRaw.researchOverrides !== undefined) {
         const cfgOvRes = validateUntrustedOverrides(

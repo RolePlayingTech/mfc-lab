@@ -16,10 +16,11 @@
  */
 
 import {
-  getAnodeMaterial,
+  getBuiltInPorousAnodeDefaults,
   getSurfaceTreatment,
-  hasAnodeMaterial,
   hasSurfaceTreatment,
+  resolveAnodeMaterial,
+  resolveAnodeThickness,
 } from '../data/catalogs/materials.ts';
 import type { ValueProvenanceStatus } from '../data/catalogs/provenance.ts';
 import {
@@ -41,7 +42,7 @@ import type {
 } from './types.ts';
 
 export const DEFAULT_L2_MESH_NODES = 40;
-export const ANODE_THICKNESS_MIN_M = 0.0002; // 0.2 mm
+export const ANODE_THICKNESS_MIN_M = 0.00015; // 0.15 mm (encompasses 0.19 mm Toray carbon paper)
 export const ANODE_THICKNESS_MAX_M = 0.03; // 30 mm
 const TRANSPORT_PLATEAU_FRACTION = 0.999;
 
@@ -99,113 +100,19 @@ export interface PorousElectrodeGeometry {
   readonly openPorosity: number;
 }
 
-function getMaterialPorousDefaults(
-  anodeId: string,
-  structureClass: string,
-  asrOhmM2: number,
-  bioAccessFactor: number
-): {
-  porosity: number;
-  tortuosity: number;
-  volumetricAreaM2PerM3: number;
-  effectiveConductivitySPerM: number;
-} {
-  // Material-specific physically ordered illustrative defaults (SCI-02 & SCI-08)
-  if (anodeId === 'stainless-mesh') {
-    return {
-      porosity: 0.75,
-      tortuosity: 1.4,
-      volumetricAreaM2PerM3: 1800,
-      effectiveConductivitySPerM: 2000,
-    };
-  }
-  if (anodeId === 'biochar') {
-    return {
-      porosity: 0.48,
-      tortuosity: 2.6,
-      volumetricAreaM2PerM3: 2400,
-      // Pyrolyzed biomass biochar has lower wet porous conductivity than synthetic carbon felt (6 S/m)
-      effectiveConductivitySPerM: 2.5,
-    };
-  }
-
-  switch (structureClass) {
-    case 'felt':
-      return {
-        porosity: 0.92,
-        tortuosity: 1.5,
-        volumetricAreaM2PerM3: 8000,
-        // Through-plane wet uncompressed carbon felt (~2-10 S/m illustrative; rises under compression)
-        effectiveConductivitySPerM: 6,
-      };
-    case 'brush':
-      return {
-        porosity: 0.95,
-        tortuosity: 1.35,
-        volumetricAreaM2PerM3: 7100,
-        effectiveConductivitySPerM: 120,
-      };
-    case 'foam':
-      return {
-        porosity: 0.9,
-        tortuosity: 1.45,
-        volumetricAreaM2PerM3: 9000,
-        effectiveConductivitySPerM: 150,
-      };
-    case 'cloth':
-      return {
-        porosity: 0.78,
-        tortuosity: 1.9,
-        volumetricAreaM2PerM3: 4500,
-        effectiveConductivitySPerM: 90,
-      };
-    case 'paper':
-      return {
-        porosity: 0.78,
-        tortuosity: 2.1,
-        volumetricAreaM2PerM3: 3500,
-        effectiveConductivitySPerM: 110,
-      };
-    case 'granular':
-      return {
-        porosity: 0.45,
-        tortuosity: 2.5,
-        volumetricAreaM2PerM3: 3200,
-        effectiveConductivitySPerM: 12,
-      };
-    case 'coated': {
-      const asrScale = 0.00015 / Math.max(2e-5, asrOhmM2);
-      return {
-        porosity: 0.75,
-        tortuosity: 1.8,
-        volumetricAreaM2PerM3: Math.round(4800 * Math.max(0.6, Math.min(1.5, bioAccessFactor / 2.5))),
-        effectiveConductivitySPerM: Math.min(600, Math.max(40, 140 * asrScale)),
-      };
-    }
-    case 'planar':
-    default:
-      return {
-        porosity: 0.0,
-        tortuosity: 2.8,
-        volumetricAreaM2PerM3: 0,
-        effectiveConductivitySPerM: 500,
-      };
-  }
-}
-
 /**
- * Resolves porous anode transport/conduction coefficients from the versioned material catalog,
- * compression state, anode surface treatment, and experiment-local research overrides,
- * keeping every epistemic provenance status strictly transparent.
+ * Resolves porous anode transport/conduction coefficients from the canonical anode resolver
+ * (built-in catalog or inline immutable custom anode revision), compression state, anode surface
+ * treatment, and experiment-local research overrides, keeping every epistemic provenance status transparent.
  */
 export function resolveAnodePorousProperties(
   config: SimulationConfig,
   overrides: PorousAnodeOverrideValues = {}
 ): ResolvedAnodePorousProperties {
-  const anode = hasAnodeMaterial(config.anodeMaterialId)
-    ? getAnodeMaterial(config.anodeMaterialId)
-    : getAnodeMaterial('carbon-felt');
-  const defaults = getMaterialPorousDefaults(
+  const resolvedMat = resolveAnodeMaterial(config);
+  const anode = resolvedMat.record;
+  const resolvedThickness = resolveAnodeThickness(config);
+  const defaults = getBuiltInPorousAnodeDefaults(
     anode.id,
     anode.structureClass,
     anode.areaSpecificResistanceOhmM2.value ?? 0.0005,
@@ -233,8 +140,12 @@ export function resolveAnodePorousProperties(
         ? anode.porosity.status
         : 'illustrative';
 
-  const baselineTortuosity = defaults.tortuosity;
-  const tortuosityStatus: ValueProvenanceStatus = 'illustrative';
+  const baselineTortuosity =
+    resolvedMat.customTortuosity !== null ? resolvedMat.customTortuosity : defaults.tortuosity;
+  const tortuosityStatus: ValueProvenanceStatus =
+    overrides.anodeTortuosity !== undefined
+      ? 'illustrative'
+      : resolvedMat.customTortuosityStatus ?? 'illustrative';
 
   const catalogVolArea = anode.volumetricSurfaceAreaM2PerM3.value;
   const baselineVolumetricAreaM2PerM3 =
@@ -284,7 +195,7 @@ export function resolveAnodePorousProperties(
   // Compression state coupling (explicitly illustrative unless overridden directly).
   // Only porous compressible media (porosity > 2%) respond to clamping compression;
   // impermeable dense planar solids (e.g. graphite-plate, porosity === 0) are invariant.
-  const thicknessState: AnodeThicknessState = config.anodeThicknessState ?? 'wet_uncompressed';
+  const thicknessState: AnodeThicknessState = resolvedThickness.effectiveThicknessState;
   if (thicknessState === 'compressed_in_cell' && porosity > 0.02) {
     if (overrides.anodePorosity === undefined && porosity > 0.1) {
       porosity = Math.max(0.15, 1 - (1 - porosity) * 1.35);
@@ -320,7 +231,8 @@ export function resolveAnodePorousProperties(
 
 /**
  * Computes explicit solid material displacement volume, liquid working volume,
- * and active-surface-to-cathode gap under `config.gapConvention`.
+ * and active-surface-to-cathode gap under `config.gapConvention`, routing anode thickness
+ * strictly through canonical `resolveAnodeThickness(config)`.
  */
 export function computePorousElectrodeGeometry(
   config: SimulationConfig,
@@ -329,9 +241,8 @@ export function computePorousElectrodeGeometry(
   const anodeAreaM2 = Number.isFinite(config.anodeAreaM2)
     ? config.anodeAreaM2
     : (config.electrodeAreaM2 ?? 0.0025);
-  const anodeThicknessM = Number.isFinite(config.anodeThicknessM)
-    ? Math.max(ANODE_THICKNESS_MIN_M, config.anodeThicknessM)
-    : 0.0064;
+  const resolvedThickness = resolveAnodeThickness(config);
+  const anodeThicknessM = Math.max(ANODE_THICKNESS_MIN_M, resolvedThickness.effectiveThicknessM);
   const props = resolveAnodePorousProperties(config, overrides);
   const openPorosity = props.porosity;
 

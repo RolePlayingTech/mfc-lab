@@ -1,3 +1,4 @@
+import { validateCustomAnodeProfile } from '../data/catalogs/customMaterials.ts';
 import { CATALOG_SCHEMA_VERSION } from '../data/catalogs/materials.ts';
 import type {
   CatalogSchemaVersion,
@@ -1198,6 +1199,24 @@ export function validateAndMigrateProtocolManifest(
         if (rawInitialCfg.geometry !== undefined && !isPlainObject(rawInitialCfg.geometry)) {
           errors.push('initialConfig.geometry must be a plain object when provided');
           delete sanitizedRaw.geometry;
+        }
+        if (
+          rawInitialCfg.customAnodeProfile !== undefined &&
+          rawInitialCfg.customAnodeProfile !== null
+        ) {
+          const customCheck = validateCustomAnodeProfile(rawInitialCfg.customAnodeProfile, {
+            fidelity:
+              rawInitialCfg.fidelity === 'L0' ||
+              rawInitialCfg.fidelity === 'L1' ||
+              rawInitialCfg.fidelity === 'L2'
+                ? rawInitialCfg.fidelity
+                : 'L1',
+            verifyContentHash: true,
+          });
+          if (!customCheck.valid) {
+            errors.push(...customCheck.errors.map((e) => `initialConfig.customAnodeProfile: ${e}`));
+            delete sanitizedRaw.customAnodeProfile;
+          }
         }
         if (rawInitialCfg.researchOverrides !== undefined) {
           const cfgOvRes = validateUntrustedOverrides(

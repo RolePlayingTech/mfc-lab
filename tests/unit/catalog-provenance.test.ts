@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BUILT_IN_ANODE_MATERIAL_IDS } from '../../src/data/catalogs/customMaterials.ts';
 import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
@@ -252,7 +253,12 @@ describe('Issue #3 — Versioned typed SI provenance catalogue schema (v1.0.0)',
     expect(MICROBE_CATALOG.slice(1).every((m) => m.inoculumType === 'pure_culture')).toBe(true);
   });
 
-  it('validates ExperimentParameterOverride contracts strictly', () => {
+  it('validates ExperimentParameterOverride contracts strictly and keeps BUILT_IN_ANODE_MATERIAL_IDS synced', () => {
+    // Parity guard between customMaterials.ts and materials.ts
+    expect([...BUILT_IN_ANODE_MATERIAL_IDS].sort()).toEqual(
+      ANODE_MATERIALS.map((m) => m.id).sort()
+    );
+
     const validOverride: ExperimentParameterOverride = {
       parameterPath: 'cathode.transferCoefficientAlpha',
       overrideValue: 0.62,
@@ -275,6 +281,15 @@ describe('Issue #3 — Versioned typed SI provenance catalogue schema (v1.0.0)',
       source: '   ',
     };
     expect(validateExperimentParameterOverride(missingSource).length).toBeGreaterThan(0);
+
+    // #6 P1: Unknown / typoed research override paths MUST be rejected cleanly
+    const unknownPath: ExperimentParameterOverride = {
+      ...validOverride,
+      parameterPath: 'cathode.typoNonExistentField',
+    };
+    const unknownErrs = validateExperimentParameterOverride(unknownPath);
+    expect(unknownErrs.length).toBeGreaterThan(0);
+    expect(unknownErrs.join(' ')).toMatch(/unknown researchOverrides parameterPath/i);
   });
 });
 

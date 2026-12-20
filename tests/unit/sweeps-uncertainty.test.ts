@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getAnodeMaterial, getGdl } from '../../src/data/catalogs/materials.ts';
+import {
+  createCustomAnodeProfile,
+  ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES,
+} from '../../src/data/catalogs/customMaterials.ts';
+import {
+  getAnodeMaterial,
+  getGdl,
+  resolveAnodeThicknessDomain,
+} from '../../src/data/catalogs/materials.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
 import {
   formatControlledMatrixCsv,
@@ -10,6 +18,7 @@ import {
 } from '../../src/features/shared/exportUtils.ts';
 import { cloneConfig } from '../../src/simulation/engine.ts';
 import {
+  resolveSweepParameterDomain,
   runControlledBatchMatrix,
   runSweep1D,
   runSweep2D,
@@ -165,7 +174,14 @@ describe('Issue #10 — 1D/2D Parameter Sweeps, Controlled Matrix, Sourced Uncer
       expect(row.evaluatedConfig.anodeAreaM2).toBe(base.anodeAreaM2);
       expect(row.evaluatedConfig.cathodeAreaM2).toBe(base.cathodeAreaM2);
       expect(row.evaluatedConfig.electrodeSpacingM).toBe(base.electrodeSpacingM);
-      expect(row.evaluatedConfig.anodeThicknessM).toBe(base.anodeThicknessM);
+      // #6 P1 single-resolver thickness law: fixed-thickness sheets/plates enforce canonical reference thickness
+      const domain = resolveAnodeThicknessDomain(getAnodeMaterial(row.id));
+      if (domain.adjustable) {
+        expect(row.evaluatedConfig.anodeThicknessM).toBe(base.anodeThicknessM);
+      } else {
+        expect(row.evaluatedConfig.anodeThicknessM).toBeCloseTo(domain.referenceThicknessM, 9);
+        expect(row.baselineDisclosure).toContain('Fixed sheet reference L_a=');
+      }
       expect(row.evaluatedConfig.electrolyteConductivitySPerM).toBe(
         base.electrolyteConductivitySPerM
       );
@@ -194,6 +210,121 @@ describe('Issue #10 — 1D/2D Parameter Sweeps, Controlled Matrix, Sourced Uncer
 
     const matrixCsv = formatControlledMatrixCsv(cathodeMatrix);
     expect(matrixCsv).toContain('fixed_power_anode_mW_m2');
+  });
+
+  it('fixes ceramic separator sweep display units (mm vs µm), guards fixed-thickness anode sweeps, strips component-scoped overrides & supports custom anodes in batch matrix (#6 P1 / #45)', () => {
+    // 1. Ceramic terracotta separator uses mm displayUnit (not 3000–8500 µm)
+    const ceramicCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      membraneMaterialId: 'ceramic-terracotta',
+      membraneThicknessM: 0.004,
+    };
+    const cerDom = resolveSweepParameterDomain(ceramicCfg, 'membraneThicknessM');
+    expect(cerDom.adjustable).toBe(true);
+    expect(cerDom.displayUnit).toBe('mm');
+    expect(cerDom.toDisplay(cerDom.min)).toBeCloseTo(3.0, 6);
+    expect(cerDom.toDisplay(cerDom.max)).toBeCloseTo(8.5, 6);
+
+    const cer1d = runSweep1D({
+      baseConfig: ceramicCfg,
+      parameterId: 'membraneThicknessM',
+      min: cerDom.min,
+      max: cerDom.max,
+      steps: 4,
+      mode: 'reference',
+      computePolarization: false,
+    });
+    expect(cer1d.displayUnit).toBe('mm');
+    expect(cer1d.points[0].displayValue).toBeCloseTo(3.0, 6);
+    expect(cer1d.points[3].displayValue).toBeCloseTo(8.5, 6);
+
+    const cer2d = runSweep2D({
+      baseConfig: ceramicCfg,
+      xParam: 'membraneThicknessM',
+      xMin: cerDom.min,
+      xMax: cerDom.max,
+      xSteps: 3,
+      yParam: 'electrodeSpacingM',
+      yMin: 0.01,
+      yMax: 0.04,
+      ySteps: 3,
+      metric: 'powerDensityMWPerM2',
+    });
+    expect(cer2d.xDisplayUnit).toBe('mm');
+    expect(cer2d.xDisplayValues[0]).toBeCloseTo(3.0, 6);
+    expect(cer2d.xDisplayValues[2]).toBeCloseTo(8.5, 6);
+
+    // Nafion 117 stays µm
+    const nafionCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      membraneMaterialId: 'nafion-117',
+      membraneThicknessM: 183e-6,
+    };
+    const nafDom = resolveSweepParameterDomain(nafionCfg, 'membraneThicknessM');
+    expect(nafDom.displayUnit).toBe('µm');
+    expect(nafDom.toDisplay(nafDom.min)).toBeCloseTo(51, 4);
+
+    // 2. Fixed-thickness anodes are non-adjustable in sweep domain
+    for (const fixedId of ['carbon-cloth', 'carbon-paper', 'graphite-plate']) {
+      const dom = resolveSweepParameterDomain(
+        {
+          ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+          fidelity: 'L2',
+          anodeMaterialId: fixedId,
+        },
+        'anodeThicknessM'
+      );
+      expect(dom.adjustable).toBe(false);
+    }
+    const feltDom = resolveSweepParameterDomain(
+      {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        fidelity: 'L2',
+        anodeMaterialId: 'carbon-felt',
+      },
+      'anodeThicknessM'
+    );
+    expect(feltDom.adjustable).toBe(true);
+
+    // 3. Controlled batch matrix strips anode overrides when comparing anodes & evaluates custom anodes
+    const customRev = createCustomAnodeProfile(
+      ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('en')
+    );
+    const baseWithOverrides = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L2' as const,
+      researchOverrides: [
+        {
+          parameterPath: 'anode.exchangeCurrentDensityApm2',
+          overrideValue: 0.05,
+          unit: 'A/m²',
+          status: 'illustrative' as const,
+          source: 'test override',
+        },
+        {
+          parameterPath: 'cathode.transferCoefficientAlpha',
+          overrideValue: 0.55,
+          unit: '1',
+          status: 'illustrative' as const,
+          source: 'preserved cathode override',
+        },
+      ],
+    };
+    const matrix = runControlledBatchMatrix({
+      baseConfig: baseWithOverrides,
+      category: 'anode',
+      itemIds: ['carbon-felt', customRev.profileId],
+      customAnodeProfiles: [customRev],
+    });
+    expect(matrix.rows.length).toBe(2);
+    expect(matrix.strippedOverrides).toContain('anode.exchangeCurrentDensityApm2');
+    expect(matrix.strippedOverrides).not.toContain('cathode.transferCoefficientAlpha');
+    expect(matrix.controlledConditionsNotice).toContain('anode.exchangeCurrentDensityApm2');
+    const customRow = matrix.rows.find((r) => r.id === customRev.profileId)!;
+    expect(customRow.evaluatedConfig.customAnodeProfile?.revisionId).toBe(customRev.revisionId);
+    expect(customRow.evaluatedConfig.researchOverrides?.map((o) => o.parameterPath)).toEqual([
+      'cathode.transferCoefficientAlpha',
+    ]);
   });
 
   it('evaluates synchronized dual reactor compare on identical shared time grid and shared scales', () => {

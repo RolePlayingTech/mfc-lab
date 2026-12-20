@@ -42,6 +42,7 @@ export interface SweepsI18nDictionary {
     readonly invalidBoundsLog: string;
     readonly invalidBoundsDomain: string;
     readonly axisUnavailableSeparator: string;
+    readonly axisUnavailableAnode: string;
   };
   readonly params: Readonly<Record<SweepAxisId, string>>;
   readonly metrics2D: Readonly<Record<Sweep2DMetricId, string>>;
@@ -94,6 +95,8 @@ export interface SweepsI18nDictionary {
     readonly heldConstantTitle: string;
     readonly controlledNoticeGeneral: string;
     readonly controlledNoticeCathode: string;
+    readonly strippedOverridesNotice: string;
+    readonly customAnodesTag: string;
     readonly candidatesCountSuffix: string;
     readonly chartAriaLabel: string;
     readonly zeroHiddenDiffBadge: string;
@@ -197,6 +200,8 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       invalidBoundsDomain: 'Bounds must stay within the valid physical domain ({min}–{max} {unit}).',
       axisUnavailableSeparator:
         'Separator thickness sweep requires a separator with an evidence-backed adjustable thickness domain (e.g. Nafion 117 or Porous Ceramic).',
+      axisUnavailableAnode:
+        'Anode thickness sweep is unavailable for fixed-thickness sheet/plate anodes (select an adjustable porous anode such as Carbon felt, Graphite brush, or an adjustable custom anode).',
     },
     params: {
       electrodeSpacingM: 'Electrode Spacing',
@@ -291,6 +296,9 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
         'Strictly controlled comparison: all operating, geometry, electrolyte, and non-varied component parameters are held 100% identical across candidates.',
       controlledNoticeCathode:
         'Strictly controlled comparison: geometry, spacing, anode, GDL, temperature, pH, conductivity, COD, and R_ext are held identical. Each coated catalyst uses its catalog reference loading L_ref (bare cathodes have L_cat=N/A).',
+      strippedOverridesNotice:
+        'Component-scoped research overrides were stripped so active overrides do not mask candidate differences:',
+      customAnodesTag: 'Custom',
       candidatesCountSuffix: 'candidates',
       chartAriaLabel: 'Controlled batch comparison matrix chart',
       zeroHiddenDiffBadge: 'Zero Hidden Differences',
@@ -403,6 +411,8 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
       invalidBoundsDomain: 'Zakres musi mieścić się w fizycznej domenie parametru ({min}–{max} {unit}).',
       axisUnavailableSeparator:
         'Przemiatanie grubości separatora wymaga separatora z udokumentowanym zakresem regulacji (np. Nafion 117 lub ceramika porowata).',
+      axisUnavailableAnode:
+        'Przemiatanie grubości anody jest niedostępne dla anod o stałej grubości (wybierz porowatą anodę z zakresem regulacji, np. filc węglowy, szczotkę grafitową lub własną anodę z zakresem).',
     },
     params: {
       electrodeSpacingM: 'Rozstaw elektrod',
@@ -497,6 +507,9 @@ export const SWEEPS_I18N: Readonly<Record<Locale, SweepsI18nDictionary>> = {
         'Ściśle kontrolowane porównanie: wszystkie parametry robocze, geometryczne, elektrolitu oraz niezmieniane komponenty są w 100% identyczne dla wszystkich kandydatów.',
       controlledNoticeCathode:
         'Ściśle kontrolowane porównanie: geometria, rozstaw, anoda, GDL, temperatura, pH, przewodność, ChZT i R_ext są identyczne. Każdy katalizator powlekany używa katalogowego obciążenia referencyjnego L_ref (gołe katody: L_cat = nd.).',
+      strippedOverridesNotice:
+        'Nadpisania badawcze dla porównywanego komponentu zostały odizolowane, aby nie maskowały różnic między kandydatami:',
+      customAnodesTag: 'Własna',
       candidatesCountSuffix: 'kandydatów',
       chartAriaLabel: 'Wykres kontrolowanej macierzy porównawczej',
       zeroHiddenDiffBadge: 'Zero ukrytych różnic',

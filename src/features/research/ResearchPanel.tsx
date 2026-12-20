@@ -1,10 +1,17 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
+import {
+  type CustomAnodeLibraryStore,
+  type CustomAnodeProfileRevision,
+  getLatestCustomAnodeRevisions,
+  isCustomAnodeId,
+  loadCustomAnodeLibrary,
+  saveCustomAnodeLibrary,
+} from '../../data/catalogs/customMaterials.ts';
 import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
   CATHODE_MATERIALS,
-  getAnodeMaterial,
   getAnodeSurfaceTreatment,
   getCathodeAssemblyPreset,
   getCathodeAssemblyPresetsForTopology,
@@ -13,6 +20,8 @@ import {
   getGdl,
   getGdlsForTopology,
   hasGdl,
+  resolveAnodeMaterial,
+  resolveAnodeThicknessDomain,
 } from '../../data/catalogs/materials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import {
@@ -51,6 +60,8 @@ import {
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
 import { CorpusRangeHint } from './CorpusRangeHint.tsx';
+import { CustomMaterialsPanel } from './CustomMaterialsPanel.tsx';
+import { CUSTOM_MATERIALS_I18N } from './customMaterialsI18n.ts';
 import type { MatchedOverlayAxis } from './MatchedMaterialOverlayCard.tsx';
 import { ProvenanceDrawer } from './ProvenanceDrawer.tsx';
 import { SeparatorSelector } from './SeparatorSelector.tsx';
@@ -69,41 +80,6 @@ const LazyValidationCalibrationTab = lazy(() =>
 const LazySweepsCompareTab = lazy(() =>
   import('./SweepsCompareTab.tsx').then((m) => ({ default: m.SweepsCompareTab }))
 );
-
-/**
- * Planar / commercial thin-sheet anode materials without an evidence-backed adjustable thickness
- * domain (AGENTS.md §3): shown with documented reference thickness & basis instead of a free slider.
- */
-const FIXED_THICKNESS_ANODES: Readonly<
-  Record<
-    string,
-    {
-      readonly displayThicknessMm: number;
-      readonly solverThicknessM: number;
-      readonly fixedState: 'dry_nominal' | 'wet_uncompressed';
-      readonly noteKey: 'carbonCloth' | 'carbonPaper' | 'graphitePlate';
-    }
-  >
-> = {
-  'carbon-cloth': {
-    displayThicknessMm: 0.35,
-    solverThicknessM: 0.00035,
-    fixedState: 'wet_uncompressed',
-    noteKey: 'carbonCloth',
-  },
-  'carbon-paper': {
-    displayThicknessMm: 0.19,
-    solverThicknessM: 0.0002,
-    fixedState: 'wet_uncompressed',
-    noteKey: 'carbonPaper',
-  },
-  'graphite-plate': {
-    displayThicknessMm: 3.0,
-    solverThicknessM: 0.003,
-    fixedState: 'dry_nominal',
-    noteKey: 'graphitePlate',
-  },
-};
 
 function formatMaterialLicense(license: string, reference: string): string {
   return /materials project/i.test(reference)
@@ -209,6 +185,10 @@ export function ResearchPanel({
   const [validationSession, setValidationSession] = useState<ValidationSessionState>(
     INITIAL_VALIDATION_SESSION_STATE
   );
+  const [customAnodeLibrary, setCustomAnodeLibrary] = useState<CustomAnodeLibraryStore>(() =>
+    loadCustomAnodeLibrary()
+  );
+  const [customWorkbenchOpen, setCustomWorkbenchOpen] = useState(false);
   const [refScale, setRefScale] = useState<'SHE' | 'AgAgCl'>('SHE');
   const [compareAxis, setCompareAxis] = useState<MatchedOverlayAxis>('none');
   const [compareMaterialId, setCompareMaterialId] = useState<string>('plain-carbon');
@@ -286,48 +266,74 @@ export function ResearchPanel({
     !isL0 &&
     matchedCompareError === null &&
     (activeMatchedCompare === null || activeMatchedCompare.baseGeneration !== reference.generation);
-  const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
-  const o2Transport = computeCathodeO2Transport(config);
-  const electrodeCouple = resolveAnodeElectrodeCouple(config).couple;
+  const handleUpdateCustomLibrary = (nextStore: CustomAnodeLibraryStore) => {
+    setCustomAnodeLibrary(nextStore);
+    saveCustomAnodeLibrary(nextStore);
+  };
+
+  const activeCustomRevisions = useMemo(
+    () => getLatestCustomAnodeRevisions(customAnodeLibrary, { includeArchived: false }),
+    [customAnodeLibrary]
+  );
+
+  const customMaterialsDict = CUSTOM_MATERIALS_I18N[locale];
+
+  const effectiveConductivity = useMemo(
+    () => computeEffectiveElectrolyteConductivitySPerM(config),
+    [config]
+  );
+  const o2Transport = useMemo(() => computeCathodeO2Transport(config), [config]);
+  const electrodeCouple = useMemo(() => resolveAnodeElectrodeCouple(config).couple, [config]);
   const hcellDeltaPh = isHCell ? config.catholytePh - config.ph : 0;
-  // Route all pH-EMF thermodynamics through the single canonical solver function (no duplicate Nernst).
-  const hcellNernstShiftMv = isHCell
-    ? (computeHalfCellThermodynamics({
+  // Route all pH-EMF thermodynamics through the single canonical solver function (memoized, #6 P2).
+  const { hcellNernstShiftMv, uniformPhEmfSlopeMvPerPh } = useMemo(() => {
+    const hShift = isHCell
+      ? (computeHalfCellThermodynamics({
+          temperatureK: config.temperatureK,
+          anolytePh: config.ph,
+          catholytePh: config.catholytePh,
+          codKgPerM3: config.initialCodKgPerM3,
+          pO2Pa: o2Transport.pO2Pa,
+          substrateType: electrodeCouple,
+        }).thermodynamicEmfV -
+          computeHalfCellThermodynamics({
+            temperatureK: config.temperatureK,
+            anolytePh: config.ph,
+            catholytePh: config.ph,
+            codKgPerM3: config.initialCodKgPerM3,
+            pO2Pa: o2Transport.pO2Pa,
+            substrateType: electrodeCouple,
+          }).thermodynamicEmfV) *
+        1000
+      : 0;
+    const slope =
+      (computeHalfCellThermodynamics({
         temperatureK: config.temperatureK,
-        anolytePh: config.ph,
-        catholytePh: config.catholytePh,
+        anolytePh: config.ph + 0.5,
+        catholytePh: config.ph + 0.5,
         codKgPerM3: config.initialCodKgPerM3,
         pO2Pa: o2Transport.pO2Pa,
         substrateType: electrodeCouple,
       }).thermodynamicEmfV -
         computeHalfCellThermodynamics({
           temperatureK: config.temperatureK,
-          anolytePh: config.ph,
-          catholytePh: config.ph,
+          anolytePh: config.ph - 0.5,
+          catholytePh: config.ph - 0.5,
           codKgPerM3: config.initialCodKgPerM3,
           pO2Pa: o2Transport.pO2Pa,
           substrateType: electrodeCouple,
         }).thermodynamicEmfV) *
-      1000
-    : 0;
-  const uniformPhEmfSlopeMvPerPh =
-    (computeHalfCellThermodynamics({
-      temperatureK: config.temperatureK,
-      anolytePh: config.ph + 0.5,
-      catholytePh: config.ph + 0.5,
-      codKgPerM3: config.initialCodKgPerM3,
-      pO2Pa: o2Transport.pO2Pa,
-      substrateType: electrodeCouple,
-    }).thermodynamicEmfV -
-      computeHalfCellThermodynamics({
-        temperatureK: config.temperatureK,
-        anolytePh: config.ph - 0.5,
-        catholytePh: config.ph - 0.5,
-        codKgPerM3: config.initialCodKgPerM3,
-        pO2Pa: o2Transport.pO2Pa,
-        substrateType: electrodeCouple,
-      }).thermodynamicEmfV) *
-    1000;
+      1000;
+    return { hcellNernstShiftMv: hShift, uniformPhEmfSlopeMvPerPh: slope };
+  }, [
+    isHCell,
+    config.temperatureK,
+    config.ph,
+    config.catholytePh,
+    config.initialCodKgPerM3,
+    o2Transport.pO2Pa,
+    electrodeCouple,
+  ]);
 
   const tempC = UnitConversions.kelvinToCelsius(config.temperatureK);
   const roundedKelvin = Math.round(config.temperatureK * 10) / 10;
@@ -344,7 +350,8 @@ export function ResearchPanel({
   const materialVolumeMl = snapshot.anodeMaterialVolumeM3 * 1e6;
   const effectiveGapMm = snapshot.effectiveSurfaceGapM * 1000;
 
-  const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const resolvedAnode = useMemo(() => resolveAnodeMaterial(config), [config]);
+  const anodeMat = resolvedAnode.record;
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
   const anodeDisplay = t.research.materialLabels.anodes[anodeMat.id] ?? {
     name: anodeMat.name,
@@ -370,13 +377,20 @@ export function ResearchPanel({
     : getDefaultGdlForTopology(config.topology);
   const topologyGdls = getGdlsForTopology(config.topology);
   const topologyCathodePresets = getCathodeAssemblyPresetsForTopology(config.topology);
-  const resolvedOverrides = resolveResearchOverrides(config.researchOverrides);
-  const fixedAnodeThicknessSpec = FIXED_THICKNESS_ANODES[anodeMat.id] ?? null;
+  const resolvedOverrides = useMemo(
+    () => resolveResearchOverrides(config.researchOverrides),
+    [config.researchOverrides]
+  );
+  const anodeThicknessDomain = resolvedAnode.thicknessDomain;
+  const isFixedThicknessAnode = !anodeThicknessDomain.adjustable;
   const contactRRange = CATHODE_RESEARCH_OVERRIDE_SPECS['cathode.contactResistanceOhm'].validRange;
   const volAreaRange = CATHODE_RESEARCH_OVERRIDE_SPECS['anode.volumetricAreaM2PerM3'].validRange;
   const effCondRange = CATHODE_RESEARCH_OVERRIDE_SPECS['anode.effectiveConductivitySPerM'].validRange;
   const activeOverrideCount = config.researchOverrides?.length ?? 0;
-  const porousProps = resolveAnodePorousProperties(config, resolvedOverrides);
+  const porousProps = useMemo(
+    () => resolveAnodePorousProperties(config, resolvedOverrides),
+    [config, resolvedOverrides]
+  );
   const anodeOverridePaths: readonly CathodeResearchOverridePath[] = [
     'anode.porosity',
     'anode.tortuosity',
@@ -467,16 +481,49 @@ export function ResearchPanel({
     sim.updateLiveConfig({ fidelity });
   };
 
+  const handleActivateCustomAnode = (revision: CustomAnodeProfileRevision) => {
+    const domain = resolveAnodeThicknessDomain(revision.profileId, revision);
+    const nextThicknessM = domain.adjustable
+      ? domain.referenceThicknessM
+      : domain.referenceThicknessM;
+    sim.updateLiveConfig({
+      anodeMaterialId: revision.profileId,
+      customAnodeProfile: revision,
+      anodeThicknessM: nextThicknessM,
+      anodeThicknessState: domain.fixedState ?? domain.defaultState,
+    });
+  };
+
   const handleAnodeMaterialChange = (nextId: string) => {
-    const fixedSpec = FIXED_THICKNESS_ANODES[nextId];
-    if (fixedSpec) {
+    if (isCustomAnodeId(nextId)) {
+      const match =
+        activeCustomRevisions.find((r) => r.profileId === nextId) ??
+        (config.customAnodeProfile?.profileId === nextId ? config.customAnodeProfile : null);
+      if (match) {
+        handleActivateCustomAnode(match);
+      }
+      return;
+    }
+    const domain = resolveAnodeThicknessDomain(nextId);
+    if (!domain.adjustable) {
       sim.updateLiveConfig({
         anodeMaterialId: nextId,
-        anodeThicknessState: fixedSpec.fixedState,
-        anodeThicknessM: fixedSpec.solverThicknessM,
+        customAnodeProfile: null,
+        anodeThicknessState: domain.fixedState ?? domain.defaultState,
+        anodeThicknessM: domain.referenceThicknessM,
+      });
+    } else if (
+      domain.adjustableRangeM &&
+      (config.anodeThicknessM < domain.adjustableRangeM[0] ||
+        config.anodeThicknessM > domain.adjustableRangeM[1])
+    ) {
+      sim.updateLiveConfig({
+        anodeMaterialId: nextId,
+        customAnodeProfile: null,
+        anodeThicknessM: domain.referenceThicknessM,
       });
     } else {
-      sim.updateLiveConfig({ anodeMaterialId: nextId });
+      sim.updateLiveConfig({ anodeMaterialId: nextId, customAnodeProfile: null });
     }
   };
 
@@ -958,19 +1005,104 @@ export function ResearchPanel({
             />
 
             <div className="select-field">
-              <label htmlFor="select-anode-material">{t.parameters.anodeMaterial}</label>
+              <div className="custom-mat-toggle-row">
+                <label htmlFor="select-anode-material">{t.parameters.anodeMaterial}</label>
+                <button
+                  type="button"
+                  className={`btn-small custom-mat-toggle-btn ${customWorkbenchOpen ? 'active' : ''}`}
+                  data-testid="open-custom-materials-btn"
+                  aria-expanded={customWorkbenchOpen}
+                  onClick={() => setCustomWorkbenchOpen((prev) => !prev)}
+                >
+                  {customWorkbenchOpen
+                    ? customMaterialsDict.closeWorkbenchBtn
+                    : `${customMaterialsDict.openWorkbenchBtn} (${activeCustomRevisions.length})`}
+                </button>
+              </div>
               <select
                 id="select-anode-material"
                 disabled={isL0}
                 value={config.anodeMaterialId}
                 onChange={(e) => handleAnodeMaterialChange(e.target.value)}
               >
-                {ANODE_MATERIALS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {t.research.materialLabels.anodes[m.id]?.name ?? m.name}
-                  </option>
-                ))}
+                {activeCustomRevisions.length > 0 ||
+                (resolvedAnode.isCustom && resolvedAnode.customProfile) ? (
+                  <optgroup label={customMaterialsDict.sectionTitle}>
+                    {activeCustomRevisions.map((rev) => (
+                      <option key={rev.profileId} value={rev.profileId}>
+                        {rev.name} ({rev.revisionId})
+                      </option>
+                    ))}
+                    {resolvedAnode.isCustom &&
+                      resolvedAnode.customProfile &&
+                      !activeCustomRevisions.some(
+                        (r) => r.profileId === resolvedAnode.customProfile?.profileId
+                      ) && (
+                        <option
+                          key={resolvedAnode.customProfile.profileId}
+                          value={resolvedAnode.customProfile.profileId}
+                        >
+                          {resolvedAnode.customProfile.name} (
+                          {resolvedAnode.customProfile.revisionId})
+                        </option>
+                      )}
+                  </optgroup>
+                ) : null}
+                <optgroup label={t.research.sections.materials}>
+                  {ANODE_MATERIALS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {t.research.materialLabels.anodes[m.id]?.name ?? m.name}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
+
+              {resolvedAnode.isCustom && resolvedAnode.customProfile && (
+                <div className="custom-mat-badges" style={{ marginTop: 5 }} data-testid="active-custom-anode-badge">
+                  <span className="prov-status-badge prov-status-measured">
+                    {customMaterialsDict.activeCustomBadge}
+                  </span>
+                  <span className="prov-chip">
+                    {customMaterialsDict.revisionBadgePrefix}{' '}
+                    {resolvedAnode.customProfile.revisionNumber} · #
+                    {resolvedAnode.customProfile.contentHash.slice(0, 6)}
+                  </span>
+                  {resolvedAnode.customProfile.isIllustrativeTemplate && (
+                    <span className="prov-status-badge prov-status-illustrative">
+                      {customMaterialsDict.illustrativeTemplateBadge}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {resolvedAnode.isCustom && resolvedAnode.inheritedParameters.length > 0 && (
+                <div className="custom-mat-inherited-note" style={{ marginTop: 4 }} data-testid="active-custom-inherited-note">
+                  {customMaterialsDict.inheritedBannerTitle} (
+                  {resolvedAnode.customProfile?.fallbackReferenceAnodeId}):{' '}
+                  {resolvedAnode.inheritedParameters.map((p) => p.key).join(', ')}
+                </div>
+              )}
+
+              {customWorkbenchOpen && (
+                <CustomMaterialsPanel
+                  library={customAnodeLibrary}
+                  onUpdateLibrary={handleUpdateCustomLibrary}
+                  config={config}
+                  onActivateCustomAnode={handleActivateCustomAnode}
+                  onSwitchToAirCathode={
+                    isHCell
+                      ? () =>
+                          sim.updateLiveConfig({
+                            topology: 'air-cathode-mfc',
+                            gdlId: 'ptfe-4dl',
+                            membraneMaterialId: 'membraneless',
+                          })
+                      : undefined
+                  }
+                  t={t}
+                  locale={locale}
+                />
+              )}
               <small className="catalog-note">
                 {anodeDisplay.description} — <em>{anodeMat.reference}</em>
               </small>
@@ -2023,8 +2155,8 @@ export function ResearchPanel({
               />
             </div>
 
-            {/* Independent Porous Anode Geometry (AGENTS.md §3 adjustable-domain contract) */}
-            {fixedAnodeThicknessSpec ? (
+            {/* Independent Porous Anode Geometry (AGENTS.md §3 single-resolver adjustable-domain contract) */}
+            {isFixedThicknessAnode ? (
               <div
                 className={`anode-fixed-thickness-box ${isL0 ? 'control-disabled' : ''}`}
                 data-testid="anode-thickness-fixed-readout"
@@ -2032,12 +2164,14 @@ export function ResearchPanel({
                 <div className="slider-header">
                   <span>{t.parameters.anodeThickness}</span>
                   <strong>
-                    {formatFixedLocale(fixedAnodeThicknessSpec.displayThicknessMm, 2, locale)}{' '}
+                    {formatFixedLocale(anodeThicknessDomain.referenceThicknessM * 1000, 2, locale)}{' '}
                     {t.units.millimeters}
                   </strong>
                 </div>
                 <small className="catalog-note" style={{ margin: 0 }}>
-                  {t.parameters.anodeThicknessFixedNotes[fixedAnodeThicknessSpec.noteKey]}
+                  {anodeThicknessDomain.noteKey
+                    ? t.parameters.anodeThicknessFixedNotes[anodeThicknessDomain.noteKey]
+                    : anodeThicknessDomain.basisNote}
                 </small>
                 <div className="porous-badge-row">
                   <span
@@ -2064,9 +2198,17 @@ export function ResearchPanel({
                   type="range"
                   aria-label={t.parameters.anodeThickness}
                   data-testid="anode-thickness-slider"
-                  min={0.2}
-                  max={30.0}
-                  step={0.2}
+                  min={
+                    anodeThicknessDomain.adjustableRangeM
+                      ? Number((anodeThicknessDomain.adjustableRangeM[0] * 1000).toFixed(2))
+                      : 0.2
+                  }
+                  max={
+                    anodeThicknessDomain.adjustableRangeM
+                      ? Number((anodeThicknessDomain.adjustableRangeM[1] * 1000).toFixed(1))
+                      : 30.0
+                  }
+                  step={0.1}
                   disabled={isL0}
                   value={anodeThicknessMm}
                   onChange={(e) =>
@@ -2174,7 +2316,7 @@ export function ResearchPanel({
             </div>
 
             <div
-              className={`porous-control-block ${isL0 || fixedAnodeThicknessSpec ? 'control-disabled' : ''}`}
+              className={`porous-control-block ${isL0 || isFixedThicknessAnode ? 'control-disabled' : ''}`}
             >
               <span className="field-sub-label">{t.parameters.anodeThicknessStateLabel}</span>
               <div
@@ -2187,7 +2329,7 @@ export function ResearchPanel({
                   <button
                     key={st}
                     type="button"
-                    disabled={isL0 || Boolean(fixedAnodeThicknessSpec)}
+                    disabled={isL0 || isFixedThicknessAnode}
                     className={config.anodeThicknessState === st ? 'active' : ''}
                     aria-pressed={config.anodeThicknessState === st}
                     onClick={() => sim.updateLiveConfig({ anodeThicknessState: st })}
@@ -2606,6 +2748,8 @@ export function ResearchPanel({
           <LazySweepsCompareTab
             liveConfig={config}
             isLiveUpdating={sim.isLiveUpdating}
+            saveDisabled={!sim.canSaveReference}
+            customAnodeProfiles={activeCustomRevisions}
             runs={runs}
             slotAId={slotAId}
             slotBId={slotBId}
