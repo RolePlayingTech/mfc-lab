@@ -995,6 +995,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     config.topology,
     cameraPreset,
     config.anodeMaterialId,
+    config.customAnodeProfile?.revisionId ?? '',
     config.geometry.shape,
     config.geometry.widthM,
     config.geometry.heightM,
@@ -1036,6 +1037,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     config.topology,
     config.fidelity,
     config.anodeMaterialId,
+    config.customAnodeProfile?.revisionId ?? '',
     config.cathodeMaterialId,
     config.membraneMaterialId,
     config.membraneThicknessM ?? '',
@@ -1062,7 +1064,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     activeLocale,
   ].join('|');
 
-  const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
   const localizedAnodeName =
     dict.research.materialLabels.anodes[config.anodeMaterialId]?.name ?? anodeMat.name;
   const hasL2Profile = config.fidelity === 'L2' && snapshot.l2Profile !== null;

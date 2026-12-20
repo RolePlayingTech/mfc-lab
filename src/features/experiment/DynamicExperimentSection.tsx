@@ -83,6 +83,7 @@ function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
     case 'fidelity':
       return t.research.fidelitySelector;
     case 'anodeMaterialId':
+    case 'customAnodeProfile':
       return t.parameters.anodeMaterial;
     case 'cathodeMaterialId':
       return t.parameters.cathodeMaterial;
@@ -303,7 +304,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
 
   const anodeName =
     t.research.materialLabels.anodes[expCfg.anodeMaterialId]?.name ??
-    getAnodeMaterial(expCfg.anodeMaterialId).name;
+    getAnodeMaterial(expCfg.anodeMaterialId, expCfg.customAnodeProfile).name;
   const cathodeName =
     t.research.materialLabels.cathodes[expCfg.cathodeMaterialId]?.name ??
     getCathodeMaterial(expCfg.cathodeMaterialId).name;

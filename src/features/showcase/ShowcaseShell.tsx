@@ -1,4 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  cloneCustomAnodeProfile,
+  type CustomAnodeProfileRevision,
+} from '../../data/catalogs/customMaterials.ts';
 import { getPresetForTopology } from '../../data/presets.ts';
 import type { Locale } from '../../i18n/types.ts';
 import { resolveAtomicScenePair } from '../../scene/sceneCopy.ts';
@@ -164,6 +168,7 @@ export function ShowcaseShell({
   const preL2StateRef = useRef<{
     fidelity: ModelFidelity;
     anodeMaterialId: string;
+    customAnodeProfile: CustomAnodeProfileRevision | null;
     anodeThicknessM: number;
     anodeThicknessState: AnodeThicknessState;
   } | null>(null);
@@ -267,6 +272,9 @@ export function ShowcaseShell({
         preL2StateRef.current = {
           fidelity: cfg.fidelity,
           anodeMaterialId: cfg.anodeMaterialId,
+          customAnodeProfile: cfg.customAnodeProfile
+            ? cloneCustomAnodeProfile(cfg.customAnodeProfile)
+            : null,
           anodeThicknessM: cfg.anodeThicknessM,
           anodeThicknessState: cfg.anodeThicknessState,
         };
@@ -275,6 +283,7 @@ export function ShowcaseShell({
         updateLiveConfig({
           fidelity: 'L2',
           anodeMaterialId: 'carbon-felt',
+          customAnodeProfile: null,
           anodeThicknessM: targetThicknessM,
           anodeThicknessState: 'wet_uncompressed',
         });
@@ -285,6 +294,9 @@ export function ShowcaseShell({
       updateLiveConfig({
         fidelity: restore.fidelity,
         anodeMaterialId: restore.anodeMaterialId,
+        customAnodeProfile: restore.customAnodeProfile
+          ? cloneCustomAnodeProfile(restore.customAnodeProfile)
+          : null,
         anodeThicknessM: restore.anodeThicknessM,
         anodeThicknessState: restore.anodeThicknessState,
       });
@@ -352,6 +364,9 @@ export function ShowcaseShell({
         updateLiveConfig({
           fidelity: restore.fidelity,
           anodeMaterialId: restore.anodeMaterialId,
+          customAnodeProfile: restore.customAnodeProfile
+            ? cloneCustomAnodeProfile(restore.customAnodeProfile)
+            : null,
           anodeThicknessM: restore.anodeThicknessM,
           anodeThicknessState: restore.anodeThicknessState,
         });

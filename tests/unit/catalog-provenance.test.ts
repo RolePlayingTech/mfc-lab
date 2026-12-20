@@ -14,6 +14,7 @@ import {
   hasCathodeCatalyst,
   hasGdl,
   MEMBRANE_MATERIALS,
+  resolveAnodeThicknessDomain,
   SURFACE_TREATMENTS,
 } from '../../src/data/catalogs/materials.ts';
 import { MICROBE_CATALOG } from '../../src/data/catalogs/microbes.ts';
@@ -412,7 +413,13 @@ describe('Issue #3 — Elimination of BET sqrt(SSA) distortion & solver conserva
   it('preserves strict mass (< 1e-12 kg), power (< 1e-12 W), and voltage (< 1e-6 V) conservation across all materials & keeps L0 100% material-independent', () => {
     for (const base of [AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET]) {
       for (const anode of ANODE_MATERIALS) {
-        const cfg: SimulationConfig = { ...cloneConfig(base), anodeMaterialId: anode.id };
+        const domain = resolveAnodeThicknessDomain(anode.id);
+        const cfg: SimulationConfig = {
+          ...cloneConfig(base),
+          anodeMaterialId: anode.id,
+          anodeThicknessM: domain.referenceThicknessM,
+          anodeThicknessState: domain.fixedState ?? domain.defaultState,
+        };
         const st1d = stepSimulation(createInitialState(cfg), cfg, 86400);
         const snap = buildSnapshot(st1d, cfg);
         expect(Math.abs(snap.massBalanceResidualKg)).toBeLessThan(1e-12);
@@ -488,6 +495,7 @@ describe('Issue #3 — Manifest catalogSchemaVersion provenance & legacy backwar
         ...DUAL_CHAMBER_HCELL_PRESET,
         schemaVersion: '0.2.0',
         anodeMaterialId: 'carbon-felt',
+        anodeThicknessM: resolveAnodeThicknessDomain('carbon-felt').referenceThicknessM,
         cathodeMaterialId: 'mno2',
       },
     });

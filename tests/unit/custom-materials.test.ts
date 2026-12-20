@@ -1,4 +1,8 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { getDictionary } from '../../src/i18n/index.ts';
+import { Reactor2DFallback } from '../../src/scene/Reactor2DFallback.tsx';
 import {
   cloneCustomAnodeProfile,
   createBlankCustomAnodeDraft,
@@ -60,7 +64,14 @@ import {
 import {
   resolveSweepParameterDomain,
   runControlledBatchMatrix,
+  runSweep1D,
+  runSweep2D,
 } from '../../src/simulation/sweeps.ts';
+import {
+  formatSweep1DCsv,
+  formatSweep2DCsv,
+} from '../../src/features/shared/exportUtils.ts';
+import { mergeLiveConfigPatch } from '../../src/worker/useSimulationWorker.ts';
 import { extractSourcedUncertaintyParameters } from '../../src/simulation/uncertainty.ts';
 import type { SimulationConfig } from '../../src/simulation/types.ts';
 import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
@@ -829,5 +840,134 @@ describe('Issue #45 — Local Custom Electrode Material Workbench & #6 P1 Single
     );
     expect(migratedCustom.ok).toBe(true);
     expect(migratedCustom.config?.anodeThicknessM).toBeCloseTo(0.00075, 9);
+  });
+
+  it('guards cross-seam CSV display units, H-Cell preset thickness warning, and custom-to-builtin live patch switching', () => {
+    // (a) Ceramic separator 1D & 2D sweep CSV headers emit mm (never hardcoded µm — avoids 1000x unit mismatch)
+    const ceramicBase: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      membraneMaterialId: 'ceramic-terracotta',
+      membraneThicknessM: 4e-3,
+    };
+    const sweep1DCeramic = runSweep1D({
+      baseConfig: ceramicBase,
+      parameterId: 'membraneThicknessM',
+      min: 3e-3,
+      max: 8.5e-3,
+      steps: 3,
+      mode: 'reference',
+      computePolarization: false,
+    });
+    expect(sweep1DCeramic.displayUnit).toBe('mm');
+    const csv1DCeramic = formatSweep1DCsv(sweep1DCeramic);
+    const csv1DHeaderLine = csv1DCeramic.split('\n')[1];
+    expect(csv1DHeaderLine).toContain('display_mm');
+    expect(csv1DHeaderLine).not.toContain('display_µm');
+
+    const sweep2DCeramic = runSweep2D({
+      baseConfig: ceramicBase,
+      xParam: 'membraneThicknessM',
+      xMin: 3e-3,
+      xMax: 8.5e-3,
+      xSteps: 2,
+      yParam: 'electrodeSpacingM',
+      yMin: 0.015,
+      yMax: 0.03,
+      ySteps: 2,
+      metric: 'powerDensityMWPerM2',
+    });
+    expect(sweep2DCeramic.xDisplayUnit).toBe('mm');
+    const csv2DCeramic = formatSweep2DCsv(sweep2DCeramic);
+    const csv2DHeaderLine = csv2DCeramic.split('\n')[1];
+    expect(csv2DHeaderLine).toContain('x_display_mm');
+    expect(csv2DHeaderLine).not.toContain('x_display_µm');
+
+    // Polymer membrane (Nafion) continues emitting µm in CSV header
+    const nafionSweep1D = runSweep1D({
+      baseConfig: {
+        ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+        fidelity: 'L1',
+        membraneMaterialId: 'nafion-117',
+        membraneThicknessM: 183e-6,
+      },
+      parameterId: 'membraneThicknessM',
+      min: 51e-6,
+      max: 183e-6,
+      steps: 2,
+      mode: 'reference',
+      computePolarization: false,
+    });
+    expect(formatSweep1DCsv(nafionSweep1D).split('\n')[1]).toContain('display_µm');
+
+    // (b) DUAL_CHAMBER_HCELL_PRESET matches canonical 0.35 mm carbon-cloth thickness with zero warning
+    expect(DUAL_CHAMBER_HCELL_PRESET.anodeThicknessM).toBeCloseTo(0.00035, 9);
+    const hcellCheck = validateConfig(DUAL_CHAMBER_HCELL_PRESET);
+    expect(hcellCheck.valid).toBe(true);
+    expect(hcellCheck.warnings).not.toContain('fixed_anode_thickness_reference_applied');
+
+    // (c) mergeLiveConfigPatch clears customAnodeProfile cleanly when switching custom -> built-in anode
+    const customRev = makeValidCustomAnode({ name: 'Switch-Away Biochar', i0: 0.002, sigmaEff: 30 });
+    const activeCustomCfg = makeAirConfigWithCustom(customRev, 'L1');
+    const switchedToCloth = mergeLiveConfigPatch(activeCustomCfg, {
+      anodeMaterialId: 'carbon-cloth',
+      anodeThicknessM: 0.00035,
+      anodeThicknessState: 'wet_uncompressed',
+    });
+    expect(switchedToCloth.anodeMaterialId).toBe('carbon-cloth');
+    expect(switchedToCloth.customAnodeProfile).toBeNull();
+    const clothSwitchValidation = validateConfig(switchedToCloth);
+    expect(clothSwitchValidation.valid).toBe(true);
+    expect(clothSwitchValidation.warnings).not.toContain('fixed_anode_thickness_reference_applied');
+
+    // Showcase Ch5 transition (active custom L1 -> L2 carbon-felt) also merges & validates cleanly
+    const switchedToCh5Felt = mergeLiveConfigPatch(activeCustomCfg, {
+      fidelity: 'L2',
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.01,
+      anodeThicknessState: 'wet_uncompressed',
+    });
+    expect(switchedToCh5Felt.customAnodeProfile).toBeNull();
+    expect(validateConfig(switchedToCh5Felt).valid).toBe(true);
+
+    // Unrelated patch keeps active customAnodeProfile intact (immutably cloned)
+    const resistancePatch = mergeLiveConfigPatch(activeCustomCfg, {
+      externalResistanceOhm: 300,
+    });
+    expect(resistancePatch.customAnodeProfile?.revisionId).toBe(customRev.revisionId);
+    expect(resistancePatch.customAnodeProfile).not.toBe(activeCustomCfg.customAnodeProfile);
+    expect(validateConfig(resistancePatch).valid).toBe(true);
+
+    // (d) 2D schematic fallback renders custom anode name, structureClass pattern & custom color
+    const foamCustomDraft = {
+      ...ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('en'),
+      name: 'Emerald Biochar Foam',
+      structureClass: 'foam' as const,
+      color: '#1d6f5c',
+      isIllustrativeTemplate: false,
+      fallbackReferenceAnodeId: null,
+    };
+    const foamCustomRev = createCustomAnodeProfile(foamCustomDraft, {
+      createdAtUtc: '2026-12-20T12:00:00.000Z',
+    });
+    const foamCustomCfg = makeAirConfigWithCustom(foamCustomRev, 'L1');
+    const foamSnap = buildSnapshot(
+      createDevelopedReferenceState(foamCustomCfg),
+      foamCustomCfg,
+      'reference'
+    );
+    const html2d = renderToStaticMarkup(
+      createElement(Reactor2DFallback, {
+        config: foamCustomCfg,
+        snapshot: foamSnap,
+        studioTheme: 'light',
+        selectedPart: null,
+        onSelectPart: () => {},
+        t: getDictionary('en'),
+      })
+    );
+    expect(html2d).toContain('Emerald Biochar Foam');
+    expect(html2d).toContain('url(#pat-2d-foam)');
+    expect(html2d).toContain('#1d6f5c');
   });
 });

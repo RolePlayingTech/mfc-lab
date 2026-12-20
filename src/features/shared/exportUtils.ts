@@ -223,12 +223,13 @@ function csvCell(val: string | number | null | undefined): string {
 
 export function formatSweep1DCsv(result: Sweep1DResult<SweepAxisId>): string {
   const spec = ALL_SWEEP_PARAMETER_SPECS[result.parameterId];
+  const displayUnit = result.displayUnit || spec.displayUnit;
   const header = [
     `# MFC Lab 1D Parametric Sweep (${result.topology}, ${result.fidelity}, mode=${result.mode})`,
     [
       'index',
       `${result.parameterId}_${spec.canonicalUnit}`,
-      `display_${spec.displayUnit}`,
+      `display_${displayUnit}`,
       'voltage_V',
       'current_A',
       'current_density_A_m2',
@@ -282,15 +283,17 @@ export function formatSweep1DCsv(result: Sweep1DResult<SweepAxisId>): string {
 export function formatSweep2DCsv(result: Sweep2DResult<SweepAxisId, SweepAxisId>): string {
   const xSpec = ALL_SWEEP_PARAMETER_SPECS[result.xParam];
   const ySpec = ALL_SWEEP_PARAMETER_SPECS[result.yParam];
+  const xDisplayUnit = result.xDisplayUnit || xSpec.displayUnit;
+  const yDisplayUnit = result.yDisplayUnit || ySpec.displayUnit;
   const header = [
     `# MFC Lab 2D Heatmap Sweep (${result.topology}, ${result.fidelity}, metric=${result.metric})`,
     [
       'xi',
       'yi',
       `${result.xParam}_${xSpec.canonicalUnit}`,
-      `x_display_${xSpec.displayUnit}`,
+      `x_display_${xDisplayUnit}`,
       `${result.yParam}_${ySpec.canonicalUnit}`,
-      `y_display_${ySpec.displayUnit}`,
+      `y_display_${yDisplayUnit}`,
       `selected_${result.metric}`,
       'power_density_mW_m2',
       'peak_power_mW_m2',

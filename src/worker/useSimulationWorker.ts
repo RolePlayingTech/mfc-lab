@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  cloneCustomAnodeProfile,
+  type CustomAnodeProfileRevision,
+  isCustomAnodeId,
+  validateCustomAnodeProfile,
+} from '../data/catalogs/customMaterials.ts';
 import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
 import {
   migrateSimulationConfig,
@@ -301,7 +307,7 @@ function createInitialExperimentDomain(
   };
 }
 
-function mergeLiveConfigPatch(
+export function mergeLiveConfigPatch(
   base: SimulationConfig,
   patch: Partial<SimulationConfig>
 ): SimulationConfig {
@@ -313,6 +319,24 @@ function mergeLiveConfigPatch(
     ...patch,
     geometry: mergedGeometry,
   };
+  // Mirror simulation.worker.ts: keep inline customAnodeProfile synchronized when switching
+  // from a custom anode to a built-in material ID (or clone an active custom revision).
+  if (
+    patch.anodeMaterialId !== undefined &&
+    !isCustomAnodeId(patch.anodeMaterialId) &&
+    patch.customAnodeProfile === undefined
+  ) {
+    candidate.customAnodeProfile = null;
+  } else if (
+    candidate.customAnodeProfile &&
+    typeof candidate.customAnodeProfile === 'object' &&
+    candidate.customAnodeProfile.solverParameters &&
+    candidate.customAnodeProfile.characterization
+  ) {
+    candidate.customAnodeProfile = cloneCustomAnodeProfile(
+      candidate.customAnodeProfile as CustomAnodeProfileRevision
+    );
+  }
   if (patch.electrodeAreaM2 !== undefined) {
     if (patch.anodeAreaM2 === undefined) {
       candidate.anodeAreaM2 = patch.electrodeAreaM2;
@@ -1103,6 +1127,18 @@ export function useSimulationWorker(
         if (!ovCheck.valid) {
           errorReqIdRef.current = nextRequestIdRef.current;
           setError(ovCheck.errors.join('; '));
+          return;
+        }
+      }
+      if (patch.customAnodeProfile !== undefined && patch.customAnodeProfile !== null) {
+        const nextFidelity = patch.fidelity ?? liveConfigRef.current.fidelity;
+        const customCheck = validateCustomAnodeProfile(patch.customAnodeProfile, {
+          fidelity: nextFidelity,
+          verifyContentHash: true,
+        });
+        if (!customCheck.valid) {
+          errorReqIdRef.current = nextRequestIdRef.current;
+          setError(customCheck.errors.join('; '));
           return;
         }
       }

@@ -56,7 +56,7 @@ export const DUAL_CHAMBER_HCELL_PRESET: SimulationConfig = {
   anodeAreaM2: 0.0025, // 25 cm² projected anode area
   cathodeAreaM2: 0.0025, // 25 cm² projected cathode area
   electrodeSpacingM: 0.04, // 4 cm
-  anodeThicknessM: 0.0012, // 1.2 mm woven carbon cloth sheet
+  anodeThicknessM: 0.00035, // 0.35 mm canonical woven carbon cloth reference thickness
   anodeThicknessState: 'wet_uncompressed',
   anodeActiveFaces: 1,
   anodeCollectorGeometry: 'back_plate',

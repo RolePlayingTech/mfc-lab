@@ -107,7 +107,10 @@ export function Reactor2DFallback({
   const anodeRightX = anodeRectX + anodeThicknessPx;
   const anodeY = 205 - anodeHeight * 0.5;
   const cathodeY = 205 - cathodeHeight * 0.5;
-  const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
+  const isCustomAnode = Boolean(
+    config.customAnodeProfile && config.customAnodeProfile.profileId === config.anodeMaterialId
+  );
   const localizedAnodeName =
     t.research.materialLabels.anodes[config.anodeMaterialId]?.name ?? anodeMat.name;
   const anodeFillPattern = resolve2DAnodePatternId(anodeMat.id, anodeMat.structureClass);
@@ -265,12 +268,12 @@ export function Reactor2DFallback({
         <defs>
           {/* Procedural SVG material patterns matching 3D anode material classes */}
           <pattern id="pat-2d-cloth" width="8" height="8" patternUnits="userSpaceOnUse">
-            <rect width="8" height="8" fill="#23272e" />
+            <rect width="8" height="8" fill={isCustomAnode ? anodeMat.color : '#23272e'} />
             <path d="M0 0L8 8M-2 6L2 10M6 -2L10 2" stroke="#475569" strokeWidth="1.5" />
             <path d="M8 0L0 8" stroke="#111827" strokeWidth="1.2" />
           </pattern>
           <pattern id="pat-2d-felt" width="10" height="10" patternUnits="userSpaceOnUse">
-            <rect width="10" height="10" fill="#2d2926" />
+            <rect width="10" height="10" fill={isCustomAnode ? anodeMat.color : '#2d2926'} />
             <path d="M1 2L9 5M2 9L8 1M0 6L6 9" stroke="#57534e" strokeWidth="1" />
           </pattern>
           <pattern id="pat-2d-mesh" width="7" height="7" patternUnits="userSpaceOnUse">
@@ -278,22 +281,22 @@ export function Reactor2DFallback({
             <path d="M0 3.5H7M3.5 0V7" stroke="#94a3b8" strokeWidth="1.4" />
           </pattern>
           <pattern id="pat-2d-foam" width="10" height="10" patternUnits="userSpaceOnUse">
-            <rect width="10" height="10" fill="#1e242c" />
+            <rect width="10" height="10" fill={isCustomAnode ? anodeMat.color : '#1e242c'} />
             <circle cx="3" cy="3" r="2.2" fill="none" stroke="#64748b" strokeWidth="1.2" />
             <circle cx="8" cy="8" r="2" fill="none" stroke="#64748b" strokeWidth="1.2" />
           </pattern>
           <pattern id="pat-2d-granular" width="8" height="8" patternUnits="userSpaceOnUse">
-            <rect width="8" height="8" fill="#18181b" />
+            <rect width="8" height="8" fill={isCustomAnode ? anodeMat.color : '#18181b'} />
             <circle cx="2.5" cy="2.5" r="1.8" fill="#3f3f46" />
             <circle cx="6.2" cy="5.8" r="1.7" fill="#52525b" />
           </pattern>
           <pattern id="pat-2d-brush" width="10" height="8" patternUnits="userSpaceOnUse">
-            <rect width="10" height="8" fill="#1f2329" />
+            <rect width="10" height="8" fill={isCustomAnode ? anodeMat.color : '#1f2329'} />
             <line x1="5" y1="0" x2="5" y2="8" stroke="#cbd5e1" strokeWidth="1.6" />
             <path d="M0 2L10 2M0 6L10 6" stroke="#475569" strokeWidth="1.1" />
           </pattern>
           <pattern id="pat-2d-planar" width="8" height="8" patternUnits="userSpaceOnUse">
-            <rect width="8" height="8" fill="#374151" />
+            <rect width="8" height="8" fill={isCustomAnode ? anodeMat.color : '#374151'} />
             <line x1="0" y1="4" x2="8" y2="4" stroke="#4b5563" strokeWidth="1" />
           </pattern>
           <marker

@@ -109,6 +109,10 @@ function formatWarningMessage(code: string, t: TranslationDictionary): string {
       return t.warnings.backPlateTwoActiveFaces;
     case 'electrode_spacing_exceeds_chamber_depth':
       return t.warnings.electrodeSpacingExceedsChamberDepth;
+    case 'fixed_anode_thickness_reference_applied':
+      return t.warnings.fixedAnodeThicknessReferenceApplied;
+    case 'custom_anode_inherited_unknown_parameters':
+      return t.warnings.customAnodeInheritedUnknownParameters;
     default:
       return t.warnings.outOfRange;
   }

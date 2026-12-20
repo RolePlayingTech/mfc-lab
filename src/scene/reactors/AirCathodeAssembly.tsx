@@ -358,7 +358,7 @@ export function AirCathodeAssembly({
   const rootGroupRef = useRef<THREE.Group>(null);
   useDisposeGroupOnUnmount(rootGroupRef);
 
-  const anodeMat = getAnodeMaterial(config.anodeMaterialId);
+  const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
   const gdl = getGdl(config.gdlId);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
