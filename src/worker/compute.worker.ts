@@ -123,9 +123,16 @@ export type ComputeWorkerMessage =
   | { type: 'cancelled'; jobId: number }
   | { type: 'error'; jobId: number; message: string };
 
+const MAX_PENDING_PRE_CANCELLATIONS = 64;
 const cancelledJobs = new Set<number>();
+let highestSeenJobId = 0;
 let activeJobId: number | null = null;
 let activeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Diagnostic accessor for verifying bounded/zero-tombstone cancellation memory in unit tests. */
+export function getPendingCancellationCount(): number {
+  return cancelledJobs.size;
+}
 
 function clearActiveTimer(): void {
   if (activeTimer !== null) {
@@ -142,12 +149,34 @@ function post(msg: ComputeWorkerMessage): void {
   self.postMessage(msg);
 }
 
-function finishCancelled(jobId: number): void {
+function completeJob(jobId: number): void {
   cancelledJobs.delete(jobId);
   if (activeJobId === jobId) {
     activeJobId = null;
   }
+}
+
+function finishCancelled(jobId: number): void {
+  completeJob(jobId);
   post({ type: 'cancelled', jobId });
+}
+
+function pruneStalePreCancellations(seenUpTo: number): void {
+  for (const id of cancelledJobs) {
+    if (id <= seenUpTo) {
+      cancelledJobs.delete(id);
+    }
+  }
+}
+
+function recordFuturePreCancellation(jobId: number): void {
+  if (cancelledJobs.has(jobId)) return;
+  while (cancelledJobs.size >= MAX_PENDING_PRE_CANCELLATIONS) {
+    const oldest = cancelledJobs.values().next().value;
+    if (oldest === undefined) break;
+    cancelledJobs.delete(oldest);
+  }
+  cancelledJobs.add(jobId);
 }
 
 function runChunkedSweep1D(jobId: number, request: Sweep1DRequest<SweepAxisId>): void {
@@ -176,10 +205,10 @@ function runChunkedSweep1D(jobId: number, request: Sweep1DRequest<SweepAxisId>):
       }
 
       const result = finalizeSweep1DResult(request, spacing, points, false, Date.now() - t0);
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'result', jobId, kind: 'sweep1d', result });
     } catch (err) {
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -220,10 +249,10 @@ function runChunkedSweep2D(
       }
 
       const result = finalizeSweep2DResult(request, xValues, yValues, cells, false, Date.now() - t0);
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'result', jobId, kind: 'sweep2d', result });
     } catch (err) {
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -293,10 +322,10 @@ function runChunkedBatchMatrix(jobId: number, request: ControlledMatrixRequest):
         aborted: false,
         elapsedMs: Date.now() - t0,
       };
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'result', jobId, kind: 'batchMatrix', result });
     } catch (err) {
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -431,10 +460,10 @@ function runChunkedUncertainty(jobId: number, request: UncertaintyAnalysisReques
         aborted: false,
         elapsedMs: Date.now() - t0,
       });
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'result', jobId, kind: 'uncertainty', result });
     } catch (err) {
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -505,10 +534,10 @@ function runChunkedSyncDual(jobId: number, request: SyncDualCompareRequest): voi
         initCond,
         Date.now() - t0
       );
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'result', jobId, kind: 'syncDual', result });
     } catch (err) {
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -547,10 +576,10 @@ function runOffThreadCalibration(
         finishCancelled(jobId);
         return;
       }
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'calibrationResult', jobId, report });
     } catch (err) {
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
     }
   }, 0);
@@ -626,14 +655,14 @@ function runOffThreadValidationPreview(jobId: number, request: ValidationPreview
         return;
       }
 
-      activeJobId = null;
+      completeJob(jobId);
       post({
         type: 'validationPreviewResult',
         jobId,
         result: { liveDatasetEvaluation, benchmarkEvaluation },
       });
     } catch (err) {
-      activeJobId = null;
+      completeJob(jobId);
       post({ type: 'error', jobId, message: err instanceof Error ? err.message : String(err) });
     }
   }, 0);
@@ -643,11 +672,27 @@ self.onmessage = (event: MessageEvent<ComputeWorkerCommand>) => {
   const cmd = event.data;
 
   if (cmd.type === 'cancelJob') {
-    cancelledJobs.add(cmd.jobId);
     if (activeJobId === cmd.jobId) {
       clearActiveTimer();
       finishCancelled(cmd.jobId);
+      return;
     }
+    // Issue #32: Never accumulate unbounded tombstones for already-completed, superseded,
+    // or non-positive/duplicate job IDs. Only track bounded pre-cancellations for unseen future IDs.
+    if (cmd.jobId > highestSeenJobId) {
+      recordFuturePreCancellation(cmd.jobId);
+    }
+    return;
+  }
+
+  const wasPreCancelled = cancelledJobs.delete(cmd.jobId);
+  if (cmd.jobId > highestSeenJobId) {
+    highestSeenJobId = cmd.jobId;
+    pruneStalePreCancellations(highestSeenJobId);
+  }
+
+  if (wasPreCancelled) {
+    post({ type: 'cancelled', jobId: cmd.jobId });
     return;
   }
 
@@ -655,11 +700,9 @@ self.onmessage = (event: MessageEvent<ComputeWorkerCommand>) => {
   if (activeJobId !== null && activeJobId !== cmd.jobId) {
     const prevId = activeJobId;
     clearActiveTimer();
-    cancelledJobs.add(prevId);
     finishCancelled(prevId);
   }
 
-  cancelledJobs.delete(cmd.jobId);
   activeJobId = cmd.jobId;
 
   switch (cmd.type) {

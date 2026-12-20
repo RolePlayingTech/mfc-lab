@@ -8,9 +8,11 @@ import {
 } from '../../src/simulation/engine.ts';
 import {
   buildProtocolManifest,
+  MODEL_VERSION,
   PROTOCOL_MANIFEST_SCHEMA_VERSION,
   type ProtocolIntervention,
   replayProtocolDeterministic,
+  SOLVER_VERSION,
   stepSimulationWithInterventions,
   validateAndMigrateProtocolManifest,
 } from '../../src/simulation/protocolManifest.ts';
@@ -163,9 +165,9 @@ describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary I
 
     const wrap = (overrides: Record<string, unknown>) =>
       serializeSimulationJson({
-        schemaVersion: '0.8.0',
-        modelVersion: 'mfc-lab-model-0.8.0',
-        solverVersion: 'rk4-l1-fvm40-l2-v0.8.0',
+        schemaVersion: PROTOCOL_MANIFEST_SCHEMA_VERSION,
+        modelVersion: MODEL_VERSION,
+        solverVersion: SOLVER_VERSION,
         catalogSchemaVersion: '1.0.0',
         units: 'SI_canonical',
         seed: 42,
@@ -508,6 +510,284 @@ describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary I
       expect(liveRef.config.externalResistanceOhm).toBe(520);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('Issue #38 Repro 1: rejects bogus/future/non-equivalent modelVersion, solverVersion, and catalogSchemaVersion without silent relabeling', () => {
+    const baseInit = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const baseState = createExperimentInitialState(baseInit, 'fresh');
+    const baseSnap = buildSnapshot(baseState, baseInit, 'experiment');
+    const validManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: baseInit,
+      finalConfig: baseInit,
+      initialCondition: 'fresh',
+      initialState: baseState,
+      durationDays: 7,
+      interventions: [],
+      latestSnapshot: baseSnap,
+      history: [snapshotToHistoryPoint(baseSnap)],
+    });
+
+    // Exact Issue #38 runtime confirmation Repro #1
+    const allBogusRaw = serializeSimulationJson({
+      ...validManifest,
+      modelVersion: 'future-2099',
+      solverVersion: 'unknown',
+      catalogSchemaVersion: 'unknown',
+    });
+    const allBogusRes = validateAndMigrateProtocolManifest(allBogusRaw, baseInit);
+    expect(allBogusRes.ok).toBe(false);
+    expect(allBogusRes.manifest).toBeUndefined();
+    expect(allBogusRes.sourceVersions?.modelVersion).toBe('future-2099');
+    expect(allBogusRes.sourceVersions?.solverVersion).toBe('unknown');
+    expect(allBogusRes.sourceVersions?.catalogSchemaVersion).toBe('unknown');
+    expect(allBogusRes.errors.join(' ')).toContain('modelVersion');
+    expect(allBogusRes.errors.join(' ')).toContain('solverVersion');
+    expect(allBogusRes.errors.join(' ')).toContain('catalogSchemaVersion');
+
+    // Non-equivalent older physics version in current v0.8.0 schema must also be rejected
+    const olderPhysicsRes = validateAndMigrateProtocolManifest(
+      serializeSimulationJson({ ...validManifest, modelVersion: 'mfc-lab-model-0.8.0' }),
+      baseInit
+    );
+    expect(olderPhysicsRes.ok).toBe(false);
+    expect(olderPhysicsRes.errors.join(' ')).toContain('modelVersion');
+
+    // Individual missing/future versions rejected
+    for (const patch of [
+      { modelVersion: undefined },
+      { solverVersion: 'rk4-future-9.0.0' },
+      { catalogSchemaVersion: '2.0.0' },
+      { schemaVersion: '99.0.0' },
+    ]) {
+      const res = validateAndMigrateProtocolManifest(
+        serializeSimulationJson({ ...validManifest, ...patch }),
+        baseInit
+      );
+      expect(res.ok).toBe(false);
+    }
+  });
+
+  it('Issue #38 Repro 2: never inherits live-workspace fallback values in current v0.8.0 or legacy manifests', () => {
+    const baseInit = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const baseState = createExperimentInitialState(baseInit, 'fresh');
+    const baseSnap = buildSnapshot(baseState, baseInit, 'experiment');
+    const validManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: baseInit,
+      finalConfig: baseInit,
+      initialCondition: 'fresh',
+      initialState: baseState,
+      durationDays: 7,
+      interventions: [],
+      latestSnapshot: baseSnap,
+      history: [snapshotToHistoryPoint(baseSnap)],
+    });
+
+    const missingTempObj = JSON.parse(serializeSimulationJson(validManifest)) as Record<
+      string,
+      unknown
+    >;
+    delete (missingTempObj.initialConfig as Record<string, unknown>).temperatureK;
+    const missingTempRaw = JSON.stringify(missingTempObj);
+
+    const workspace298 = { ...cloneConfig(AIR_CATHODE_MFC_PRESET), temperatureK: 298.15 };
+    const workspace310 = { ...cloneConfig(AIR_CATHODE_MFC_PRESET), temperatureK: 310.15 };
+
+    const res298 = validateAndMigrateProtocolManifest(missingTempRaw, workspace298);
+    const res310 = validateAndMigrateProtocolManifest(missingTempRaw, workspace310);
+    expect(res298.ok).toBe(false);
+    expect(res310.ok).toBe(false);
+    expect(res298.errors).toEqual(res310.errors);
+    expect(res298.errors.join(' ')).toContain('initialConfig.temperatureK');
+
+    // Legacy v0.6.0 manifest omitting temperatureK / humidity / deriveInternalResistance
+    // must produce identical deterministic preset defaults under two different live workspaces!
+    const legacyIncomplete = JSON.stringify({
+      schemaVersion: '0.6.0',
+      kind: 'experiment',
+      initialCondition: 'fresh',
+      durationDays: 14,
+      config: {
+        schemaVersion: '0.6.0',
+        topology: 'air-cathode-mfc',
+        externalResistanceOhm: 220,
+      },
+    });
+    const customWsA = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      temperatureK: 290.15,
+      airSideRelativeHumidity: 0.92,
+      airSideOxygenMoleFraction: 0.35,
+      deriveInternalResistance: false,
+    };
+    const customWsB = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      temperatureK: 315.15,
+      airSideRelativeHumidity: 0.15,
+      airSideOxygenMoleFraction: 0.12,
+      deriveInternalResistance: true,
+    };
+    const legA = validateAndMigrateProtocolManifest(legacyIncomplete, customWsA);
+    const legB = validateAndMigrateProtocolManifest(legacyIncomplete, customWsB);
+    expect(legA.ok).toBe(true);
+    expect(legB.ok).toBe(true);
+    expect(legA.manifest!.initialConfig.temperatureK).toBeCloseTo(
+      AIR_CATHODE_MFC_PRESET.temperatureK,
+      12
+    );
+    expect(legA.manifest!.initialConfig.temperatureK).toBeCloseTo(
+      legB.manifest!.initialConfig.temperatureK,
+      12
+    );
+    expect(legA.manifest!.initialConfig.airSideRelativeHumidity).toBeCloseTo(
+      legB.manifest!.initialConfig.airSideRelativeHumidity,
+      12
+    );
+    expect(legA.manifest!.initialConfig.deriveInternalResistance).toBe(
+      legB.manifest!.initialConfig.deriveInternalResistance
+    );
+    expect(legA.migrationNotes.join(' ')).toContain('deterministic topology preset defaults');
+  });
+
+  it('Issue #38 Repro 3 & 4: returns structured errors without throwing TypeError on malformed overrides, latestSnapshot, history, stabilization, and NaN tolerances', () => {
+    const baseInit = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const baseState = createExperimentInitialState(baseInit, 'fresh');
+    const baseSnap = buildSnapshot(baseState, baseInit, 'experiment');
+    const validManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: baseInit,
+      finalConfig: baseInit,
+      initialCondition: 'fresh',
+      initialState: baseState,
+      durationDays: 7,
+      interventions: [],
+      latestSnapshot: baseSnap,
+      history: [snapshotToHistoryPoint(baseSnap)],
+    });
+
+    // Repro #3: non-string override unit / source / non-iterable validRange (both top-level and inside initialConfig)
+    const badUnitTop = serializeSimulationJson({
+      ...validManifest,
+      parameterOverrides: [
+        {
+          parameterPath: 'cathode.contactResistanceOhm',
+          overrideValue: 12,
+          unit: 123,
+          source: 'test',
+          status: 'illustrative',
+        },
+      ],
+    });
+    expect(() => validateAndMigrateProtocolManifest(badUnitTop, baseInit)).not.toThrow();
+    const resBadUnitTop = validateAndMigrateProtocolManifest(badUnitTop, baseInit);
+    expect(resBadUnitTop.ok).toBe(false);
+    expect(resBadUnitTop.errors.join(' ')).toContain('.unit');
+
+    const badOverrideNested = serializeSimulationJson({
+      ...validManifest,
+      initialConfig: {
+        ...validManifest.initialConfig,
+        researchOverrides: [
+          {
+            parameterPath: 'cathode.contactResistanceOhm',
+            overrideValue: 12,
+            unit: 'Ω',
+            source: 456,
+            validRange: 42,
+            status: 'illustrative',
+          },
+        ],
+      },
+    });
+    expect(() => validateAndMigrateProtocolManifest(badOverrideNested, baseInit)).not.toThrow();
+    const resBadNested = validateAndMigrateProtocolManifest(badOverrideNested, baseInit);
+    expect(resBadNested.ok).toBe(false);
+    expect(resBadNested.errors.join(' ')).toContain('.source');
+    expect(resBadNested.errors.join(' ')).toContain('.validRange');
+
+    // Repro #4: latestSnapshot: {}, history: [] must NOT throw TypeError reading 'timeS'
+    const emptySnapRaw = serializeSimulationJson({
+      ...validManifest,
+      latestSnapshot: {},
+      history: [],
+    });
+    expect(() => validateAndMigrateProtocolManifest(emptySnapRaw, baseInit)).not.toThrow();
+    const resEmptySnap = validateAndMigrateProtocolManifest(emptySnapRaw, baseInit);
+    expect(resEmptySnap.ok).toBe(false);
+    expect(resEmptySnap.errors.join(' ')).toContain('latestSnapshot');
+
+    // Malformed history items, stabilization, tolerances
+    const malformedNestedCases = [
+      { history: [{}] },
+      { history: 'not-an-array' },
+      { stabilization: { status: 'bogus', windowHours: -1 } },
+      { tolerances: { maxSubstepS: 'bad', l2MaxSubstepS: 100, closureTolV: 1e-6 } },
+      { samplingPolicy: { maxHistoryPoints: 'infinite' } },
+      { warnings: [123] },
+    ];
+    for (const patch of malformedNestedCases) {
+      const raw = serializeSimulationJson({ ...validManifest, ...patch });
+      expect(() => validateAndMigrateProtocolManifest(raw, baseInit)).not.toThrow();
+      expect(validateAndMigrateProtocolManifest(raw, baseInit).ok).toBe(false);
+    }
+  });
+
+  it('Issue #38 worker guard: simulation.worker.ts rejects expLoadProtocolManifest with bogus model/solver/catalog versions without disturbing active run', async () => {
+    vi.resetModules();
+    const posted: WorkerMessage[] = [];
+    const mockSelf: {
+      onmessage: ((ev: MessageEvent<WorkerCommand>) => void) | null;
+      postMessage: (msg: WorkerMessage) => void;
+    } = {
+      onmessage: null,
+      postMessage: (msg) => posted.push(msg),
+    };
+    vi.stubGlobal('self', mockSelf);
+    await import('../../src/worker/simulation.worker.ts');
+
+    const dispatch = (cmd: WorkerCommand) => {
+      mockSelf.onmessage?.({ data: cmd } as MessageEvent<WorkerCommand>);
+    };
+
+    dispatch({ type: 'init', config: AIR_CATHODE_MFC_PRESET, requestId: 1 });
+    dispatch({ type: 'expSeek', targetTimeS: 4 * 86400, requestId: 2 });
+    const activeBefore = [...posted].reverse().find((m) => m.type === 'experimentSnapshot');
+    expect(activeBefore?.type).toBe('experimentSnapshot');
+
+    const initCfg = cloneConfig(DUAL_CHAMBER_HCELL_PRESET);
+    const initState = createExperimentInitialState(initCfg, 'fresh');
+    const snap = buildSnapshot(initState, initCfg, 'experiment');
+    const validManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: initCfg,
+      finalConfig: initCfg,
+      initialCondition: 'fresh',
+      initialState: initState,
+      durationDays: 14,
+      interventions: [],
+      latestSnapshot: snap,
+      history: [snapshotToHistoryPoint(snap)],
+    });
+
+    posted.length = 0;
+    dispatch({
+      type: 'expLoadProtocolManifest',
+      manifest: { ...validManifest, modelVersion: 'future-2099' },
+      requestId: 3,
+    });
+    expect(posted.find((m) => m.type === 'error')?.message).toContain('modelVersion');
+    expect(posted.find((m) => m.type === 'experimentSnapshot')).toBeUndefined();
+
+    // Active experiment remained intact at Day 4 Air-Cathode
+    posted.length = 0;
+    dispatch({ type: 'expStep', dtSeconds: 3600, requestId: 4 });
+    const afterStep = posted.find((m) => m.type === 'experimentSnapshot');
+    expect(afterStep?.type).toBe('experimentSnapshot');
+    if (afterStep?.type === 'experimentSnapshot') {
+      expect(afterStep.experiment.config.topology).toBe('air-cathode-mfc');
+      expect(afterStep.experiment.snapshot.state.timeS).toBeCloseTo(4 * 86400 + 3600, 6);
     }
   });
 });

@@ -10,7 +10,11 @@ import {
   getExperimentMilestoneDays,
   INOCULUM_CONDITIONS,
 } from '../../data/presets.ts';
-import { formatExponentialLocale, formatFixedLocale } from '../../i18n/format.ts';
+import {
+  formatCompactLocaleNumber,
+  formatExponentialLocale,
+  formatFixedLocale,
+} from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import { buildManifestCatalogProvenance } from '../../simulation/engine.ts';
@@ -142,7 +146,8 @@ function formatDiffFieldLabel(key: string, t: TranslationDictionary): string {
 function formatDiffValue(
   key: string,
   val: string | number | boolean,
-  t: TranslationDictionary
+  t: TranslationDictionary,
+  locale: Locale
 ): string {
   if (typeof val === 'boolean') return val ? t.experiment.drift.boolOn : t.experiment.drift.boolOff;
   if (typeof val === 'string') {
@@ -183,50 +188,50 @@ function formatDiffValue(
     case 'externalResistanceOhm':
       return Number.isFinite(val) ? `${Math.round(val)} ${t.units.ohms}` : t.parameters.openCircuitToggle;
     case 'temperatureK':
-      return `${UnitConversions.kelvinToCelsius(val).toFixed(1)} ${t.units.celsius}`;
+      return `${formatFixedLocale(UnitConversions.kelvinToCelsius(val), 1, locale)} ${t.units.celsius}`;
     case 'ph':
     case 'catholytePh':
-      return val.toFixed(1);
+      return formatFixedLocale(val, 1, locale);
     case 'flowRateM3PerS':
       return val <= 1e-15 ? t.parameters.batchMode : t.parameters.continuousMode;
     case 'initialCodKgPerM3':
     case 'influentCodKgPerM3':
-      return `${UnitConversions.kgPerM3ToMgPerL(val).toFixed(0)} ${t.units.mgPerL}`;
+      return `${formatFixedLocale(UnitConversions.kgPerM3ToMgPerL(val), 0, locale)} ${t.units.mgPerL}`;
     case 'anodeAreaM2':
     case 'cathodeAreaM2':
     case 'electrodeAreaM2':
-      return `${(val * 10000).toFixed(0)} ${t.units.squareCm}`;
+      return `${formatFixedLocale(val * 10000, 0, locale)} ${t.units.squareCm}`;
     case 'catalystLoadingMgPerCm2':
-      return `${val.toFixed(2)} ${t.units.mgPerCm2}`;
+      return `${formatFixedLocale(val, 2, locale)} ${t.units.mgPerCm2}`;
     case 'airSideRelativeHumidity':
     case 'airSideOxygenMoleFraction':
-      return `${(val * 100).toFixed(1)} ${t.units.percent}`;
+      return `${formatFixedLocale(val * 100, 1, locale)} ${t.units.percent}`;
     case 'electrodeSpacingM':
     case 'geometry.widthM':
     case 'geometry.heightM':
     case 'geometry.depthM':
-      return `${(val * 100).toFixed(1)} ${t.units.centimeters}`;
+      return `${formatFixedLocale(val * 100, 1, locale)} ${t.units.centimeters}`;
     case 'anodeThicknessM':
-      return `${(val * 1000).toFixed(1)} ${t.units.millimeters}`;
+      return `${formatFixedLocale(val * 1000, 1, locale)} ${t.units.millimeters}`;
     case 'membraneThicknessM':
       return val < 1e-3
-        ? `${(val * 1e6).toFixed(0)} ${t.units.micrometers}`
-        : `${(val * 1000).toFixed(1)} ${t.units.millimeters}`;
+        ? `${formatFixedLocale(val * 1e6, 0, locale)} ${t.units.micrometers}`
+        : `${formatFixedLocale(val * 1000, 1, locale)} ${t.units.millimeters}`;
     case 'anodeActiveFaces':
       return val === 2 ? t.parameters.anodeActiveFaceTwo : t.parameters.anodeActiveFaceOne;
     case 'anodeVolumeM3':
-      return `${(val * 1e6).toFixed(0)} ${t.units.milliliters}`;
+      return `${formatFixedLocale(val * 1e6, 0, locale)} ${t.units.milliliters}`;
     case 'electrolyteConductivitySPerM':
-      return `${val.toFixed(2)} ${t.units.siemensPerM}`;
+      return `${formatFixedLocale(val, 2, locale)} ${t.units.siemensPerM}`;
     case 'internalResistanceOhm':
       return `${Math.round(val)} ${t.units.ohms}`;
     default:
-      return Number.isFinite(val) ? val.toPrecision(3) : String(val);
+      return Number.isFinite(val) ? formatCompactLocaleNumber(val, locale) : String(val);
   }
 }
 
-function formatDiffItem(field: ConfigDiffField, t: TranslationDictionary): string {
-  return `${formatDiffFieldLabel(field.key, t)}: ${formatDiffValue(field.key, field.previousValue, t)} → ${formatDiffValue(field.key, field.currentValue, t)}`;
+function formatDiffItem(field: ConfigDiffField, t: TranslationDictionary, locale: Locale): string {
+  return `${formatDiffFieldLabel(field.key, t)}: ${formatDiffValue(field.key, field.previousValue, t, locale)} → ${formatDiffValue(field.key, field.currentValue, t, locale)}`;
 }
 
 export const DynamicExperimentSection = memo(function DynamicExperimentSection({
@@ -239,7 +244,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
   onSaveExperimentTrajectory,
 }: DynamicExperimentSectionProps) {
   const effectiveLocale: Locale =
-    locale ?? (t.experiment.daysUnit.toLowerCase() === 'days' ? 'en' : 'pl');
+    locale ?? (t.experiment.controls.run === 'Run' ? 'en' : 'pl');
   const pt = PROTOCOL_I18N[effectiveLocale];
 
   const { experiment, configDiff } = sim;
@@ -393,7 +398,17 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
       setProtocolImportErrors([pt.importFileReadFailed]);
       return;
     }
-    const res = validateAndMigrateProtocolManifest(raw, sim.liveConfig);
+    let res: ReturnType<typeof validateAndMigrateProtocolManifest>;
+    try {
+      res = validateAndMigrateProtocolManifest(raw, sim.liveConfig);
+    } catch (err) {
+      setProtocolImportErrors([
+        err instanceof Error && err.message.trim().length > 0
+          ? `${pt.importUnexpectedError} (${err.message})`
+          : pt.importUnexpectedError,
+      ]);
+      return;
+    }
     if (!res.ok || !res.manifest) {
       setProtocolImportErrors(res.errors.length > 0 ? res.errors : [pt.importInvalidFallback]);
       return;
@@ -407,10 +422,10 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
 
   const stabilizationDetailText = (() => {
     if (stabilization.status === 'stabilized' && stabilization.stabilizedAtTimeS !== null) {
-      return `${t.experiment.stabilization.stabilized} (${t.experiment.stabilization.stabilizedAtPrefix} ${(stabilization.stabilizedAtTimeS / 86400).toFixed(1)})`;
+      return `${t.experiment.stabilization.stabilized} (${t.experiment.stabilization.stabilizedAtPrefix} ${formatFixedLocale(stabilization.stabilizedAtTimeS / 86400, 1, effectiveLocale)})`;
     }
     if (stabilization.status === 'evolving' && stabilization.maxRelativeDriftPct !== null) {
-      return `${t.experiment.stabilization.evolving} (${t.experiment.stabilization.maxDriftPrefix}: ${stabilization.maxRelativeDriftPct.toFixed(1)}%)`;
+      return `${t.experiment.stabilization.evolving} (${t.experiment.stabilization.maxDriftPrefix}: ${formatFixedLocale(stabilization.maxRelativeDriftPct, 1, effectiveLocale)}%)`;
     }
     return t.experiment.stabilization[stabilization.status];
   })();
@@ -644,11 +659,11 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
               ? `${Math.round(expCfg.externalResistanceOhm)} ${t.units.ohms}`
               : t.parameters.openCircuitToggle}{' '}
             · {expCfg.flowRateM3PerS <= 1e-15 ? t.parameters.batchMode : t.parameters.continuousMode} ·{' '}
-            {expTempC.toFixed(1)} {t.units.celsius} ·{' '}
+            {formatFixedLocale(expTempC, 1, effectiveLocale)} {t.units.celsius} ·{' '}
             {expCfg.topology === 'dual-chamber-hcell'
-              ? `pH_a ${expCfg.ph.toFixed(1)} / pH_c ${expCfg.catholytePh.toFixed(1)}`
-              : `pH ${expCfg.ph.toFixed(1)}`}{' '}
-            · {expCodMgL.toFixed(0)} {t.units.mgPerL} ({t.parameters.substrates[expCfg.substrateType]})
+              ? `pH_a ${formatFixedLocale(expCfg.ph, 1, effectiveLocale)} / pH_c ${formatFixedLocale(expCfg.catholytePh, 1, effectiveLocale)}`
+              : `pH ${formatFixedLocale(expCfg.ph, 1, effectiveLocale)}`}{' '}
+            · {formatFixedLocale(expCodMgL, 0, effectiveLocale)} {t.units.mgPerL} ({t.parameters.substrates[expCfg.substrateType]})
           </span>
         </div>
       </div>
@@ -666,7 +681,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             <ul className="drift-diff-list">
               {configDiff.fields.map((f) => (
                 <li key={f.key} data-drift-key={f.key}>
-                  {formatDiffItem(f, t)}
+                  {formatDiffItem(f, t, effectiveLocale)}
                 </li>
               ))}
             </ul>
@@ -683,7 +698,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
                 }}
               >
                 {t.experiment.drift.applyIntervention} ({t.experiment.events.appliedAtDay}{' '}
-                {elapsedDays.toFixed(1)})
+                {formatFixedLocale(elapsedDays, 1, effectiveLocale)})
               </button>
             )}
             <button
@@ -781,11 +796,11 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
           <div className="exp-clock-box" data-testid="exp-clock">
             <strong>
               {wholeDays}
-              {t.timeline.days} {remHours.toFixed(1)}
+              {t.timeline.days} {formatFixedLocale(remHours, 1, effectiveLocale)}
               {t.timeline.hours}
             </strong>
             <span className="muted">
-              / {durationDays} {t.experiment.daysUnit} ({progressPct.toFixed(0)}%)
+              / {durationDays} {t.experiment.daysUnit} ({formatFixedLocale(progressPct, 0, effectiveLocale)}%)
             </span>
           </div>
         </div>
@@ -800,7 +815,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
               type="range"
               className="exp-seek-slider"
               aria-label={t.experiment.controls.seekLabel}
-              aria-valuetext={`${wholeDays}${t.timeline.days} ${remHours.toFixed(1)}${t.timeline.hours} (${progressPct.toFixed(0)}%)`}
+              aria-valuetext={`${wholeDays}${t.timeline.days} ${formatFixedLocale(remHours, 1, effectiveLocale)}${t.timeline.hours} (${formatFixedLocale(progressPct, 0, effectiveLocale)}%)`}
               data-testid="exp-seek-slider"
               min={0}
               max={durationDays}
@@ -966,7 +981,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
                 <div
                   className="cod-pathway-bar"
                   role="img"
-                  aria-label={`${t.metrics.codPathwaysTitle}: ${t.metrics.pathwayEet} ${pctEet.toFixed(1)}%, ${t.metrics.pathwayAerobic} ${pctAer.toFixed(1)}%, ${t.metrics.pathwayNonEet} ${pctNonEet.toFixed(1)}%`}
+                  aria-label={`${t.metrics.codPathwaysTitle}: ${t.metrics.pathwayEet} ${formatFixedLocale(pctEet, 1, effectiveLocale)}%, ${t.metrics.pathwayAerobic} ${formatFixedLocale(pctAer, 1, effectiveLocale)}%, ${t.metrics.pathwayNonEet} ${formatFixedLocale(pctNonEet, 1, effectiveLocale)}%`}
                 >
                   {pctEet > 0.2 && (
                     <div className="cod-seg cod-seg-eet" style={{ width: `${pctEet}%` }} />
@@ -1062,7 +1077,8 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
                     <li key={ev.id} className="event-log-item" data-event-applied={isApplied ? 'true' : 'false'}>
                       <span className="event-badge">
                         {t.experiment.charts.eventMarkerPrefix}
-                        {idx + 1} · {t.experiment.events.appliedAtDay} {(ev.timeS / 86400).toFixed(1)}
+                        {idx + 1} · {t.experiment.events.appliedAtDay}{' '}
+                        {formatFixedLocale(ev.timeS / 86400, 1, effectiveLocale)}
                         <span
                           className={`protocol-event-status ${
                             isApplied ? 'protocol-event-applied' : 'protocol-event-scheduled'
@@ -1073,7 +1089,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
                       </span>
                       <span className="event-detail">
                         {ev.label ? `${ev.label}: ` : ''}
-                        {ev.changes.map((c) => formatDiffItem(c, t)).join(' · ')}
+                        {ev.changes.map((c) => formatDiffItem(c, t, effectiveLocale)).join(' · ')}
                       </span>
                     </li>
                   );
