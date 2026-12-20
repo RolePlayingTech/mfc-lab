@@ -1683,7 +1683,12 @@ export const LossBreakdownChart = /*#__PURE__*/ memo(function LossBreakdownChart
           <span>
             ({formatFixedLocale((selectedSegment.valueV / total) * 100, 1, locale)}% E<sub>emf</sub>)
           </span>
-          <button type="button" className="btn-snap" onClick={() => setSelectedKey(null)}>
+          <button
+            type="button"
+            className="btn-snap"
+            aria-label={ac.closeReadout}
+            onClick={() => setSelectedKey(null)}
+          >
             ×
           </button>
         </div>
@@ -2132,7 +2137,12 @@ export const L2PorousAnodeProfileChart = /*#__PURE__*/ memo(function L2PorousAno
               {t.units.amperesPerM3}
             </strong>
           </span>
-          <button type="button" className="btn-snap" onClick={() => setSelectedNode(null)}>
+          <button
+            type="button"
+            className="btn-snap"
+            aria-label={ac.closeReadout}
+            onClick={() => setSelectedNode(null)}
+          >
             ×
           </button>
         </div>

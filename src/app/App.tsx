@@ -479,6 +479,7 @@ export function App() {
   }, []);
 
   const handleTopologySwitch = (topology: ReactorTopology) => {
+    setMobileHeaderMenuOpen(false);
     if (liveCfg.topology === topology) return;
     sim.setLiveConfig(getPresetForTopology(topology));
     setSelectedPart(null);
