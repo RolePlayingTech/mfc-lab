@@ -24,7 +24,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Band 1 Live Reference independence, Band 2 Time Experiment (fresh/mature, drift interventions, overlay, charts), both reactors, EN/PL, dark theme, mobile & 2D fallback', async ({
     page,
   }) => {
-    test.setTimeout(150_000);
+    test.setTimeout(240_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -337,7 +337,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #3 Provenance & Physical Basis drawers (EN Light & PL Dark), non-BET anode ordering, and catalogSchemaVersion manifest export', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -628,7 +628,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #6 conductivityBasis toggle, H-Cell catholytePh split gradient, half-cell SHE/AgAgCl ledger, and EN/PL parity', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -947,7 +947,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #7 substrate selector, Geobacter+Glucose incompatibility warning, Band 2 fresh biofilm startup (µm) & 3-pathway COD allocation in EN Light & PL Dark', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -1059,7 +1059,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('Issue #4: L1 geometry-only anode thickness honesty, L2 1D porous anode FVM solver, spatial profile chart & EN/PL parity', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());

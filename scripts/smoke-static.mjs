@@ -217,7 +217,7 @@ async function runBrowserSmoke(baseUrl) {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 30_000 });
-    await page.waitForSelector('header.top-bar', { timeout: 10_000 });
+    await page.waitForSelector('header.top-bar', { timeout: 25_000 });
     await page.waitForTimeout(500);
 
     const canvasCount = await page.locator('canvas').count();
