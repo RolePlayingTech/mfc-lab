@@ -13,7 +13,7 @@
  *    `provenance: 'synthetic_verification_fixture'` — never presented as lab measurements.
  */
 
-import { AIR_CATHODE_MFC_PRESET } from '../presets.ts';
+import { AIR_CATHODE_MFC_PRESET, getPresetForTopology } from '../presets.ts';
 import { sheToAgAgClV } from '../../simulation/constants.ts';
 import {
   cloneConfig,
@@ -26,7 +26,7 @@ import {
   type ObservationMetadata,
   type ObservationProvenanceKind,
 } from '../../simulation/experimentalData.ts';
-import type { SimulationConfig } from '../../simulation/types.ts';
+import type { ModelFidelity, SimulationConfig } from '../../simulation/types.ts';
 
 export interface PublishedBenchmarkConditionRow {
   readonly conditionId: string;
@@ -92,9 +92,38 @@ const LOGAN_28ML_BASE_PATCH: Partial<SimulationConfig> = {
   influentCodKgPerM3: 1.0,
   cathodeMaterialId: 'pt-c',
   catalystLoadingMgPerCm2: 0.5,
+  airSideOxygenMoleFraction: 0.2095,
+  airSideRelativeHumidity: 0.5,
   surfaceTreatmentId: 'none',
   microbeId: 'mixed-wastewater-consortium',
 };
+
+/**
+ * Constructs a strictly deterministic canonical SimulationConfig for a published literature
+ * benchmark condition from the topology's clean preset baseline — NEVER inheriting arbitrary
+ * live-session overrides, kinetics, humidity, oxygen fraction, OCV, or R_int.
+ */
+export function createPublishedBenchmarkConditionConfig(
+  cond: PublishedBenchmarkConditionRow,
+  requestedFidelity: ModelFidelity
+): SimulationConfig {
+  const topology = cond.configPatch.topology ?? 'air-cathode-mfc';
+  const canonicalBase = cloneConfig(getPresetForTopology(topology));
+  return {
+    ...canonicalBase,
+    ...cond.configPatch,
+    fidelity:
+      requestedFidelity === 'L0'
+        ? 'L0'
+        : (cond.configPatch.fidelity ?? requestedFidelity),
+    geometry: {
+      ...canonicalBase.geometry,
+      ...(cond.configPatch.geometry ?? {}),
+    },
+    researchOverrides: undefined,
+    membraneThicknessM: cond.configPatch.membraneThicknessM ?? null,
+  };
+}
 
 /**
  * Verified primary matched literature summary tables (DOI-cited, zero fabricated points).

@@ -8,24 +8,24 @@ import { formatExponentialLocale, formatFixedLocale } from '../../i18n/format.ts
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
   buildCalibrationExportManifest,
+  buildCalibrationInputIdentity,
   type CalibrationProgress,
   type CalibrationTier,
   checkConfigInApplicabilityDomain,
-  isCalibrationReportStaleForConfig,
+  isCalibrationReportStaleForInputs,
   type PointResidualRecord,
 } from '../../simulation/calibration.ts';
 import { resolveCanonicalOverridePath } from '../../simulation/engine.ts';
-import type {
-  ComputeWorkerCommand,
-  ComputeWorkerMessage,
-  ValidationPreviewResult,
-} from '../../worker/compute.worker.ts';
+import type { ValidationPreviewRequest } from '../../worker/compute.worker.ts';
 import {
   type AreaNormalizationBasis,
   assignCalibrationValidationSplit,
+  type CodUnit,
+  type ConductivityUnit,
   type CsvColumnMapping,
   type CurrentUnit,
   inferCsvColumnMapping,
+  type LengthUnit,
   type ObservationDataset,
   type ObservationMetadata,
   parseObservationCsv,
@@ -35,6 +35,8 @@ import {
   type ReplicateGroup,
   type ResistanceUnit,
   type SplitStrategy,
+  type TemperatureUnit,
+  type TimeUnit,
   type VoltageUnit,
 } from '../../simulation/experimentalData.ts';
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
@@ -42,14 +44,24 @@ import type { PolarizationPoint } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import {
   downloadBlobSafe,
+  localizeApplicabilityViolation,
   localizeCalibrationWarning,
   localizeCsvIssueCode,
   localizeCsvValidationIssue,
   MAX_IMPORT_FILE_BYTES,
+  VALIDATION_EXTRA_I18N,
 } from './researchI18n.ts';
 
 import {
+  buildValidationPreviewIdentityKey,
+  createCalibrationJobCoordinator,
+  createValidationPreviewController,
+  INITIAL_VALIDATION_PREVIEW_STATE,
   INITIAL_VALIDATION_SESSION_STATE,
+  selectValidationPreviewView,
+  type CalibrationJobCoordinator,
+  type ValidationPreviewController,
+  type ValidationPreviewState,
   type ValidationSessionState,
 } from './validationSession.ts';
 
@@ -84,11 +96,18 @@ function formatResistanceRange(minR: number, maxR: number, locale: Locale): stri
   return `${lo} – ${hi}`;
 }
 
+function formatLoadCell(rOhm: number | undefined, locale: Locale, ocvShort: string): string {
+  if (rOhm === undefined) return '—';
+  if (!Number.isFinite(rOhm)) return ocvShort;
+  return rOhm >= 100 ? formatFixedLocale(rOhm, 0, locale) : formatFixedLocale(rOhm, 1, locale);
+}
+
 interface MeasuredVsPredictedChartProps {
   predictedCurve: readonly PolarizationPoint[];
   groups: readonly ReplicateGroup[];
   areaBasis: AreaNormalizationBasis;
   t: TranslationDictionary;
+  locale: Locale;
 }
 
 const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
@@ -96,8 +115,10 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
   groups,
   areaBasis,
   t,
+  locale,
 }: MeasuredVsPredictedChartProps) {
   const tv = t.research.validation;
+  const tx = VALIDATION_EXTRA_I18N[locale];
   const width = 360;
   const height = 176;
   const padLeft = 36;
@@ -114,7 +135,16 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
       (areaBasis === 'cathode_projected' ? p.cathodePowerDensityWpm2 : p.powerDensityWpm2) * 1000,
   }));
 
-  const obsPoints = groups.filter((g) => g.splitRole !== 'excluded');
+  const obsPoints = useMemo(
+    () => groups.filter((g) => g.splitRole !== 'excluded'),
+    [groups]
+  );
+
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selectedPoint = useMemo(
+    () => (selectedKey ? obsPoints.find((g) => g.groupKey === selectedKey) ?? null : null),
+    [obsPoints, selectedKey]
+  );
 
   const maxJ = Math.max(
     0.1,
@@ -142,6 +172,23 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
   const pPath = predPoints
     .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.j).toFixed(1)} ${toYP(p.pMw).toFixed(1)}`)
     .join(' ');
+
+  const handlePointKeyDown = (idx: number, key: string, e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setSelectedKey((prev) => (prev === key ? null : key));
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = obsPoints[(idx + 1) % obsPoints.length];
+      if (next) setSelectedKey(next.groupKey);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = obsPoints[(idx - 1 + obsPoints.length) % obsPoints.length];
+      if (prev) setSelectedKey(prev.groupKey);
+    } else if (e.key === 'Escape') {
+      setSelectedKey(null);
+    }
+  };
 
   return (
     <div className="chart-box" data-testid="measured-vs-predicted-chart">
@@ -200,24 +247,24 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
 
         {/* Left Y ticks (Voltage mV) */}
         <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fill="var(--chart-blue)" fontSize="9.5" fontWeight="600">
-          {maxV.toFixed(0)}
+          {formatFixedLocale(maxV, 0, locale)}
         </text>
         <text x={padLeft - 4} y={padTop + plotH * 0.5 + 3} textAnchor="end" fill="var(--chart-blue)" fontSize="9">
-          {(maxV * 0.5).toFixed(0)}
+          {formatFixedLocale(maxV * 0.5, 0, locale)}
         </text>
         <text x={padLeft - 4} y={padTop + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="8.5">
-          0 mV
+          0 {t.units.millivolts}
         </text>
 
         {/* Right Y ticks (Power mW/m²) */}
         <text x={width - padRight + 4} y={padTop + 4} textAnchor="start" fill="var(--chart-teal)" fontSize="9.5" fontWeight="600">
-          {maxP.toFixed(0)}
+          {formatFixedLocale(maxP, 0, locale)}
         </text>
         <text x={width - padRight + 4} y={padTop + plotH * 0.5 + 3} textAnchor="start" fill="var(--chart-teal)" fontSize="9">
-          {(maxP * 0.5).toFixed(0)}
+          {formatFixedLocale(maxP * 0.5, 0, locale)}
         </text>
         <text x={width - padRight + 4} y={padTop + plotH + 3} textAnchor="start" fill="var(--muted)" fontSize="8.5">
-          mW/m²
+          {t.units.milliwattsPerM2}
         </text>
 
         {/* X ticks */}
@@ -225,10 +272,10 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
           0
         </text>
         <text x={padLeft + plotW * 0.5} y={height - 7} textAnchor="middle" fill="var(--muted)" fontSize="8.5">
-          {(maxJ * 0.5).toFixed(1)} A/m²
+          {formatFixedLocale(maxJ * 0.5, 1, locale)} {t.units.amperesPerM2}
         </text>
         <text x={width - padRight} y={height - 7} textAnchor="end" fill="var(--muted)" fontSize="8.5">
-          {maxJ.toFixed(1)} A/m²
+          {formatFixedLocale(maxJ, 1, locale)} {t.units.amperesPerM2}
         </text>
 
         {/* Predicted solid curves */}
@@ -239,8 +286,8 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
           </>
         )}
 
-        {/* Measured discrete points + ±SD error bars */}
-        {obsPoints.map((g) => {
+        {/* Measured discrete points + ±SD error bars (tap & keyboard accessible) */}
+        {obsPoints.map((g, idx) => {
           const cx = toX(g.currentDensityMeanApm2);
           const cyV = toYV(g.voltageMeanV * 1000);
           const cyP = toYP(g.powerDensityMeanWpm2 * 1000);
@@ -249,9 +296,36 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
           const pHi = toYP((g.powerDensityMeanWpm2 + g.powerDensitySdWpm2) * 1000);
           const pLo = toYP(Math.max(0, g.powerDensityMeanWpm2 - g.powerDensitySdWpm2) * 1000);
           const isVal = g.splitRole === 'validation';
+          const isSelected = selectedPoint?.groupKey === g.groupKey;
+          const loadTxt = formatLoadCell(g.externalResistanceOhm, locale, tx.ocvShort);
+          const pointLabel = `${g.conditionId} (${isVal ? tx.splitValShort : tx.splitCalShort}), R=${loadTxt}, j=${formatFixedLocale(g.currentDensityMeanApm2, 2, locale)} ${t.units.amperesPerM2}, V=${formatFixedLocale(g.voltageMeanV * 1000, 1, locale)} ${t.units.millivolts}, P=${formatFixedLocale(g.powerDensityMeanWpm2 * 1000, 1, locale)} ${t.units.milliwattsPerM2}`;
 
           return (
-            <g key={g.groupKey} data-obs-split={g.splitRole}>
+            <g
+              key={g.groupKey}
+              data-obs-split={g.splitRole}
+              role="button"
+              tabIndex={0}
+              aria-label={pointLabel}
+              aria-pressed={isSelected}
+              style={{ cursor: 'pointer' }}
+              onClick={() => setSelectedKey((prev) => (prev === g.groupKey ? null : g.groupKey))}
+              onKeyDown={(e) => handlePointKeyDown(idx, g.groupKey, e)}
+            >
+              {isSelected && (
+                <>
+                  <line
+                    x1={cx}
+                    y1={padTop}
+                    x2={cx}
+                    y2={padTop + plotH}
+                    stroke="var(--accent)"
+                    strokeOpacity="0.45"
+                    strokeDasharray="2 2"
+                  />
+                  <circle cx={cx} cy={cyV} r="6.5" fill="none" stroke="var(--accent)" strokeWidth="1.6" />
+                </>
+              )}
               {g.voltageSdV > 1e-6 && (
                 <>
                   <line
@@ -331,10 +405,129 @@ const MeasuredVsPredictedChart = memo(function MeasuredVsPredictedChart({
                   />
                 </>
               )}
+              {/* Enlarged transparent touch target */}
+              <circle cx={cx} cy={cyV} r="11" fill="transparent" />
+              <circle cx={cx} cy={cyP} r="11" fill="transparent" />
             </g>
           );
         })}
       </svg>
+
+      {/* Touch & keyboard point inspection readout */}
+      <div
+        className="chart-interactive-readout"
+        data-testid="measured-vs-predicted-readout"
+        aria-live="polite"
+      >
+        {selectedPoint ? (
+          <>
+            <span className="readout-pill">
+              {selectedPoint.splitRole === 'validation' ? tx.splitValShort : tx.splitCalShort} ·{' '}
+              {selectedPoint.conditionId}
+            </span>
+            <span>
+              R<sub>ext</sub>:{' '}
+              <strong>
+                {formatLoadCell(selectedPoint.externalResistanceOhm, locale, tx.ocvShort)}
+                {selectedPoint.externalResistanceOhm !== undefined &&
+                Number.isFinite(selectedPoint.externalResistanceOhm)
+                  ? ` ${t.units.ohms}`
+                  : ''}
+              </strong>
+            </span>
+            <span>
+              n: <strong>{selectedPoint.nCell ?? selectedPoint.n}</strong>
+              {selectedPoint.nAnode > 0 || selectedPoint.nCathode > 0
+                ? ` (an:${selectedPoint.nAnode}, cat:${selectedPoint.nCathode})`
+                : ''}
+            </span>
+            <span>
+              j: <strong>{formatFixedLocale(selectedPoint.currentDensityMeanApm2, 2, locale)}</strong>{' '}
+              {t.units.amperesPerM2}
+            </span>
+            <span>
+              V: <strong>{formatFixedLocale(selectedPoint.voltageMeanV * 1000, 1, locale)}</strong>
+              {selectedPoint.voltageSdV > 1e-6
+                ? ` ± ${formatFixedLocale(selectedPoint.voltageSdV * 1000, 1, locale)}`
+                : ''}{' '}
+              {t.units.millivolts}
+            </span>
+            <span>
+              P:{' '}
+              <strong>
+                {formatFixedLocale(selectedPoint.powerDensityMeanWpm2 * 1000, 1, locale)}
+              </strong>
+              {selectedPoint.powerDensitySdWpm2 > 1e-6
+                ? ` ± ${formatFixedLocale(selectedPoint.powerDensitySdWpm2 * 1000, 1, locale)}`
+                : ''}{' '}
+              {t.units.milliwattsPerM2}
+            </span>
+            <button
+              type="button"
+              className="btn-snap"
+              onClick={() => setSelectedKey(null)}
+            >
+              {tx.unpinPointBtn}
+            </button>
+          </>
+        ) : (
+          <span className="muted">{tx.tapInspectHint}</span>
+        )}
+      </div>
+
+      {/* Collapsible accessible tabular data fallback (AGENTS.md §5) */}
+      {obsPoints.length > 0 && (
+        <details
+          className="chart-data-table-drawer"
+          data-testid="measured-vs-predicted-data-table"
+        >
+          <summary>
+            {tx.dataTableSummary} ({obsPoints.length})
+          </summary>
+          <div className="chart-data-table-body">
+            <table className="compare-table">
+              <thead>
+                <tr>
+                  <th>{tx.colCondition}</th>
+                  <th>{tx.colSplit}</th>
+                  <th>{tx.colLoad}</th>
+                  <th>{tx.colReplicates}</th>
+                  <th>{tx.colCurrentDensity}</th>
+                  <th>{tx.colVoltage}</th>
+                  <th>{tx.colPower}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {obsPoints.map((g) => (
+                  <tr
+                    key={g.groupKey}
+                    onClick={() => setSelectedKey(g.groupKey)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <td>{g.conditionId}</td>
+                    <td>{g.splitRole === 'validation' ? tx.splitValShort : tx.splitCalShort}</td>
+                    <td>{formatLoadCell(g.externalResistanceOhm, locale, tx.ocvShort)}</td>
+                    <td>{g.nCell ?? g.n}</td>
+                    <td>{formatFixedLocale(g.currentDensityMeanApm2, 2, locale)}</td>
+                    <td>
+                      {formatFixedLocale(g.voltageMeanV * 1000, 1, locale)}
+                      {g.voltageSdV > 1e-6
+                        ? ` ± ${formatFixedLocale(g.voltageSdV * 1000, 1, locale)}`
+                        : ''}
+                    </td>
+                    <td>
+                      {formatFixedLocale(g.powerDensityMeanWpm2 * 1000, 1, locale)}
+                      {g.powerDensitySdWpm2 > 1e-6
+                        ? ` ± ${formatFixedLocale(g.powerDensitySdWpm2 * 1000, 1, locale)}`
+                        : ''}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
       <div className="chart-caption-strip">{tv.overlayCaption}</div>
     </div>
   );
@@ -344,14 +537,17 @@ interface CalibrationResidualChartProps {
   residuals: readonly PointResidualRecord[];
   mode: 'voltage' | 'power';
   t: TranslationDictionary;
+  locale: Locale;
 }
 
 const CalibrationResidualChart = memo(function CalibrationResidualChart({
   residuals,
   mode,
   t,
+  locale,
 }: CalibrationResidualChartProps) {
   const tv = t.research.validation;
+  const tx = VALIDATION_EXTRA_I18N[locale];
   const width = 360;
   const height = 148;
   const padLeft = 40;
@@ -360,6 +556,12 @@ const CalibrationResidualChart = memo(function CalibrationResidualChart({
   const padBottom = 26;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
+
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selectedResidual = useMemo(
+    () => (selectedKey ? residuals.find((r) => r.groupKey === selectedKey) ?? null : null),
+    [residuals, selectedKey]
+  );
 
   if (residuals.length === 0) {
     return (
@@ -379,6 +581,29 @@ const CalibrationResidualChart = memo(function CalibrationResidualChart({
   const toY = (val: number) => padTop + plotH * 0.5 - (val / maxAbs) * (plotH * 0.5);
   const yZero = toY(0);
   const unitTxt = mode === 'voltage' ? t.units.millivolts : t.units.milliwattsPerM2;
+
+  const formatSigned = (val: number, digits: number) => {
+    const absTxt = formatFixedLocale(Math.abs(val), digits, locale);
+    if (Math.abs(val) < Math.pow(10, -(digits + 1))) return absTxt;
+    return `${val >= 0 ? '+' : '−'}${absTxt}`;
+  };
+
+  const handleResidualKeyDown = (idx: number, key: string, e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setSelectedKey((prev) => (prev === key ? null : key));
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = residuals[(idx + 1) % residuals.length];
+      if (next) setSelectedKey(next.groupKey);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = residuals[(idx - 1 + residuals.length) % residuals.length];
+      if (prev) setSelectedKey(prev.groupKey);
+    } else if (e.key === 'Escape') {
+      setSelectedKey(null);
+    }
+  };
 
   return (
     <div className="chart-box" data-testid="calibration-residual-chart">
@@ -415,23 +640,23 @@ const CalibrationResidualChart = memo(function CalibrationResidualChart({
         />
 
         <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fill="var(--muted)" fontSize="9">
-          +{maxAbs.toFixed(0)}
+          +{formatFixedLocale(maxAbs, 0, locale)}
         </text>
         <text x={padLeft - 4} y={yZero + 3} textAnchor="end" fill="var(--text)" fontSize="9" fontWeight="600">
           0 {unitTxt}
         </text>
         <text x={padLeft - 4} y={padTop + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="9">
-          −{maxAbs.toFixed(0)}
+          −{formatFixedLocale(maxAbs, 0, locale)}
         </text>
 
         <text x={padLeft} y={height - 7} textAnchor="start" fill="var(--muted)" fontSize="8.5">
           0
         </text>
         <text x={padLeft + plotW * 0.5} y={height - 7} textAnchor="middle" fill="var(--muted)" fontSize="8.5">
-          {(maxJ * 0.5).toFixed(1)} A/m²
+          {formatFixedLocale(maxJ * 0.5, 1, locale)} {t.units.amperesPerM2}
         </text>
         <text x={width - padRight} y={height - 7} textAnchor="end" fill="var(--muted)" fontSize="8.5">
-          {maxJ.toFixed(1)} A/m²
+          {formatFixedLocale(maxJ, 1, locale)} {t.units.amperesPerM2}
         </text>
 
         {residuals.map((r, idx) => {
@@ -439,10 +664,27 @@ const CalibrationResidualChart = memo(function CalibrationResidualChart({
           const cx = toX(r.currentDensityApm2);
           const cy = toY(val);
           const isVal = r.splitRole === 'validation';
+          const isSelected = selectedResidual?.groupKey === r.groupKey;
           const color = isVal ? 'var(--chart-amber)' : 'var(--chart-blue)';
+          const loadTxt = formatLoadCell(r.externalResistanceOhm, locale, tx.ocvShort);
+          const pointLabel = `${r.conditionId} (${isVal ? tx.splitValShort : tx.splitCalShort}), R=${loadTxt}, ${mode === 'voltage' ? `ΔV=${formatSigned(r.voltageResidualV * 1000, 1)} ${t.units.millivolts}` : `ΔP=${formatSigned(r.powerResidualMWPerM2, 1)} ${t.units.milliwattsPerM2}`}, z=${formatSigned(r.normalizedResidualZ, 2)}`;
+
           return (
-            <g key={r.groupKey} data-residual-split={r.splitRole}>
+            <g
+              key={r.groupKey}
+              data-residual-split={r.splitRole}
+              role="button"
+              tabIndex={0}
+              aria-label={pointLabel}
+              aria-pressed={isSelected}
+              style={{ cursor: 'pointer' }}
+              onClick={() => setSelectedKey((prev) => (prev === r.groupKey ? null : r.groupKey))}
+              onKeyDown={(e) => handleResidualKeyDown(idx, r.groupKey, e)}
+            >
               <line x1={cx} y1={yZero} x2={cx} y2={cy} stroke={color} strokeOpacity="0.65" strokeWidth="1.3" />
+              {isSelected && (
+                <circle cx={cx} cy={cy} r="6.8" fill="none" stroke="var(--accent)" strokeWidth="1.6" />
+              )}
               {isVal ? (
                 <rect
                   x={cx - 3.3}
@@ -463,10 +705,106 @@ const CalibrationResidualChart = memo(function CalibrationResidualChart({
                   strokeWidth="1.2"
                 />
               )}
+              <circle cx={cx} cy={cy} r="11" fill="transparent" />
             </g>
           );
         })}
       </svg>
+
+      {/* Touch & keyboard residual inspection readout */}
+      <div
+        className="chart-interactive-readout"
+        data-testid="calibration-residual-readout"
+        aria-live="polite"
+      >
+        {selectedResidual ? (
+          <>
+            <span className="readout-pill">
+              {selectedResidual.splitRole === 'validation' ? tx.splitValShort : tx.splitCalShort} ·{' '}
+              {selectedResidual.conditionId}
+            </span>
+            <span>
+              R<sub>ext</sub>:{' '}
+              <strong>
+                {formatLoadCell(selectedResidual.externalResistanceOhm, locale, tx.ocvShort)}
+                {selectedResidual.externalResistanceOhm !== undefined &&
+                Number.isFinite(selectedResidual.externalResistanceOhm)
+                  ? ` ${t.units.ohms}`
+                  : ''}
+              </strong>
+            </span>
+            <span>
+              ΔV:{' '}
+              <strong>{formatSigned(selectedResidual.voltageResidualV * 1000, 1)}</strong>{' '}
+              {t.units.millivolts}
+            </span>
+            <span>
+              ΔP:{' '}
+              <strong>{formatSigned(selectedResidual.powerResidualMWPerM2, 1)}</strong>{' '}
+              {t.units.milliwattsPerM2}
+            </span>
+            <span>
+              z: <strong>{formatSigned(selectedResidual.normalizedResidualZ, 2)}</strong>
+            </span>
+            <button
+              type="button"
+              className="btn-snap"
+              onClick={() => setSelectedKey(null)}
+            >
+              {tx.unpinPointBtn}
+            </button>
+          </>
+        ) : (
+          <span className="muted">{tx.tapInspectHint}</span>
+        )}
+      </div>
+
+      {/* Collapsible accessible tabular data fallback (AGENTS.md §5) */}
+      <details
+        className="chart-data-table-drawer"
+        data-testid="calibration-residual-data-table"
+      >
+        <summary>
+          {tx.dataTableSummary} ({residuals.length})
+        </summary>
+        <div className="chart-data-table-body">
+          <table className="compare-table">
+            <thead>
+              <tr>
+                <th>{tx.colCondition}</th>
+                <th>{tx.colSplit}</th>
+                <th>{tx.colLoad}</th>
+                <th>{tx.colCurrentDensity}</th>
+                <th>{tx.colObsPredVoltage}</th>
+                <th>{tx.colVoltageResidual}</th>
+                <th>{tx.colPowerResidual}</th>
+                <th>{tx.colZScore}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {residuals.map((r) => (
+                <tr
+                  key={r.groupKey}
+                  onClick={() => setSelectedKey(r.groupKey)}
+                  style={{ cursor: 'pointer' }}
+                >
+                  <td>{r.conditionId}</td>
+                  <td>{r.splitRole === 'validation' ? tx.splitValShort : tx.splitCalShort}</td>
+                  <td>{formatLoadCell(r.externalResistanceOhm, locale, tx.ocvShort)}</td>
+                  <td>{formatFixedLocale(r.currentDensityApm2, 2, locale)}</td>
+                  <td>
+                    {formatFixedLocale(r.observedVoltageV * 1000, 1, locale)} /{' '}
+                    {formatFixedLocale(r.predictedVoltageV * 1000, 1, locale)}
+                  </td>
+                  <td>{formatSigned(r.voltageResidualV * 1000, 1)}</td>
+                  <td>{formatSigned(r.powerResidualMWPerM2, 1)}</td>
+                  <td>{formatSigned(r.normalizedResidualZ, 2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
       <div className="chart-caption-strip">{tv.residualAxisHint}</div>
     </div>
   );
@@ -480,6 +818,7 @@ export function ValidationCalibrationTab({
   onSessionChange,
 }: ValidationCalibrationTabProps) {
   const tv = t.research.validation;
+  const tx = VALIDATION_EXTRA_I18N[locale];
   const { liveConfig: config, runExperimentalCalibration, cancelExperimentalCalibration } = sim;
   const isL0 = config.fidelity === 'L0';
 
@@ -496,6 +835,7 @@ export function ValidationCalibrationTab({
     residualMode,
     includeRawInExport,
     calibrationReport,
+    calibrationSourceSnapshot,
     calibrationError,
     appliedOverridesBackup,
   } = session;
@@ -509,41 +849,68 @@ export function ValidationCalibrationTab({
 
   const [calibrating, setCalibrating] = useState(false);
   const [progress, setProgress] = useState<CalibrationProgress | null>(null);
+  const [calCancelNotice, setCalCancelNotice] = useState<string | null>(null);
+  const [mapperOpen, setMapperOpen] = useState(false);
 
-  const activeCalReqRef = useRef<number | null>(null);
   const csvFileInputRef = useRef<HTMLInputElement>(null);
+
+  const runCalFnRef = useRef(runExperimentalCalibration);
+  const cancelCalFnRef = useRef(cancelExperimentalCalibration);
+  const calibrationCoordinatorRef = useRef<CalibrationJobCoordinator | null>(null);
+
+  useEffect(() => {
+    runCalFnRef.current = runExperimentalCalibration;
+    cancelCalFnRef.current = cancelExperimentalCalibration;
+  }, [runExperimentalCalibration, cancelExperimentalCalibration]);
+
+  const ensureCalibrationCoordinator = useCallback((): CalibrationJobCoordinator => {
+    if (calibrationCoordinatorRef.current == null) {
+      calibrationCoordinatorRef.current = createCalibrationJobCoordinator(
+        (...args) => runCalFnRef.current(...args),
+        (...args) => cancelCalFnRef.current(...args)
+      );
+    }
+    return calibrationCoordinatorRef.current;
+  }, []);
 
   useEffect(() => {
     return () => {
-      if (activeCalReqRef.current !== null) {
-        cancelExperimentalCalibration(activeCalReqRef.current);
-      }
+      calibrationCoordinatorRef.current?.cancelActive();
     };
-  }, [cancelExperimentalCalibration]);
+  }, []);
 
-  // Re-parse immutable rawCsvText cleanly whenever mapping, metadata, or split changes
+  // Re-parse immutable rawCsvText cleanly whenever mapping or metadata changes;
+  // default split respects explicit CSV split roles ('manual') when present.
   const activeDataset: ObservationDataset | null = useMemo(() => {
     if (!rawCsvText || !csvMapping || !csvMetadata) return null;
     return parseObservationCsv(rawCsvText, csvMapping, csvMetadata, splitStrategy);
   }, [rawCsvText, csvMapping, csvMetadata, splitStrategy]);
 
-  const splitGroups = useMemo(() => {
-    if (!activeDataset) return [];
-    return assignCalibrationValidationSplit(activeDataset.replicateGroups, splitStrategy);
-  }, [activeDataset, splitStrategy]);
+  const hasExplicitSplitRoles = Boolean(activeDataset?.hasExplicitSplitRoles);
 
   const conditionCount = useMemo(
-    () => new Set(splitGroups.map((g) => g.conditionId)).size,
-    [splitGroups]
+    () => (activeDataset ? new Set(activeDataset.replicateGroups.map((g) => g.conditionId)).size : 0),
+    [activeDataset]
   );
+
+  const effectiveSplitStrategy: SplitStrategy =
+    splitStrategy === 'manual' && hasExplicitSplitRoles
+      ? 'manual'
+      : splitStrategy === 'holdout_condition' && conditionCount >= 2
+        ? 'holdout_condition'
+        : 'alternating_loads';
+
+  const splitGroups = useMemo(() => {
+    if (!activeDataset) return [];
+    return assignCalibrationValidationSplit(activeDataset.replicateGroups, effectiveSplitStrategy);
+  }, [activeDataset, effectiveSplitStrategy]);
 
   const hasHalfCellData = useMemo(() => {
     if (!activeDataset || activeDataset.metadata.referenceElectrode === 'none') return false;
-    return (
-      splitGroups.filter(
-        (g) => g.anodePotentialMeanSheV !== undefined && g.cathodePotentialMeanSheV !== undefined
-      ).length >= 4
-    );
+    const calGroups = splitGroups.filter((g) => g.splitRole === 'calibration');
+    const anodeCount = calGroups.filter((g) => g.anodePotentialMeanSheV !== undefined).length;
+    const cathodeCount = calGroups.filter((g) => g.cathodePotentialMeanSheV !== undefined).length;
+    return anodeCount >= 4 && cathodeCount >= 4;
   }, [activeDataset, splitGroups]);
 
   // Automatically reset tier/split away from disabled options when mapping/metadata changes
@@ -554,65 +921,57 @@ export function ValidationCalibrationTab({
   }, [activeDataset, tier, hasHalfCellData, patchSession]);
 
   useEffect(() => {
-    if (activeDataset && splitStrategy === 'holdout_condition' && conditionCount < 2) {
+    if (!activeDataset) return;
+    if (splitStrategy === 'manual' && !hasExplicitSplitRoles) {
       patchSession({ splitStrategy: 'alternating_loads' });
+    } else if (splitStrategy === 'holdout_condition' && conditionCount < 2) {
+      patchSession({ splitStrategy: hasExplicitSplitRoles ? 'manual' : 'alternating_loads' });
     }
-  }, [activeDataset, splitStrategy, conditionCount, patchSession]);
+  }, [activeDataset, splitStrategy, hasExplicitSplitRoles, conditionCount, patchSession]);
+
+  // Auto-open unit/area mapper whenever imported CSV headers have ambiguous units
+  const ambiguousUnitCount = csvMapping?.ambiguousUnitColumns?.length ?? 0;
+  const isMapperExpanded = mapperOpen || ambiguousUnitCount > 0;
 
   const effectiveTier: CalibrationTier =
     tier === 'tier_1b_half_cell' && hasHalfCellData ? 'tier_1b_half_cell' : 'tier_1a_whole_cell';
-  const effectiveSplitStrategy: SplitStrategy =
-    splitStrategy === 'holdout_condition' && conditionCount >= 2
-      ? 'holdout_condition'
-      : 'alternating_loads';
 
-  // Persistent off-thread worker for debounced validation/benchmark preview:
-  // reuses ONE compute.worker.ts instance across edits (zero 250 KB respawn churn) and disposes on unmount.
-  const [previewState, setPreviewState] = useState<{
-    result: ValidationPreviewResult;
-    computing: boolean;
-  }>({
-    result: { liveDatasetEvaluation: null, benchmarkEvaluation: null },
-    computing: false,
-  });
-  const previewWorkerRef = useRef<Worker | null>(null);
-  const previewJobIdRef = useRef(0);
+  // Immutable full-input staleness check across config (allowing exact overlay), dataset/mapping, split, tier & versions (#36)
+  const isReportStale = useMemo(
+    () =>
+      isCalibrationReportStaleForInputs(calibrationReport, {
+        config,
+        dataset: activeDataset,
+        mapping: csvMapping,
+        splitStrategy: effectiveSplitStrategy,
+        splitGroups,
+        tier: effectiveTier,
+      }),
+    [calibrationReport, config, activeDataset, csvMapping, effectiveSplitStrategy, splitGroups, effectiveTier]
+  );
 
-  const disposePreviewWorker = useCallback(() => {
-    if (previewWorkerRef.current) {
-      previewWorkerRef.current.terminate();
-      previewWorkerRef.current = null;
-    }
-  }, []);
-
-  const ensurePreviewWorker = useCallback((): Worker => {
-    if (previewWorkerRef.current) return previewWorkerRef.current;
-    const worker = new Worker(new URL('../../worker/compute.worker.ts', import.meta.url), {
-      type: 'module',
+  // Immutable current calibration input identity key for active-job invalidation (#36)
+  const currentCalibrationInputKey = useMemo(() => {
+    if (!activeDataset || !activeDataset.accepted) return null;
+    return buildCalibrationInputIdentity({
+      config,
+      dataset: activeDataset,
+      mapping: csvMapping,
+      splitStrategy: effectiveSplitStrategy,
+      splitGroups,
+      tier: effectiveTier,
+      autoDropJLimO2: true,
     });
-    worker.onmessage = (event: MessageEvent<ComputeWorkerMessage>) => {
-      const msg = event.data;
-      if (msg.jobId !== previewJobIdRef.current) return;
-      if (msg.type === 'validationPreviewResult') {
-        setPreviewState({ result: msg.result, computing: false });
-      } else if (msg.type === 'error' || msg.type === 'cancelled') {
-        setPreviewState((prev) => ({ ...prev, computing: false }));
-      }
-    };
-    worker.onerror = () => {
-      setPreviewState((prev) => ({ ...prev, computing: false }));
-      disposePreviewWorker();
-    };
-    previewWorkerRef.current = worker;
-    return worker;
-  }, [disposePreviewWorker]);
+  }, [config, activeDataset, csvMapping, effectiveSplitStrategy, splitGroups, effectiveTier]);
 
+  // Immediately cancel in-flight calibration if any effective input (config, dataset, mapping, split, tier) changed
   useEffect(() => {
-    return () => {
-      previewJobIdRef.current += 1;
-      disposePreviewWorker();
-    };
-  }, [disposePreviewWorker]);
+    calibrationCoordinatorRef.current?.invalidateIfInputChanged(currentCalibrationInputKey);
+  }, [currentCalibrationInputKey]);
+
+  // Only pass a non-stale calibration report into the validation preview worker so mismatched overrides never leak
+  const effectiveCalibrationReportForPreview =
+    calibrationReport && calibrationReport.ok && !isReportStale ? calibrationReport : null;
 
   const hasPreviewWork = Boolean(
     selectedBenchmark ||
@@ -622,69 +981,106 @@ export function ValidationCalibrationTab({
         splitGroups.length > 0)
   );
 
-  useEffect(() => {
-    if (!hasPreviewWork) {
-      const prevId = previewJobIdRef.current;
-      previewJobIdRef.current += 1;
-      if (previewWorkerRef.current && prevId > 0) {
-        previewWorkerRef.current.postMessage({
-          type: 'cancelJob',
-          jobId: prevId,
-        } satisfies ComputeWorkerCommand);
-      }
-      return;
-    }
+  const currentPreviewIdentityKey = useMemo(() => {
+    if (!hasPreviewWork) return null;
+    return buildValidationPreviewIdentityKey({
+      config,
+      isL0,
+      selectedBenchmark,
+      activeDataset,
+      mapping: csvMapping,
+      splitStrategy: effectiveSplitStrategy,
+      splitGroups,
+      effectiveCalibrationReport: effectiveCalibrationReportForPreview,
+    });
+  }, [
+    hasPreviewWork,
+    config,
+    isL0,
+    selectedBenchmark,
+    activeDataset,
+    csvMapping,
+    effectiveSplitStrategy,
+    splitGroups,
+    effectiveCalibrationReportForPreview,
+  ]);
 
-    const jobId = ++previewJobIdRef.current;
-    const debounceMs = config.fidelity === 'L2' ? 75 : 12;
-
-    const timer = window.setTimeout(() => {
-      if (previewJobIdRef.current !== jobId) return;
-      setPreviewState((prev) => ({ ...prev, computing: true }));
-      const worker = ensurePreviewWorker();
-      const cmd: ComputeWorkerCommand = {
-        type: 'evaluateValidationPreview',
-        jobId,
-        request: {
-          config,
-          isL0,
-          activeDataset,
-          splitGroups,
-          calibrationReport,
-          selectedBenchmark,
-        },
-      };
-      worker.postMessage(cmd);
-    }, debounceMs);
-
-    return () => {
-      window.clearTimeout(timer);
-      if (previewWorkerRef.current) {
-        previewWorkerRef.current.postMessage({
-          type: 'cancelJob',
-          jobId,
-        } satisfies ComputeWorkerCommand);
-      }
+  const currentPreviewRequest = useMemo<ValidationPreviewRequest | null>(() => {
+    if (!hasPreviewWork) return null;
+    return {
+      config,
+      isL0,
+      activeDataset,
+      splitGroups,
+      calibrationReport: effectiveCalibrationReportForPreview,
+      selectedBenchmark,
     };
   }, [
     hasPreviewWork,
+    config,
+    isL0,
     activeDataset,
     splitGroups,
-    config,
-    calibrationReport,
-    isL0,
+    effectiveCalibrationReportForPreview,
     selectedBenchmark,
-    ensurePreviewWorker,
   ]);
 
-  const previewComputing = hasPreviewWork && previewState.computing;
-  const liveDatasetEvaluation = hasPreviewWork ? previewState.result.liveDatasetEvaluation : null;
-  const benchmarkEvaluation = hasPreviewWork ? previewState.result.benchmarkEvaluation : null;
-
-  const isReportStale = useMemo(
-    () => isCalibrationReportStaleForConfig(calibrationReport, config),
-    [calibrationReport, config]
+  // Persistent off-thread validation/benchmark preview controller bound to immutable input identity (#31)
+  const [previewState, setPreviewState] = useState<ValidationPreviewState>(
+    INITIAL_VALIDATION_PREVIEW_STATE
   );
+  const previewControllerRef = useRef<ValidationPreviewController | null>(null);
+
+  const ensurePreviewController = useCallback((): ValidationPreviewController => {
+    if (previewControllerRef.current == null) {
+      previewControllerRef.current = createValidationPreviewController({
+        createWorker: () =>
+          new Worker(new URL('../../worker/compute.worker.ts', import.meta.url), {
+            type: 'module',
+          }),
+        onStateChange: (next) => setPreviewState(next),
+      });
+    }
+    return previewControllerRef.current;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      previewControllerRef.current?.dispose();
+      previewControllerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const ctrl = ensurePreviewController();
+    if (!hasPreviewWork || !currentPreviewIdentityKey || !currentPreviewRequest) {
+      ctrl.clear();
+      return;
+    }
+    const debounceMs = config.fidelity === 'L2' ? 75 : 12;
+    ctrl.schedule(currentPreviewIdentityKey, currentPreviewRequest, debounceMs);
+  }, [
+    hasPreviewWork,
+    currentPreviewIdentityKey,
+    currentPreviewRequest,
+    config.fidelity,
+    ensurePreviewController,
+  ]);
+
+  const handleRetryPreview = () => {
+    if (!currentPreviewIdentityKey || !currentPreviewRequest) return;
+    ensurePreviewController().retry(currentPreviewIdentityKey, currentPreviewRequest);
+  };
+
+  // Synchronous render-time identity check: prior preview results can NEVER appear under new labels (#31)
+  const previewView = selectValidationPreviewView(
+    previewState,
+    currentPreviewIdentityKey,
+    hasPreviewWork
+  );
+  const previewComputing = previewView.isPending;
+  const liveDatasetEvaluation = previewView.isCurrent ? previewView.liveDatasetEvaluation : null;
+  const benchmarkEvaluation = previewView.isCurrent ? previewView.benchmarkEvaluation : null;
 
   const canApplyReportNow = Boolean(
     calibrationReport &&
@@ -693,28 +1089,40 @@ export function ValidationCalibrationTab({
       !isReportStale
   );
 
+  const canExportCurrentReport = Boolean(
+    activeDataset &&
+      calibrationReport &&
+      calibrationReport.ok &&
+      !isReportStale
+  );
+
   const domainCheck = useMemo(() => {
     if (!calibrationReport?.applicabilityDomain) return null;
     return checkConfigInApplicabilityDomain(config, calibrationReport.applicabilityDomain);
   }, [calibrationReport, config]);
 
-  const clearActiveCalibration = () => {
-    if (activeCalReqRef.current !== null) {
-      cancelExperimentalCalibration(activeCalReqRef.current);
-      activeCalReqRef.current = null;
+  const cancelInFlightCalibration = useCallback(() => {
+    const hadActive = calibrationCoordinatorRef.current?.cancelActive() ?? false;
+    if (hadActive) {
+      setCalibrating(false);
+      setProgress(null);
     }
-    setCalibrating(false);
-    setProgress(null);
-    patchSession({ calibrationReport: null, calibrationError: null });
+    return hadActive;
+  }, []);
+
+  const clearActiveCalibration = () => {
+    cancelInFlightCalibration();
+    setCalCancelNotice(null);
+    patchSession({
+      calibrationReport: null,
+      calibrationSourceSnapshot: null,
+      calibrationError: null,
+    });
   };
 
   const handleSelectBuiltin = (sourceId: string) => {
-    if (activeCalReqRef.current !== null) {
-      cancelExperimentalCalibration(activeCalReqRef.current);
-      activeCalReqRef.current = null;
-    }
-    setCalibrating(false);
-    setProgress(null);
+    cancelInFlightCalibration();
+    setCalCancelNotice(null);
 
     if (!sourceId) {
       patchSession({
@@ -724,6 +1132,7 @@ export function ValidationCalibrationTab({
         csvMapping: null,
         csvMetadata: null,
         calibrationReport: null,
+        calibrationSourceSnapshot: null,
         calibrationError: null,
       });
       return;
@@ -738,6 +1147,7 @@ export function ValidationCalibrationTab({
         csvMapping: null,
         csvMetadata: null,
         calibrationReport: null,
+        calibrationSourceSnapshot: null,
         calibrationError: null,
       });
       return;
@@ -755,6 +1165,7 @@ export function ValidationCalibrationTab({
         splitStrategy:
           syn.id === 'synthetic_tier1a_multicond' ? 'holdout_condition' : 'alternating_loads',
         calibrationReport: null,
+        calibrationSourceSnapshot: null,
         calibrationError: null,
       });
     }
@@ -762,16 +1173,13 @@ export function ValidationCalibrationTab({
 
   const handleImportCsvFile = async (file: File | undefined) => {
     if (!file) return;
-    if (activeCalReqRef.current !== null) {
-      cancelExperimentalCalibration(activeCalReqRef.current);
-      activeCalReqRef.current = null;
-    }
-    setCalibrating(false);
-    setProgress(null);
+    cancelInFlightCalibration();
+    setCalCancelNotice(null);
 
     if (file.size > MAX_IMPORT_FILE_BYTES) {
       patchSession({
         calibrationReport: null,
+        calibrationSourceSnapshot: null,
         calibrationError: tv.csvTooLargeError,
       });
       return;
@@ -820,6 +1228,12 @@ export function ValidationCalibrationTab({
         initialCodKgPerM3: config.initialCodKgPerM3,
       };
 
+      // Inspect parsed split roles so explicit CSV train/validation roles default to 'manual' (#39)
+      const initialProbe = parseObservationCsv(text, inferred, meta, 'alternating_loads');
+      const initialSplitStrategy: SplitStrategy = initialProbe.hasExplicitSplitRoles
+        ? 'manual'
+        : 'alternating_loads';
+
       patchSession({
         selectedSourceId: '',
         selectedBenchmark: null,
@@ -830,13 +1244,15 @@ export function ValidationCalibrationTab({
           hasHalfCellHeaders && inferredRef !== 'none'
             ? 'tier_1b_half_cell'
             : 'tier_1a_whole_cell',
-        splitStrategy: 'alternating_loads',
+        splitStrategy: initialSplitStrategy,
         calibrationReport: null,
+        calibrationSourceSnapshot: null,
         calibrationError: null,
       });
     } catch {
       patchSession({
         calibrationReport: null,
+        calibrationSourceSnapshot: null,
         calibrationError: tv.csvReadFailedError,
       });
     }
@@ -844,43 +1260,50 @@ export function ValidationCalibrationTab({
 
   const handleRunCalibration = () => {
     if (!activeDataset || !activeDataset.accepted || isL0) return;
-    if (activeCalReqRef.current !== null) {
-      cancelExperimentalCalibration(activeCalReqRef.current);
-      activeCalReqRef.current = null;
-    }
+    const coord = ensureCalibrationCoordinator();
     setCalibrating(true);
     setProgress(null);
-    patchSession({ calibrationReport: null, calibrationError: null });
-    const reqId = runExperimentalCalibration(
+    setCalCancelNotice(null);
+    patchSession({
+      calibrationReport: null,
+      calibrationSourceSnapshot: null,
+      calibrationError: null,
+    });
+    coord.dispatch(
       {
+        config,
         dataset: activeDataset,
-        tier: effectiveTier,
+        mapping: csvMapping,
         splitStrategy: effectiveSplitStrategy,
+        splitGroups,
+        tier: effectiveTier,
         autoDropJLimO2: true,
       },
-      (report) => {
-        if (activeCalReqRef.current !== reqId) return;
-        activeCalReqRef.current = null;
-        setCalibrating(false);
-        setProgress(null);
-        patchSession({
-          calibrationReport: report,
-          calibrationError: !report.ok && report.errorMessage ? report.errorMessage : null,
-        });
-      },
-      (errMsg) => {
-        if (activeCalReqRef.current !== reqId) return;
-        activeCalReqRef.current = null;
-        setCalibrating(false);
-        setProgress(null);
-        patchSession({ calibrationError: errMsg });
-      },
-      (prog) => {
-        if (activeCalReqRef.current !== reqId) return;
-        setProgress(prog);
+      {
+        onComplete: (report, snapshot) => {
+          setCalibrating(false);
+          setProgress(null);
+          patchSession({
+            calibrationReport: report,
+            calibrationSourceSnapshot: snapshot,
+            calibrationError: !report.ok && report.errorMessage ? report.errorMessage : null,
+          });
+        },
+        onError: (errMsg) => {
+          setCalibrating(false);
+          setProgress(null);
+          patchSession({ calibrationError: errMsg });
+        },
+        onProgress: (prog) => {
+          setProgress(prog);
+        },
+        onInvalidated: () => {
+          setCalibrating(false);
+          setProgress(null);
+          setCalCancelNotice(tx.calibrationCancelledByEditNote);
+        },
       }
     );
-    activeCalReqRef.current = reqId;
   };
 
   const handleApplyOverrides = () => {
@@ -913,21 +1336,49 @@ export function ValidationCalibrationTab({
   };
 
   const handleExportReport = () => {
-    if (!activeDataset || !calibrationReport) return;
+    if (!canExportCurrentReport || !activeDataset || !calibrationReport) return;
+    const exportBaseConfig = calibrationSourceSnapshot?.baseConfig ?? config;
+    const exportDataset = calibrationSourceSnapshot?.dataset ?? activeDataset;
     const manifest = buildCalibrationExportManifest(
-      config,
-      activeDataset,
+      exportBaseConfig,
+      exportDataset,
       calibrationReport,
-      includeRawInExport
+      includeRawInExport,
+      {
+        sourceMapping: calibrationSourceSnapshot?.mapping ?? csvMapping ?? undefined,
+        staleRelativeToCurrentSession: false,
+      }
     );
     downloadBlobSafe(
-      `mfc-lab-calibration-${activeDataset.metadata.datasetId}.json`,
+      `mfc-lab-calibration-${exportDataset.metadata.datasetId}.json`,
+      serializeSimulationJson(manifest, 2),
+      'application/json'
+    );
+  };
+
+  const handleExportHistoricalSnapshot = () => {
+    if (!calibrationReport || !calibrationSourceSnapshot) return;
+    const manifest = buildCalibrationExportManifest(
+      calibrationSourceSnapshot.baseConfig,
+      calibrationSourceSnapshot.dataset,
+      calibrationReport,
+      includeRawInExport,
+      {
+        sourceMapping: calibrationSourceSnapshot.mapping ?? undefined,
+        staleRelativeToCurrentSession: true,
+      }
+    );
+    downloadBlobSafe(
+      `mfc-lab-calibration-historical-${calibrationSourceSnapshot.dataset.metadata.datasetId}.json`,
       serializeSimulationJson(manifest, 2),
       'application/json'
     );
   };
 
   const updateMapping = (patch: Partial<CsvColumnMapping>) => {
+    if (cancelInFlightCalibration()) {
+      setCalCancelNotice(tx.calibrationCancelledByEditNote);
+    }
     onSessionChange((prev) => {
       if (!prev.csvMapping) return prev;
       const merged: CsvColumnMapping = { ...prev.csvMapping, ...patch };
@@ -960,6 +1411,12 @@ export function ValidationCalibrationTab({
         if (patch.spacingUnit !== undefined && merged.spacingColumn) {
           confirmedCols.add(merged.spacingColumn);
         }
+        if (patch.codUnit !== undefined && merged.codColumn) {
+          confirmedCols.add(merged.codColumn);
+        }
+        if (patch.timeUnit !== undefined && merged.timeColumn) {
+          confirmedCols.add(merged.timeColumn);
+        }
         if (confirmedCols.size > 0) {
           const remaining = existingAmbiguous.filter((col) => !confirmedCols.has(col));
           next =
@@ -968,22 +1425,40 @@ export function ValidationCalibrationTab({
               : baseMapping;
         }
       }
-      return { ...prev, csvMapping: next, calibrationReport: null };
+      return {
+        ...prev,
+        csvMapping: next,
+        calibrationReport: null,
+        calibrationSourceSnapshot: null,
+      };
     });
   };
 
   const updateMetadata = (patch: Partial<ObservationMetadata>) => {
+    if (cancelInFlightCalibration()) {
+      setCalCancelNotice(tx.calibrationCancelledByEditNote);
+    }
     onSessionChange((prev) =>
       prev.csvMetadata
-        ? { ...prev, csvMetadata: { ...prev.csvMetadata, ...patch }, calibrationReport: null }
+        ? {
+            ...prev,
+            csvMetadata: { ...prev.csvMetadata, ...patch },
+            calibrationReport: null,
+            calibrationSourceSnapshot: null,
+          }
         : prev
     );
   };
 
   const displayedResiduals =
-    calibrationReport && calibrationReport.ok
+    calibrationReport && calibrationReport.ok && !isReportStale
       ? calibrationReport.residuals
       : liveDatasetEvaluation?.residuals ?? [];
+
+  const ambiguousSet = useMemo(
+    () => new Set(csvMapping?.ambiguousUnitColumns ?? []),
+    [csvMapping?.ambiguousUnitColumns]
+  );
 
   const errorCount = activeDataset
     ? activeDataset.issues.filter((i) => i.severity === 'error').length
@@ -1101,6 +1576,28 @@ export function ValidationCalibrationTab({
       {previewComputing && hasPreviewWork && (
         <div className="inline-info" role="status" data-testid="validation-preview-computing">
           {tv.previewComputingNote}
+        </div>
+      )}
+      {previewView.isError && hasPreviewWork && (
+        <div className="inline-warn" role="alert" data-testid="validation-preview-error">
+          <div>
+            <strong>{tx.previewErrorTitle}</strong>
+          </div>
+          <div style={{ marginTop: 4 }}>
+            {previewView.errorKind === 'cancelled'
+              ? tx.previewCancelledMessage
+              : previewView.errorMessage || tx.previewWorkerFailedMessage}
+          </div>
+          <div style={{ marginTop: 6 }}>
+            <button
+              type="button"
+              className="btn-small"
+              data-testid="validation-preview-retry-btn"
+              onClick={handleRetryPreview}
+            >
+              {tx.previewRetryBtn}
+            </button>
+          </div>
         </div>
       )}
       {selectedBenchmark && benchmarkEvaluation && (
@@ -1231,6 +1728,12 @@ export function ValidationCalibrationTab({
                 <span>{tv.valSplitLabel}</span>
                 <strong>{splitGroups.filter((g) => g.splitRole === 'validation').length}</strong>
               </div>
+              {activeDataset.excludedRowCount > 0 && (
+                <div className="val-kpi-mini" data-testid="csv-excluded-rows-count">
+                  <span>{tx.excludedRowsLabel}</span>
+                  <strong>{activeDataset.excludedRowCount}</strong>
+                </div>
+              )}
             </div>
 
             {activeDataset.issues.length > 0 && (
@@ -1255,11 +1758,18 @@ export function ValidationCalibrationTab({
             )}
 
             {/* Progressive-disclosure unit & area-basis mapper */}
-            <details className="provenance-drawer" style={{ marginTop: 8 }}>
+            <details
+              className="provenance-drawer"
+              style={{ marginTop: 8 }}
+              open={isMapperExpanded}
+              onToggle={(e) => setMapperOpen((e.currentTarget as HTMLDetailsElement).open)}
+            >
               <summary className="provenance-summary">
                 <span className="provenance-summary-title">{tv.mappingSummaryTitle}</span>
                 <span className="prov-chip">
-                  {tv.areaBases[csvMetadata.areaBasis]}
+                  {ambiguousUnitCount > 0
+                    ? `${tx.unitConfirmRequiredBadge} (${ambiguousUnitCount})`
+                    : tv.areaBases[csvMetadata.areaBasis]}
                 </span>
               </summary>
               <div className="provenance-body val-mapper-grid">
@@ -1297,24 +1807,61 @@ export function ValidationCalibrationTab({
 
                 <div className="val-mapper-row-2">
                   <label className="select-field" style={{ marginTop: 0 }}>
-                    <span>{tv.voltageUnitLabel}</span>
+                    <span>
+                      {tv.voltageUnitLabel}
+                      {csvMapping.voltageColumn && ambiguousSet.has(csvMapping.voltageColumn)
+                        ? ` (${csvMapping.voltageColumn})`
+                        : ''}
+                    </span>
                     <select
-                      value={csvMapping.voltageUnit ?? 'mV'}
-                      onChange={(e) => updateMapping({ voltageUnit: e.target.value as VoltageUnit })}
+                      data-testid="csv-voltage-unit-select"
+                      aria-invalid={
+                        Boolean(
+                          csvMapping.voltageColumn &&
+                            (!csvMapping.voltageUnit || ambiguousSet.has(csvMapping.voltageColumn))
+                        ) || undefined
+                      }
+                      value={csvMapping.voltageUnit ?? ''}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          updateMapping({ voltageUnit: e.target.value as VoltageUnit });
+                        }
+                      }}
                     >
+                      {!csvMapping.voltageUnit && (
+                        <option value="">{tx.selectUnitPlaceholder}</option>
+                      )}
                       <option value="mV">mV</option>
                       <option value="V">V</option>
                     </select>
                   </label>
 
                   <label className="select-field" style={{ marginTop: 0 }}>
-                    <span>{tv.resistanceUnitLabel}</span>
+                    <span>
+                      {tv.resistanceUnitLabel}
+                      {csvMapping.resistanceColumn && ambiguousSet.has(csvMapping.resistanceColumn)
+                        ? ` (${csvMapping.resistanceColumn})`
+                        : ''}
+                    </span>
                     <select
-                      value={csvMapping.resistanceUnit ?? 'ohm'}
-                      onChange={(e) =>
-                        updateMapping({ resistanceUnit: e.target.value as ResistanceUnit })
+                      data-testid="csv-resistance-unit-select"
+                      aria-invalid={
+                        Boolean(
+                          csvMapping.resistanceColumn &&
+                            (!csvMapping.resistanceUnit ||
+                              ambiguousSet.has(csvMapping.resistanceColumn))
+                        ) || undefined
                       }
+                      value={csvMapping.resistanceUnit ?? ''}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          updateMapping({ resistanceUnit: e.target.value as ResistanceUnit });
+                        }
+                      }}
                     >
+                      {!csvMapping.resistanceUnit && (
+                        <option value="">{tx.selectUnitPlaceholder}</option>
+                      )}
                       <option value="mohm">mΩ</option>
                       <option value="ohm">Ω</option>
                       <option value="kohm">kΩ</option>
@@ -1325,11 +1872,30 @@ export function ValidationCalibrationTab({
 
                 <div className="val-mapper-row-2">
                   <label className="select-field" style={{ marginTop: 0 }}>
-                    <span>{tv.currentUnitLabel}</span>
+                    <span>
+                      {tv.currentUnitLabel}
+                      {csvMapping.currentColumn && ambiguousSet.has(csvMapping.currentColumn)
+                        ? ` (${csvMapping.currentColumn})`
+                        : ''}
+                    </span>
                     <select
-                      value={csvMapping.currentUnit ?? 'mA'}
-                      onChange={(e) => updateMapping({ currentUnit: e.target.value as CurrentUnit })}
+                      data-testid="csv-current-unit-select"
+                      aria-invalid={
+                        Boolean(
+                          csvMapping.currentColumn &&
+                            (!csvMapping.currentUnit || ambiguousSet.has(csvMapping.currentColumn))
+                        ) || undefined
+                      }
+                      value={csvMapping.currentUnit ?? ''}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          updateMapping({ currentUnit: e.target.value as CurrentUnit });
+                        }
+                      }}
                     >
+                      {!csvMapping.currentUnit && (
+                        <option value="">{tx.selectUnitPlaceholder}</option>
+                      )}
                       <option value="mA">mA</option>
                       <option value="A">A</option>
                       <option value="uA">µA</option>
@@ -1342,14 +1908,34 @@ export function ValidationCalibrationTab({
                   </label>
 
                   <label className="select-field" style={{ marginTop: 0 }}>
-                    <span>{tv.powerUnitLabel}</span>
+                    <span>
+                      {tv.powerUnitLabel}
+                      {csvMapping.powerColumn && ambiguousSet.has(csvMapping.powerColumn)
+                        ? ` (${csvMapping.powerColumn})`
+                        : ''}
+                    </span>
                     <select
-                      value={csvMapping.powerUnit ?? 'mW/m2'}
-                      onChange={(e) => updateMapping({ powerUnit: e.target.value as PowerUnit })}
+                      data-testid="csv-power-unit-select"
+                      aria-invalid={
+                        Boolean(
+                          csvMapping.powerColumn &&
+                            (!csvMapping.powerUnit || ambiguousSet.has(csvMapping.powerColumn))
+                        ) || undefined
+                      }
+                      value={csvMapping.powerUnit ?? ''}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          updateMapping({ powerUnit: e.target.value as PowerUnit });
+                        }
+                      }}
                     >
+                      {!csvMapping.powerUnit && (
+                        <option value="">{tx.selectUnitPlaceholder}</option>
+                      )}
                       <option value="mW/m2">mW/m²</option>
                       <option value="W/m2">W/m²</option>
                       <option value="mW/cm2">mW/cm²</option>
+                      <option value="uW">µW</option>
                       <option value="mW">mW</option>
                       <option value="W">W</option>
                       <option value="mW/L">mW/L</option>
@@ -1357,6 +1943,212 @@ export function ValidationCalibrationTab({
                     </select>
                   </label>
                 </div>
+
+                {/* Additional unit confirmation controls for mapped half-cell, T, conductivity, spacing, COD & time columns (#6) */}
+                {(csvMapping.anodePotentialColumn ||
+                  csvMapping.cathodePotentialColumn ||
+                  csvMapping.temperatureColumn) && (
+                  <div className="val-mapper-row-2">
+                    {(csvMapping.anodePotentialColumn || csvMapping.cathodePotentialColumn) && (
+                      <label className="select-field" style={{ marginTop: 0 }}>
+                        <span>{tx.halfCellVoltageUnitLabel}</span>
+                        <select
+                          data-testid="csv-halfcell-unit-select"
+                          aria-invalid={Boolean(!csvMapping.halfCellVoltageUnit) || undefined}
+                          value={csvMapping.halfCellVoltageUnit ?? ''}
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              updateMapping({
+                                halfCellVoltageUnit: e.target.value as VoltageUnit,
+                              });
+                            }
+                          }}
+                        >
+                          {!csvMapping.halfCellVoltageUnit && (
+                            <option value="">{tx.selectUnitPlaceholder}</option>
+                          )}
+                          <option value="V">V</option>
+                          <option value="mV">mV</option>
+                        </select>
+                      </label>
+                    )}
+
+                    {csvMapping.temperatureColumn && (
+                      <label className="select-field" style={{ marginTop: 0 }}>
+                        <span>
+                          {tx.temperatureUnitLabel}
+                          {ambiguousSet.has(csvMapping.temperatureColumn)
+                            ? ` (${csvMapping.temperatureColumn})`
+                            : ''}
+                        </span>
+                        <select
+                          data-testid="csv-temperature-unit-select"
+                          aria-invalid={
+                            Boolean(
+                              !csvMapping.temperatureUnit ||
+                                ambiguousSet.has(csvMapping.temperatureColumn)
+                            ) || undefined
+                          }
+                          value={csvMapping.temperatureUnit ?? ''}
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              updateMapping({
+                                temperatureUnit: e.target.value as TemperatureUnit,
+                              });
+                            }
+                          }}
+                        >
+                          {!csvMapping.temperatureUnit && (
+                            <option value="">{tx.selectUnitPlaceholder}</option>
+                          )}
+                          <option value="C">°C</option>
+                          <option value="K">K</option>
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                )}
+
+                {(csvMapping.conductivityColumn || csvMapping.spacingColumn) && (
+                  <div className="val-mapper-row-2">
+                    {csvMapping.conductivityColumn && (
+                      <label className="select-field" style={{ marginTop: 0 }}>
+                        <span>
+                          {tx.conductivityUnitLabel}
+                          {ambiguousSet.has(csvMapping.conductivityColumn)
+                            ? ` (${csvMapping.conductivityColumn})`
+                            : ''}
+                        </span>
+                        <select
+                          data-testid="csv-conductivity-unit-select"
+                          aria-invalid={
+                            Boolean(
+                              !csvMapping.conductivityUnit ||
+                                ambiguousSet.has(csvMapping.conductivityColumn)
+                            ) || undefined
+                          }
+                          value={csvMapping.conductivityUnit ?? ''}
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              updateMapping({
+                                conductivityUnit: e.target.value as ConductivityUnit,
+                              });
+                            }
+                          }}
+                        >
+                          {!csvMapping.conductivityUnit && (
+                            <option value="">{tx.selectUnitPlaceholder}</option>
+                          )}
+                          <option value="S/m">S/m</option>
+                          <option value="mS/cm">mS/cm</option>
+                          <option value="uS/cm">µS/cm</option>
+                        </select>
+                      </label>
+                    )}
+
+                    {csvMapping.spacingColumn && (
+                      <label className="select-field" style={{ marginTop: 0 }}>
+                        <span>
+                          {tx.spacingUnitLabel}
+                          {ambiguousSet.has(csvMapping.spacingColumn)
+                            ? ` (${csvMapping.spacingColumn})`
+                            : ''}
+                        </span>
+                        <select
+                          data-testid="csv-spacing-unit-select"
+                          aria-invalid={
+                            Boolean(
+                              !csvMapping.spacingUnit ||
+                                ambiguousSet.has(csvMapping.spacingColumn)
+                            ) || undefined
+                          }
+                          value={csvMapping.spacingUnit ?? ''}
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              updateMapping({ spacingUnit: e.target.value as LengthUnit });
+                            }
+                          }}
+                        >
+                          {!csvMapping.spacingUnit && (
+                            <option value="">{tx.selectUnitPlaceholder}</option>
+                          )}
+                          <option value="m">m</option>
+                          <option value="cm">cm</option>
+                          <option value="mm">mm</option>
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                )}
+
+                {(csvMapping.codColumn || csvMapping.timeColumn) && (
+                  <div className="val-mapper-row-2">
+                    {csvMapping.codColumn && (
+                      <label className="select-field" style={{ marginTop: 0 }}>
+                        <span>
+                          {tx.codUnitLabel}
+                          {ambiguousSet.has(csvMapping.codColumn)
+                            ? ` (${csvMapping.codColumn})`
+                            : ''}
+                        </span>
+                        <select
+                          data-testid="csv-cod-unit-select"
+                          aria-invalid={
+                            Boolean(
+                              !csvMapping.codUnit || ambiguousSet.has(csvMapping.codColumn)
+                            ) || undefined
+                          }
+                          value={csvMapping.codUnit ?? ''}
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              updateMapping({ codUnit: e.target.value as CodUnit });
+                            }
+                          }}
+                        >
+                          {!csvMapping.codUnit && (
+                            <option value="">{tx.selectUnitPlaceholder}</option>
+                          )}
+                          <option value="mg/L">mg/L</option>
+                          <option value="g/L">g/L</option>
+                          <option value="kg/m3">kg/m³</option>
+                        </select>
+                      </label>
+                    )}
+
+                    {csvMapping.timeColumn && (
+                      <label className="select-field" style={{ marginTop: 0 }}>
+                        <span>
+                          {tx.timeUnitLabel}
+                          {ambiguousSet.has(csvMapping.timeColumn)
+                            ? ` (${csvMapping.timeColumn})`
+                            : ''}
+                        </span>
+                        <select
+                          data-testid="csv-time-unit-select"
+                          aria-invalid={
+                            Boolean(
+                              !csvMapping.timeUnit || ambiguousSet.has(csvMapping.timeColumn)
+                            ) || undefined
+                          }
+                          value={csvMapping.timeUnit ?? ''}
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              updateMapping({ timeUnit: e.target.value as TimeUnit });
+                            }
+                          }}
+                        >
+                          {!csvMapping.timeUnit && (
+                            <option value="">{tx.selectUnitPlaceholder}</option>
+                          )}
+                          <option value="s">s</option>
+                          <option value="min">min</option>
+                          <option value="h">h</option>
+                          <option value="d">d</option>
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                )}
 
                 <div className="val-mapper-row-3">
                   <label className="val-num-field">
@@ -1433,6 +2225,7 @@ export function ValidationCalibrationTab({
                   groups={splitGroups}
                   areaBasis={activeDataset.metadata.areaBasis}
                   t={t}
+                  locale={locale}
                 />
               </section>
 
@@ -1467,6 +2260,7 @@ export function ValidationCalibrationTab({
                   residuals={displayedResiduals}
                   mode={residualMode}
                   t={t}
+                  locale={locale}
                 />
               </section>
             </>
@@ -1527,6 +2321,17 @@ export function ValidationCalibrationTab({
               >
                 <button
                   type="button"
+                  data-testid="split-manual-btn"
+                  disabled={calibrating || !hasExplicitSplitRoles}
+                  title={!hasExplicitSplitRoles ? tx.splitManualUnavailableHint : undefined}
+                  className={effectiveSplitStrategy === 'manual' ? 'active' : ''}
+                  aria-pressed={effectiveSplitStrategy === 'manual'}
+                  onClick={() => patchSession({ splitStrategy: 'manual' })}
+                >
+                  {tx.splitManualLabel}
+                </button>
+                <button
+                  type="button"
                   disabled={calibrating}
                   className={effectiveSplitStrategy === 'alternating_loads' ? 'active' : ''}
                   aria-pressed={effectiveSplitStrategy === 'alternating_loads'}
@@ -1544,6 +2349,11 @@ export function ValidationCalibrationTab({
                   {tv.splitHoldoutCondLabel}
                 </button>
               </div>
+              {effectiveSplitStrategy === 'manual' && (
+                <small className="catalog-note" style={{ display: 'block', marginTop: 4 }}>
+                  {tx.manualSplitActiveNote}
+                </small>
+              )}
             </div>
 
             <div className="val-action-row" style={{ marginTop: 10 }}>
@@ -1574,12 +2384,23 @@ export function ValidationCalibrationTab({
                 <button
                   type="button"
                   className="btn-small"
-                  onClick={() => patchSession({ calibrationReport: null })}
+                  onClick={() =>
+                    patchSession({
+                      calibrationReport: null,
+                      calibrationSourceSnapshot: null,
+                    })
+                  }
                 >
                   {tv.clearCalibrationBtn}
                 </button>
               )}
             </div>
+
+            {calCancelNotice && (
+              <div className="inline-info" style={{ marginTop: 8 }} role="status" data-testid="calibration-cancelled-notice">
+                {calCancelNotice}
+              </div>
+            )}
 
             {calibrationError && (
               <div className="inline-warn" style={{ marginTop: 8 }} role="alert">
@@ -1590,6 +2411,25 @@ export function ValidationCalibrationTab({
             {/* Calibration Report Output */}
             {calibrationReport && calibrationReport.ok && (
               <div className="val-report-stack" data-testid="calibration-report">
+                {/* Immutable report input provenance strip */}
+                <div className="val-provenance-strip" data-testid="calibration-report-provenance">
+                  {isReportStale && (
+                    <span className="prov-status-badge prov-status-rejected">
+                      {tx.staleReportBadge}
+                    </span>
+                  )}
+                  <small className="muted">
+                    <strong>{tx.reportProvenanceTitle}:</strong> {calibrationReport.datasetTitle} ·{' '}
+                    {t.topologies[calibrationReport.applicabilityDomain?.topology ?? config.topology].name}{' '}
+                    · {calibrationReport.applicabilityDomain?.fidelity ?? config.fidelity} ·{' '}
+                    {calibrationReport.tier === 'tier_1b_half_cell' ? tv.tier1bLabel : tv.tier1aLabel} ·{' '}
+                    {calibrationReport.splitStrategyUsed === 'manual'
+                      ? tx.splitManualLabel
+                      : calibrationReport.splitStrategyUsed === 'holdout_condition'
+                        ? tv.splitHoldoutCondLabel
+                        : tv.splitAlternatingLabel}
+                  </small>
+                </div>
                 {/* Fisher Identifiability Gate Badge */}
                 <div className="val-fisher-bar">
                   <span
@@ -1757,6 +2597,7 @@ export function ValidationCalibrationTab({
                           className={`prov-status-badge ${
                             domainCheck.inside ? 'prov-status-measured' : 'prov-status-illustrative'
                           }`}
+                          data-testid="applicability-domain-badge"
                         >
                           {domainCheck.inside
                             ? tv.domainInsideBadge
@@ -1765,6 +2606,23 @@ export function ValidationCalibrationTab({
                       )}
                     </div>
                     <div className="val-domain-lines">
+                      <span>
+                        {tx.domainGeometryLabel}:{' '}
+                        {formatNum(calibrationReport.applicabilityDomain.anodeAreaM2 * 1e4, 2, locale)}{' '}
+                        {t.units.squareCm} /{' '}
+                        {formatNum(calibrationReport.applicabilityDomain.cathodeAreaM2 * 1e4, 2, locale)}{' '}
+                        {t.units.squareCm}
+                        {calibrationReport.applicabilityDomain.volumeM3 !== undefined
+                          ? ` / ${formatNum(calibrationReport.applicabilityDomain.volumeM3 * 1e6, 1, locale)} ${t.units.milliliters}`
+                          : ''}
+                      </span>
+                      <span>
+                        {tx.domainOcvSupportLabel}:{' '}
+                        {(calibrationReport.applicabilityDomain.hasMeasuredOcv ??
+                        !Number.isFinite(calibrationReport.applicabilityDomain.rExtMaxOhm))
+                          ? tx.domainOcvMeasured
+                          : tx.domainOcvFiniteOnly}
+                      </span>
                       <span>
                         {tv.domainLoadsLabel}:{' '}
                         {formatResistanceRange(
@@ -1791,6 +2649,24 @@ export function ValidationCalibrationTab({
                         {t.units.centimeters}
                       </span>
                     </div>
+                    {domainCheck && !domainCheck.inside && domainCheck.violationDetails.length > 0 && (
+                      <div style={{ marginTop: 6 }}>
+                        <small>
+                          <strong>{tx.domainViolationsTitle}:</strong>
+                        </small>
+                        <ul
+                          className="val-issues-list"
+                          style={{ marginTop: 3 }}
+                          data-testid="applicability-violations-list"
+                        >
+                          {domainCheck.violationDetails.map((vd, idx) => (
+                            <li key={`${vd.kind}-${idx}`} className="val-issue-warn">
+                              {localizeApplicabilityViolation(vd, locale)}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <p style={{ marginTop: 4 }}>{tv.domainHonestyNote}</p>
                   </div>
                 )}
@@ -1803,7 +2679,7 @@ export function ValidationCalibrationTab({
                       className="btn-primary"
                       data-testid="apply-calibrated-overrides-btn"
                       disabled={!canApplyReportNow}
-                      title={!canApplyReportNow ? tv.blockedApplyHint : undefined}
+                      title={!canApplyReportNow ? (isReportStale ? tv.staleWarning : tv.blockedApplyHint) : undefined}
                       onClick={handleApplyOverrides}
                     >
                       {tv.applyOverridesBtn}
@@ -1826,7 +2702,8 @@ export function ValidationCalibrationTab({
                   )}
                   {isReportStale && (
                     <div className="inline-warn" data-testid="calibration-stale-warning">
-                      {tv.staleWarning}
+                      <div>{tv.staleWarning}</div>
+                      <div style={{ marginTop: 4 }}>{tx.exportBlockedStaleNote}</div>
                     </div>
                   )}
                   {!calibrationReport.canApplyOverrides && (
@@ -1853,10 +2730,22 @@ export function ValidationCalibrationTab({
                   <button
                     type="button"
                     data-testid="export-calibration-report-btn"
+                    disabled={!canExportCurrentReport}
+                    title={!canExportCurrentReport ? tx.exportBlockedStaleNote : undefined}
                     onClick={handleExportReport}
                   >
                     {tv.exportReportBtn}
                   </button>
+                  {isReportStale && calibrationSourceSnapshot && (
+                    <button
+                      type="button"
+                      className="btn-small"
+                      data-testid="export-historical-snapshot-btn"
+                      onClick={handleExportHistoricalSnapshot}
+                    >
+                      {tx.exportHistoricalSnapshotBtn}
+                    </button>
+                  )}
                 </div>
               </div>
             )}

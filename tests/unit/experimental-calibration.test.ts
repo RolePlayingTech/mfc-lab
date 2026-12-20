@@ -6,16 +6,21 @@ import {
 } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
 import {
+  buildApplicabilityDomain,
   buildCalibrationConfigSignature,
   buildCalibrationExportManifest,
+  buildCalibrationInputIdentity,
   checkConfigInApplicabilityDomain,
+  computeGroupWlsWeights,
   evaluateParameterSubsetIdentifiability,
   evaluatePublishedLiteratureBenchmark,
   isCalibrationReportStaleForConfig,
+  isCalibrationReportStaleForInputs,
   LOCKED_BIOLOGY_PARAMETERS,
   runBoundedCalibration,
   studentT95,
 } from '../../src/simulation/calibration.ts';
+import { localizeApplicabilityViolation } from '../../src/features/research/researchI18n.ts';
 import {
   cloneConfig,
   createDevelopedReferenceState,
@@ -960,6 +965,799 @@ describe('Issue #9: Bounded LM Calibration, Student-t 95% CIs, Fisher Identifiab
     for (const p of report.fittedParameters) {
       expect(Number.isFinite(p.standardError)).toBe(true);
       expect(Number.isFinite(p.ci95HalfWidth)).toBe(true);
+    }
+  });
+});
+
+describe('Wave 1 Science Hardening (#6 SI prefixes, #36, #39, #40, published benchmark isolation)', () => {
+  it('#6 P1: enforces strict case-sensitive SI prefix parsing across power, current, conductivity & spacing headers', () => {
+    // 1. Mega-power MUST NEVER map to mW* (10^9x error guard)
+    for (const badPowerHeader of [
+      'P (MW)',
+      'P (MW/m2)',
+      'P (MW/m²)',
+      'P (MW/cm2)',
+      'P (MW/L)',
+      'P_MW',
+      'P_MW_m2',
+      'P_MW_cm2',
+      'P_MW_L',
+      'P (kW)',
+      'P (uW/m2)',
+    ]) {
+      const m = inferCsvColumnMapping(['R_ext (Ohm)', 'V (mV)', badPowerHeader]);
+      expect(m.powerColumn, `header ${badPowerHeader}`).toBe(badPowerHeader);
+      expect(m.powerUnit, `header ${badPowerHeader} must NOT map to a smaller prefix`).toBeUndefined();
+      expect(m.ambiguousUnitColumns).toContain(badPowerHeader);
+    }
+
+    // 2. Mega-current density MUST NEVER map to mA* (10^9x error guard)
+    for (const badCurrHeader of [
+      'I (MA)',
+      'j (MA/m2)',
+      'j (MA/m²)',
+      'j (MA/cm2)',
+      'j_MA_m2',
+      'j_MA_cm2',
+      'j (kA/m2)',
+      'j (uA/m2)',
+    ]) {
+      const m = inferCsvColumnMapping(['R_ext (Ohm)', 'V (mV)', badCurrHeader]);
+      expect(m.currentColumn, `header ${badCurrHeader}`).toBe(badCurrHeader);
+      expect(m.currentUnit, `header ${badCurrHeader} must NOT map to mA*/A*`).toBeUndefined();
+      expect(m.ambiguousUnitColumns).toContain(badCurrHeader);
+    }
+
+    // 3. Conductivity: MS/cm != mS/cm (10^9x), mS/m != S/m (1000x)
+    for (const badCondHeader of ['sigma (MS/cm)', 'cond_MS_cm', 'sigma (mS/m)', 'cond_mS_m', 'cond (S/cm)']) {
+      const m = inferCsvColumnMapping(['R_ext (Ohm)', 'V (mV)', badCondHeader]);
+      expect(m.conductivityColumn).toBe(badCondHeader);
+      expect(m.conductivityUnit, `header ${badCondHeader} must be rejected`).toBeUndefined();
+      expect(m.ambiguousUnitColumns).toContain(badCondHeader);
+    }
+
+    // 4. Spacing: unanchored substrings ("summary", "comment"), uppercase "(M)", and "µm"/"μm" must NOT map to mm/cm/m
+    for (const badSpacingHeader of [
+      'gap_summary',
+      'spacing_comment',
+      'spacing (M)',
+      'gap_M',
+      'spacing (µm)',
+      'spacing (μm)',
+      'spacing (km)',
+    ]) {
+      const m = inferCsvColumnMapping(['R_ext (Ohm)', 'V (mV)', badSpacingHeader]);
+      expect(m.spacingColumn).toBe(badSpacingHeader);
+      expect(m.spacingUnit, `header ${badSpacingHeader} must be rejected`).toBeUndefined();
+      expect(m.ambiguousUnitColumns).toContain(badSpacingHeader);
+    }
+
+    // 5. Valid SI headers including Greek mu μ (U+03BC) and micro µ (U+00B5) parse cleanly
+    const greekMu = inferCsvColumnMapping([
+      'R_ext (Ohm)',
+      'V (mV)',
+      'j (mA/cm²)',
+      'P (μW)',
+      'sigma (μS/cm)',
+      'spacing (mm)',
+    ]);
+    expect(greekMu.powerUnit).toBe('uW');
+    expect(greekMu.conductivityUnit).toBe('uS/cm');
+    expect(greekMu.currentUnit).toBe('mA/cm2');
+    expect(greekMu.spacingUnit).toBe('mm');
+    expect(greekMu.ambiguousUnitColumns).toBeUndefined();
+
+    const microSign = inferCsvColumnMapping([
+      'R_ext (kOhm)',
+      'V (V)',
+      'j (µA/cm2)',
+      'P (µW)',
+      'sigma (µS/cm)',
+      'spacing (cm)',
+    ]);
+    expect(microSign.resistanceUnit).toBe('kohm');
+    expect(microSign.powerUnit).toBe('uW');
+    expect(microSign.conductivityUnit).toBe('uS/cm');
+    expect(microSign.currentUnit).toBe('uA/cm2');
+    expect(microSign.spacingUnit).toBe('cm');
+    expect(microSign.ambiguousUnitColumns).toBeUndefined();
+
+    const validDense = inferCsvColumnMapping([
+      'R_ext (Ohm)',
+      'V (mV)',
+      'j (mA/m2)',
+      'P (mW/m2)',
+      'sigma (mS/cm)',
+      'gap (m)',
+    ]);
+    expect(validDense.currentUnit).toBe('mA/m2');
+    expect(validDense.powerUnit).toBe('mW/m2');
+    expect(validDense.conductivityUnit).toBe('mS/cm');
+    expect(validDense.spacingUnit).toBe('m');
+    expect(validDense.ambiguousUnitColumns).toBeUndefined();
+
+    // Boundary-anchored column names: pH must not be captured by power, Temp must not be captured by time
+    const noSteal = inferCsvColumnMapping(['R_ext_ohm', 'V_mV', 'pH', 'Temp_C', 't_h']);
+    expect(noSteal.powerColumn).toBeUndefined();
+    expect(noSteal.phColumn).toBe('pH');
+    expect(noSteal.temperatureColumn).toBe('Temp_C');
+    expect(noSteal.temperatureUnit).toBe('C');
+    expect(noSteal.timeColumn).toBe('t_h');
+    expect(noSteal.timeUnit).toBe('h');
+
+    // 6. parseObservationCsv rejects optional mapped columns when their unit is undefined
+    const missingOptionalUnits = parseObservationCsv(
+      'R_ohm,V_V,sigma,spacing,temp\n100,0.5,8,2,28\n',
+      {
+        resistanceColumn: 'R_ohm',
+        resistanceUnit: 'ohm',
+        voltageColumn: 'V_V',
+        voltageUnit: 'V',
+        conductivityColumn: 'sigma',
+        spacingColumn: 'spacing',
+        temperatureColumn: 'temp',
+      },
+      makeBaseMetadata()
+    );
+    expect(missingOptionalUnits.accepted).toBe(false);
+    const ambigCols = missingOptionalUnits.issues
+      .filter((i) => i.code === 'UNIT_AMBIGUOUS')
+      .map((i) => i.column);
+    expect(ambigCols).toEqual(expect.arrayContaining(['sigma', 'spacing', 'temp']));
+  });
+
+  it('#39: filters excluded rows before replicate aggregation, rejects mixed calibration/validation leakage, and preserves manual splits', () => {
+    // 1. Exact quoted reproduction from Issue #39: mixed (calibration, excluded, validation) at R=100
+    const mixedCsv = [
+      'V_V,R_ohm,rep,split',
+      '0.5,100,a,calibration',
+      '0.1,100,b,excluded',
+      '0.3,100,c,validation',
+    ].join('\n');
+    const mixedMap = {
+      voltageColumn: 'V_V',
+      voltageUnit: 'V' as const,
+      resistanceColumn: 'R_ohm',
+      resistanceUnit: 'ohm' as const,
+      replicateColumn: 'rep',
+      splitColumn: 'split',
+    };
+    const mixedDs = parseObservationCsv(mixedCsv, mixedMap, makeBaseMetadata({ referenceElectrode: 'none' }));
+    expect(mixedDs.accepted).toBe(false);
+    expect(mixedDs.rawRows.length).toBe(3);
+    expect(mixedDs.excludedRowCount).toBe(1);
+    expect(mixedDs.issues.some((i) => i.code === 'MIXED_SPLIT_ROLE_CONFLICT' && i.severity === 'error')).toBe(
+      true
+    );
+    // Even in segregated replicate groups, excluded row (0.1) and validation row (0.3) NEVER leak into calibration mean (0.5)!
+    const calGrp = mixedDs.replicateGroups.find((g) => g.splitRole === 'calibration')!;
+    const valGrp = mixedDs.replicateGroups.find((g) => g.splitRole === 'validation')!;
+    expect(calGrp.n).toBe(1);
+    expect(calGrp.voltageMeanV).toBeCloseTo(0.5, 10);
+    expect(valGrp.n).toBe(1);
+    expect(valGrp.voltageMeanV).toBeCloseTo(0.3, 10);
+
+    // 2. Unrecognized split role is rejected cleanly
+    const badRoleDs = parseObservationCsv(
+      'V_V,R_ohm,rep,split\n0.5,100,a,bogus_role\n',
+      mixedMap,
+      makeBaseMetadata({ referenceElectrode: 'none' })
+    );
+    expect(badRoleDs.accepted).toBe(false);
+    expect(badRoleDs.issues.some((i) => i.code === 'INVALID_SPLIT_ROLE')).toBe(true);
+
+    // 3. Excluded outlier rows are stripped BEFORE aggregation & fitting while preserved verbatim in rawRows
+    const fixture = generateSyntheticPolarizationFixture({
+      seed: 20261239,
+      noiseMv: 3.0,
+      includeSecondSpacingCondition: false,
+      trueLog10CathodeI0: -2.35,
+      trueCathodeContactOhm: 22.0,
+      trueCathodeJLimO2Apm2: 6.2,
+    });
+    const baseLines = fixture.csvText.trim().split('\n');
+    const heldOutManualLoads = new Set(['400', '80', '18']);
+    const cleanWithManualLines = [`${baseLines[0]},split`];
+    const withOutliersLines = [`${baseLines[0]},split`];
+    for (let i = 1; i < baseLines.length; i++) {
+      const cols = baseLines[i].split(',');
+      const rTok = cols[3];
+      const role = heldOutManualLoads.has(rTok) ? 'validation' : 'calibration';
+      cleanWithManualLines.push(`${baseLines[i]},${role}`);
+      withOutliersLines.push(`${baseLines[i]},${role}`);
+    }
+    // Inject extreme excluded outlier at R=220 Ω (V=15 mV instead of ~450 mV) + an entire excluded load at R=15 Ω
+    withOutliersLines.push('spacing_2cm,R_outlier,2.0,220,15.00,0.0682,0.41,excluded');
+    withOutliersLines.push('spacing_2cm,R_badload,2.0,15,5.00,0.3333,0.67,excluded');
+
+    const manualMapping = { ...fixture.mapping, splitColumn: 'split' };
+    const cleanManualDs = parseObservationCsv(
+      cleanWithManualLines.join('\n'),
+      manualMapping,
+      fixture.metadata
+    );
+    const outlierManualDs = parseObservationCsv(
+      withOutliersLines.join('\n'),
+      manualMapping,
+      fixture.metadata
+    );
+
+    expect(cleanManualDs.accepted).toBe(true);
+    expect(outlierManualDs.accepted).toBe(true);
+    expect(outlierManualDs.hasExplicitSplitRoles).toBe(true);
+    expect(outlierManualDs.excludedRowCount).toBe(2);
+    expect(outlierManualDs.rawRows.length).toBe(cleanManualDs.rawRows.length + 2);
+    expect(outlierManualDs.replicateGroups.length).toBe(cleanManualDs.replicateGroups.length);
+
+    // R=220 group stats are 100% invariant to the excluded outlier!
+    const g220Clean = cleanManualDs.replicateGroups.find((g) => g.externalResistanceOhm === 220)!;
+    const g220WithOutlier = outlierManualDs.replicateGroups.find(
+      (g) => g.externalResistanceOhm === 220
+    )!;
+    expect(g220WithOutlier.n).toBe(g220Clean.n);
+    expect(g220WithOutlier.voltageMeanV).toBeCloseTo(g220Clean.voltageMeanV, 12);
+    expect(g220WithOutlier.voltageSdV).toBeCloseTo(g220Clean.voltageSdV, 12);
+    expect(outlierManualDs.replicateGroups.some((g) => g.externalResistanceOhm === 15)).toBe(false);
+
+    // 4. Defaulting to manual split preserves imported held-out loads verbatim (not silently overwritten!)
+    const manualReport = runBoundedCalibration(outlierManualDs, fixture.baseConfig, {
+      tier: 'tier_1a_whole_cell',
+    });
+    expect(manualReport.ok).toBe(true);
+    expect(manualReport.splitStrategyUsed).toBe('manual');
+    const valLoadsUsed = manualReport.residuals
+      .filter((r) => r.splitRole === 'validation')
+      .map((r) => String(r.externalResistanceOhm))
+      .sort();
+    expect(valLoadsUsed).toEqual(['18', '400', '80']);
+
+    // Clean vs outlier-containing fits match identically because excluded rows never enter stats or objective
+    const cleanReport = runBoundedCalibration(cleanManualDs, fixture.baseConfig, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'manual',
+    });
+    expect(manualReport.calibratedMetrics.calibration.rmseV).toBeCloseTo(
+      cleanReport.calibratedMetrics.calibration.rmseV,
+      12
+    );
+
+    // 5. Explicitly requesting automatic re-split overrides manual split AND discloses the override
+    const autoOverrideReport = runBoundedCalibration(outlierManualDs, fixture.baseConfig, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(autoOverrideReport.ok).toBe(true);
+    expect(autoOverrideReport.splitStrategyUsed).toBe('alternating_loads');
+    expect(
+      autoOverrideReport.warnings.some((w) => /explicit split roles were reassigned/i.test(w))
+    ).toBe(true);
+
+    // 6. Ambiguous-header CSV with explicit split column ("V,R,rep,split") MUST detect hasExplicitSplitRoles
+    //    even while UNIT_AMBIGUOUS is active so confirming units retains 'manual' default (#39 + #6)
+    const ambigSplitCsv = [
+      'V,R,rep,split',
+      '0.62,1000,R1,calibration',
+      '0.50,300,R1,validation',
+      '0.35,100,R1,calibration',
+    ].join('\n');
+    const inferredAmbig = inferCsvColumnMapping(['V', 'R', 'rep', 'split']);
+    const metaNoRef = makeBaseMetadata({ referenceElectrode: 'none' });
+    const beforeConfirm = parseObservationCsv(ambigSplitCsv, inferredAmbig, metaNoRef);
+    expect(beforeConfirm.accepted).toBe(false);
+    expect(beforeConfirm.issues.some((i) => i.code === 'UNIT_AMBIGUOUS')).toBe(true);
+    expect(beforeConfirm.hasExplicitSplitRoles).toBe(true);
+
+    const confirmedMap = {
+      ...inferredAmbig,
+      voltageUnit: 'V' as const,
+      resistanceUnit: 'ohm' as const,
+      ambiguousUnitColumns: undefined,
+    };
+    const afterConfirm = parseObservationCsv(ambigSplitCsv, confirmedMap, metaNoRef);
+    expect(afterConfirm.accepted).toBe(true);
+    expect(afterConfirm.hasExplicitSplitRoles).toBe(true);
+    expect(
+      afterConfirm.replicateGroups.find((g) => g.externalResistanceOhm === 300)?.splitRole
+    ).toBe('validation');
+
+    // 7. Excluded bad lab readings (negative V, NaN, bad Ohm's law, negative R) & excluded duplicate retries
+    //    MUST NOT cause accepted=false or CONFLICTING_DUPLICATE_ROW while staying verbatim in rawRows (#39)
+    const badExcludedCsv = [
+      'condition,rep,R_ohm,V_V,I_A,split',
+      'c1,R1,100,0.50,0.005,calibration',
+      'c1,R2,100,0.52,0.0052,calibration',
+      'c1,R1,100,-0.90,0.999,excluded', // duplicate rep + negative V + failed Ohm's law, marked excluded!
+      'c1,R3,-50,NaN,NaN,excluded', // negative R + NaN, marked excluded!
+      'c1,R1,300,0.62,0.002067,validation',
+    ].join('\n');
+    const badExcludedDs = parseObservationCsv(
+      badExcludedCsv,
+      {
+        conditionColumn: 'condition',
+        replicateColumn: 'rep',
+        resistanceColumn: 'R_ohm',
+        resistanceUnit: 'ohm',
+        voltageColumn: 'V_V',
+        voltageUnit: 'V',
+        currentColumn: 'I_A',
+        currentUnit: 'A',
+        splitColumn: 'split',
+      },
+      metaNoRef
+    );
+    expect(badExcludedDs.accepted).toBe(true);
+    expect(badExcludedDs.rawRows.length).toBe(5);
+    expect(badExcludedDs.excludedRowCount).toBe(2);
+    expect(badExcludedDs.issues.filter((i) => i.severity === 'error')).toEqual([]);
+    const g100Clean = badExcludedDs.replicateGroups.find((g) => g.externalResistanceOhm === 100)!;
+    expect(g100Clean.n).toBe(2);
+    expect(g100Clean.voltageMeanV).toBeCloseTo(0.51, 10);
+
+    // All-excluded CSV must still be rejected cleanly
+    const allExcludedDs = parseObservationCsv(
+      'V_V,R_ohm,split\n0.5,100,excluded\n0.4,200,excluded\n',
+      {
+        voltageColumn: 'V_V',
+        voltageUnit: 'V',
+        resistanceColumn: 'R_ohm',
+        resistanceUnit: 'ohm',
+        splitColumn: 'split',
+      },
+      metaNoRef
+    );
+    expect(allExcludedDs.accepted).toBe(false);
+    expect(allExcludedDs.excludedRowCount).toBe(2);
+  });
+
+  it('#39 P2: tracks independent per-observable counts (nCell, nAnode, nCathode) for WLS weights & DoF under asymmetric sparse half-cell data', () => {
+    const fixture = generateSyntheticPolarizationFixture({
+      seed: 20261241,
+      noiseMv: 3.0,
+      includeHalfCell: true,
+      includeSecondSpacingCondition: false,
+      trueLog10CathodeI0: -2.35,
+      trueCathodeContactOhm: 20.0,
+      trueCathodeJLimO2Apm2: 6.2,
+      trueLog10AnodeI0: -2.4,
+    });
+
+    // Build an asymmetric sparse dataset:
+    // - At R=220 Ω: 10 cell voltage replicates, ONLY 1 anode measurement, 3 cathode measurements
+    // - At R=80 Ω: 3 cell voltage replicates, anode omitted on all 3 rows, cathode present on all 3
+    // - Other loads: 3 replicates each
+    const lines = fixture.csvText.trim().split('\n');
+    const header = lines[0];
+    const body = lines.slice(1);
+    const outLines = [header];
+    const r220Template = body.filter((l) => l.split(',')[3] === '220');
+
+    for (const line of body) {
+      const cols = line.split(',');
+      const rTok = cols[3];
+      if (rTok === '220') continue;
+      if (rTok === '80') {
+        // Omit anode potential completely at R=80 Ω while keeping cathode potential
+        cols[7] = '';
+        outLines.push(cols.join(','));
+      } else {
+        outLines.push(line);
+      }
+    }
+
+    // Emit 10 replicates at R=220 Ω: only R1 has anode potential, R1..R3 have cathode potential
+    for (let k = 1; k <= 10; k++) {
+      const src = r220Template[(k - 1) % r220Template.length].split(',');
+      const baseV = Number(src[4]) + (k - 5.5) * 0.8; // realistic spread across 10 replicates
+      const iMa = baseV / 220;
+      const pMw = (baseV * iMa) / (fixture.metadata.anodeAreaM2 * 1000);
+      src[1] = `R${k}`;
+      src[4] = baseV.toFixed(2);
+      src[5] = iMa.toFixed(4);
+      src[6] = pMw.toFixed(2);
+      if (k > 1) src[7] = ''; // ONLY 1 anode potential out of 10 rows!
+      if (k > 3) src[8] = ''; // ONLY 3 cathode potentials out of 10 rows!
+      outLines.push(src.join(','));
+    }
+
+    const ds = parseObservationCsv(
+      outLines.join('\n'),
+      fixture.mapping,
+      fixture.metadata,
+      'alternating_loads'
+    );
+    expect(ds.accepted).toBe(true);
+
+    const g220 = ds.replicateGroups.find((g) => g.externalResistanceOhm === 220)!;
+    const g80 = ds.replicateGroups.find((g) => g.externalResistanceOhm === 80)!;
+    expect(g220.n).toBe(10);
+    expect(g220.nCell).toBe(10);
+    expect(g220.nAnode).toBe(1);
+    expect(g220.nCathode).toBe(3);
+    expect(g80.nCell).toBe(3);
+    expect(g80.nAnode).toBe(0);
+    expect(g80.nCathode).toBe(3);
+
+    // WLS weight for single anode observation (nAnode=1) MUST use pooled fallback — NOT 1/FLOOR_VAR = 250,000!
+    const weights = computeGroupWlsWeights(ds.replicateGroups);
+    const idx220 = ds.replicateGroups.findIndex((g) => g.externalResistanceOhm === 220);
+    const w220 = weights[idx220];
+    // Previously wAn was 1 / 4e-6 = 250,000 (sd=0 divided by n=10); pooled variance keeps wAn well below 200,000
+    // and strictly smaller than a genuine multi-replicate low-variance group!
+    expect(w220.wAn).toBeLessThan(200_000);
+    // Single-observation fallback must be smaller than a well-replicated n=3 group's weight of mean when sd matches pooled
+    const idx130 = ds.replicateGroups.findIndex((g) => g.externalResistanceOhm === 130);
+    expect(w220.wAn).toBeLessThan(weights[idx130].wAn * 1.5);
+
+    const report = runBoundedCalibration(ds, fixture.baseConfig, {
+      tier: 'tier_1b_half_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(report.ok).toBe(true);
+    expect(report.converged).toBe(true);
+    // Exact DoF reflects actual available half-cell observations (not inflated 3 * nCalGroups!)
+    const calGrps = ds.replicateGroups.filter((g) => g.splitRole === 'calibration');
+    const actualObs = calGrps.reduce(
+      (acc, g) =>
+        acc +
+        1 +
+        (g.anodePotentialMeanSheV !== undefined ? 1 : 0) +
+        (g.cathodePotentialMeanSheV !== undefined ? 1 : 0),
+      0
+    );
+    expect(report.degreesOfFreedom).toBe(actualObs - report.fittedParameters.length);
+  });
+
+  it('#36: distinguishes q_max and non-fitted gdl.waterSaturation overrides in calibration identity while allowing exact recommended overlay', () => {
+    const preset = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const lowQmax: SimulationConfig = {
+      ...cloneConfig(preset),
+      maxUptakeRatePerS: preset.maxUptakeRatePerS / 10,
+    };
+    const floodedOverride: SimulationConfig = {
+      ...cloneConfig(preset),
+      researchOverrides: [
+        {
+          parameterPath: 'gdl.waterSaturation',
+          overrideValue: 0.9,
+          unit: '1',
+          validRange: [0.05, 0.92] as const,
+          status: 'illustrative',
+          source: 'Issue #36 regression',
+        },
+      ],
+    };
+
+    const sigPreset = buildCalibrationConfigSignature(preset);
+    const sigLowQmax = buildCalibrationConfigSignature(lowQmax);
+    const sigFlooded = buildCalibrationConfigSignature(floodedOverride);
+    expect(sigPreset).not.toBe(sigLowQmax);
+    expect(sigPreset).not.toBe(sigFlooded);
+    expect(sigLowQmax).not.toBe(sigFlooded);
+
+    // Fine unrounded perturbations must also change signature (no .toFixed() rounding collisions)
+    expect(buildCalibrationConfigSignature({ ...cloneConfig(preset), temperatureK: preset.temperatureK + 1e-4 })).not.toBe(
+      sigPreset
+    );
+    expect(buildCalibrationConfigSignature({ ...cloneConfig(preset), anodeThicknessM: preset.anodeThicknessM + 1e-8 })).not.toBe(
+      sigPreset
+    );
+
+    // Fit with a non-fitted override present (gdl.waterSaturation = 0.65)
+    const fixture = generateSyntheticPolarizationFixture({
+      seed: 20261236,
+      noiseMv: 3.0,
+      includeSecondSpacingCondition: false,
+    });
+    const baseWithNonFitted: SimulationConfig = {
+      ...cloneConfig(fixture.baseConfig),
+      researchOverrides: [
+        {
+          parameterPath: 'gdl.waterSaturation',
+          overrideValue: 0.65,
+          unit: '1',
+          validRange: [0.05, 0.92] as const,
+          status: 'illustrative',
+          source: 'baseline non-fitted override',
+        },
+      ],
+    };
+    const ds = parseObservationCsv(fixture.csvText, fixture.mapping, fixture.metadata);
+    const report = runBoundedCalibration(ds, baseWithNonFitted, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(report.ok).toBe(true);
+    expect(report.inputIdentityKey).toBe(
+      buildCalibrationInputIdentity({
+        config: baseWithNonFitted,
+        dataset: ds,
+        mapping: fixture.mapping,
+        splitStrategy: 'alternating_loads',
+        tier: 'tier_1a_whole_cell',
+        autoDropJLimO2: true,
+      })
+    );
+
+    // 1. Unchanged config -> NOT stale
+    expect(isCalibrationReportStaleForConfig(report, baseWithNonFitted)).toBe(false);
+
+    // 2. Exact recommended overlay on top of original baseline (preserving gdl.waterSaturation = 0.65) -> NOT stale
+    const exactOverlayCfg: SimulationConfig = {
+      ...cloneConfig(baseWithNonFitted),
+      researchOverrides: [
+        ...(baseWithNonFitted.researchOverrides ?? []),
+        ...report.recommendedOverrides,
+      ],
+    };
+    expect(isCalibrationReportStaleForConfig(report, exactOverlayCfg)).toBe(false);
+    expect(
+      isCalibrationReportStaleForInputs(report, {
+        config: exactOverlayCfg,
+        dataset: ds,
+        mapping: fixture.mapping,
+        splitStrategy: 'alternating_loads',
+        tier: 'tier_1a_whole_cell',
+      })
+    ).toBe(false);
+
+    // 3. Changing q_max, K_S, Y, b_d, or non-fitted gdl.waterSaturation override -> MUST be stale!
+    expect(
+      isCalibrationReportStaleForConfig(report, {
+        ...cloneConfig(exactOverlayCfg),
+        maxUptakeRatePerS: baseWithNonFitted.maxUptakeRatePerS / 10,
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForConfig(report, {
+        ...cloneConfig(exactOverlayCfg),
+        halfSaturationCodKgPerM3: 0.5,
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForConfig(report, {
+        ...cloneConfig(exactOverlayCfg),
+        biomassYield: 0.35,
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForConfig(report, {
+        ...cloneConfig(exactOverlayCfg),
+        biomassDecayRatePerS: 1e-6,
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForConfig(report, {
+        ...cloneConfig(exactOverlayCfg),
+        researchOverrides: [
+          {
+            parameterPath: 'gdl.waterSaturation',
+            overrideValue: 0.9,
+            unit: '1',
+            validRange: [0.05, 0.92] as const,
+            status: 'illustrative',
+            source: 'edited non-fitted override',
+          },
+          ...report.recommendedOverrides,
+        ],
+      })
+    ).toBe(true);
+
+    // 4. Changing dataset metadata, unit mapping, split strategy, or tier -> MUST be stale!
+    const changedMetaDs = parseObservationCsv(fixture.csvText, fixture.mapping, {
+      ...fixture.metadata,
+      areaBasis: 'cathode_projected',
+    });
+    expect(
+      isCalibrationReportStaleForInputs(report, {
+        config: baseWithNonFitted,
+        dataset: changedMetaDs,
+        mapping: fixture.mapping,
+        splitStrategy: 'alternating_loads',
+        tier: 'tier_1a_whole_cell',
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForInputs(report, {
+        config: baseWithNonFitted,
+        dataset: ds,
+        mapping: { ...fixture.mapping, flipPolarity: true },
+        splitStrategy: 'alternating_loads',
+        tier: 'tier_1a_whole_cell',
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForInputs(report, {
+        config: baseWithNonFitted,
+        dataset: ds,
+        mapping: fixture.mapping,
+        splitStrategy: 'manual',
+        tier: 'tier_1a_whole_cell',
+      })
+    ).toBe(true);
+    expect(
+      isCalibrationReportStaleForInputs(report, {
+        config: baseWithNonFitted,
+        dataset: ds,
+        mapping: fixture.mapping,
+        splitStrategy: 'alternating_loads',
+        tier: 'tier_1b_half_cell',
+      })
+    ).toBe(true);
+  });
+
+  it('#40: applicability envelope detects 10x electrode area mismatch and unsupported OCV extrapolation with localized warnings', () => {
+    // 1. Finite-load-only calibration dataset (100 Ω and 200 Ω — NO measured OCV!)
+    const finiteCsv = [
+      'R_ohm,V_V',
+      '100,0.42',
+      '200,0.55',
+    ].join('\n');
+    const meta = makeBaseMetadata({
+      anodeAreaM2: 0.0025,
+      cathodeAreaM2: 0.0025,
+      volumeM3: 0.0003,
+      referenceElectrode: 'none',
+      electrodeSpacingM: 0.02,
+      temperatureK: 301.15,
+      ph: 7.0,
+    });
+    const finiteDs = parseObservationCsv(
+      finiteCsv,
+      {
+        resistanceColumn: 'R_ohm',
+        resistanceUnit: 'ohm',
+        voltageColumn: 'V_V',
+        voltageUnit: 'V',
+      },
+      meta
+    );
+    const baseCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeAreaM2: 0.0025,
+      cathodeAreaM2: 0.0025,
+      anodeVolumeM3: 0.0003,
+      electrodeSpacingM: 0.02,
+      temperatureK: 301.15,
+      ph: 7.0,
+      externalResistanceOhm: 150,
+    };
+    const finiteDomain = buildApplicabilityDomain(
+      finiteDs.replicateGroups,
+      meta,
+      baseCfg,
+      finiteDs.contentHash
+    );
+    expect(finiteDomain.hasMeasuredOcv).toBe(false);
+    expect(finiteDomain.finiteRExtMinOhm).toBe(100);
+    expect(finiteDomain.finiteRExtMaxOhm).toBe(200);
+
+    // In-domain baseline passes cleanly
+    expect(checkConfigInApplicabilityDomain(baseCfg, finiteDomain).inside).toBe(true);
+
+    // OCV (Infinity) MUST fail when calibration had NO measured OCV
+    const ocvExtrap = checkConfigInApplicabilityDomain(
+      { ...baseCfg, externalResistanceOhm: Number.POSITIVE_INFINITY },
+      finiteDomain
+    );
+    expect(ocvExtrap.inside).toBe(false);
+    expect(ocvExtrap.violationDetails.some((d) => d.kind === 'ocv_unsupported')).toBe(true);
+    const ocvPl = localizeApplicabilityViolation(ocvExtrap.violationDetails[0], 'pl');
+    expect(ocvPl).toContain('OCV');
+    expect(ocvPl).not.toMatch(/\d\.\d/);
+
+    // Finite out-of-bounds (below 80 Ω and above 250 Ω) MUST fail
+    expect(
+      checkConfigInApplicabilityDomain({ ...baseCfg, externalResistanceOhm: 50 }, finiteDomain).inside
+    ).toBe(false);
+    expect(
+      checkConfigInApplicabilityDomain({ ...baseCfg, externalResistanceOhm: 400 }, finiteDomain).inside
+    ).toBe(false);
+
+    // 10x anode area MUST fail with both anode_area and area_ratio details
+    const tenFoldAnode = checkConfigInApplicabilityDomain(
+      { ...baseCfg, anodeAreaM2: baseCfg.anodeAreaM2 * 10 },
+      finiteDomain
+    );
+    expect(tenFoldAnode.inside).toBe(false);
+    expect(tenFoldAnode.violationDetails.some((d) => d.kind === 'anode_area')).toBe(true);
+    expect(tenFoldAnode.violationDetails.some((d) => d.kind === 'area_ratio')).toBe(true);
+    const areaPl = localizeApplicabilityViolation(
+      tenFoldAnode.violationDetails.find((d) => d.kind === 'anode_area')!,
+      'pl'
+    );
+    expect(areaPl).toContain('A_a');
+    expect(areaPl).toContain('10,00×');
+    expect(areaPl).not.toMatch(/\d\.\d/);
+
+    // 10x cathode area MUST fail
+    const tenFoldCathode = checkConfigInApplicabilityDomain(
+      { ...baseCfg, cathodeAreaM2: baseCfg.cathodeAreaM2 * 10 },
+      finiteDomain
+    );
+    expect(tenFoldCathode.inside).toBe(false);
+    expect(tenFoldCathode.violationDetails.some((d) => d.kind === 'cathode_area')).toBe(true);
+
+    // 2. Mixed OCV + finite-load dataset ALLOWS OCV (Infinity) while rejecting low-R extrapolation
+    const mixedOcvCsv = ['R_ohm,V_V', 'OCV,0.75', '200,0.55', '100,0.42'].join('\n');
+    const mixedOcvDs = parseObservationCsv(
+      mixedOcvCsv,
+      {
+        resistanceColumn: 'R_ohm',
+        resistanceUnit: 'ohm',
+        voltageColumn: 'V_V',
+        voltageUnit: 'V',
+      },
+      meta
+    );
+    const mixedDomain = buildApplicabilityDomain(
+      mixedOcvDs.replicateGroups,
+      meta,
+      baseCfg,
+      mixedOcvDs.contentHash
+    );
+    expect(mixedDomain.hasMeasuredOcv).toBe(true);
+    expect(
+      checkConfigInApplicabilityDomain(
+        { ...baseCfg, externalResistanceOhm: Number.POSITIVE_INFINITY },
+        mixedDomain
+      ).inside
+    ).toBe(true);
+    expect(
+      checkConfigInApplicabilityDomain({ ...baseCfg, externalResistanceOhm: 40 }, mixedDomain).inside
+    ).toBe(false);
+  });
+
+  it('#6 P1: keeps ALL published literature benchmarks strictly invariant to live session kinetics, O2, humidity, OCV, R_int & overrides', () => {
+    const cleanBase = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const mutatedLiveSession: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      airSideOxygenMoleFraction: 1.0,
+      airSideRelativeHumidity: 0.98,
+      maxUptakeRatePerS: 1.5e-5,
+      halfSaturationCodKgPerM3: 4.0,
+      biomassYield: 0.75,
+      biomassDecayRatePerS: 2.0e-5,
+      openCircuitVoltageV: 0.18,
+      internalResistanceOhm: 999,
+      deriveInternalResistance: false,
+      temperatureK: 333.15,
+      ph: 5.1,
+      catholytePh: 9.2,
+      membraneThicknessM: 51e-6,
+      researchOverrides: [
+        {
+          parameterPath: 'gdl.waterSaturation',
+          overrideValue: 0.9,
+          unit: '1',
+          validRange: [0.05, 0.92] as const,
+          status: 'illustrative',
+          source: 'live session mutation',
+        },
+        {
+          parameterPath: 'cathode.contactResistanceOhm',
+          overrideValue: 180,
+          unit: 'Ω',
+          validRange: [0, 200] as const,
+          status: 'illustrative',
+          source: 'live session mutation',
+        },
+      ],
+    };
+
+    for (const benchmark of PUBLISHED_LITERATURE_BENCHMARKS) {
+      const cleanEval = evaluatePublishedLiteratureBenchmark(benchmark, cleanBase);
+      const mutatedEval = evaluatePublishedLiteratureBenchmark(benchmark, mutatedLiveSession);
+      expect(mutatedEval.rows.length).toBe(cleanEval.rows.length);
+      for (let i = 0; i < cleanEval.rows.length; i++) {
+        expect(mutatedEval.rows[i].predictedMaxPowerMWPerM2).toBe(
+          cleanEval.rows[i].predictedMaxPowerMWPerM2
+        );
+        expect(mutatedEval.rows[i].predictedVolumetricPowerWPerM3).toBe(
+          cleanEval.rows[i].predictedVolumetricPowerWPerM3
+        );
+        expect(mutatedEval.rows[i].predictedCePct).toBe(cleanEval.rows[i].predictedCePct);
+        expect(mutatedEval.rows[i].predictedKO2MPerS).toBe(cleanEval.rows[i].predictedKO2MPerS);
+      }
     }
   });
 });

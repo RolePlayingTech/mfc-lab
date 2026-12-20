@@ -18,7 +18,10 @@
  *   an explicit applicability domain envelope.
  */
 
-import type { PublishedLiteratureBenchmark } from '../data/benchmarks/publishedBenchmarks.ts';
+import {
+  createPublishedBenchmarkConditionConfig,
+  type PublishedLiteratureBenchmark,
+} from '../data/benchmarks/publishedBenchmarks.ts';
 import { createL2Workspace, type L2Workspace } from './l2PorousAnode.ts';
 import {
   getAnodeMaterial,
@@ -27,7 +30,10 @@ import {
   getGdl,
   hasGdl,
 } from '../data/catalogs/materials.ts';
-import type { ExperimentParameterOverride } from '../data/catalogs/provenance.ts';
+import {
+  CATALOG_SCHEMA_VERSION,
+  type ExperimentParameterOverride,
+} from '../data/catalogs/provenance.ts';
 import { analyzePolarizationCurve } from './analytics.ts';
 import {
   buildSnapshot,
@@ -45,12 +51,14 @@ import {
 import {
   type AreaNormalizationBasis,
   assignCalibrationValidationSplit,
+  type CsvColumnMapping,
   type ObservationDataset,
   type ObservationMetadata,
   type ReplicateGroup,
   type SplitRole,
   type SplitStrategy,
 } from './experimentalData.ts';
+import { MODEL_VERSION, SOLVER_VERSION } from './protocolManifest.ts';
 import {
   CURRENT_SCHEMA_VERSION,
   type ModelFidelity,
@@ -169,6 +177,16 @@ export interface ApplicabilityDomainEnvelope {
   readonly areaBasis: AreaNormalizationBasis;
   readonly anodeAreaM2: number;
   readonly cathodeAreaM2: number;
+  /** Reactor liquid working volume [m³] from calibration dataset metadata (Issue #40) */
+  readonly volumeM3?: number;
+  /** Calibrated cathode-to-anode projected area ratio A_c / A_a (Issue #40) */
+  readonly cathodeToAnodeAreaRatio?: number;
+  /** True strictly when calibration data included an observed open-circuit (R_ext = ∞) point (Issue #40) */
+  readonly hasMeasuredOcv?: boolean;
+  /** Minimum finite external load resistance observed in calibration data [Ω], or null if OCV-only */
+  readonly finiteRExtMinOhm?: number | null;
+  /** Maximum finite external load resistance observed in calibration data [Ω], or null if OCV-only */
+  readonly finiteRExtMaxOhm?: number | null;
   readonly rExtMinOhm: number;
   readonly rExtMaxOhm: number; // Infinity allowed (serialized via serialization.ts!)
   readonly currentDensityMinApm2: number;
@@ -184,6 +202,29 @@ export interface ApplicabilityDomainEnvelope {
   readonly datasetContentHash: string;
 }
 
+export type ApplicabilityViolationKind =
+  | 'topology'
+  | 'fidelity'
+  | 'anode_area'
+  | 'cathode_area'
+  | 'area_ratio'
+  | 'volume'
+  | 'temperature'
+  | 'ph'
+  | 'ocv_unsupported'
+  | 'finite_load_unsupported'
+  | 'r_ext_out_of_range'
+  | 'spacing';
+
+export interface ApplicabilityViolationDetail {
+  readonly kind: ApplicabilityViolationKind;
+  readonly messageEn: string;
+  readonly currentValue?: number | string;
+  readonly domainValue?: number | string;
+  readonly domainMin?: number;
+  readonly domainMax?: number;
+}
+
 export interface CalibrationProgress {
   readonly phase: 'starting' | 'optimizing' | 'evaluating' | 'done';
   readonly startIndex: number;
@@ -195,7 +236,8 @@ export interface CalibrationProgress {
 
 export interface CalibrationOptions {
   readonly tier: CalibrationTier;
-  readonly splitStrategy: SplitStrategy;
+  /** When omitted, defaults to 'manual' if dataset.hasExplicitSplitRoles is true, else 'alternating_loads'. */
+  readonly splitStrategy?: SplitStrategy;
   readonly autoDropJLimO2?: boolean;
   readonly maxIterations?: number;
   readonly shouldAbort?: () => boolean;
@@ -230,7 +272,17 @@ export interface CalibrationReport {
   readonly identifiabilityVerdict: IdentifiabilityVerdict;
   readonly canApplyOverrides: boolean;
   readonly weakValidationWarning?: boolean;
+  /** Canonical full-precision effective SI signature of the baseline config used for calibration */
   readonly calibratedConfigSignature?: string;
+  /** Canonical full-precision effective SI signature of baseline config + exact recommendedOverrides from this report */
+  readonly appliedConfigSignature?: string;
+  /** Canonical immutable identity key for the exact dataset content, metadata, mapping, and split assignments */
+  readonly datasetIdentityKey?: string;
+  /** Combined immutable full-input identity key (config + versions + dataset/mapping/split + tier + options) */
+  readonly inputIdentityKey?: string;
+  readonly modelVersion?: string;
+  readonly solverVersion?: string;
+  readonly catalogSchemaVersion?: string;
 
   readonly fittedParameters: readonly FittedParameterEstimate[];
   readonly lockedParameters: readonly LockedParameterNotice[];
@@ -257,11 +309,18 @@ export interface CalibrationReport {
 
 export interface CalibrationExportManifest {
   readonly schemaVersion: string;
+  readonly modelVersion?: string;
+  readonly solverVersion?: string;
+  readonly catalogSchemaVersion?: string;
   readonly manifestType: 'mfc-lab-calibration-report';
   readonly exportedAt: string;
   readonly includeRawObservations: boolean;
+  readonly inputIdentityKey?: string;
+  readonly datasetIdentityKey?: string;
+  readonly staleRelativeToCurrentSession?: boolean;
   readonly baseConfig: SimulationConfig;
   readonly datasetMetadata: ObservationMetadata;
+  readonly sourceMapping?: CsvColumnMapping;
   readonly report: CalibrationReport;
   readonly rawRows?: ObservationDataset['rawRows'];
 }
@@ -644,11 +703,12 @@ interface PrecomputedGroupEval {
 }
 
 /**
- * Computes statistically consistent inverse-variance WLS weights across replicate groups.
- * Uses pooled within-dataset replicate variance as the fallback for `n === 1` rows (SCI-06)
- * so single-replicate points are weighted ~1/3× of n=3 groups instead of ~1/200,000×!
+ * Computes statistically consistent inverse-variance WLS weights across replicate groups using
+ * INDEPENDENT per-observable valid sample counts (`nCell`, `nAnode`, `nCathode`, Issue #39).
+ * Uses pooled within-dataset replicate variance as the fallback for single observations (`n === 1`)
+ * so e.g. 10 cell-voltage replicates with 1 anode potential are NEVER treated as 10 precise anode points.
  */
-function computeGroupWlsWeights(
+export function computeGroupWlsWeights(
   groups: readonly ReplicateGroup[]
 ): Array<{ readonly wV: number; readonly wAn: number; readonly wCat: number }> {
   const DEFAULT_SIGMA_V = 0.005; // 5 mV fallback when no replicate SD exists
@@ -662,20 +722,32 @@ function computeGroupWlsWeights(
   let dofCat = 0;
 
   for (const g of groups) {
-    if (g.n >= 2) {
-      const df = g.n - 1;
-      if (Number.isFinite(g.voltageSdV)) {
-        ssV += df * g.voltageSdV * g.voltageSdV;
-        dofV += df;
-      }
-      if (g.anodePotentialSdSheV !== undefined && Number.isFinite(g.anodePotentialSdSheV)) {
-        ssAn += df * g.anodePotentialSdSheV * g.anodePotentialSdSheV;
-        dofAn += df;
-      }
-      if (g.cathodePotentialSdSheV !== undefined && Number.isFinite(g.cathodePotentialSdSheV)) {
-        ssCat += df * g.cathodePotentialSdSheV * g.cathodePotentialSdSheV;
-        dofCat += df;
-      }
+    const nCell = g.nCell ?? g.n;
+    const nAnode = g.nAnode ?? (g.anodePotentialMeanSheV !== undefined ? g.n : 0);
+    const nCathode = g.nCathode ?? (g.cathodePotentialMeanSheV !== undefined ? g.n : 0);
+
+    if (nCell >= 2 && Number.isFinite(g.voltageSdV)) {
+      const df = nCell - 1;
+      ssV += df * g.voltageSdV * g.voltageSdV;
+      dofV += df;
+    }
+    if (
+      nAnode >= 2 &&
+      g.anodePotentialSdSheV !== undefined &&
+      Number.isFinite(g.anodePotentialSdSheV)
+    ) {
+      const df = nAnode - 1;
+      ssAn += df * g.anodePotentialSdSheV * g.anodePotentialSdSheV;
+      dofAn += df;
+    }
+    if (
+      nCathode >= 2 &&
+      g.cathodePotentialSdSheV !== undefined &&
+      Number.isFinite(g.cathodePotentialSdSheV)
+    ) {
+      const df = nCathode - 1;
+      ssCat += df * g.cathodePotentialSdSheV * g.cathodePotentialSdSheV;
+      dofCat += df;
     }
   }
 
@@ -684,14 +756,18 @@ function computeGroupWlsWeights(
   const pooledVarCat = dofCat > 0 ? ssCat / dofCat : pooledVarV;
 
   return groups.map((g) => {
-    const varV = g.n >= 2 ? (g.voltageSdV * g.voltageSdV) / g.n : pooledVarV;
+    const nCell = g.nCell ?? g.n;
+    const nAnode = g.nAnode ?? (g.anodePotentialMeanSheV !== undefined ? g.n : 0);
+    const nCathode = g.nCathode ?? (g.cathodePotentialMeanSheV !== undefined ? g.n : 0);
+
+    const varV = nCell >= 2 ? (g.voltageSdV * g.voltageSdV) / nCell : pooledVarV;
     const varAn =
-      g.n >= 2 && g.anodePotentialSdSheV !== undefined
-        ? (g.anodePotentialSdSheV * g.anodePotentialSdSheV) / g.n
+      nAnode >= 2 && g.anodePotentialSdSheV !== undefined
+        ? (g.anodePotentialSdSheV * g.anodePotentialSdSheV) / nAnode
         : pooledVarAn;
     const varCat =
-      g.n >= 2 && g.cathodePotentialSdSheV !== undefined
-        ? (g.cathodePotentialSdSheV * g.cathodePotentialSdSheV) / g.n
+      nCathode >= 2 && g.cathodePotentialSdSheV !== undefined
+        ? (g.cathodePotentialSdSheV * g.cathodePotentialSdSheV) / nCathode
         : pooledVarCat;
 
     return {
@@ -885,8 +961,9 @@ export function evaluateDatasetAgainstConfig(
 
   const residuals: PointResidualRecord[] = rawRecords.map((r) => {
     const g = r.group;
+    const nCell = g.nCell ?? g.n;
     const voltageResidualV = r.predV - g.voltageMeanV;
-    const seV = g.n >= 2 ? g.voltageSdV / Math.sqrt(g.n) : sigmaFloor;
+    const seV = nCell >= 2 ? g.voltageSdV / Math.sqrt(nCell) : sigmaFloor;
     const sigma = Math.max(seV, 1e-3);
     const obsPowerMWPerM2 = g.powerDensityMeanWpm2 * 1000;
     const powerResidualMWPerM2 = r.predPowerMWPerM2 - obsPowerMWPerM2;
@@ -896,7 +973,7 @@ export function evaluateDatasetAgainstConfig(
       conditionId: g.conditionId,
       externalResistanceOhm: g.externalResistanceOhm,
       splitRole: g.splitRole,
-      nReplicates: g.n,
+      nReplicates: nCell,
       currentDensityApm2: g.currentDensityMeanApm2,
       observedVoltageV: g.voltageMeanV,
       voltageSdV: g.voltageSdV,
@@ -1057,15 +1134,15 @@ export function evaluateParameterSubsetIdentifiability(
       const out = predictGroupOutput(cfg, metadata, g, groupWorkspaces?.[gi]);
       residuals.push(out.voltageV - g.voltageMeanV);
       weights.push(gw.wV);
-      if (
-        includeHalfCellResiduals &&
-        g.anodePotentialMeanSheV !== undefined &&
-        g.cathodePotentialMeanSheV !== undefined
-      ) {
-        residuals.push(out.anodeOperatingPotentialSheV - g.anodePotentialMeanSheV);
-        weights.push(gw.wAn);
-        residuals.push(out.cathodeOperatingPotentialSheV - g.cathodePotentialMeanSheV);
-        weights.push(gw.wCat);
+      if (includeHalfCellResiduals) {
+        if (g.anodePotentialMeanSheV !== undefined) {
+          residuals.push(out.anodeOperatingPotentialSheV - g.anodePotentialMeanSheV);
+          weights.push(gw.wAn);
+        }
+        if (g.cathodePotentialMeanSheV !== undefined) {
+          residuals.push(out.cathodeOperatingPotentialSheV - g.cathodePotentialMeanSheV);
+          weights.push(gw.wCat);
+        }
       }
     }
     return { residuals, weights };
@@ -1169,8 +1246,10 @@ export function buildApplicabilityDomain(
   const rVals = calGroups
     .map((g) => g.externalResistanceOhm)
     .filter((v): v is number => v !== undefined);
-  const finiteR = rVals.filter((v) => Number.isFinite(v));
-  const hasOcv = rVals.some((v) => !Number.isFinite(v));
+  const finiteR = rVals.filter((v) => Number.isFinite(v) && v > 0);
+  const hasMeasuredOcv = rVals.some((v) => !Number.isFinite(v));
+  const finiteRExtMinOhm = finiteR.length > 0 ? Math.min(...finiteR) : null;
+  const finiteRExtMaxOhm = finiteR.length > 0 ? Math.max(...finiteR) : null;
 
   const jVals = calGroups.map((g) => g.currentDensityMeanApm2);
   const tVals = calGroups.map((g) => g.temperatureK ?? metadata.temperatureK ?? config.temperatureK);
@@ -1185,8 +1264,15 @@ export function buildApplicabilityDomain(
     areaBasis: metadata.areaBasis,
     anodeAreaM2: metadata.anodeAreaM2,
     cathodeAreaM2: metadata.cathodeAreaM2,
-    rExtMinOhm: finiteR.length > 0 ? Math.min(...finiteR) : 0,
-    rExtMaxOhm: hasOcv ? Number.POSITIVE_INFINITY : finiteR.length > 0 ? Math.max(...finiteR) : 0,
+    volumeM3: metadata.volumeM3,
+    cathodeToAnodeAreaRatio: metadata.cathodeAreaM2 / Math.max(1e-12, metadata.anodeAreaM2),
+    hasMeasuredOcv,
+    finiteRExtMinOhm,
+    finiteRExtMaxOhm,
+    rExtMinOhm: finiteRExtMinOhm ?? 0,
+    rExtMaxOhm: hasMeasuredOcv
+      ? Number.POSITIVE_INFINITY
+      : (finiteRExtMaxOhm ?? 0),
     currentDensityMinApm2: jVals.length > 0 ? Math.min(...jVals) : 0,
     currentDensityMaxApm2: jVals.length > 0 ? Math.max(...jVals) : 0,
     temperatureKMin: tVals.length > 0 ? Math.min(...tVals) : config.temperatureK,
@@ -1201,44 +1287,218 @@ export function buildApplicabilityDomain(
   };
 }
 
+/**
+ * Checks whether a target SimulationConfig lies inside the calibration applicability domain.
+ *
+ * Documented physical margins (Issue #40):
+ * - Electrode projected areas A_a, A_c and ratio A_c/A_a: [0.80×, 1.25×] (±20% geometry tolerance,
+ *   because lumped R_contact [Ω], ohmic resistance, and area-normalized kinetics do not scale identically).
+ * - Reactor volume V: [0.80×, 1.25×] when areaBasis === 'cell_volume', else [0.75×, 1.33×].
+ * - Temperature: ±1.5 K; pH: ±0.3; electrode spacing: [0.85×, 1.15×].
+ * - External resistance R_ext:
+ *   - Open circuit (R_ext = ∞) requires an explicitly measured OCV observation (`hasMeasuredOcv === true`).
+ *   - Finite loads require finite-load support in calibration data, with lower bound 0.80× finiteRExtMinOhm
+ *     and (when no OCV anchor was measured) upper bound 1.25× finiteRExtMaxOhm. When both finite loads and
+ *     OCV were measured, loads above finiteRExtMaxOhm are bounded between measured finite R_max and measured OCV.
+ */
 export function checkConfigInApplicabilityDomain(
   config: SimulationConfig,
   domain: ApplicabilityDomainEnvelope
-): { readonly inside: boolean; readonly violations: readonly string[] } {
-  const violations: string[] = [];
+): {
+  readonly inside: boolean;
+  readonly violations: readonly string[];
+  readonly violationDetails: readonly ApplicabilityViolationDetail[];
+} {
+  const details: ApplicabilityViolationDetail[] = [];
+
   if (config.topology !== domain.topology) {
-    violations.push(`topology (${config.topology} ≠ ${domain.topology})`);
+    details.push({
+      kind: 'topology',
+      currentValue: config.topology,
+      domainValue: domain.topology,
+      messageEn: `topology (${config.topology} ≠ ${domain.topology})`,
+    });
   }
   if (config.fidelity !== domain.fidelity) {
-    violations.push(`fidelity (${config.fidelity} ≠ ${domain.fidelity})`);
+    details.push({
+      kind: 'fidelity',
+      currentValue: config.fidelity,
+      domainValue: domain.fidelity,
+      messageEn: `fidelity (${config.fidelity} ≠ ${domain.fidelity})`,
+    });
   }
-  if (config.temperatureK < domain.temperatureKMin - 1.5 || config.temperatureK > domain.temperatureKMax + 1.5) {
-    violations.push(
-      `T (${(config.temperatureK - 273.15).toFixed(1)} °C outside ${(domain.temperatureKMin - 273.15).toFixed(1)}–${(domain.temperatureKMax - 273.15).toFixed(1)} °C)`
-    );
-  }
-  if (config.ph < domain.phMin - 0.3 || config.ph > domain.phMax + 0.3) {
-    violations.push(
-      `pH (${config.ph.toFixed(1)} outside ${domain.phMin.toFixed(1)}–${domain.phMax.toFixed(1)})`
-    );
-  }
+
+  // Anode area A_a (±20% factor [0.80, 1.25])
   if (
-    Number.isFinite(config.externalResistanceOhm) &&
-    domain.rExtMinOhm > 0 &&
-    (config.externalResistanceOhm < domain.rExtMinOhm * 0.8 ||
-      (Number.isFinite(domain.rExtMaxOhm) && config.externalResistanceOhm > domain.rExtMaxOhm * 1.25))
+    domain.anodeAreaM2 > 0 &&
+    (config.anodeAreaM2 < domain.anodeAreaM2 * 0.8 ||
+      config.anodeAreaM2 > domain.anodeAreaM2 * 1.25)
   ) {
-    violations.push(`R_ext (${config.externalResistanceOhm.toFixed(0)} Ω)`);
+    const curCm2 = config.anodeAreaM2 * 1e4;
+    const domCm2 = domain.anodeAreaM2 * 1e4;
+    details.push({
+      kind: 'anode_area',
+      currentValue: curCm2,
+      domainValue: domCm2,
+      domainMin: domCm2 * 0.8,
+      domainMax: domCm2 * 1.25,
+      messageEn: `anode area A_a (${curCm2.toFixed(2)} cm² vs calibrated ${domCm2.toFixed(2)} cm², ${(config.anodeAreaM2 / domain.anodeAreaM2).toFixed(2)}×)`,
+    });
   }
+
+  // Cathode area A_c (±20% factor [0.80, 1.25])
+  if (
+    domain.cathodeAreaM2 > 0 &&
+    (config.cathodeAreaM2 < domain.cathodeAreaM2 * 0.8 ||
+      config.cathodeAreaM2 > domain.cathodeAreaM2 * 1.25)
+  ) {
+    const curCm2 = config.cathodeAreaM2 * 1e4;
+    const domCm2 = domain.cathodeAreaM2 * 1e4;
+    details.push({
+      kind: 'cathode_area',
+      currentValue: curCm2,
+      domainValue: domCm2,
+      domainMin: domCm2 * 0.8,
+      domainMax: domCm2 * 1.25,
+      messageEn: `cathode area A_c (${curCm2.toFixed(2)} cm² vs calibrated ${domCm2.toFixed(2)} cm², ${(config.cathodeAreaM2 / domain.cathodeAreaM2).toFixed(2)}×)`,
+    });
+  }
+
+  // Cathode-to-anode area ratio A_c / A_a (±20% factor [0.80, 1.25])
+  if (domain.anodeAreaM2 > 0 && domain.cathodeAreaM2 > 0 && config.anodeAreaM2 > 0) {
+    const curRatio = config.cathodeAreaM2 / config.anodeAreaM2;
+    const domRatio =
+      domain.cathodeToAnodeAreaRatio ?? domain.cathodeAreaM2 / domain.anodeAreaM2;
+    if (curRatio < domRatio * 0.8 || curRatio > domRatio * 1.25) {
+      details.push({
+        kind: 'area_ratio',
+        currentValue: curRatio,
+        domainValue: domRatio,
+        domainMin: domRatio * 0.8,
+        domainMax: domRatio * 1.25,
+        messageEn: `electrode area ratio A_c/A_a (${curRatio.toFixed(2)} vs calibrated ${domRatio.toFixed(2)})`,
+      });
+    }
+  }
+
+  // Reactor liquid working volume V (tighter ±20% when areaBasis === 'cell_volume', else [0.75, 1.33])
+  if (domain.volumeM3 !== undefined && domain.volumeM3 > 0) {
+    const loFactor = domain.areaBasis === 'cell_volume' ? 0.8 : 0.75;
+    const hiFactor = domain.areaBasis === 'cell_volume' ? 1.25 : 1.3333;
+    if (
+      config.anodeVolumeM3 < domain.volumeM3 * loFactor ||
+      config.anodeVolumeM3 > domain.volumeM3 * hiFactor
+    ) {
+      const curMl = config.anodeVolumeM3 * 1e6;
+      const domMl = domain.volumeM3 * 1e6;
+      details.push({
+        kind: 'volume',
+        currentValue: curMl,
+        domainValue: domMl,
+        domainMin: domMl * loFactor,
+        domainMax: domMl * hiFactor,
+        messageEn: `reactor volume V (${curMl.toFixed(1)} mL vs calibrated ${domMl.toFixed(1)} mL)`,
+      });
+    }
+  }
+
+  if (
+    config.temperatureK < domain.temperatureKMin - 1.5 ||
+    config.temperatureK > domain.temperatureKMax + 1.5
+  ) {
+    const curC = config.temperatureK - 273.15;
+    const minC = domain.temperatureKMin - 273.15;
+    const maxC = domain.temperatureKMax - 273.15;
+    details.push({
+      kind: 'temperature',
+      currentValue: curC,
+      domainMin: minC,
+      domainMax: maxC,
+      messageEn: `T (${curC.toFixed(1)} °C outside ${minC.toFixed(1)}–${maxC.toFixed(1)} °C)`,
+    });
+  }
+
+  if (config.ph < domain.phMin - 0.3 || config.ph > domain.phMax + 0.3) {
+    details.push({
+      kind: 'ph',
+      currentValue: config.ph,
+      domainMin: domain.phMin,
+      domainMax: domain.phMax,
+      messageEn: `pH (${config.ph.toFixed(1)} outside ${domain.phMin.toFixed(1)}–${domain.phMax.toFixed(1)})`,
+    });
+  }
+
+  // External load R_ext & explicit OCV vs finite-load support
+  const hasMeasuredOcv = domain.hasMeasuredOcv ?? !Number.isFinite(domain.rExtMaxOhm);
+  const finiteMin =
+    domain.finiteRExtMinOhm !== undefined
+      ? domain.finiteRExtMinOhm
+      : domain.rExtMinOhm > 0 && Number.isFinite(domain.rExtMinOhm)
+        ? domain.rExtMinOhm
+        : null;
+  const finiteMax =
+    domain.finiteRExtMaxOhm !== undefined
+      ? domain.finiteRExtMaxOhm
+      : Number.isFinite(domain.rExtMaxOhm) && domain.rExtMaxOhm > 0
+        ? domain.rExtMaxOhm
+        : null;
+
+  if (!Number.isFinite(config.externalResistanceOhm)) {
+    if (!hasMeasuredOcv) {
+      details.push({
+        kind: 'ocv_unsupported',
+        currentValue: Number.POSITIVE_INFINITY,
+        domainMin: finiteMin ?? undefined,
+        domainMax: finiteMax ?? undefined,
+        messageEn:
+          finiteMin !== null && finiteMax !== null
+            ? `R_ext (OCV / ∞ Ω extrapolates beyond finite-load-only calibration ${finiteMin.toFixed(0)}–${finiteMax.toFixed(0)} Ω; no measured OCV)`
+            : 'R_ext (OCV / ∞ Ω has no measured OCV support in calibration data)',
+      });
+    }
+  } else if (finiteMin === null) {
+    details.push({
+      kind: 'finite_load_unsupported',
+      currentValue: config.externalResistanceOhm,
+      messageEn: `R_ext (${config.externalResistanceOhm.toFixed(0)} Ω extrapolates from OCV-only calibration data)`,
+    });
+  } else if (
+    config.externalResistanceOhm < finiteMin * 0.8 ||
+    (!hasMeasuredOcv && finiteMax !== null && config.externalResistanceOhm > finiteMax * 1.25)
+  ) {
+    details.push({
+      kind: 'r_ext_out_of_range',
+      currentValue: config.externalResistanceOhm,
+      domainMin: finiteMin,
+      domainMax: hasMeasuredOcv ? Number.POSITIVE_INFINITY : (finiteMax ?? undefined),
+      messageEn:
+        finiteMax !== null
+          ? `R_ext (${config.externalResistanceOhm.toFixed(0)} Ω outside ${finiteMin.toFixed(0)}–${hasMeasuredOcv ? 'OCV' : `${finiteMax.toFixed(0)} Ω`})`
+          : `R_ext (${config.externalResistanceOhm.toFixed(0)} Ω)`,
+    });
+  }
+
   if (
     config.electrodeSpacingM < domain.spacingMMin * 0.85 ||
     config.electrodeSpacingM > domain.spacingMMax * 1.15
   ) {
-    violations.push(
-      `spacing (${(config.electrodeSpacingM * 100).toFixed(1)} cm outside ${(domain.spacingMMin * 100).toFixed(1)}–${(domain.spacingMMax * 100).toFixed(1)} cm)`
-    );
+    const curCm = config.electrodeSpacingM * 100;
+    const minCm = domain.spacingMMin * 100;
+    const maxCm = domain.spacingMMax * 100;
+    details.push({
+      kind: 'spacing',
+      currentValue: curCm,
+      domainMin: minCm,
+      domainMax: maxCm,
+      messageEn: `spacing (${curCm.toFixed(1)} cm outside ${minCm.toFixed(1)}–${maxCm.toFixed(1)} cm)`,
+    });
   }
-  return { inside: violations.length === 0, violations };
+
+  return {
+    inside: details.length === 0,
+    violations: details.map((d) => d.messageEn),
+    violationDetails: details,
+  };
 }
 
 // ============================================================================
@@ -1297,8 +1557,15 @@ export function runBoundedCalibration(
   baseConfig: SimulationConfig,
   options: CalibrationOptions
 ): CalibrationReport {
-  const { tier, splitStrategy, autoDropJLimO2 = true, maxIterations = 50, shouldAbort, onProgress } =
-    options;
+  const {
+    tier,
+    autoDropJLimO2 = true,
+    maxIterations = 50,
+    shouldAbort,
+    onProgress,
+  } = options;
+  const splitStrategy: SplitStrategy =
+    options.splitStrategy ?? (dataset.hasExplicitSplitRoles ? 'manual' : 'alternating_loads');
 
   if (baseConfig.fidelity === 'L0') {
     return makeFailedReport(
@@ -1332,11 +1599,12 @@ export function runBoundedCalibration(
   const calGroups = splitGroups.filter((g) => g.splitRole === 'calibration');
   const valGroups = splitGroups.filter((g) => g.splitRole === 'validation');
 
+  const anodeCalCount = calGroups.filter((g) => g.anodePotentialMeanSheV !== undefined).length;
+  const cathodeCalCount = calGroups.filter((g) => g.cathodePotentialMeanSheV !== undefined).length;
   const hasHalfCell =
     dataset.metadata.referenceElectrode !== 'none' &&
-    calGroups.filter(
-      (g) => g.anodePotentialMeanSheV !== undefined && g.cathodePotentialMeanSheV !== undefined
-    ).length >= 4;
+    anodeCalCount >= 4 &&
+    cathodeCalCount >= 4;
 
   if (tier === 'tier_1b_half_cell' && !hasHalfCell) {
     return makeFailedReport(
@@ -1350,6 +1618,11 @@ export function runBoundedCalibration(
 
   // Determine identifiable parameter subset
   const warnings: string[] = [];
+  if (dataset.hasExplicitSplitRoles && splitStrategy !== 'manual') {
+    warnings.push(
+      `Imported CSV explicit split roles were reassigned by explicitly requested automatic split strategy "${splitStrategy}".`
+    );
+  }
   let autoDropped = false;
   let paramIds: CalibrationParameterId[];
   if (tier === 'tier_1b_half_cell') {
@@ -1393,7 +1666,14 @@ export function runBoundedCalibration(
 
   const m = paramIds.length;
   const includeHalfCellResiduals = tier === 'tier_1b_half_cell';
-  const effectiveObsCount = includeHalfCellResiduals ? calGroups.length * 3 : calGroups.length;
+  const effectiveObsCount = calGroups.reduce((acc, g) => {
+    let count = 1; // cell voltage
+    if (includeHalfCellResiduals) {
+      if (g.anodePotentialMeanSheV !== undefined) count += 1;
+      if (g.cathodePotentialMeanSheV !== undefined) count += 1;
+    }
+    return acc + count;
+  }, 0);
 
   if (calGroups.length < m + 1 || effectiveObsCount < m + 2) {
     return makeFailedReport(
@@ -1461,16 +1741,19 @@ export function runBoundedCalibration(
       w.push(pre.wV);
       sse += pre.wV * rv * rv;
 
-      if (
-        includeHalfCellResiduals &&
-        g.anodePotentialMeanSheV !== undefined &&
-        g.cathodePotentialMeanSheV !== undefined
-      ) {
-        const rAn = out.anodeOperatingPotentialSheV - g.anodePotentialMeanSheV;
-        const rCat = out.cathodeOperatingPotentialSheV - g.cathodePotentialMeanSheV;
-        r.push(rAn, rCat);
-        w.push(pre.wAn, pre.wCat);
-        sse += pre.wAn * rAn * rAn + pre.wCat * rCat * rCat;
+      if (includeHalfCellResiduals) {
+        if (g.anodePotentialMeanSheV !== undefined) {
+          const rAn = out.anodeOperatingPotentialSheV - g.anodePotentialMeanSheV;
+          r.push(rAn);
+          w.push(pre.wAn);
+          sse += pre.wAn * rAn * rAn;
+        }
+        if (g.cathodePotentialMeanSheV !== undefined) {
+          const rCat = out.cathodeOperatingPotentialSheV - g.cathodePotentialMeanSheV;
+          r.push(rCat);
+          w.push(pre.wCat);
+          sse += pre.wCat * rCat * rCat;
+        }
       }
     }
     return { r, w, sse };
@@ -1800,6 +2083,24 @@ export function runBoundedCalibration(
     bestRmseMv: calibratedEval.calibration.rmseV * 1000,
   });
 
+  const calibratedConfigSignature = buildCalibrationConfigSignature(baseConfig);
+  const appliedConfigSignature = buildCalibrationConfigSignature(calibratedConfig);
+  const datasetIdentityKey = buildDatasetInputIdentity(
+    dataset,
+    dataset.mappingSnapshot,
+    splitStrategy,
+    splitGroups
+  );
+  const inputIdentityKey = buildCalibrationInputIdentity({
+    config: baseConfig,
+    dataset,
+    mapping: dataset.mappingSnapshot,
+    splitStrategy,
+    splitGroups,
+    tier,
+    autoDropJLimO2,
+  });
+
   return {
     ok: true,
     tier,
@@ -1821,7 +2122,13 @@ export function runBoundedCalibration(
       ident.verdict !== 'ill_conditioned_or_non_identifiable' &&
       !isCrossTopology,
     weakValidationWarning,
-    calibratedConfigSignature: buildCalibrationConfigSignature(baseConfig),
+    calibratedConfigSignature,
+    appliedConfigSignature,
+    datasetIdentityKey,
+    inputIdentityKey,
+    modelVersion: MODEL_VERSION,
+    solverVersion: SOLVER_VERSION,
+    catalogSchemaVersion: CATALOG_SCHEMA_VERSION,
     fittedParameters,
     lockedParameters,
     recommendedOverrides,
@@ -1845,63 +2152,291 @@ export function runBoundedCalibration(
   };
 }
 
+export interface CalibrationExportOptions {
+  readonly sourceMapping?: CsvColumnMapping;
+  readonly staleRelativeToCurrentSession?: boolean;
+}
+
 /**
  * Builds a reproducible JSON calibration manifest preserving local privacy (rawRows excluded
- * by default unless includeRawObservations === true).
+ * by default unless includeRawObservations === true) and full version/input provenance.
  */
 export function buildCalibrationExportManifest(
   baseConfig: SimulationConfig,
   dataset: ObservationDataset,
   report: CalibrationReport,
-  includeRawObservations = false
+  includeRawObservations = false,
+  options?: CalibrationExportOptions
 ): CalibrationExportManifest {
+  const sourceMapping = options?.sourceMapping ?? dataset.mappingSnapshot;
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    modelVersion: report.modelVersion ?? MODEL_VERSION,
+    solverVersion: report.solverVersion ?? SOLVER_VERSION,
+    catalogSchemaVersion: report.catalogSchemaVersion ?? CATALOG_SCHEMA_VERSION,
     manifestType: 'mfc-lab-calibration-report',
     exportedAt: new Date().toISOString(),
     includeRawObservations,
+    ...(report.inputIdentityKey ? { inputIdentityKey: report.inputIdentityKey } : {}),
+    ...(report.datasetIdentityKey ? { datasetIdentityKey: report.datasetIdentityKey } : {}),
+    ...(options?.staleRelativeToCurrentSession !== undefined
+      ? { staleRelativeToCurrentSession: options.staleRelativeToCurrentSession }
+      : {}),
     baseConfig: cloneConfig(baseConfig),
     datasetMetadata: dataset.metadata,
+    ...(sourceMapping ? { sourceMapping } : {}),
     report,
     ...(includeRawObservations ? { rawRows: dataset.rawRows } : {}),
   };
 }
 
-export function buildCalibrationConfigSignature(config: SimulationConfig): string {
-  return [
-    config.topology,
-    config.fidelity,
-    config.anodeMaterialId,
-    config.cathodeMaterialId,
-    config.surfaceTreatmentId,
-    config.membraneMaterialId,
-    config.membraneThicknessM ?? 'ref',
-    config.gdlId,
-    config.catalystLoadingMgPerCm2 ?? 'null',
-    config.microbeId,
-    config.substrateType,
-    config.anodeThicknessM.toFixed(6),
-    config.anodeThicknessState ?? 'wet_uncompressed',
-    config.anodeActiveFaces,
-    config.anodeCollectorGeometry,
-    config.gapConvention,
-    config.electrodeSpacingM.toFixed(5),
-    config.anodeAreaM2.toFixed(6),
-    config.cathodeAreaM2.toFixed(6),
-    config.anodeVolumeM3.toExponential(4),
-    config.temperatureK.toFixed(2),
-    config.ph.toFixed(2),
-    config.catholytePh.toFixed(2),
-    config.electrolyteConductivitySPerM.toFixed(4),
-    config.conductivityBasis,
-    config.initialCodKgPerM3.toFixed(4),
-    (config.airSideOxygenMoleFraction ?? 0.2095).toFixed(4),
-    (config.airSideRelativeHumidity ?? 0.5).toFixed(3),
-    String(config.deriveInternalResistance),
-    config.internalResistanceOhm.toFixed(4),
-  ].join('|');
+function canonicalNumberToken(v: number | null | undefined): string {
+  if (v === null || v === undefined) return 'null';
+  if (Number.isNaN(v)) return 'NaN';
+  if (!Number.isFinite(v)) return v > 0 ? 'Infinity' : '-Infinity';
+  if (Object.is(v, -0)) return '0';
+  return String(v);
 }
 
+function canonicalizeOverridesForSignature(
+  overrides: readonly ExperimentParameterOverride[] | undefined
+): Array<{
+  path: string;
+  value: string;
+  unit: string;
+  status: string;
+  validRange: [string, string] | null;
+}> {
+  if (!overrides || overrides.length === 0) return [];
+  // Last entry per canonical path wins (matching resolveResearchOverrides precedence)
+  const byPath = new Map<string, ExperimentParameterOverride>();
+  for (const ov of overrides) {
+    const canon = resolveCanonicalOverridePath(ov.parameterPath) ?? ov.parameterPath;
+    byPath.set(canon, ov);
+  }
+  return Array.from(byPath.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, ov]) => ({
+      path,
+      value: canonicalNumberToken(ov.overrideValue),
+      unit: ov.unit,
+      status: ov.status,
+      validRange: ov.validRange
+        ? [canonicalNumberToken(ov.validRange[0]), canonicalNumberToken(ov.validRange[1])]
+        : null,
+    }));
+}
+
+/**
+ * Builds a canonical, unrounded, full-precision immutable signature of every effective SI
+ * physics/kinetics/geometry/material/override parameter in SimulationConfig plus model, solver,
+ * schema, and catalog versions (Issue #36).
+ *
+ * `externalResistanceOhm` is intentionally excluded because polarization calibration sweeps
+ * across all dataset loads and validates live R_ext against the applicability domain (#40).
+ */
+export function buildCalibrationConfigSignature(config: SimulationConfig): string {
+  return JSON.stringify({
+    versions: {
+      schema: CURRENT_SCHEMA_VERSION,
+      model: MODEL_VERSION,
+      solver: SOLVER_VERSION,
+      catalog: CATALOG_SCHEMA_VERSION,
+    },
+    schemaVersion: config.schemaVersion,
+    topology: config.topology,
+    fidelity: config.fidelity,
+    seed: canonicalNumberToken(config.seed),
+    provenance: config.provenance,
+    anodeMaterialId: config.anodeMaterialId,
+    cathodeMaterialId: config.cathodeMaterialId,
+    surfaceTreatmentId: config.surfaceTreatmentId,
+    membraneMaterialId: config.membraneMaterialId,
+    membraneThicknessM: canonicalNumberToken(config.membraneThicknessM ?? null),
+    microbeId: config.microbeId,
+    substrateType: config.substrateType,
+    cathodeAssemblyPresetId: config.cathodeAssemblyPresetId ?? null,
+    catalystLoadingMgPerCm2: canonicalNumberToken(config.catalystLoadingMgPerCm2 ?? null),
+    gdlId: config.gdlId,
+    airSideRelativeHumidity: canonicalNumberToken(config.airSideRelativeHumidity ?? 0.5),
+    airSideOxygenMoleFraction: canonicalNumberToken(config.airSideOxygenMoleFraction ?? 0.2095),
+    geometry: {
+      shape: config.geometry.shape,
+      widthM: canonicalNumberToken(config.geometry.widthM),
+      heightM: canonicalNumberToken(config.geometry.heightM),
+      depthM: canonicalNumberToken(config.geometry.depthM),
+    },
+    anodeVolumeM3: canonicalNumberToken(config.anodeVolumeM3),
+    anodeAreaM2: canonicalNumberToken(config.anodeAreaM2),
+    cathodeAreaM2: canonicalNumberToken(config.cathodeAreaM2),
+    electrodeSpacingM: canonicalNumberToken(config.electrodeSpacingM),
+    anodeThicknessM: canonicalNumberToken(config.anodeThicknessM),
+    anodeThicknessState: config.anodeThicknessState ?? 'wet_uncompressed',
+    anodeActiveFaces: config.anodeActiveFaces,
+    anodeCollectorGeometry: config.anodeCollectorGeometry,
+    gapConvention: config.gapConvention,
+    electrolyteConductivitySPerM: canonicalNumberToken(config.electrolyteConductivitySPerM),
+    conductivityBasis: config.conductivityBasis,
+    deriveInternalResistance: config.deriveInternalResistance,
+    temperatureK: canonicalNumberToken(config.temperatureK),
+    ph: canonicalNumberToken(config.ph),
+    catholytePh: canonicalNumberToken(config.catholytePh),
+    flowRateM3PerS: canonicalNumberToken(config.flowRateM3PerS),
+    initialCodKgPerM3: canonicalNumberToken(config.initialCodKgPerM3),
+    influentCodKgPerM3: canonicalNumberToken(config.influentCodKgPerM3),
+    initialBiomassKgPerM3: canonicalNumberToken(config.initialBiomassKgPerM3),
+    openCircuitVoltageV: canonicalNumberToken(config.openCircuitVoltageV),
+    internalResistanceOhm: canonicalNumberToken(config.internalResistanceOhm),
+    maxUptakeRatePerS: canonicalNumberToken(config.maxUptakeRatePerS),
+    halfSaturationCodKgPerM3: canonicalNumberToken(config.halfSaturationCodKgPerM3),
+    biomassYield: canonicalNumberToken(config.biomassYield),
+    biomassDecayRatePerS: canonicalNumberToken(config.biomassDecayRatePerS),
+    maxBiomassKgPerM3: canonicalNumberToken(config.maxBiomassKgPerM3),
+    effectiveCoulombicFraction: canonicalNumberToken(config.effectiveCoulombicFraction),
+    exchangeCurrentDensityApm2: canonicalNumberToken(config.exchangeCurrentDensityApm2),
+    limitingCurrentDensityApm2: canonicalNumberToken(config.limitingCurrentDensityApm2),
+    researchOverrides: canonicalizeOverridesForSignature(config.researchOverrides),
+  });
+}
+
+function canonicalizeMapping(mapping: CsvColumnMapping | null | undefined): Record<string, unknown> | null {
+  if (!mapping) return null;
+  return {
+    delimiter: mapping.delimiter ?? 'auto',
+    voltageColumn: mapping.voltageColumn ?? null,
+    voltageUnit: mapping.voltageUnit ?? null,
+    resistanceColumn: mapping.resistanceColumn ?? null,
+    resistanceUnit: mapping.resistanceUnit ?? null,
+    currentColumn: mapping.currentColumn ?? null,
+    currentUnit: mapping.currentUnit ?? null,
+    powerColumn: mapping.powerColumn ?? null,
+    powerUnit: mapping.powerUnit ?? null,
+    timeColumn: mapping.timeColumn ?? null,
+    timeUnit: mapping.timeUnit ?? null,
+    codColumn: mapping.codColumn ?? null,
+    codUnit: mapping.codUnit ?? null,
+    anodePotentialColumn: mapping.anodePotentialColumn ?? null,
+    cathodePotentialColumn: mapping.cathodePotentialColumn ?? null,
+    halfCellVoltageUnit: mapping.halfCellVoltageUnit ?? null,
+    temperatureColumn: mapping.temperatureColumn ?? null,
+    temperatureUnit: mapping.temperatureUnit ?? null,
+    phColumn: mapping.phColumn ?? null,
+    conductivityColumn: mapping.conductivityColumn ?? null,
+    conductivityUnit: mapping.conductivityUnit ?? null,
+    spacingColumn: mapping.spacingColumn ?? null,
+    spacingUnit: mapping.spacingUnit ?? null,
+    ceColumn: mapping.ceColumn ?? null,
+    ceUnit: mapping.ceUnit ?? null,
+    conditionColumn: mapping.conditionColumn ?? null,
+    replicateColumn: mapping.replicateColumn ?? null,
+    splitColumn: mapping.splitColumn ?? null,
+    flipPolarity: Boolean(mapping.flipPolarity),
+    treatRepeatedLoadsAsReplicates: Boolean(mapping.treatRepeatedLoadsAsReplicates),
+    ambiguousUnitColumns: mapping.ambiguousUnitColumns ? [...mapping.ambiguousUnitColumns] : [],
+  };
+}
+
+/**
+ * Builds an immutable canonical identity key for a parsed dataset, its unit/column mapping,
+ * metadata, and effective split assignments (Issue #36 & #31).
+ */
+export function buildDatasetInputIdentity(
+  dataset: ObservationDataset,
+  mapping?: CsvColumnMapping | null,
+  splitStrategy?: SplitStrategy,
+  splitGroups?: readonly ReplicateGroup[]
+): string {
+  const effectiveGroups =
+    splitGroups ??
+    (splitStrategy
+      ? assignCalibrationValidationSplit(dataset.replicateGroups, splitStrategy)
+      : dataset.replicateGroups);
+  const meta = dataset.metadata;
+  return JSON.stringify({
+    contentHash: dataset.contentHash,
+    accepted: dataset.accepted,
+    delimiterUsed: dataset.delimiterUsed,
+    headers: dataset.headers,
+    hasExplicitSplitRoles: dataset.hasExplicitSplitRoles,
+    excludedRowCount: dataset.excludedRowCount,
+    metadata: {
+      datasetId: meta.datasetId,
+      schemaVersion: meta.schemaVersion,
+      title: meta.title,
+      kind: meta.kind,
+      provenance: meta.provenance,
+      privacyScope: meta.privacyScope,
+      topology: meta.topology,
+      areaBasis: meta.areaBasis,
+      anodeAreaM2: canonicalNumberToken(meta.anodeAreaM2),
+      cathodeAreaM2: canonicalNumberToken(meta.cathodeAreaM2),
+      volumeM3: canonicalNumberToken(meta.volumeM3),
+      referenceElectrode: meta.referenceElectrode,
+      temperatureK: canonicalNumberToken(meta.temperatureK),
+      ph: canonicalNumberToken(meta.ph),
+      conductivitySpm: canonicalNumberToken(meta.conductivitySpm),
+      electrodeSpacingM: canonicalNumberToken(meta.electrodeSpacingM),
+      substrateName: meta.substrateName ?? null,
+      initialCodKgPerM3: canonicalNumberToken(meta.initialCodKgPerM3),
+      stabilizationProtocol: meta.stabilizationProtocol ?? null,
+      sweepDirection: meta.sweepDirection ?? null,
+      digitizationUncertaintyPct: canonicalNumberToken(meta.digitizationUncertaintyPct),
+    },
+    mapping: canonicalizeMapping(mapping ?? dataset.mappingSnapshot),
+    splitStrategy: splitStrategy ?? null,
+    groups: effectiveGroups.map((g) => ({
+      groupKey: g.groupKey,
+      conditionId: g.conditionId,
+      splitRole: g.splitRole,
+      nCell: g.nCell ?? g.n,
+      nAnode: g.nAnode ?? (g.anodePotentialMeanSheV !== undefined ? g.n : 0),
+      nCathode: g.nCathode ?? (g.cathodePotentialMeanSheV !== undefined ? g.n : 0),
+      rowIndices: g.rowIndices,
+      r: canonicalNumberToken(g.externalResistanceOhm),
+      t: canonicalNumberToken(g.timeS),
+      v: canonicalNumberToken(g.voltageMeanV),
+      vSd: canonicalNumberToken(g.voltageSdV),
+      an: canonicalNumberToken(g.anodePotentialMeanSheV),
+      cat: canonicalNumberToken(g.cathodePotentialMeanSheV),
+    })),
+  });
+}
+
+export interface CalibrationInputDescriptor {
+  readonly config: SimulationConfig;
+  readonly dataset: ObservationDataset;
+  readonly mapping?: CsvColumnMapping | null;
+  readonly splitStrategy: SplitStrategy;
+  readonly splitGroups?: readonly ReplicateGroup[];
+  readonly tier: CalibrationTier;
+  readonly autoDropJLimO2?: boolean;
+}
+
+/**
+ * Builds the canonical immutable full-input identity binding effective config, versions,
+ * dataset content/metadata/mapping/split, and tier at calibration dispatch (Issue #36).
+ */
+export function buildCalibrationInputIdentity(input: CalibrationInputDescriptor): string {
+  return JSON.stringify({
+    configSignature: buildCalibrationConfigSignature(input.config),
+    datasetIdentityKey: buildDatasetInputIdentity(
+      input.dataset,
+      input.mapping,
+      input.splitStrategy,
+      input.splitGroups
+    ),
+    tier: input.tier,
+    splitStrategy: input.splitStrategy,
+    autoDropJLimO2: input.autoDropJLimO2 ?? true,
+  });
+}
+
+/**
+ * Returns true if a completed calibration report is stale relative to `config`.
+ * Preserves exact allowance for applying this report's own `recommendedOverrides` on top of
+ * the original baseline config while rejecting ANY change to non-fitted overrides, kinetics,
+ * geometry, materials, fidelity, topology, or model/solver/catalog versions (Issue #36).
+ */
 export function isCalibrationReportStaleForConfig(
   report: CalibrationReport | null,
   config: SimulationConfig
@@ -1916,17 +2451,77 @@ export function isCalibrationReportStaleForConfig(
     }
   }
   if (
-    report.calibratedConfigSignature &&
-    report.calibratedConfigSignature !== buildCalibrationConfigSignature(config)
+    (report.modelVersion && report.modelVersion !== MODEL_VERSION) ||
+    (report.solverVersion && report.solverVersion !== SOLVER_VERSION) ||
+    (report.catalogSchemaVersion && report.catalogSchemaVersion !== CATALOG_SCHEMA_VERSION)
   ) {
+    return true;
+  }
+  if (report.calibratedConfigSignature) {
+    const currentSig = buildCalibrationConfigSignature(config);
+    if (currentSig === report.calibratedConfigSignature) {
+      return false;
+    }
+    if (report.appliedConfigSignature && currentSig === report.appliedConfigSignature) {
+      return false;
+    }
     return true;
   }
   return false;
 }
 
 /**
+ * Full input-identity staleness check across effective config (allowing exact recommended overlay),
+ * dataset content/metadata/mapping, split strategy/assignments, tier, and versions (Issue #36).
+ */
+export function isCalibrationReportStaleForInputs(
+  report: CalibrationReport | null,
+  inputs: {
+    readonly config: SimulationConfig;
+    readonly dataset: ObservationDataset | null;
+    readonly mapping?: CsvColumnMapping | null;
+    readonly splitStrategy: SplitStrategy;
+    readonly splitGroups?: readonly ReplicateGroup[];
+    readonly tier: CalibrationTier;
+  }
+): boolean {
+  if (!report || !report.ok) return false;
+  if (isCalibrationReportStaleForConfig(report, inputs.config)) {
+    return true;
+  }
+  if (report.tier !== inputs.tier || report.splitStrategyUsed !== inputs.splitStrategy) {
+    return true;
+  }
+  if (!inputs.dataset) {
+    return true;
+  }
+  if (report.datasetId !== inputs.dataset.metadata.datasetId) {
+    return true;
+  }
+  if (
+    report.applicabilityDomain &&
+    report.applicabilityDomain.datasetContentHash !== inputs.dataset.contentHash
+  ) {
+    return true;
+  }
+  if (report.datasetIdentityKey) {
+    const currentDatasetKey = buildDatasetInputIdentity(
+      inputs.dataset,
+      inputs.mapping,
+      inputs.splitStrategy,
+      inputs.splitGroups
+    );
+    if (currentDatasetKey !== report.datasetIdentityKey) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Evaluates a published matched literature condition benchmark (`summary_condition_table`)
- * against the active simulation engine at each condition's matched geometry and materials.
+ * from a strictly deterministic canonical preset config for each benchmark's topology —
+ * zero live session state leakage (overrides, kinetics, humidity, O2, OCV, R_int, etc.).
  */
 export function evaluatePublishedLiteratureBenchmark(
   benchmark: PublishedLiteratureBenchmark,
@@ -1936,24 +2531,7 @@ export function evaluatePublishedLiteratureBenchmark(
   const powerErrors: number[] = [];
 
   for (const cond of benchmark.conditions) {
-    const condCfg: SimulationConfig = {
-      ...cloneConfig(baseConfig),
-      ...cond.configPatch,
-      // Respect user fidelity unless benchmark condition explicitly requires L2 or active is L0
-      fidelity:
-        baseConfig.fidelity === 'L0'
-          ? 'L0'
-          : (cond.configPatch.fidelity ?? baseConfig.fidelity),
-      geometry: {
-        ...baseConfig.geometry,
-        ...(cond.configPatch.geometry ?? {}),
-      },
-      // Published literature baseline benchmarks remain strictly independent of session-local overrides
-      researchOverrides: undefined,
-      // ...and of the session's separator thickness (benchmarks use the catalogue reference unless
-      // the condition itself specifies one), so a user-adjusted Nafion cannot leak into published rows.
-      membraneThicknessM: cond.configPatch.membraneThicknessM ?? null,
-    };
+    const condCfg = createPublishedBenchmarkConditionConfig(cond, baseConfig.fidelity);
 
     const refState = createDevelopedReferenceState(condCfg);
     const sweep = computePolarizationCurve(refState, condCfg);
