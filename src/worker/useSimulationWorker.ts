@@ -427,6 +427,8 @@ export function useSimulationWorker(
 
   const liveConfigRef = useRef<SimulationConfig>(cloneConfig(initialConfig));
   const liveConfigRevisionRef = useRef(1);
+  const workerAcceptedLiveRevRef = useRef(0);
+  const restoreTargetExpReqIdRef = useRef<number | null>(null);
   const nextRequestIdRef = useRef(1);
   const latestLiveReqIdRef = useRef(0);
   const inFlightLiveReqIdRef = useRef<number | null>(null);
@@ -511,6 +513,8 @@ export function useSimulationWorker(
       liveReqIdsRef.current.clear();
       inFlightLiveReqIdRef.current = null;
       pendingLiveConfigRef.current = null;
+      workerAcceptedLiveRevRef.current = 0;
+      restoreTargetExpReqIdRef.current = null;
       errorReqIdRef.current = nextRequestIdRef.current;
 
       setWorkerHealth('fatal');
@@ -575,10 +579,12 @@ export function useSimulationWorker(
   );
 
   /**
-   * Immediately flushes any main-thread coalesced `pendingLiveConfigRef` to the worker
-   * BEFORE a live-consuming command (`expReset`, `expApplyIntervention`, `expSetInitialCondition`,
-   * `runMatchedMaterialCompare`, `refreshReferenceAnalytics`) so the worker FIFO queue
-   * processes the exact latest accepted `liveConfigRevision` before the command.
+   * Immediately flushes any main-thread coalesced `pendingLiveConfigRef` — or resynchronizes
+   * `liveConfigRef.current` if a prior worker-side error left `workerAcceptedLiveRevRef` behind
+   * `liveConfigRevisionRef` — strictly BEFORE a live-consuming command (`expReset`,
+   * `expApplyIntervention`, `expSetInitialCondition`, `runMatchedMaterialCompare`,
+   * `refreshReferenceAnalytics`) so the worker FIFO queue processes the exact latest accepted
+   * `liveConfigRevision` before the command.
    */
   const flushPendingLiveConfigNow = useCallback((): boolean => {
     const worker = workerRef.current;
@@ -588,27 +594,55 @@ export function useSimulationWorker(
       return false;
     }
     const queued = pendingLiveConfigRef.current;
-    if (!queued) return true;
+    if (queued) {
+      pendingLiveConfigRef.current = null;
+      const reqId = nextRequestIdRef.current++;
+      inFlightLiveReqIdRef.current = reqId;
+      latestLiveReqIdRef.current = reqId;
+      liveReqIdsRef.current.add(reqId);
+      setIsLiveUpdating(true);
+      setReferenceStatus('updating');
+      setReferenceError(null);
 
-    pendingLiveConfigRef.current = null;
-    const reqId = nextRequestIdRef.current++;
-    inFlightLiveReqIdRef.current = reqId;
-    latestLiveReqIdRef.current = reqId;
-    liveReqIdsRef.current.add(reqId);
-    setIsLiveUpdating(true);
-    setReferenceStatus('updating');
-    setReferenceError(null);
+      return safePostToWorker(
+        {
+          type: 'setLiveConfig',
+          config: queued.config,
+          liveConfigRevision: queued.revision,
+          requestId: reqId,
+        },
+        worker,
+        workerEpochRef.current
+      );
+    }
 
-    return safePostToWorker(
-      {
-        type: 'setLiveConfig',
-        config: queued.config,
-        liveConfigRevision: queued.revision,
-        requestId: reqId,
-      },
-      worker,
-      workerEpochRef.current
-    );
+    // Resync worker if a previous live request errored inside the worker (nothing in flight,
+    // nothing queued, yet workerAcceptedLiveRevRef !== liveConfigRevisionRef).
+    if (
+      inFlightLiveReqIdRef.current === null &&
+      workerAcceptedLiveRevRef.current !== liveConfigRevisionRef.current
+    ) {
+      const reqId = nextRequestIdRef.current++;
+      inFlightLiveReqIdRef.current = reqId;
+      latestLiveReqIdRef.current = reqId;
+      liveReqIdsRef.current.add(reqId);
+      setIsLiveUpdating(true);
+      setReferenceStatus('updating');
+      setReferenceError(null);
+
+      return safePostToWorker(
+        {
+          type: 'setLiveConfig',
+          config: cloneConfig(liveConfigRef.current),
+          liveConfigRevision: liveConfigRevisionRef.current,
+          requestId: reqId,
+        },
+        worker,
+        workerEpochRef.current
+      );
+    }
+
+    return true;
   }, [safePostToWorker]);
 
   const dispatchOrCoalesceLiveConfig = useCallback(
@@ -719,6 +753,7 @@ export function useSimulationWorker(
 
         if (msg.type === 'referenceResult') {
           liveReqIdsRef.current.delete(msg.requestId);
+          workerAcceptedLiveRevRef.current = msg.reference.liveConfigRevision;
           if (
             inFlightLiveReqIdRef.current !== null &&
             msg.requestId >= inFlightLiveReqIdRef.current
@@ -755,6 +790,21 @@ export function useSimulationWorker(
             clearErrorIfScoped(msg.requestId);
           }
         } else if (msg.type === 'experimentSnapshot') {
+          // Suppress intermediate blank t=0 init/pre-seek snapshots during worker recovery so
+          // experimentRef.current and UI never lose preserved history mid-recovery (Issue #32).
+          if (
+            restoreTargetExpReqIdRef.current !== null &&
+            msg.requestId > 0 &&
+            msg.requestId < restoreTargetExpReqIdRef.current
+          ) {
+            return;
+          }
+          if (
+            restoreTargetExpReqIdRef.current !== null &&
+            msg.requestId >= restoreTargetExpReqIdRef.current
+          ) {
+            restoreTargetExpReqIdRef.current = null;
+          }
           if (msg.experiment.generation < latestExpGenRef.current) return;
           latestExpGenRef.current = msg.experiment.generation;
           experimentRef.current = msg.experiment;
@@ -786,17 +836,26 @@ export function useSimulationWorker(
           liveReqIdsRef.current.delete(msg.requestId);
 
           if (
+            restoreTargetExpReqIdRef.current !== null &&
+            msg.requestId > 0 &&
+            msg.requestId <= restoreTargetExpReqIdRef.current
+          ) {
+            restoreTargetExpReqIdRef.current = null;
+          }
+
+          // Gate clearing inFlightLiveReqIdRef strictly on live requests so non-live errors
+          // cannot prematurely clear an in-flight live reference solve.
+          if (
+            wasLiveReq &&
             inFlightLiveReqIdRef.current !== null &&
             msg.requestId >= inFlightLiveReqIdRef.current
           ) {
             inFlightLiveReqIdRef.current = null;
             if (!flushPendingLiveConfigIfReady()) {
               setIsLiveUpdating(false);
-              if (wasLiveReq) {
-                setReferenceStatus('error');
-                setReferenceError(msg.message);
-                setWorkerHealth('degraded');
-              }
+              setReferenceStatus('error');
+              setReferenceError(msg.message);
+              setWorkerHealth('degraded');
             }
           } else if (wasLiveReq && msg.requestId >= latestLiveReqIdRef.current) {
             setIsLiveUpdating(false);
@@ -841,7 +900,20 @@ export function useSimulationWorker(
       };
 
       const activeExp = experimentRef.current;
+      const hasPreservedExperiment =
+        mode === 'restart' &&
+        (activeExp.snapshot.state.timeS > 0 ||
+          activeExp.events.length > 0 ||
+          diffExperimentConfig(liveConfigRef.current, activeExp.initialConfig).hasDiff);
+      const needsSeek = hasPreservedExperiment && activeExp.snapshot.state.timeS > 1e-6;
+
       const initReqId = nextRequestIdRef.current++;
+      const loadReqId = hasPreservedExperiment ? nextRequestIdRef.current++ : null;
+      const seekReqId = needsSeek ? nextRequestIdRef.current++ : null;
+
+      // Arm recovery barrier BEFORE posting `init` so intermediate t=0 init/pre-seek snapshots
+      // never overwrite `experimentRef.current` or flash reset state mid-recovery!
+      restoreTargetExpReqIdRef.current = seekReqId ?? loadReqId;
       latestLiveReqIdRef.current = initReqId;
       inFlightLiveReqIdRef.current = initReqId;
       liveReqIdsRef.current.add(initReqId);
@@ -860,40 +932,32 @@ export function useSimulationWorker(
 
       // On recovery restart, deterministically restore any non-idle or diverged Band 2 run
       // instead of silently discarding experiment history or interventions!
-      if (mode === 'restart') {
-        const hasPreservedExperiment =
-          activeExp.snapshot.state.timeS > 0 ||
-          activeExp.events.length > 0 ||
-          diffExperimentConfig(liveConfigRef.current, activeExp.initialConfig).hasDiff;
-        if (hasPreservedExperiment) {
-          const backupManifest = buildProtocolManifest({
-            kind: 'experiment_protocol',
-            initialConfig: activeExp.initialConfig,
-            finalConfig: activeExp.config,
-            initialCondition: activeExp.initialCondition,
-            initialState: activeExp.initialState,
-            durationDays: activeExp.durationDays,
-            interventions: activeExp.events,
-            latestSnapshot: activeExp.snapshot,
-            stabilization: activeExp.stabilization,
-            history: activeExp.history,
+      if (hasPreservedExperiment && loadReqId !== null) {
+        const backupManifest = buildProtocolManifest({
+          kind: 'experiment_protocol',
+          initialConfig: activeExp.initialConfig,
+          finalConfig: activeExp.config,
+          initialCondition: activeExp.initialCondition,
+          initialState: activeExp.initialState,
+          durationDays: activeExp.durationDays,
+          interventions: activeExp.events,
+          latestSnapshot: activeExp.snapshot,
+          stabilization: activeExp.stabilization,
+          history: activeExp.history,
+        });
+        const okLoad = postInitOrFlush({
+          type: 'expLoadProtocolManifest',
+          manifest: backupManifest,
+          replayToEnd: false,
+          autoPlay: false,
+          requestId: loadReqId,
+        });
+        if (okLoad && seekReqId !== null) {
+          postInitOrFlush({
+            type: 'expSeek',
+            targetTimeS: activeExp.snapshot.state.timeS,
+            requestId: seekReqId,
           });
-          const loadReqId = nextRequestIdRef.current++;
-          const okLoad = postInitOrFlush({
-            type: 'expLoadProtocolManifest',
-            manifest: backupManifest,
-            replayToEnd: false,
-            autoPlay: false,
-            requestId: loadReqId,
-          });
-          if (okLoad && activeExp.snapshot.state.timeS > 1e-6) {
-            const seekReqId = nextRequestIdRef.current++;
-            postInitOrFlush({
-              type: 'expSeek',
-              targetTimeS: activeExp.snapshot.state.timeS,
-              requestId: seekReqId,
-            });
-          }
         }
       }
     },
@@ -925,6 +989,8 @@ export function useSimulationWorker(
     latestExpGenRef.current = 0;
     inFlightLiveReqIdRef.current = null;
     pendingLiveConfigRef.current = null;
+    workerAcceptedLiveRevRef.current = 0;
+    restoreTargetExpReqIdRef.current = null;
     errorReqIdRef.current = null;
     lastFatalErrorRef.current = null;
     liveConfigRef.current = cloneConfig(initialConfig);
@@ -1002,6 +1068,8 @@ export function useSimulationWorker(
     latestExpGenRef.current = 0;
     inFlightLiveReqIdRef.current = null;
     pendingLiveConfigRef.current = null;
+    workerAcceptedLiveRevRef.current = 0;
+    restoreTargetExpReqIdRef.current = null;
     errorReqIdRef.current = null;
     lastFatalErrorRef.current = null;
 
@@ -1097,9 +1165,14 @@ export function useSimulationWorker(
       setError(msg);
       return;
     }
-    // If a newer coalesced liveConfig is still pending, flush it directly (it already computes
-    // fresh reference analytics and preserves latestLiveReqIdRef without clobbering pendingLiveConfigRef!)
-    if (pendingLiveConfigRef.current !== null) {
+    // If a newer coalesced liveConfig is pending OR the worker fell behind after a worker-side
+    // error, flush/resync setLiveConfig directly (computes full fresh reference analytics and
+    // preserves latestLiveReqIdRef without clobbering pendingLiveConfigRef or deadlocking on mismatch!).
+    if (
+      pendingLiveConfigRef.current !== null ||
+      (inFlightLiveReqIdRef.current === null &&
+        workerAcceptedLiveRevRef.current !== liveConfigRevisionRef.current)
+    ) {
       flushPendingLiveConfigNow();
       return;
     }

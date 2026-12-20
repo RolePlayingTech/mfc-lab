@@ -527,6 +527,10 @@ class DelayedSimWorker {
   terminated = false;
   readonly queue: WorkerCommand[] = [];
   throwOnNextPost: Error | null = null;
+  failNextMatchingCmd: {
+    predicate: (cmd: WorkerCommand) => boolean;
+    message: string;
+  } | null = null;
   private workerOnMessage: ((ev: MessageEvent<WorkerCommand>) => void) | null = null;
   private readonly outbox: WorkerMessage[] = [];
   private readonly readyPromise: Promise<void>;
@@ -572,6 +576,16 @@ class DelayedSimWorker {
   stepOne(act: (fn: () => void) => void): boolean {
     if (this.terminated || this.queue.length === 0) return false;
     const cmd = this.queue.shift()!;
+    if (this.failNextMatchingCmd && this.failNextMatchingCmd.predicate(cmd)) {
+      const errMsg = this.failNextMatchingCmd.message;
+      this.failNextMatchingCmd = null;
+      act(() => {
+        this.onmessage?.({
+          data: { type: 'error', message: errMsg, requestId: cmd.requestId ?? 0 },
+        } as MessageEvent<WorkerMessage>);
+      });
+      return true;
+    }
     this.outbox.length = 0;
     this.workerOnMessage?.({ data: cmd } as MessageEvent<WorkerCommand>);
     const replies = [...this.outbox];
@@ -873,14 +887,36 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
       });
       expect(deadCompareErrCount).toBe(1);
 
-      // Restart worker -> recovers liveConfig (480 Ω) AND preserves Band 2 experiment at Day 6 + Day 3 intervention!
+      // Restart worker -> step ONLY `init` first and verify Band 2 does NOT flash to t=0!
       hook.act(() => {
         hook.current().restartWorker();
       });
       expect(spawnedSimWorkers.length).toBe(2);
       const w2 = spawnedSimWorkers[1];
       await w2.ready();
-      w2.drainAll(hook.act);
+
+      // Step 1 processes `init` only (worker emits intermediate blank t=0 experimentSnapshot)
+      w2.stepOne(hook.act);
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+
+      // Crash w2 MID-RECOVERY (after `init`, BEFORE `expLoadProtocolManifest`/`expSeek` execute!)
+      w2.emitFatalError('Mid-recovery crash', hook.act);
+      expect(w2.terminated).toBe(true);
+      expect(hook.current().workerHealth).toBe('fatal');
+      // Preserved Day 6 + Day 3 intervention must STILL be intact!
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+
+      // Second restart recovers BOTH liveConfig (480 Ω) AND Day 6 + Day 3 intervention cleanly!
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      expect(spawnedSimWorkers.length).toBe(3);
+      const w3 = spawnedSimWorkers[2];
+      await w3.ready();
+      w3.drainAll(hook.act);
 
       expect(hook.current().workerHealth).toBe('healthy');
       expect(hook.current().referenceStatus).toBe('ready');
@@ -891,9 +927,9 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
       expect(hook.current().experiment.events.length).toBe(1);
       expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
 
-      // Inject postMessage throw on w2 -> terminates w2, fires callback strictly once, marks fatal
+      // Inject postMessage throw on w3 -> terminates w3, fires callback strictly once, marks fatal
       let postThrowErrCount = 0;
-      w2.throwOnNextPost = new Error('DataCloneError mock');
+      w3.throwOnNextPost = new Error('DataCloneError mock');
       hook.act(() => {
         hook.current().runMatchedMaterialCompare(
           { kind: 'cathode', compareMaterialId: 'mno2' },
@@ -903,7 +939,7 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
           }
         );
       });
-      expect(w2.terminated).toBe(true);
+      expect(w3.terminated).toBe(true);
       expect(postThrowErrCount).toBe(1);
       expect(hook.current().workerHealth).toBe('fatal');
       expect(hook.current().canSaveReference).toBe(false);
@@ -921,13 +957,13 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
       hook.act(() => {
         hook.current().restartWorker();
       });
-      const w3 = spawnedSimWorkers[2];
-      await w3.ready();
-      w3.drainAll(hook.act);
+      const w4 = spawnedSimWorkers[3];
+      await w4.ready();
+      w4.drainAll(hook.act);
       expect(hook.current().workerHealth).toBe('healthy');
       expect(hook.current().canSaveReference).toBe(true);
 
-      // Inject messageerror on w3 -> terminates dead worker, fires callback once, marks fatal
+      // Inject messageerror on w4 -> terminates dead worker, fires callback once, marks fatal
       let msgErrCount = 0;
       hook.act(() => {
         hook.current().runMatchedMaterialCompare(
@@ -938,11 +974,98 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
           }
         );
       });
-      w3.emitMessageError(hook.act);
-      expect(w3.terminated).toBe(true);
+      w4.emitMessageError(hook.act);
+      expect(w4.terminated).toBe(true);
       expect(msgErrCount).toBe(1);
       expect(hook.current().workerHealth).toBe('fatal');
       expect(hook.current().canSaveReference).toBe(false);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it('Issue #30/#32: recovers cleanly from worker-side setLiveConfig error via refreshReferenceAnalytics/compare without revision deadlock, and isolates non-live errors from in-flight live solves', async () => {
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      const w = spawnedSimWorkers[0];
+      await w.ready();
+      w.drainAll(hook.act);
+      expect(hook.current().canSaveReference).toBe(true);
+
+      // 1. Inject a worker-side error on setLiveConfig(440 Ω): worker stays at rev=1, main is at rev=2
+      w.failNextMatchingCmd = {
+        predicate: (cmd) => cmd.type === 'setLiveConfig',
+        message: 'Transient worker-side solver error',
+      };
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 440 });
+      });
+      w.drainAll(hook.act);
+
+      expect(hook.current().workerHealth).toBe('degraded');
+      expect(hook.current().referenceStatus).toBe('error');
+      expect(hook.current().referenceError).toContain('Transient worker-side solver error');
+      expect(hook.current().canSaveReference).toBe(false);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(150);
+
+      // Calling refreshReferenceAnalytics MUST resync setLiveConfig(440 Ω, rev=2) instead of deadlocking!
+      hook.act(() => {
+        hook.current().refreshReferenceAnalytics();
+      });
+      w.drainAll(hook.act);
+
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().referenceError).toBeNull();
+      expect(hook.current().canSaveReference).toBe(true);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(440);
+
+      // 2. Inject another worker-side error on setLiveConfig(580 Ω), then call runMatchedMaterialCompare
+      w.failNextMatchingCmd = {
+        predicate: (cmd) => cmd.type === 'setLiveConfig',
+        message: 'Transient error #2',
+      };
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 580 });
+      });
+      w.drainAll(hook.act);
+      expect(hook.current().referenceStatus).toBe('error');
+
+      let compareResistance: number | null = null;
+      let compareError: string | null = null;
+      hook.act(() => {
+        hook.current().runMatchedMaterialCompare(
+          { kind: 'anode', compareMaterialId: 'carbon-felt' },
+          (res) => {
+            compareResistance = res.sideA.config.externalResistanceOhm;
+          },
+          (msg) => {
+            compareError = msg;
+          }
+        );
+      });
+      w.drainAll(hook.act);
+      expect(compareError).toBeNull();
+      expect(compareResistance).toBe(580);
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().canSaveReference).toBe(true);
+
+      // 3. Non-live error while a live setLiveConfig is in flight must NOT clear isLiveUpdating prematurely
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 640 });
+      });
+      // Inject an out-of-band non-live error with a higher requestId before the live solve completes
+      w.injectLateMessage(
+        { type: 'error', message: 'Non-live expStep error', requestId: 9999 },
+        hook.act
+      );
+      expect(hook.current().isLiveUpdating).toBe(true);
+      expect(hook.current().referenceStatus).toBe('updating');
+
+      w.drainAll(hook.act);
+      expect(hook.current().isLiveUpdating).toBe(false);
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(640);
     } finally {
       hook.unmount();
     }

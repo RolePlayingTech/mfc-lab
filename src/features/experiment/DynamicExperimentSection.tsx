@@ -299,6 +299,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
   const showDriftBanner = configDiff.hasDiff && dismissedDriftSig !== driftSignature;
   const showDismissedDriftPill = configDiff.hasDiff && dismissedDriftSig === driftSignature;
   const canApplyInterventionNow = isExperimentActive && configDiff.canApplyAsIntervention;
+  const isWorkerFatal = sim.workerHealth === 'fatal';
 
   const anodeName =
     t.research.materialLabels.anodes[expCfg.anodeMaterialId]?.name ??
@@ -538,6 +539,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             <button
               type="button"
               className="btn-primary"
+              disabled={isWorkerFatal}
               data-testid="protocol-import-load-band2"
               onClick={() => {
                 setDismissedDriftSig(null);
@@ -550,6 +552,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             </button>
             <button
               type="button"
+              disabled={isWorkerFatal}
               data-testid="protocol-import-apply-live"
               onClick={() => {
                 sim.setLiveConfig(pendingImport.manifest.initialConfig);
@@ -691,6 +694,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
               <button
                 type="button"
                 className="btn-primary"
+                disabled={isWorkerFatal}
                 data-testid="drift-apply-intervention"
                 onClick={() => {
                   setDismissedDriftSig(null);
@@ -704,6 +708,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             <button
               type="button"
               className={!canApplyInterventionNow ? 'btn-primary' : ''}
+              disabled={isWorkerFatal}
               data-testid="drift-restart-live"
               onClick={() => {
                 setDismissedDriftSig(null);
@@ -739,21 +744,32 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             <button
               type="button"
               className="btn-primary"
+              disabled={isWorkerFatal}
               data-testid="exp-play-pause"
               onClick={() => (running ? sim.expPause() : sim.expPlay())}
             >
               {running ? t.experiment.controls.pause : t.experiment.controls.run}
             </button>
-            <button type="button" onClick={() => sim.expStep(3600)} data-testid="exp-step-1h">
+            <button
+              type="button"
+              disabled={isWorkerFatal}
+              onClick={() => sim.expStep(3600)}
+              data-testid="exp-step-1h"
+            >
               +1h
             </button>
-            <button type="button" onClick={() => sim.expStep(86400)} data-testid="exp-step-1d">
+            <button
+              type="button"
+              disabled={isWorkerFatal}
+              onClick={() => sim.expStep(86400)}
+              data-testid="exp-step-1d"
+            >
               +1d
             </button>
             <button
               type="button"
               title={pt.replayProtocolTitle}
-              disabled={events.length === 0 && elapsedS === 0}
+              disabled={isWorkerFatal || (events.length === 0 && elapsedS === 0)}
               onClick={() => {
                 setDismissedDriftSig(null);
                 sim.expReplayProtocol({ autoPlay: true });
@@ -765,6 +781,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             <button
               type="button"
               title={pt.resetSameSettingsTitle}
+              disabled={isWorkerFatal}
               onClick={() => {
                 setDismissedDriftSig(null);
                 sim.expReset({ syncFromLive: false });

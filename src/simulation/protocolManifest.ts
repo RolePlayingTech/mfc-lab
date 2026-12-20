@@ -26,16 +26,17 @@ import {
   validateStrictCurrentSimulationConfig,
   validateUntrustedOverrides,
 } from './serialization.ts';
-import type {
-  ConfigDiffField,
-  ExperimentDurationDays,
-  ExperimentEvent,
-  HistoryPoint,
-  InoculumConditionId,
-  SimulationConfig,
-  SimulationSnapshot,
-  SimulationState,
-  StabilizationAssessment,
+import {
+  CURRENT_SCHEMA_VERSION,
+  type ConfigDiffField,
+  type ExperimentDurationDays,
+  type ExperimentEvent,
+  type HistoryPoint,
+  type InoculumConditionId,
+  type SimulationConfig,
+  type SimulationSnapshot,
+  type SimulationState,
+  type StabilizationAssessment,
 } from './types.ts';
 
 export const PROTOCOL_MANIFEST_SCHEMA_VERSION = '0.8.0' as const;
@@ -1175,40 +1176,59 @@ export function validateAndMigrateProtocolManifest(
         );
       }
 
-      const sanitizedRaw: Record<string, unknown> = { ...rawInitialCfg };
-      if (rawInitialCfg.geometry !== undefined && !isPlainObject(rawInitialCfg.geometry)) {
-        errors.push('initialConfig.geometry must be a plain object when provided');
-        delete sanitizedRaw.geometry;
-      }
-      if (rawInitialCfg.researchOverrides !== undefined) {
-        const cfgOvRes = validateUntrustedOverrides(
-          rawInitialCfg.researchOverrides,
-          'initialConfig.researchOverrides'
-        );
-        if (!cfgOvRes.valid) {
-          errors.push(...cfgOvRes.errors);
-          delete sanitizedRaw.researchOverrides;
-        } else {
-          sanitizedRaw.researchOverrides = cfgOvRes.overrides;
-        }
-      }
+      const isCurrentConfigSchema =
+        rawInitialCfg.schemaVersion === CURRENT_SCHEMA_VERSION ||
+        rawSchema === CURRENT_SCHEMA_VERSION;
 
-      const legacyTopology =
-        rawInitialCfg.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc';
-      const deterministicLegacyFallback = getPresetForTopology(legacyTopology);
-
-      if (errors.length === 0) {
-        const migratedCfg = migrateSimulationConfig(
-          sanitizedRaw as Partial<SimulationConfig>,
-          deterministicLegacyFallback,
-          topOverrides
+      if (isCurrentConfigSchema) {
+        // Current-schema (v0.7.0) configs MUST NOT silently backfill missing fields!
+        const strictCurrentCfg = validateStrictCurrentSimulationConfig(
+          rawInitialCfg,
+          topOverrides,
+          parsed.initialConfig !== undefined ? 'initialConfig' : 'config'
         );
-        const initCfgCheck = validateConfig(migratedCfg);
-        if (!initCfgCheck.valid) {
-          errors.push(...initCfgCheck.errors);
+        if (!strictCurrentCfg.valid || !strictCurrentCfg.config) {
+          errors.push(...strictCurrentCfg.errors);
         } else {
-          initialConfig = migratedCfg;
+          initialConfig = strictCurrentCfg.config;
           initCfgValid = true;
+        }
+      } else {
+        const sanitizedRaw: Record<string, unknown> = { ...rawInitialCfg };
+        if (rawInitialCfg.geometry !== undefined && !isPlainObject(rawInitialCfg.geometry)) {
+          errors.push('initialConfig.geometry must be a plain object when provided');
+          delete sanitizedRaw.geometry;
+        }
+        if (rawInitialCfg.researchOverrides !== undefined) {
+          const cfgOvRes = validateUntrustedOverrides(
+            rawInitialCfg.researchOverrides,
+            'initialConfig.researchOverrides'
+          );
+          if (!cfgOvRes.valid) {
+            errors.push(...cfgOvRes.errors);
+            delete sanitizedRaw.researchOverrides;
+          } else {
+            sanitizedRaw.researchOverrides = cfgOvRes.overrides;
+          }
+        }
+
+        const legacyTopology =
+          rawInitialCfg.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc';
+        const deterministicLegacyFallback = getPresetForTopology(legacyTopology);
+
+        if (errors.length === 0) {
+          const migratedCfg = migrateSimulationConfig(
+            sanitizedRaw as Partial<SimulationConfig>,
+            deterministicLegacyFallback,
+            topOverrides
+          );
+          const initCfgCheck = validateConfig(migratedCfg);
+          if (!initCfgCheck.valid) {
+            errors.push(...initCfgCheck.errors);
+          } else {
+            initialConfig = migratedCfg;
+            initCfgValid = true;
+          }
         }
       }
     }
@@ -1385,46 +1405,88 @@ export function validateAndMigrateProtocolManifest(
       }
     }
 
-    // Validate optional samplingPolicy (strict Number.isFinite checks!)
+    // Validate optional samplingPolicy (strictly reject malformed nested fields instead of silently coercing!)
     let samplingPolicy: ProtocolSamplingPolicy = DEFAULT_PROTOCOL_SAMPLING_POLICY;
     if (parsed.samplingPolicy !== undefined) {
       if (!isPlainObject(parsed.samplingPolicy)) {
         errors.push('samplingPolicy must be a plain object');
       } else {
         const sp = parsed.samplingPolicy;
+        const spErrors: string[] = [];
+
         if (
           typeof sp.maxHistoryPoints !== 'number' ||
           !Number.isFinite(sp.maxHistoryPoints) ||
           sp.maxHistoryPoints < 10
         ) {
-          errors.push('samplingPolicy.maxHistoryPoints must be a finite number >= 10');
+          spErrors.push('samplingPolicy.maxHistoryPoints must be a finite number >= 10');
+        }
+
+        let seekSamplesPerDay = DEFAULT_PROTOCOL_SAMPLING_POLICY.seekSamplesPerDay;
+        if (sp.seekSamplesPerDay !== undefined) {
+          if (
+            typeof sp.seekSamplesPerDay !== 'number' ||
+            !Number.isFinite(sp.seekSamplesPerDay) ||
+            sp.seekSamplesPerDay <= 0
+          ) {
+            spErrors.push('samplingPolicy.seekSamplesPerDay must be a positive finite number');
+          } else {
+            seekSamplesPerDay = sp.seekSamplesPerDay;
+          }
+        }
+
+        let seekMinSamples = DEFAULT_PROTOCOL_SAMPLING_POLICY.seekMinSamples;
+        if (sp.seekMinSamples !== undefined) {
+          if (
+            typeof sp.seekMinSamples !== 'number' ||
+            !Number.isFinite(sp.seekMinSamples) ||
+            sp.seekMinSamples < 2
+          ) {
+            spErrors.push('samplingPolicy.seekMinSamples must be a finite number >= 2');
+          } else {
+            seekMinSamples = Math.round(sp.seekMinSamples);
+          }
+        }
+
+        let seekMaxSamples = DEFAULT_PROTOCOL_SAMPLING_POLICY.seekMaxSamples;
+        if (sp.seekMaxSamples !== undefined) {
+          if (
+            typeof sp.seekMaxSamples !== 'number' ||
+            !Number.isFinite(sp.seekMaxSamples) ||
+            sp.seekMaxSamples < 2
+          ) {
+            spErrors.push('samplingPolicy.seekMaxSamples must be a finite number >= 2');
+          } else {
+            seekMaxSamples = Math.round(sp.seekMaxSamples);
+          }
+        }
+
+        let tickIntervalMs = DEFAULT_PROTOCOL_SAMPLING_POLICY.tickIntervalMs;
+        if (sp.tickIntervalMs !== undefined) {
+          if (
+            typeof sp.tickIntervalMs !== 'number' ||
+            !Number.isFinite(sp.tickIntervalMs) ||
+            sp.tickIntervalMs < 16
+          ) {
+            spErrors.push('samplingPolicy.tickIntervalMs must be a finite number >= 16');
+          } else {
+            tickIntervalMs = sp.tickIntervalMs;
+          }
+        }
+
+        if (spErrors.length === 0 && seekMinSamples > seekMaxSamples) {
+          spErrors.push('samplingPolicy.seekMinSamples must be <= samplingPolicy.seekMaxSamples');
+        }
+
+        if (spErrors.length > 0) {
+          errors.push(...spErrors);
         } else {
           samplingPolicy = {
-            maxHistoryPoints: Math.min(2000, Math.round(sp.maxHistoryPoints)),
-            seekSamplesPerDay:
-              typeof sp.seekSamplesPerDay === 'number' &&
-              Number.isFinite(sp.seekSamplesPerDay) &&
-              sp.seekSamplesPerDay > 0
-                ? sp.seekSamplesPerDay
-                : DEFAULT_PROTOCOL_SAMPLING_POLICY.seekSamplesPerDay,
-            seekMinSamples:
-              typeof sp.seekMinSamples === 'number' &&
-              Number.isFinite(sp.seekMinSamples) &&
-              sp.seekMinSamples >= 2
-                ? Math.round(sp.seekMinSamples)
-                : DEFAULT_PROTOCOL_SAMPLING_POLICY.seekMinSamples,
-            seekMaxSamples:
-              typeof sp.seekMaxSamples === 'number' &&
-              Number.isFinite(sp.seekMaxSamples) &&
-              sp.seekMaxSamples >= 2
-                ? Math.round(sp.seekMaxSamples)
-                : DEFAULT_PROTOCOL_SAMPLING_POLICY.seekMaxSamples,
-            tickIntervalMs:
-              typeof sp.tickIntervalMs === 'number' &&
-              Number.isFinite(sp.tickIntervalMs) &&
-              sp.tickIntervalMs >= 16
-                ? sp.tickIntervalMs
-                : DEFAULT_PROTOCOL_SAMPLING_POLICY.tickIntervalMs,
+            maxHistoryPoints: Math.min(2000, Math.round(sp.maxHistoryPoints as number)),
+            seekSamplesPerDay,
+            seekMinSamples,
+            seekMaxSamples,
+            tickIntervalMs,
           };
         }
       }

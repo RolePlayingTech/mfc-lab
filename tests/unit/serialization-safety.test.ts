@@ -432,5 +432,23 @@ describe('Serialization safety (#6 & #38) & DynamicExperimentSection bilingual f
     expect(htmlEnFallback).toContain('32.5');
     expect(htmlEnFallback).toContain('12.0');
     expect(htmlEnFallback).toContain(PROTOCOL_I18N.en.exportProtocolV08);
+
+    // When workerHealth === 'fatal', mutation controls must be disabled so users cannot dispatch to a dead worker
+    const fatalSim: SimulationController = { ...sim, workerHealth: 'fatal', canSaveReference: false };
+    const htmlFatal = renderToStaticMarkup(
+      createElement(DynamicExperimentSection, {
+        sim: fatalSim,
+        t: getDictionary('en'),
+        locale: 'en',
+        sceneSource: 'reference',
+        onSceneSourceChange: vi.fn(),
+        savedRuns: [],
+        onSaveExperimentTrajectory: vi.fn(),
+      })
+    );
+    expect(htmlFatal).toMatch(/disabled=""[^>]*data-testid="drift-apply-intervention"/);
+    expect(htmlFatal).toMatch(/disabled=""[^>]*data-testid="drift-restart-live"/);
+    expect(htmlFatal).toMatch(/disabled=""[^>]*data-testid="exp-play-pause"/);
+    expect(htmlFatal).toMatch(/disabled=""[^>]*data-testid="exp-reset"/);
   });
 });

@@ -117,19 +117,28 @@ describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary I
 
   it('migrates legacy v0.2.0 through v0.7.0 manifests cleanly to v0.8.0 and reconstructs initialConfig', () => {
     for (const legacyVer of ['0.2.0', '0.3.0', '0.4.0', '0.5.0', '0.6.0', '0.7.0'] as const) {
+      const configPayload =
+        legacyVer === '0.7.0'
+          ? {
+              ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+              externalResistanceOhm: 450,
+              anodeAreaM2: 0.0028,
+              cathodeAreaM2: 0.0028,
+            }
+          : {
+              schemaVersion: legacyVer,
+              topology: 'air-cathode-mfc',
+              externalResistanceOhm: 450,
+              ...(legacyVer === '0.2.0' || legacyVer === '0.3.0'
+                ? { electrodeAreaM2: 0.0028 }
+                : { anodeAreaM2: 0.0028, cathodeAreaM2: 0.0028 }),
+            };
       const legacyPayload = serializeSimulationJson({
         schemaVersion: legacyVer,
         kind: 'experiment',
         initialCondition: 'partial',
         durationDays: 30,
-        config: {
-          schemaVersion: legacyVer,
-          topology: 'air-cathode-mfc',
-          externalResistanceOhm: 450,
-          ...(legacyVer === '0.2.0' || legacyVer === '0.3.0'
-            ? { electrodeAreaM2: 0.0028 }
-            : { anodeAreaM2: 0.0028, cathodeAreaM2: 0.0028 }),
-        },
+        config: configPayload,
         events: [
           {
             id: 'legacy-evt-1',
@@ -718,19 +727,35 @@ describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary I
     expect(resEmptySnap.ok).toBe(false);
     expect(resEmptySnap.errors.join(' ')).toContain('latestSnapshot');
 
-    // Malformed history items, stabilization, tolerances
+    // Malformed history items, stabilization, tolerances, and nested samplingPolicy fields
     const malformedNestedCases = [
       { history: [{}] },
       { history: 'not-an-array' },
       { stabilization: { status: 'bogus', windowHours: -1 } },
       { tolerances: { maxSubstepS: 'bad', l2MaxSubstepS: 100, closureTolV: 1e-6 } },
       { samplingPolicy: { maxHistoryPoints: 'infinite' } },
+      { samplingPolicy: { maxHistoryPoints: 200, seekSamplesPerDay: -5 } },
+      { samplingPolicy: { maxHistoryPoints: 200, seekSamplesPerDay: 'bad' } },
+      { samplingPolicy: { maxHistoryPoints: 200, seekMinSamples: 100, seekMaxSamples: 20 } },
+      { samplingPolicy: { maxHistoryPoints: 200, tickIntervalMs: 5 } },
       { warnings: [123] },
     ];
     for (const patch of malformedNestedCases) {
       const raw = serializeSimulationJson({ ...validManifest, ...patch });
       expect(() => validateAndMigrateProtocolManifest(raw, baseInit)).not.toThrow();
       expect(validateAndMigrateProtocolManifest(raw, baseInit).ok).toBe(false);
+    }
+
+    // Current-schema v0.7.0 config wrapped in a v0.7.0 or schemaless manifest MUST NOT silently backfill missing fields!
+    const incompleteV07Cfg = JSON.parse(serializeSimulationJson(baseInit)) as Record<string, unknown>;
+    delete incompleteV07Cfg.temperatureK;
+    for (const wrapper of [
+      { schemaVersion: '0.7.0', kind: 'experiment', config: incompleteV07Cfg },
+      { kind: 'experiment', config: incompleteV07Cfg },
+    ]) {
+      const res = validateAndMigrateProtocolManifest(JSON.stringify(wrapper), baseInit);
+      expect(res.ok).toBe(false);
+      expect(res.errors.join(' ')).toContain('temperatureK');
     }
   });
 
