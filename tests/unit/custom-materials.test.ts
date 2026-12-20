@@ -969,5 +969,29 @@ describe('Issue #45 — Local Custom Electrode Material Workbench & #6 P1 Single
     expect(html2d).toContain('Emerald Biochar Foam');
     expect(html2d).toContain('url(#pat-2d-foam)');
     expect(html2d).toContain('#1d6f5c');
+
+    // (e) Hot-path memoization & immutability: built-in & custom revisions return frozen cached results
+    const builtInRes1 = resolveAnodeMaterial(AIR_CATHODE_MFC_PRESET);
+    const builtInRes2 = resolveAnodeMaterial({ anodeMaterialId: 'graphite-brush' });
+    expect(builtInRes1).toBe(builtInRes2);
+    expect(Object.isFrozen(builtInRes1)).toBe(true);
+    expect(Object.isFrozen(builtInRes1.thicknessDomain)).toBe(true);
+
+    const customRes1 = resolveAnodeMaterial(foamCustomCfg);
+    const customRes2 = resolveAnodeMaterial({
+      anodeMaterialId: foamCustomCfg.anodeMaterialId,
+      customAnodeProfile: foamCustomCfg.customAnodeProfile,
+    });
+    expect(customRes1).toBe(customRes2);
+    expect(Object.isFrozen(customRes1)).toBe(true);
+    expect(Object.isFrozen(customRes1.record)).toBe(true);
+    expect(Object.isFrozen(customRes1.thicknessDomain)).toBe(true);
+    // Cloned/distinct revision objects cache independently without leaking stale refs
+    const clonedRevRes = resolveAnodeMaterial({
+      anodeMaterialId: foamCustomRev.profileId,
+      customAnodeProfile: foamCustomRev,
+    });
+    expect(clonedRevRes).not.toBe(customRes1);
+    expect(clonedRevRes.record.name).toBe('Emerald Biochar Foam');
   });
 });

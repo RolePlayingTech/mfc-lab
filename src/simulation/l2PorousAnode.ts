@@ -21,6 +21,8 @@ import {
   hasSurfaceTreatment,
   resolveAnodeMaterial,
   resolveAnodeThickness,
+  type ResolvedAnodeMaterial,
+  type ResolvedAnodeThickness,
 } from '../data/catalogs/materials.ts';
 import type { ValueProvenanceStatus } from '../data/catalogs/provenance.ts';
 import {
@@ -107,11 +109,13 @@ export interface PorousElectrodeGeometry {
  */
 export function resolveAnodePorousProperties(
   config: SimulationConfig,
-  overrides: PorousAnodeOverrideValues = {}
+  overrides: PorousAnodeOverrideValues = {},
+  preResolvedMat?: ResolvedAnodeMaterial,
+  preResolvedThickness?: ResolvedAnodeThickness
 ): ResolvedAnodePorousProperties {
-  const resolvedMat = resolveAnodeMaterial(config);
+  const resolvedMat = preResolvedMat ?? resolveAnodeMaterial(config);
   const anode = resolvedMat.record;
-  const resolvedThickness = resolveAnodeThickness(config);
+  const resolvedThickness = preResolvedThickness ?? resolveAnodeThickness(config, resolvedMat);
   const defaults = getBuiltInPorousAnodeDefaults(
     anode.id,
     anode.structureClass,
@@ -236,14 +240,17 @@ export function resolveAnodePorousProperties(
  */
 export function computePorousElectrodeGeometry(
   config: SimulationConfig,
-  overrides: PorousAnodeOverrideValues = {}
+  overrides: PorousAnodeOverrideValues = {},
+  preResolvedProps?: ResolvedAnodePorousProperties,
+  preResolvedThickness?: ResolvedAnodeThickness
 ): PorousElectrodeGeometry {
   const anodeAreaM2 = Number.isFinite(config.anodeAreaM2)
     ? config.anodeAreaM2
     : (config.electrodeAreaM2 ?? 0.0025);
-  const resolvedThickness = resolveAnodeThickness(config);
+  const resolvedThickness = preResolvedThickness ?? resolveAnodeThickness(config);
   const anodeThicknessM = Math.max(ANODE_THICKNESS_MIN_M, resolvedThickness.effectiveThicknessM);
-  const props = resolveAnodePorousProperties(config, overrides);
+  const props =
+    preResolvedProps ?? resolveAnodePorousProperties(config, overrides, undefined, resolvedThickness);
   const openPorosity = props.porosity;
 
   const anodeBulkVolumeM3 = anodeAreaM2 * anodeThicknessM;

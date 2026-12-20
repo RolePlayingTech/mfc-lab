@@ -21,6 +21,7 @@ import {
   resolveAnodeMaterial,
   resolveAnodeThickness,
   resolveAnodeThicknessDomain,
+  type ResolvedAnodeMaterial,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
 import {
@@ -292,10 +293,12 @@ export interface ResolvedResearchOverrides {
   readonly anodeSubstrateDiffusivityM2PerS?: number;
 }
 
+const EMPTY_RESEARCH_OVERRIDES: ResolvedResearchOverrides = Object.freeze({});
+
 export function resolveResearchOverrides(
   overrides?: readonly ExperimentParameterOverride[]
 ): ResolvedResearchOverrides {
-  if (!Array.isArray(overrides) || overrides.length === 0) return {};
+  if (!Array.isArray(overrides) || overrides.length === 0) return EMPTY_RESEARCH_OVERRIDES;
   const resolved: {
     cathodeTransferCoefficientAlpha?: number;
     gdlPorosity?: number;
@@ -427,13 +430,17 @@ export interface CathodeO2TransportDiagnostics {
  * Computes exact SI two-film gas/liquid GDL oxygen transport (Air-Cathode) or submerged
  * aqueous boundary-layer O2 transport (Dual-Chamber H-Cell), plus decoupled crossover conductance.
  */
-export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2TransportDiagnostics {
+function computeCathodeO2TransportInternal(
+  config: SimulationConfig,
+  overrides: ResolvedResearchOverrides,
+  porousGeom: PorousElectrodeGeometry,
+  areas: { readonly anodeAreaM2: number; readonly cathodeAreaM2: number },
+  separator: ResolvedMembraneSeparator
+): CathodeO2TransportDiagnostics {
   const tempK = config.temperatureK;
   const yO2 = config.airSideOxygenMoleFraction ?? PHYSICAL_CONSTANTS.AMBIENT_O2_MOLE_FRACTION;
   const rh = config.airSideRelativeHumidity ?? 0.5;
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
-  const overrides = resolveResearchOverrides(config.researchOverrides);
-  const porousGeom = computePorousElectrodeGeometry(config, overrides);
   const effectiveGapM = porousGeom.effectiveSurfaceGapM;
 
   const pO2Pa = GasLiquidTransport.humidAirO2PartialPressurePa(tempK, yO2, rh);
@@ -469,10 +476,9 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
           )
         : derivedKOrrMPerS;
 
-    const separator = resolveMembraneSeparator(config);
     // kCrossoverMPerS is normalized to the projected cathode area A_c (flux = k·C·A_c downstream);
     // O₂ crosses the H-Cell separator over its own area A_mem, so k_mem is rescaled by A_mem/A_c.
-    const cathodeAreaForCross = Math.max(1e-6, resolveElectrodeAreas(config).cathodeAreaM2);
+    const cathodeAreaForCross = Math.max(1e-6, areas.cathodeAreaM2);
     const kCrossRaw = !separator.present
       ? 1 / (1 / 3.3e-5 + Math.max(1e-4, effectiveGapM) / BULK_O2_DISPERSION_M2_PER_S)
       : (separator.oxygenTransferMPerS ?? 2.0e-6) * (separator.ionicAreaM2 / cathodeAreaForCross);
@@ -549,7 +555,6 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
     rGdlRef / 3,
     rGdlRef + (Math.max(1e-4, effectiveGapM) - CHENG_2006_REF_GAP_M) / BULK_O2_DISPERSION_M2_PER_S
   );
-  const separator = resolveMembraneSeparator(config);
   const rMemO2 =
     separator.present && separator.oxygenTransferMPerS !== null
       ? 1 / Math.max(1e-9, separator.oxygenTransferMPerS)
@@ -578,6 +583,14 @@ export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2Tr
     effectiveWaterSaturation: sW,
     effectiveCatalystLiquidFilmM: deltaClM,
   };
+}
+
+export function computeCathodeO2Transport(config: SimulationConfig): CathodeO2TransportDiagnostics {
+  const overrides = resolveResearchOverrides(config.researchOverrides);
+  const areas = resolveElectrodeAreas(config);
+  const porousGeom = computePorousElectrodeGeometry(config, overrides);
+  const separator = resolveMembraneSeparatorInternal(config, overrides, areas);
+  return computeCathodeO2TransportInternal(config, overrides, porousGeom, areas, separator);
 }
 
 /**
@@ -894,9 +907,11 @@ export interface ResolvedMembraneSeparator {
  * Temperature: ASR scales with the membrane-ion mobility Arrhenius factor (E_a = 13 kJ/mol).
  * `asrReferenceOverrideOhmM2` lets uncertainty sampling vary ASR_ref through the SAME law.
  */
-export function resolveMembraneSeparator(
+function resolveMembraneSeparatorInternal(
   config: SimulationConfig,
-  options: { readonly asrReferenceOverrideOhmM2?: number } = {}
+  overrides: ResolvedResearchOverrides,
+  areas: { readonly anodeAreaM2: number; readonly cathodeAreaM2: number },
+  asrReferenceOverrideOhmM2?: number
 ): ResolvedMembraneSeparator {
   const membrane = getMembraneMaterial(config.membraneMaterialId);
   const present = membrane.id !== 'membraneless';
@@ -921,9 +936,8 @@ export function resolveMembraneSeparator(
     ? Math.min(1, Math.max(0, scaling.thicknessIndependentAsrFraction.value ?? 0))
     : 0;
 
-  const overrides = resolveResearchOverrides(config.researchOverrides);
   const asrRef =
-    options.asrReferenceOverrideOhmM2 ??
+    asrReferenceOverrideOhmM2 ??
     overrides.membraneAreaSpecificResistanceOhmM2 ??
     membrane.areaSpecificResistanceOhmM2.value ??
     0;
@@ -935,7 +949,6 @@ export function resolveMembraneSeparator(
   );
   const asrOperatingOhmM2 = asr25COhmM2 / Math.max(0.1, mobility);
 
-  const areas = resolveElectrodeAreas(config);
   const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
   const cathodeArea = Math.max(1e-6, areas.cathodeAreaM2);
   const ionicAreaM2 =
@@ -963,12 +976,27 @@ export function resolveMembraneSeparator(
   };
 }
 
-/**
- * Derives physical ohmic resistance breakdown [Ω] from topology, geometry,
- * electrolyte conductivity, independent anode/cathode projected areas,
- * electrode materials, GDL contact ASR, surface treatment, membrane, and local overrides.
- */
-export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBreakdown {
+export function resolveMembraneSeparator(
+  config: SimulationConfig,
+  options: { readonly asrReferenceOverrideOhmM2?: number } = {}
+): ResolvedMembraneSeparator {
+  return resolveMembraneSeparatorInternal(
+    config,
+    resolveResearchOverrides(config.researchOverrides),
+    resolveElectrodeAreas(config),
+    options.asrReferenceOverrideOhmM2
+  );
+}
+
+function computeOhmicBreakdownInternal(
+  config: SimulationConfig,
+  overrides: ResolvedResearchOverrides,
+  resolvedAnode: ResolvedAnodeMaterial,
+  porousGeom: PorousElectrodeGeometry,
+  areas: { readonly anodeAreaM2: number; readonly cathodeAreaM2: number },
+  conductivity: number,
+  separator: ResolvedMembraneSeparator
+): DerivedOhmicBreakdown {
   if (config.fidelity === 'L0' || !config.deriveInternalResistance) {
     return {
       electrolyteOhm: config.internalResistanceOhm,
@@ -979,28 +1007,23 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
     };
   }
 
-  const resolvedAnode = resolveAnodeMaterial(config);
   const anode = resolvedAnode.record;
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
   const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
-  const overrides = resolveResearchOverrides(config.researchOverrides);
 
-  const areas = resolveElectrodeAreas(config);
   const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
   const cathodeArea = Math.max(1e-6, areas.cathodeAreaM2);
   const effectiveCrossSectionM2 = Math.sqrt(anodeArea * cathodeArea);
-  const conductivity = computeEffectiveElectrolyteConductivitySPerM(config);
 
   // Dual-chamber H-cell has an electrolyte bridge constriction factor; single-chamber air-cathode has open cross-section.
-  const porousGeom = computePorousElectrodeGeometry(config, overrides);
   const bridgeFactor = config.topology === 'dual-chamber-hcell' ? 2.2 : 1.05;
   const electrolyteOhm =
     (bridgeFactor * porousGeom.effectiveSurfaceGapM) / (conductivity * effectiveCrossSectionM2);
 
   // Separator ionic resistance: catalogue ASR at the effective thickness, Arrhenius(T), separator area
-  const membraneOhm = resolveMembraneSeparator(config).resistanceOhm;
+  const membraneOhm = separator.resistanceOhm;
 
   // Electrode substrate + catalyst + GDL projected-area resistance (each normalized to its own projected area)
   const anodeAsrBase = anode.areaSpecificResistanceOhmM2.value ?? 0.0005;
@@ -1042,6 +1065,50 @@ export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBre
     contactsOhm,
     totalOhmicOhm,
   };
+}
+
+/**
+ * Derives physical ohmic resistance breakdown [Ω] from topology, geometry,
+ * electrolyte conductivity, independent anode/cathode projected areas,
+ * electrode materials, GDL contact ASR, surface treatment, membrane, and local overrides.
+ */
+export function computeOhmicBreakdown(config: SimulationConfig): DerivedOhmicBreakdown {
+  if (config.fidelity === 'L0' || !config.deriveInternalResistance) {
+    return {
+      electrolyteOhm: config.internalResistanceOhm,
+      membraneOhm: 0,
+      electrodesOhm: 0,
+      contactsOhm: 0,
+      totalOhmicOhm: config.internalResistanceOhm,
+    };
+  }
+  const overrides = resolveResearchOverrides(config.researchOverrides);
+  const resolvedAnode = resolveAnodeMaterial(config);
+  const resolvedThickness = resolveAnodeThickness(config, resolvedAnode);
+  const porousProps = resolveAnodePorousProperties(
+    config,
+    overrides,
+    resolvedAnode,
+    resolvedThickness
+  );
+  const porousGeom = computePorousElectrodeGeometry(
+    config,
+    overrides,
+    porousProps,
+    resolvedThickness
+  );
+  const areas = resolveElectrodeAreas(config);
+  const conductivity = computeEffectiveElectrolyteConductivitySPerM(config);
+  const separator = resolveMembraneSeparatorInternal(config, overrides, areas);
+  return computeOhmicBreakdownInternal(
+    config,
+    overrides,
+    resolvedAnode,
+    porousGeom,
+    areas,
+    conductivity,
+    separator
+  );
 }
 
 const VALID_TOPOLOGIES = new Set<string>(['air-cathode-mfc', 'dual-chamber-hcell']);
@@ -1646,16 +1713,38 @@ interface PrecomputedL1Context {
 }
 
 function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Context {
-  const rawOhmicBreakdown = computeOhmicBreakdown(config);
+  const overrides = resolveResearchOverrides(config.researchOverrides);
   const resolvedAnode = resolveAnodeMaterial(config);
   const anode = resolvedAnode.record;
+  const resolvedThickness = resolveAnodeThickness(config, resolvedAnode);
+  const porousProps = resolveAnodePorousProperties(
+    config,
+    overrides,
+    resolvedAnode,
+    resolvedThickness
+  );
+  const porousGeom = computePorousElectrodeGeometry(
+    config,
+    overrides,
+    porousProps,
+    resolvedThickness
+  );
+  const areas = resolveElectrodeAreas(config);
+  const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
+  const separator = resolveMembraneSeparatorInternal(config, overrides, areas);
+  const rawOhmicBreakdown = computeOhmicBreakdownInternal(
+    config,
+    overrides,
+    resolvedAnode,
+    porousGeom,
+    areas,
+    effectiveConductivity,
+    separator
+  );
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
   const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const microbe = getMicrobe(config.microbeId);
-  const overrides = resolveResearchOverrides(config.researchOverrides);
-  const porousGeom = computePorousElectrodeGeometry(config, overrides);
-  const porousProps = resolveAnodePorousProperties(config, overrides);
 
   const tempC = config.temperatureK - 273.15;
   const optTempK = microbe.tempOptC + 273.15;
@@ -1672,7 +1761,6 @@ function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Conte
   const { anolytePh, catholytePh } = resolveEffectiveChamberPh(config);
   const phHalfSpan = Math.max(0.6, (microbe.phMax - microbe.phMin) * 0.45);
   const phFactor = Kinetics.phGaussianFactor(anolytePh, microbe.phOpt, phHalfSpan);
-  const effectiveConductivity = computeEffectiveElectrolyteConductivitySPerM(config);
 
   const anodeBioAccess = Math.max(0.5, anode.bioAccessibleAreaFactor.value ?? 1.0);
   const treatmentBioFactor = treatment.attachmentBiocompatFactor.value ?? 1.0;
@@ -1694,7 +1782,13 @@ function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Conte
     0.05,
     overrides.microbeActivityMultiplier ?? microbe.activityMultiplier.value ?? 1.0
   );
-  const transport = computeCathodeO2Transport(config);
+  const transport = computeCathodeO2TransportInternal(
+    config,
+    overrides,
+    porousGeom,
+    areas,
+    separator
+  );
 
   const yE = Math.min(0.9, Math.max(0, config.biomassYield));
   const hasMembraneSeparator =
@@ -1776,9 +1870,8 @@ function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Conte
         ) * thermalDenaturationFactor;
 
   const electrodeCouple = resolveAnodeElectrodeCouple(config);
-  const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
-  const anodeArea = Math.max(1e-6, anodeAreaM2);
-  const cathodeArea = Math.max(1e-6, cathodeAreaM2);
+  const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
+  const cathodeArea = Math.max(1e-6, areas.cathodeAreaM2);
   const volumeM3 = Math.max(1e-9, config.anodeVolumeM3);
   const o2SinkConductanceM3PerS = Math.max(
     1e-9,
@@ -3036,8 +3129,8 @@ export function stepSimulation(
   if (!Number.isFinite(V) || V <= 0 || !Number.isFinite(Q) || Q < 0) {
     throw new Error('stepSimulation requires finite anodeVolumeM3 > 0 and flowRateM3PerS >= 0');
   }
-  const { anodeAreaM2 } = resolveElectrodeAreas(config);
-  const anodeArea = Math.max(1e-6, anodeAreaM2);
+  const anodeArea =
+    precomputedCtx?.anodeArea ?? Math.max(1e-6, resolveElectrodeAreas(config).anodeAreaM2);
   const dilutionRate = Q / V;
   const baseMaxStepS = config.fidelity === 'L2' ? L2_MAX_SUBSTEP_S : MAX_SUBSTEP_S;
   const hCfl = dilutionRate > 1e-12 ? MAX_CFL_DILUTION_STEP / dilutionRate : baseMaxStepS;

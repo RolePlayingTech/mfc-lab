@@ -2911,7 +2911,7 @@ export interface AnodeThicknessDomain {
 }
 
 const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDomain>> = {
-  'carbon-cloth': {
+  'carbon-cloth': Object.freeze({
     referenceThicknessM: 0.00035,
     adjustable: false,
     adjustableRangeM: null,
@@ -2920,8 +2920,8 @@ const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDoma
     noteKey: 'carbonCloth',
     basisNote:
       'Commercial woven carbon-cloth sheet (reference 0.35 mm, as supplied): no documented adjustable thickness domain.',
-  },
-  'carbon-paper': {
+  }),
+  'carbon-paper': Object.freeze({
     referenceThicknessM: 0.00019,
     adjustable: false,
     adjustableRangeM: null,
@@ -2930,8 +2930,8 @@ const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDoma
     noteKey: 'carbonPaper',
     basisNote:
       'Commercial Toray TGP-H carbon-paper sheet (reference 0.19 mm, as supplied): no documented adjustable thickness domain.',
-  },
-  'graphite-plate': {
+  }),
+  'graphite-plate': Object.freeze({
     referenceThicknessM: 0.003,
     adjustable: false,
     adjustableRangeM: null,
@@ -2940,34 +2940,34 @@ const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDoma
     noteKey: 'graphitePlate',
     basisNote:
       'Dense planar solid graphite plate (reference 3.0 mm, dry nominal; ε = 0, incompressible): no porous thickness-compression law applies.',
-  },
+  }),
 };
 
-function getBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): AnodeThicknessDomain {
+function computeBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): AnodeThicknessDomain {
   const fixed = FIXED_BUILT_IN_ANODE_THICKNESS[material.id];
   if (fixed) return fixed;
 
   if (material.id === 'carbon-felt') {
-    return {
+    return Object.freeze({
       referenceThicknessM: 0.0064,
       adjustable: true,
-      adjustableRangeM: [0.0005, CUSTOM_ANODE_THICKNESS_MAX_M],
+      adjustableRangeM: Object.freeze([0.0005, CUSTOM_ANODE_THICKNESS_MAX_M] as const),
       fixedState: null,
       defaultState: 'wet_uncompressed',
       basisNote:
         'PAN-derived porous carbon felt (Ahn & Logan 2013 tested 3.2–12.7 mm; adjustable 0.5–30 mm wet uncompressed/compressed).',
-    };
+    });
   }
   if (material.id === 'graphite-brush') {
-    return {
+    return Object.freeze({
       referenceThicknessM: 0.0064,
       adjustable: true,
-      adjustableRangeM: [0.0005, CUSTOM_ANODE_THICKNESS_MAX_M],
+      adjustableRangeM: Object.freeze([0.0005, CUSTOM_ANODE_THICKNESS_MAX_M] as const),
       fixedState: null,
       defaultState: 'wet_uncompressed',
       basisNote:
         'Twisted 3D graphite fiber brush effective depth (adjustable 0.5–30 mm, wet uncompressed).',
-    };
+    });
   }
 
   const refByClass =
@@ -2982,14 +2982,22 @@ function getBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): AnodeThi
           ? 0.003
           : 0.0012;
 
-  return {
+  return Object.freeze({
     referenceThicknessM: refByClass,
     adjustable: true,
-    adjustableRangeM: [0.0002, CUSTOM_ANODE_THICKNESS_MAX_M],
+    adjustableRangeM: Object.freeze([0.0002, CUSTOM_ANODE_THICKNESS_MAX_M] as const),
     fixedState: null,
     defaultState: 'wet_uncompressed',
     basisNote: 'Adjustable porous/structured anode thickness domain (0.2–30 mm).',
-  };
+  });
+}
+
+const BUILT_IN_ANODE_THICKNESS_DOMAIN_BY_ID: ReadonlyMap<string, AnodeThicknessDomain> = new Map(
+  ANODE_MATERIALS.map((m) => [m.id, computeBuiltInAnodeThicknessDomain(m)])
+);
+
+function getBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): AnodeThicknessDomain {
+  return BUILT_IN_ANODE_THICKNESS_DOMAIN_BY_ID.get(material.id) ?? computeBuiltInAnodeThicknessDomain(material);
 }
 
 /**
@@ -3396,16 +3404,60 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
     warnings,
   };
 
-  return {
+  const thicknessDomain = resolveAnodeThicknessDomain(record, profile);
+  if (thicknessDomain.adjustableRangeM) {
+    Object.freeze(thicknessDomain.adjustableRangeM);
+  }
+  Object.freeze(thicknessDomain);
+  Object.freeze(inheritedParameters);
+  Object.freeze(record);
+
+  return Object.freeze({
     record,
     isCustom: true,
     customProfile: profile,
-    thicknessDomain: resolveAnodeThicknessDomain(record, profile),
+    thicknessDomain,
     inheritedParameters,
     extraContactAsrOhmM2,
     customTortuosity,
     customTortuosityStatus,
-  };
+  });
+}
+
+const EMPTY_INHERITED_ANODE_PARAMETERS: ResolvedAnodeMaterial['inheritedParameters'] = Object.freeze([]);
+
+const BUILT_IN_RESOLVED_ANODE_BY_ID: ReadonlyMap<string, ResolvedAnodeMaterial> = new Map(
+  ANODE_MATERIALS.map((record) => [
+    record.id,
+    Object.freeze({
+      record,
+      isCustom: false,
+      customProfile: null,
+      thicknessDomain: getBuiltInAnodeThicknessDomain(record),
+      inheritedParameters: EMPTY_INHERITED_ANODE_PARAMETERS,
+      extraContactAsrOhmM2: 0,
+      customTortuosity: null,
+      customTortuosityStatus: null,
+    }),
+  ])
+);
+
+const DEFAULT_BUILT_IN_RESOLVED_ANODE: ResolvedAnodeMaterial =
+  BUILT_IN_RESOLVED_ANODE_BY_ID.get(ANODE_MATERIALS[0].id)!;
+
+const CUSTOM_RESOLVED_ANODE_CACHE = new WeakMap<
+  CustomAnodeProfileRevision,
+  ResolvedAnodeMaterial
+>();
+
+function getCachedResolvedCustomAnode(
+  profile: CustomAnodeProfileRevision
+): ResolvedAnodeMaterial {
+  const cached = CUSTOM_RESOLVED_ANODE_CACHE.get(profile);
+  if (cached) return cached;
+  const resolved = buildResolvedCustomAnode(profile);
+  CUSTOM_RESOLVED_ANODE_CACHE.set(profile, resolved);
+  return resolved;
 }
 
 export function hasBuiltInAnodeMaterial(id: string): boolean {
@@ -3432,7 +3484,7 @@ export function getAnodeMaterial(
   customProfile?: CustomAnodeProfileRevision | null
 ): AnodeMaterialRecord {
   if (customProfile && customProfile.profileId === id) {
-    return buildResolvedCustomAnode(customProfile).record;
+    return getCachedResolvedCustomAnode(customProfile).record;
   }
   return ANODE_BY_ID.get(id) ?? ANODE_MATERIALS[0];
 }
@@ -3440,6 +3492,7 @@ export function getAnodeMaterial(
 /**
  * Canonical single resolver for the active anode material from a SimulationConfig
  * (built-in catalog OR inline immutable custom anode revision).
+ * Returns frozen precomputed/memoized results with zero per-step allocations on hot paths.
  */
 export function resolveAnodeMaterial(config: {
   readonly anodeMaterialId: string;
@@ -3449,20 +3502,15 @@ export function resolveAnodeMaterial(config: {
     config.customAnodeProfile &&
     config.customAnodeProfile.profileId === config.anodeMaterialId
   ) {
-    return buildResolvedCustomAnode(config.customAnodeProfile);
+    return getCachedResolvedCustomAnode(config.customAnodeProfile);
   }
-  const record = ANODE_BY_ID.get(config.anodeMaterialId) ?? ANODE_MATERIALS[0];
-  return {
-    record,
-    isCustom: false,
-    customProfile: null,
-    thicknessDomain: getBuiltInAnodeThicknessDomain(record),
-    inheritedParameters: [],
-    extraContactAsrOhmM2: 0,
-    customTortuosity: null,
-    customTortuosityStatus: null,
-  };
+  return BUILT_IN_RESOLVED_ANODE_BY_ID.get(config.anodeMaterialId) ?? DEFAULT_BUILT_IN_RESOLVED_ANODE;
 }
+
+const DEFAULT_CUSTOM_ANODE_THICKNESS_RANGE: readonly [number, number] = Object.freeze([
+  CUSTOM_ANODE_THICKNESS_MIN_M,
+  CUSTOM_ANODE_THICKNESS_MAX_M,
+] as const);
 
 export interface ResolvedAnodeThickness {
   readonly anodeMaterialId: string;
@@ -3484,13 +3532,16 @@ export interface ResolvedAnodeThickness {
  * `graphite-plate` 3.0 mm, and custom fixed profiles) ALWAYS resolve to their documented
  * `referenceThicknessM` and NEVER extrapolate to arbitrary slider values.
  */
-export function resolveAnodeThickness(config: {
-  readonly anodeMaterialId: string;
-  readonly customAnodeProfile?: CustomAnodeProfileRevision | null;
-  readonly anodeThicknessM: number;
-  readonly anodeThicknessState?: CustomAnodeThicknessBasis;
-}): ResolvedAnodeThickness {
-  const resolvedMat = resolveAnodeMaterial(config);
+export function resolveAnodeThickness(
+  config: {
+    readonly anodeMaterialId: string;
+    readonly customAnodeProfile?: CustomAnodeProfileRevision | null;
+    readonly anodeThicknessM: number;
+    readonly anodeThicknessState?: CustomAnodeThicknessBasis;
+  },
+  preResolvedMat?: ResolvedAnodeMaterial
+): ResolvedAnodeThickness {
+  const resolvedMat = preResolvedMat ?? resolveAnodeMaterial(config);
   const domain = resolvedMat.thicknessDomain;
   const requested = Number.isFinite(config.anodeThicknessM)
     ? config.anodeThicknessM
@@ -3512,10 +3563,9 @@ export function resolveAnodeThickness(config: {
     };
   }
 
-  const [lo, hi] = domain.adjustableRangeM ?? [
-    CUSTOM_ANODE_THICKNESS_MIN_M,
-    CUSTOM_ANODE_THICKNESS_MAX_M,
-  ];
+  const range = domain.adjustableRangeM ?? DEFAULT_CUSTOM_ANODE_THICKNESS_RANGE;
+  const lo = range[0];
+  const hi = range[1];
   const inDomain = requested >= lo - 1e-12 && requested <= hi + 1e-12;
   const effectiveThicknessM = inDomain ? requested : Math.min(hi, Math.max(lo, requested));
 
@@ -3525,7 +3575,7 @@ export function resolveAnodeThickness(config: {
     referenceThicknessM: domain.referenceThicknessM,
     effectiveThicknessM,
     adjustable: true,
-    adjustableRangeM: [lo, hi],
+    adjustableRangeM: range,
     requestedThicknessM: requested,
     requestedThicknessIgnored: !inDomain,
     effectiveThicknessState: config.anodeThicknessState ?? domain.defaultState,

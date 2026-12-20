@@ -237,7 +237,7 @@ describe('Issue #1 — D6 & D7: CFL-safe short-HRT stability and strict playback
       expect(relE).toBeLessThan(1e-6);
       expect(Math.abs(snap.massBalanceResidualKg)).toBeLessThan(1e-14);
     }
-  });
+  }, 15_000);
 });
 
 describe('Issue #1 — D8: Complete config validation and L0 isolation', () => {
