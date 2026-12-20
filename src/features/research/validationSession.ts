@@ -391,6 +391,14 @@ export function createValidationPreviewController(
     debounceMs: number
   ): void => {
     if (disposed) return;
+    // Skip redundant cancel/re-dispatch when effective preview identity is unchanged
+    // (e.g., dragging live R_ext slider which does not alter polarization/benchmark preview).
+    if (
+      identityKey === activeIdentityKey &&
+      (state.status === 'pending' || state.status === 'ready')
+    ) {
+      return;
+    }
     cancelPendingTimer();
     const prevJobId = activeJobId;
     const nextJobId = prevJobId + 1;
@@ -426,6 +434,7 @@ export function createValidationPreviewController(
   const retry = (identityKey: string, request: ValidationPreviewRequest): void => {
     if (disposed) return;
     terminateWorker();
+    activeIdentityKey = null;
     schedule(identityKey, request, 0);
   };
 

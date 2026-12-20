@@ -2420,10 +2420,14 @@ export function ValidationCalibrationTab({
                   )}
                   <small className="muted">
                     <strong>{tx.reportProvenanceTitle}:</strong> {calibrationReport.datasetTitle} ·{' '}
-                    {calibrationReport.applicabilityDomain?.topology ?? config.topology} ·{' '}
-                    {calibrationReport.applicabilityDomain?.fidelity ?? config.fidelity} ·{' '}
+                    {t.topologies[calibrationReport.applicabilityDomain?.topology ?? config.topology].name}{' '}
+                    · {calibrationReport.applicabilityDomain?.fidelity ?? config.fidelity} ·{' '}
                     {calibrationReport.tier === 'tier_1b_half_cell' ? tv.tier1bLabel : tv.tier1aLabel} ·{' '}
-                    {calibrationReport.splitStrategyUsed}
+                    {calibrationReport.splitStrategyUsed === 'manual'
+                      ? tx.splitManualLabel
+                      : calibrationReport.splitStrategyUsed === 'holdout_condition'
+                        ? tv.splitHoldoutCondLabel
+                        : tv.splitAlternatingLabel}
                   </small>
                 </div>
                 {/* Fisher Identifiability Gate Badge */}

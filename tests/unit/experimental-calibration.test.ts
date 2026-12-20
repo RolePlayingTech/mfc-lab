@@ -1231,6 +1231,82 @@ describe('Wave 1 Science Hardening (#6 SI prefixes, #36, #39, #40, published ben
     expect(
       autoOverrideReport.warnings.some((w) => /explicit split roles were reassigned/i.test(w))
     ).toBe(true);
+
+    // 6. Ambiguous-header CSV with explicit split column ("V,R,rep,split") MUST detect hasExplicitSplitRoles
+    //    even while UNIT_AMBIGUOUS is active so confirming units retains 'manual' default (#39 + #6)
+    const ambigSplitCsv = [
+      'V,R,rep,split',
+      '0.62,1000,R1,calibration',
+      '0.50,300,R1,validation',
+      '0.35,100,R1,calibration',
+    ].join('\n');
+    const inferredAmbig = inferCsvColumnMapping(['V', 'R', 'rep', 'split']);
+    const metaNoRef = makeBaseMetadata({ referenceElectrode: 'none' });
+    const beforeConfirm = parseObservationCsv(ambigSplitCsv, inferredAmbig, metaNoRef);
+    expect(beforeConfirm.accepted).toBe(false);
+    expect(beforeConfirm.issues.some((i) => i.code === 'UNIT_AMBIGUOUS')).toBe(true);
+    expect(beforeConfirm.hasExplicitSplitRoles).toBe(true);
+
+    const confirmedMap = {
+      ...inferredAmbig,
+      voltageUnit: 'V' as const,
+      resistanceUnit: 'ohm' as const,
+      ambiguousUnitColumns: undefined,
+    };
+    const afterConfirm = parseObservationCsv(ambigSplitCsv, confirmedMap, metaNoRef);
+    expect(afterConfirm.accepted).toBe(true);
+    expect(afterConfirm.hasExplicitSplitRoles).toBe(true);
+    expect(
+      afterConfirm.replicateGroups.find((g) => g.externalResistanceOhm === 300)?.splitRole
+    ).toBe('validation');
+
+    // 7. Excluded bad lab readings (negative V, NaN, bad Ohm's law, negative R) & excluded duplicate retries
+    //    MUST NOT cause accepted=false or CONFLICTING_DUPLICATE_ROW while staying verbatim in rawRows (#39)
+    const badExcludedCsv = [
+      'condition,rep,R_ohm,V_V,I_A,split',
+      'c1,R1,100,0.50,0.005,calibration',
+      'c1,R2,100,0.52,0.0052,calibration',
+      'c1,R1,100,-0.90,0.999,excluded', // duplicate rep + negative V + failed Ohm's law, marked excluded!
+      'c1,R3,-50,NaN,NaN,excluded', // negative R + NaN, marked excluded!
+      'c1,R1,300,0.62,0.002067,validation',
+    ].join('\n');
+    const badExcludedDs = parseObservationCsv(
+      badExcludedCsv,
+      {
+        conditionColumn: 'condition',
+        replicateColumn: 'rep',
+        resistanceColumn: 'R_ohm',
+        resistanceUnit: 'ohm',
+        voltageColumn: 'V_V',
+        voltageUnit: 'V',
+        currentColumn: 'I_A',
+        currentUnit: 'A',
+        splitColumn: 'split',
+      },
+      metaNoRef
+    );
+    expect(badExcludedDs.accepted).toBe(true);
+    expect(badExcludedDs.rawRows.length).toBe(5);
+    expect(badExcludedDs.excludedRowCount).toBe(2);
+    expect(badExcludedDs.issues.filter((i) => i.severity === 'error')).toEqual([]);
+    const g100Clean = badExcludedDs.replicateGroups.find((g) => g.externalResistanceOhm === 100)!;
+    expect(g100Clean.n).toBe(2);
+    expect(g100Clean.voltageMeanV).toBeCloseTo(0.51, 10);
+
+    // All-excluded CSV must still be rejected cleanly
+    const allExcludedDs = parseObservationCsv(
+      'V_V,R_ohm,split\n0.5,100,excluded\n0.4,200,excluded\n',
+      {
+        voltageColumn: 'V_V',
+        voltageUnit: 'V',
+        resistanceColumn: 'R_ohm',
+        resistanceUnit: 'ohm',
+        splitColumn: 'split',
+      },
+      metaNoRef
+    );
+    expect(allExcludedDs.accepted).toBe(false);
+    expect(allExcludedDs.excludedRowCount).toBe(2);
   });
 
   it('#39 P2: tracks independent per-observable counts (nCell, nAnode, nCathode) for WLS weights & DoF under asymmetric sparse half-cell data', () => {

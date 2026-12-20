@@ -1610,6 +1610,29 @@ export function parseObservationCsv(
   const repIdx = checkColExists(mapping.replicateColumn, 'replicateColumn', false);
   const splitIdx = checkColExists(mapping.splitColumn, 'splitColumn', false);
 
+  // Scan explicit split roles BEFORE early return on unit errors so ambiguous-unit CSVs
+  // with an explicit `split` column (e.g. "V,R,rep,split") preserve 'manual' split default
+  // once the user confirms units (#39 + #6).
+  let hasExplicitSplitColumnValues = false;
+  if (splitIdx >= 0) {
+    for (let idx = 0; idx < grid.rows.length; idx++) {
+      const token = (grid.rows[idx][splitIdx] ?? '').toLowerCase().replace(/[\s-]+/g, '_');
+      if (
+        token === 'validation' ||
+        token === 'val' ||
+        token === 'test' ||
+        token === 'held_out' ||
+        token === 'holdout' ||
+        token === 'calibration' ||
+        token === 'cal' ||
+        token === 'train'
+      ) {
+        hasExplicitSplitColumnValues = true;
+        break;
+      }
+    }
+  }
+
   if (issues.some((i) => i.severity === 'error')) {
     return {
       metadata,
@@ -1621,7 +1644,7 @@ export function parseObservationCsv(
       issues,
       accepted: false,
       contentHash,
-      hasExplicitSplitRoles: false,
+      hasExplicitSplitRoles: hasExplicitSplitColumnValues,
       excludedRowCount: 0,
       mappingSnapshot,
     };
@@ -1633,7 +1656,7 @@ export function parseObservationCsv(
   const canonicalPoints: CanonicalObservationPoint[] = [];
   const seenDuplicateKeyToVoltage = new Map<string, { rowIndex: number; voltageV: number }>();
   let anyPolarityFlipped = false;
-  let hasExplicitSplitColumnValues = false;
+  let excludedRowCount = 0;
 
   for (let idx = 0; idx < grid.rows.length; idx++) {
     const cells = grid.rows[idx];
@@ -1672,6 +1695,14 @@ export function parseObservationCsv(
         });
         rowHasError = true;
       }
+    }
+
+    // Explicitly excluded rows remain preserved verbatim in `rawRows`, are counted in
+    // `excludedRowCount`, and are excluded BEFORE analytic validation, duplicate checks,
+    // replicate statistics, and fitting so flagged bad/duplicate lab rows cannot poison valid data (#39).
+    if (splitRole === 'excluded') {
+      excludedRowCount += 1;
+      continue;
     }
 
     // Parse voltage
@@ -2160,14 +2191,17 @@ export function parseObservationCsv(
     }
   }
 
-  const excludedRowCount = canonicalPoints.filter((p) => p.splitRole === 'excluded').length;
   const rawGroups = aggregateReplicates(canonicalPoints, issues);
   const splitGroups = assignCalibrationValidationSplit(
     rawGroups,
     hasExplicitSplitColumnValues ? 'manual' : defaultSplitStrategy
   );
 
-  if (canonicalPoints.length > 0 && splitGroups.length === 0) {
+  if (
+    excludedRowCount > 0 &&
+    canonicalPoints.length === 0 &&
+    !issues.some((i) => i.severity === 'error')
+  ) {
     issues.push({
       severity: 'error',
       code: 'MALFORMED_CSV',

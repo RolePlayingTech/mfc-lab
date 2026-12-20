@@ -148,6 +148,26 @@ describe('Issue #31: Immutable validation/benchmark preview identity, failure ha
       expect(readyCheng.isCurrent).toBe(true);
       expect(readyCheng.benchmarkEvaluation?.benchmarkId).toBe(cheng.id);
 
+      // 1b. Rescheduling with identical preview identity (e.g. changing only externalResistanceOhm)
+      //     MUST NOT clear the ready preview to pending or dispatch a redundant worker job!
+      const sentBeforeRext = workers[0].sent.length;
+      const cfgDiffRext = { ...cloneConfig(cfgL1), externalResistanceOhm: 420 };
+      const keyChengDiffRext = buildValidationPreviewIdentityKey({
+        config: cfgDiffRext,
+        isL0: false,
+        selectedBenchmark: cheng,
+        activeDataset: null,
+        mapping: null,
+        splitStrategy: 'alternating_loads',
+        splitGroups: [],
+        effectiveCalibrationReport: null,
+      });
+      expect(keyChengDiffRext).toBe(keyCheng);
+      ctrl.schedule(keyChengDiffRext, makePreviewRequest(cfgDiffRext, cheng.id), 12);
+      vi.advanceTimersByTime(20);
+      expect(workers[0].sent.length).toBe(sentBeforeRext);
+      expect(selectValidationPreviewView(latestState, keyChengDiffRext, true).isCurrent).toBe(true);
+
       // 2. Switch immediately to Liu & Logan 2004:
       // Even BEFORE ctrl.schedule runs, selectValidationPreviewView with keyLiu NEVER exposes Cheng data!
       const keyLiu = buildValidationPreviewIdentityKey({
@@ -274,13 +294,23 @@ describe('Issue #31: Immutable validation/benchmark preview identity, failure ha
       expect(view.errorMessage).toContain('CSP/quota');
       expect(view.benchmarkEvaluation).toBeNull();
 
-      // 2. Retry succeeds in creating worker, then test postMessage throw
+      // 2. Retry succeeds in creating worker, then test postMessage throw on next identity dispatch
       failConstructor = false;
       ctrl.retry(key, req);
       expect(workers.length).toBe(1);
       workers[0].throwOnPost = true;
-      ctrl.schedule(key, req, 0);
-      view = selectValidationPreviewView(latestState, key, true);
+      const keyAfterPh = buildValidationPreviewIdentityKey({
+        config: { ...cloneConfig(cfg), ph: 6.5 },
+        isL0: false,
+        selectedBenchmark: cheng,
+        activeDataset: null,
+        mapping: null,
+        splitStrategy: 'alternating_loads',
+        splitGroups: [],
+        effectiveCalibrationReport: null,
+      });
+      ctrl.schedule(keyAfterPh, makePreviewRequest({ ...cloneConfig(cfg), ph: 6.5 }, cheng.id), 0);
+      view = selectValidationPreviewView(latestState, keyAfterPh, true);
       expect(view.isError).toBe(true);
       expect(view.errorMessage).toContain('postMessage failed');
       expect(workers[0].terminated).toBe(true);
@@ -690,6 +720,11 @@ describe('Issue #6 UI Deadlock Fix, Bilingual EN/PL Parity & Stale/Applicability
 
     expect(htmlPl).toContain('data-testid="calibration-stale-warning"');
     expect(htmlPl).toContain('data-testid="calibration-report-provenance"');
+    // Report provenance renders localized Polish topology & split strategy (never raw internal enum strings)
+    expect(htmlPl).toContain(dictionaries.pl.topologies['air-cathode-mfc'].name);
+    expect(htmlPl).toContain(dictionaries.pl.research.validation.splitAlternatingLabel);
+    expect(htmlPl).not.toContain('air-cathode-mfc ·');
+    expect(htmlPl).not.toContain('alternating_loads');
     expect(htmlPl).toMatch(/data-testid="apply-calibrated-overrides-btn"[^>]*disabled=""/);
     expect(htmlPl).toMatch(/data-testid="export-calibration-report-btn"[^>]*disabled=""/);
     expect(htmlPl).toContain('data-testid="export-historical-snapshot-btn"');
