@@ -60,7 +60,6 @@ import {
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
 import { CorpusRangeHint } from './CorpusRangeHint.tsx';
-import { CustomMaterialsPanel } from './CustomMaterialsPanel.tsx';
 import { CUSTOM_MATERIALS_I18N } from './customMaterialsI18n.ts';
 import type { MatchedOverlayAxis } from './MatchedMaterialOverlayCard.tsx';
 import { ProvenanceDrawer } from './ProvenanceDrawer.tsx';
@@ -71,6 +70,9 @@ import {
 } from './validationSession.ts';
 import './research.css';
 
+const LazyCustomMaterialsPanel = lazy(() =>
+  import('./CustomMaterialsPanel.tsx').then((m) => ({ default: m.CustomMaterialsPanel }))
+);
 const LazyResearchAnalyzeTab = lazy(() =>
   import('./ResearchAnalyzeTab.tsx').then((m) => ({ default: m.ResearchAnalyzeTab }))
 );
@@ -1084,24 +1086,32 @@ export function ResearchPanel({
               )}
 
               {customWorkbenchOpen && (
-                <CustomMaterialsPanel
-                  library={customAnodeLibrary}
-                  onUpdateLibrary={handleUpdateCustomLibrary}
-                  config={config}
-                  onActivateCustomAnode={handleActivateCustomAnode}
-                  onSwitchToAirCathode={
-                    isHCell
-                      ? () =>
-                          sim.updateLiveConfig({
-                            topology: 'air-cathode-mfc',
-                            gdlId: 'ptfe-4dl',
-                            membraneMaterialId: 'membraneless',
-                          })
-                      : undefined
+                <Suspense
+                  fallback={
+                    <div className="research-tab-loading" role="status">
+                      {t.research.loadingTabLabel}
+                    </div>
                   }
-                  t={t}
-                  locale={locale}
-                />
+                >
+                  <LazyCustomMaterialsPanel
+                    library={customAnodeLibrary}
+                    onUpdateLibrary={handleUpdateCustomLibrary}
+                    config={config}
+                    onActivateCustomAnode={handleActivateCustomAnode}
+                    onSwitchToAirCathode={
+                      isHCell
+                        ? () =>
+                            sim.updateLiveConfig({
+                              topology: 'air-cathode-mfc',
+                              gdlId: 'ptfe-4dl',
+                              membraneMaterialId: 'membraneless',
+                            })
+                        : undefined
+                    }
+                    t={t}
+                    locale={locale}
+                  />
+                </Suspense>
               )}
               <small className="catalog-note">
                 {anodeDisplay.description} — <em>{anodeMat.reference}</em>

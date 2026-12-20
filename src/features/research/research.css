@@ -17,6 +17,25 @@
   flex-shrink: 0;
 }
 
+@media (max-width: 640px) {
+  .header-right-inline {
+    flex-wrap: wrap;
+    white-space: normal;
+    flex-shrink: 1;
+    max-width: 100%;
+  }
+
+  .slider-header > strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.chart-data-table th:first-child,
+.chart-data-table td:first-child {
+  white-space: nowrap;
+}
+
 .research-tab-loading {
   padding: 16px 12px;
   border-radius: 10px;
@@ -163,9 +182,10 @@
 /* Custom Electrode Materials Workbench (#45) — scoped cleanly inside research.css */
 .custom-mat-toggle-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   margin-bottom: 6px;
 }
 

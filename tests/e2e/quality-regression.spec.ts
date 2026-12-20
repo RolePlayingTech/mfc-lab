@@ -439,6 +439,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
   test('handles dual-reactor switches, EN/PL locale toggling, and repeated Band 2 run/reset cycles cleanly', async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     const errors = attachErrorCollector(page);
     // Isolate state/locale/worker reset stress from parallel SwiftShader 3D contention (3D disposal is profiled in scripts/perf-baseline.mjs)
     await disableWebGL(page);

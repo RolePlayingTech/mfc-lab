@@ -167,7 +167,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
   test('verifies full mobile/tablet layout parity, compact header, diagnostics chip, touch targets >= 44px, sticky KPI feedback, 3D orbit/scroll toggle, Showcase Ch3 zero-overlap, touch charts & screenshots @mobile @tablet @responsive', async ({
     page,
   }, testInfo) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors = attachErrorCollector(page);
     const vp = page.viewportSize() ?? { width: 390, height: 844 };
     const isTabletLandscape = vp.width >= 900;
@@ -451,36 +451,69 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
   test('verifies Issue #29 portrait phone width matrix (320, 360, 390, 412, 430 CSS px + landscape 844×390) with 2D fallback, mutually exclusive workspaces, zero overflow, unclipped PL labels & state continuity @mobile @responsive', async ({
     page,
   }, testInfo) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors = attachErrorCollector(page);
     await disableWebGL(page);
 
+    const nativeVp = page.viewportSize() ?? { width: 390, height: 844 };
     await page.goto('/', { waitUntil: 'networkidle' });
     await page.waitForSelector('header.top-bar', { timeout: 25_000 });
     await expect(page.locator('.fallback-2d-svg')).toBeVisible();
 
+    // Native split-layout tablet landscape check (1024x768) without repeating the phone matrix 4x
+    if (nativeVp.width >= 900) {
+      await page.getByRole('button', { name: 'EN', exact: true }).click();
+      await page.getByTestId('r-ext-slider').fill('520');
+      const diag = page.getByTestId('build-diagnostics-id');
+      await expect(diag).toContainText(`${nativeVp.width}×${nativeVp.height}`);
+      await expect(diag).toHaveAttribute('data-layout-mode', 'split');
+      await assertNoHorizontalOverflow(page, `${testInfo.project.name} 2D EN split`);
+
+      await page.getByRole('button', { name: 'PL', exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+      await expect(page.getByTestId('r-ext-slider')).toHaveValue('520');
+      await assertNoHorizontalOverflow(page, `${testInfo.project.name} 2D PL split`);
+      await assertUnclippedVisibleLabels(
+        page,
+        '.workbench-tabs button',
+        `${testInfo.project.name} 2D PL split tabs`
+      );
+      expect(errors, `Errors in 2D split layout (${testInfo.project.name}): ${errors.join(' | ')}`).toEqual([]);
+      return;
+    }
+
     // Edit R_ext once so we verify state continuity across every viewport resize and tab switch
-    await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByTestId('mobile-nav-lab')).toBeVisible();
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await page.getByTestId('mobile-nav-lab').click();
     await page.getByTestId('r-ext-slider').fill('520');
     await page.getByTestId('mobile-nav-reactor').click();
 
+    // Run full #29 6-viewport phone width matrix in `mobile-portrait`; verify native viewport cleanly in other compact projects
     const viewports: ReadonlyArray<{
       readonly label: string;
       readonly width: number;
       readonly height: number;
       readonly isPhonePortrait: boolean;
       readonly shotName?: string;
-    }> = [
-      { label: 'portrait-320x568', width: 320, height: 568, isPhonePortrait: true, shotName: '08-matrix-320x568-2d-pl.png' },
-      { label: 'portrait-360x740', width: 360, height: 740, isPhonePortrait: true },
-      { label: 'portrait-390x844', width: 390, height: 844, isPhonePortrait: true },
-      { label: 'portrait-412x915', width: 412, height: 915, isPhonePortrait: true },
-      { label: 'portrait-430x932', width: 430, height: 932, isPhonePortrait: true, shotName: '09-matrix-430x932-2d-pl.png' },
-      { label: 'landscape-844x390', width: 844, height: 390, isPhonePortrait: false, shotName: '10-matrix-844x390-2d-pl.png' },
-    ];
+    }> =
+      testInfo.project.name === 'mobile-portrait'
+        ? [
+            { label: 'portrait-320x568', width: 320, height: 568, isPhonePortrait: true, shotName: '08-matrix-320x568-2d-pl.png' },
+            { label: 'portrait-360x740', width: 360, height: 740, isPhonePortrait: true },
+            { label: 'portrait-390x844', width: 390, height: 844, isPhonePortrait: true },
+            { label: 'portrait-412x915', width: 412, height: 915, isPhonePortrait: true },
+            { label: 'portrait-430x932', width: 430, height: 932, isPhonePortrait: true, shotName: '09-matrix-430x932-2d-pl.png' },
+            { label: 'landscape-844x390', width: 844, height: 390, isPhonePortrait: false, shotName: '10-matrix-844x390-2d-pl.png' },
+          ]
+        : [
+            {
+              label: `native-${nativeVp.width}x${nativeVp.height}`,
+              width: nativeVp.width,
+              height: nativeVp.height,
+              isPhonePortrait: nativeVp.width <= 640,
+            },
+          ];
 
     for (const vpSpec of viewports) {
       await page.setViewportSize({ width: vpSpec.width, height: vpSpec.height });

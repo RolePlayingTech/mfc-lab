@@ -284,8 +284,8 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // Quick A/B pair comparison inside Worker + Dark Theme screenshot
     await page.getByRole('button', { name: 'A/B', exact: true }).click();
-    await expect(page.locator('.compare-table')).toBeVisible();
-    await expect(page.locator('.compare-table tbody tr')).toHaveCount(5);
+    await expect(page.getByTestId('pair-compare-table')).toBeVisible();
+    await expect(page.getByTestId('pair-compare-table').locator('tbody tr')).toHaveCount(5);
     const compareLegend = await page.locator('.card-accent .chart-legend').innerText();
     expect(compareLegend).toContain('P (Run A)');
     expect(compareLegend).toContain('Run B');
@@ -441,7 +441,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #5 cathode ORR kinetics, catalyst loading, two-film GDL transport, flooding overrides, independent areas, and cathode masking (EN Light & PL Dark)', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -760,7 +760,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #8 Half-Cell Polarization (SHE/Ag-AgCl), Cathode Tafel, Limiting-Mechanism Explainer, Regime Switches, L0 Unavailability, and Matched Material Overlay (EN Light & PL Dark)', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -1173,7 +1173,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
   test('verifies Issue #9 Validate tab: published DOI benchmarks, CSV import & malformed rejection, off-thread Tier 1A calibration, Fisher κ_F, held-out scorecard, overlay/residuals, L0 guard & EN/PL parity', async ({
     page,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());

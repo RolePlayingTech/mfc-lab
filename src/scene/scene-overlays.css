@@ -718,3 +718,15 @@
     display: none;
   }
 }
+
+@media (max-width: 400px) {
+  .studio-bottomleft-stack {
+    max-width: calc(100% - 160px);
+    left: 6px;
+    bottom: 6px;
+  }
+
+  .studio-scale-hud {
+    padding: 3px 6px;
+  }
+}

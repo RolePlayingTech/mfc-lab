@@ -80,7 +80,7 @@ export function RunsCompareTab({
             <span className="pill pill-b">B: {runB.name}</span>
           </div>
 
-          <table className="compare-table">
+          <table className="compare-table" data-testid="pair-compare-table">
             <thead>
               <tr>
                 <th>{t.research.runs.metricCol}</th>

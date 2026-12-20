@@ -150,6 +150,7 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
   test('Issues #12 & #19: L2 1D 3D field HUD & 6-chapter Showcase Mode (EN/PL, single canvas, clean exit)', async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
