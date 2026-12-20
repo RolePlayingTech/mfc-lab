@@ -1,3 +1,4 @@
+import { CATALOG_SCHEMA_VERSION } from '../data/catalogs/materials.ts';
 import {
   AIR_CATHODE_MFC_PRESET,
   DEFAULT_MFC_CONFIG,
@@ -32,12 +33,20 @@ import {
   cloneInterventions,
   cloneSimulationState,
   EVENT_TIME_EPS_S,
+  MODEL_VERSION,
+  PROTOCOL_MANIFEST_SCHEMA_VERSION,
   type ProtocolIntervention,
   replayProtocolDeterministic,
+  SOLVER_VERSION,
   stepSimulationWithInterventions,
   validateProtocolInterventions,
+  validateSimulationState,
 } from '../simulation/protocolManifest.ts';
-import { migrateSimulationConfig } from '../simulation/serialization.ts';
+import {
+  migrateSimulationConfig,
+  SUPPORTED_CONFIG_SCHEMA_VERSIONS,
+  validateUntrustedOverrides,
+} from '../simulation/serialization.ts';
 import type {
   ExperimentDurationDays,
   ExperimentRunState,
@@ -61,6 +70,7 @@ const VALID_DURATIONS: ReadonlySet<number> = new Set([7, 14, 30, 60]);
 
 // --- Domain A: Live Developed-Biofilm Reference (100% independent of experiment clock) ---
 let liveConfig: SimulationConfig = cloneConfig(DEFAULT_MFC_CONFIG);
+let liveConfigRevision = 0;
 let referenceGeneration = 0;
 
 // --- Domain B: Independent Time-Dependent Experiment ---
@@ -152,6 +162,7 @@ function buildReferencePayload(): ReferenceDomainState {
     limitingDiagnosis,
     sanityChecks,
     generation: referenceGeneration,
+    liveConfigRevision,
   };
 }
 
@@ -331,7 +342,42 @@ function isExperimentIdleAtZero(): boolean {
   );
 }
 
-function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
+function checkLiveConfigRevisionBarrier(
+  expected: number | undefined,
+  commandName: string,
+  reqId: number
+): boolean {
+  if (expected === undefined) return true;
+  if (!Number.isFinite(expected) || expected !== liveConfigRevision) {
+    emitError(
+      `${commandName} rejected: liveConfigRevision mismatch (expected ${String(expected)}, worker at ${liveConfigRevision})`,
+      reqId
+    );
+    return false;
+  }
+  return true;
+}
+
+function normalizeIncomingConfig(
+  config: SimulationConfig
+): { ok: true; config: SimulationConfig } | { ok: false; error: string } {
+  if (!config || typeof config !== 'object') {
+    return { ok: false, error: 'config must be an object' };
+  }
+  const rawVer = (config as { schemaVersion?: unknown }).schemaVersion;
+  if (
+    rawVer !== undefined &&
+    (typeof rawVer !== 'string' ||
+      (!SUPPORTED_CONFIG_SCHEMA_VERSIONS.has(rawVer) && rawVer !== '0.8.0'))
+  ) {
+    return { ok: false, error: `unsupported config schemaVersion: ${JSON.stringify(rawVer)}` };
+  }
+  if (config.researchOverrides !== undefined) {
+    const ovCheck = validateUntrustedOverrides(config.researchOverrides, 'researchOverrides');
+    if (!ovCheck.valid) {
+      return { ok: false, error: ovCheck.errors.join('; ') };
+    }
+  }
   const cloned = cloneConfig(config);
   const ver = cloned.schemaVersion as string | undefined;
   if (
@@ -345,9 +391,9 @@ function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
     const fallback = getPresetForTopology(
       cloned.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc'
     );
-    return migrateSimulationConfig(cloned, fallback);
+    return { ok: true, config: migrateSimulationConfig(cloned, fallback) };
   }
-  return cloned;
+  return { ok: true, config: cloned };
 }
 
 self.onmessage = (event: MessageEvent<WorkerCommand>) => {
@@ -357,7 +403,12 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
   try {
     switch (cmd.type) {
       case 'init': {
-        const candidate = normalizeIncomingConfig(cmd.config);
+        const normalized = normalizeIncomingConfig(cmd.config);
+        if (!normalized.ok) {
+          emitError(normalized.error, reqId);
+          return;
+        }
+        const candidate = normalized.config;
         const check = validateConfig(candidate);
         if (!check.valid) {
           emitError(check.errors.join('; '), reqId);
@@ -378,6 +429,10 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         }
 
         liveConfig = candidate;
+        liveConfigRevision =
+          typeof cmd.liveConfigRevision === 'number' && Number.isFinite(cmd.liveConfigRevision)
+            ? cmd.liveConfigRevision
+            : 1;
         referenceGeneration += 1;
 
         const expSnap = resetExperimentDomain(liveConfig);
@@ -389,6 +444,16 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'updateLiveConfig': {
+        if (cmd.patch.researchOverrides !== undefined) {
+          const ovCheck = validateUntrustedOverrides(
+            cmd.patch.researchOverrides,
+            'researchOverrides'
+          );
+          if (!ovCheck.valid) {
+            emitError(ovCheck.errors.join('; '), reqId);
+            return;
+          }
+        }
         const mergedGeometry = cmd.patch.geometry
           ? { ...liveConfig.geometry, ...cmd.patch.geometry }
           : { ...liveConfig.geometry };
@@ -417,6 +482,10 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
 
         const shouldAutoSync = isExperimentIdleAtZero();
         liveConfig = candidate;
+        liveConfigRevision =
+          typeof cmd.liveConfigRevision === 'number' && Number.isFinite(cmd.liveConfigRevision)
+            ? cmd.liveConfigRevision
+            : liveConfigRevision + 1;
         referenceGeneration += 1;
         emitReference(reqId);
 
@@ -429,7 +498,12 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'setLiveConfig': {
-        const candidate = normalizeIncomingConfig(cmd.config);
+        const normalized = normalizeIncomingConfig(cmd.config);
+        if (!normalized.ok) {
+          emitError(normalized.error, reqId);
+          return;
+        }
+        const candidate = normalized.config;
         const check = validateConfig(candidate);
         if (!check.valid) {
           emitError(check.errors.join('; '), reqId);
@@ -438,6 +512,10 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
 
         const shouldAutoSync = isExperimentIdleAtZero();
         liveConfig = candidate;
+        liveConfigRevision =
+          typeof cmd.liveConfigRevision === 'number' && Number.isFinite(cmd.liveConfigRevision)
+            ? cmd.liveConfigRevision
+            : liveConfigRevision + 1;
         referenceGeneration += 1;
         emitReference(reqId);
 
@@ -450,6 +528,15 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'refreshReferenceAnalytics': {
+        if (
+          !checkLiveConfigRevisionBarrier(
+            cmd.expectedLiveConfigRevision,
+            'refreshReferenceAnalytics',
+            reqId
+          )
+        ) {
+          return;
+        }
         referenceGeneration += 1;
         emitReference(reqId);
         break;
@@ -507,6 +594,15 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'expSetInitialCondition': {
+        if (
+          !checkLiveConfigRevisionBarrier(
+            cmd.expectedLiveConfigRevision,
+            'expSetInitialCondition',
+            reqId
+          )
+        ) {
+          return;
+        }
         if (!VALID_INOCULUM.has(cmd.initialCondition)) {
           emitError(`invalid initialCondition: ${String(cmd.initialCondition)}`, reqId);
           return;
@@ -542,6 +638,12 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'expReset': {
+        if (
+          cmd.syncFromLive &&
+          !checkLiveConfigRevisionBarrier(cmd.expectedLiveConfigRevision, 'expReset', reqId)
+        ) {
+          return;
+        }
         if (cmd.initialCondition && VALID_INOCULUM.has(cmd.initialCondition)) {
           experimentInitialCondition = cmd.initialCondition;
         }
@@ -584,7 +686,40 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           emitError('expLoadProtocolManifest requires a valid ExperimentProtocolManifest', reqId);
           return;
         }
-        const initCfg = normalizeIncomingConfig(m.initialConfig);
+        if (m.schemaVersion !== PROTOCOL_MANIFEST_SCHEMA_VERSION) {
+          emitError(
+            `Unsupported protocol manifest schemaVersion: ${JSON.stringify(m.schemaVersion)} (expected "${PROTOCOL_MANIFEST_SCHEMA_VERSION}")`,
+            reqId
+          );
+          return;
+        }
+        if (m.modelVersion !== MODEL_VERSION) {
+          emitError(
+            `Unsupported protocol manifest modelVersion: ${JSON.stringify(m.modelVersion)} (expected "${MODEL_VERSION}")`,
+            reqId
+          );
+          return;
+        }
+        if (m.solverVersion !== SOLVER_VERSION) {
+          emitError(
+            `Unsupported protocol manifest solverVersion: ${JSON.stringify(m.solverVersion)} (expected "${SOLVER_VERSION}")`,
+            reqId
+          );
+          return;
+        }
+        if (m.catalogSchemaVersion !== CATALOG_SCHEMA_VERSION) {
+          emitError(
+            `Unsupported protocol manifest catalogSchemaVersion: ${JSON.stringify(m.catalogSchemaVersion)} (expected "${CATALOG_SCHEMA_VERSION}")`,
+            reqId
+          );
+          return;
+        }
+        const normalizedInit = normalizeIncomingConfig(m.initialConfig);
+        if (!normalizedInit.ok) {
+          emitError(`Invalid protocol initialConfig: ${normalizedInit.error}`, reqId);
+          return;
+        }
+        const initCfg = normalizedInit.config;
         const cfgCheck = validateConfig(initCfg);
         if (!cfgCheck.valid) {
           emitError(`Invalid protocol initialConfig: ${cfgCheck.errors.join('; ')}`, reqId);
@@ -597,6 +732,15 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         if (!VALID_DURATIONS.has(m.durationDays)) {
           emitError(`Invalid protocol durationDays: ${String(m.durationDays)}`, reqId);
           return;
+        }
+        let validatedInitialState: SimulationState | undefined;
+        if (m.initialState !== undefined) {
+          const stCheck = validateSimulationState(m.initialState, 'initialState');
+          if (!stCheck.valid || !stCheck.state) {
+            emitError(`Invalid protocol initialState: ${stCheck.errors.join('; ')}`, reqId);
+            return;
+          }
+          validatedInitialState = stCheck.state;
         }
         const ivCheck = validateProtocolInterventions(
           m.interventions ?? [],
@@ -614,8 +758,8 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         experimentInitialConfig = cloneConfig(initCfg);
         experimentInitialCondition = m.initialCondition;
         experimentDurationDays = m.durationDays;
-        experimentInitialState = m.initialState
-          ? { ...cloneSimulationState(m.initialState), timeS: 0 }
+        experimentInitialState = validatedInitialState
+          ? { ...cloneSimulationState(validatedInitialState), timeS: 0 }
           : createExperimentInitialState(experimentInitialConfig, experimentInitialCondition);
         experimentEvents = cloneInterventions(ivCheck.interventions);
 
@@ -631,6 +775,15 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'expApplyIntervention': {
+        if (
+          !checkLiveConfigRevisionBarrier(
+            cmd.expectedLiveConfigRevision,
+            'expApplyIntervention',
+            reqId
+          )
+        ) {
+          return;
+        }
         const diff = diffExperimentConfig(liveConfig, experimentConfig);
         if (!diff.hasDiff) {
           experimentGeneration += 1;
@@ -711,6 +864,15 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       }
 
       case 'runMatchedMaterialCompare': {
+        if (
+          !checkLiveConfigRevisionBarrier(
+            cmd.expectedLiveConfigRevision,
+            'runMatchedMaterialCompare',
+            reqId
+          )
+        ) {
+          return;
+        }
         if (cmd.kind !== 'anode' && cmd.kind !== 'cathode') {
           emitError(`Invalid matched material compare kind: ${String(cmd.kind)}`, reqId);
           return;

@@ -41,6 +41,10 @@ export interface QuickPairComparisonResult {
   airPolarization: PolarizationPoint[];
 }
 
+export type ReferenceStatus = 'ready' | 'updating' | 'error';
+
+export type WorkerHealth = 'healthy' | 'degraded' | 'fatal';
+
 export interface ReferenceDomainState {
   config: SimulationConfig;
   snapshot: SimulationSnapshot;
@@ -51,6 +55,8 @@ export interface ReferenceDomainState {
   limitingDiagnosis: LimitingMechanismDiagnosis;
   sanityChecks: PhysicsCheckItem[];
   generation: number;
+  /** Monotonic revision of liveConfig that produced this authoritative reference snapshot */
+  liveConfigRevision: number;
 }
 
 export interface ExperimentDomainState {
@@ -81,20 +87,24 @@ export type WorkerCommand =
       initialCondition?: InoculumConditionId;
       durationDays?: ExperimentDurationDays;
       speedMultiplier?: number;
+      liveConfigRevision?: number;
       requestId?: number;
     }
   | {
       type: 'updateLiveConfig';
       patch: Partial<SimulationConfig>;
+      liveConfigRevision?: number;
       requestId?: number;
     }
   | {
       type: 'setLiveConfig';
       config: SimulationConfig;
+      liveConfigRevision?: number;
       requestId?: number;
     }
   | {
       type: 'refreshReferenceAnalytics';
+      expectedLiveConfigRevision?: number;
       requestId?: number;
     }
   | {
@@ -123,6 +133,7 @@ export type WorkerCommand =
   | {
       type: 'expSetInitialCondition';
       initialCondition: InoculumConditionId;
+      expectedLiveConfigRevision?: number;
       requestId?: number;
     }
   | {
@@ -137,6 +148,7 @@ export type WorkerCommand =
       durationDays?: ExperimentDurationDays;
       speedMultiplier?: number;
       autoPlay?: boolean;
+      expectedLiveConfigRevision?: number;
       requestId?: number;
     }
   | {
@@ -154,6 +166,7 @@ export type WorkerCommand =
   | {
       type: 'expApplyIntervention';
       label?: string;
+      expectedLiveConfigRevision?: number;
       requestId?: number;
     }
   | {
@@ -167,6 +180,7 @@ export type WorkerCommand =
       kind: MatchedMaterialCompareKind;
       compareMaterialId: string;
       baseMaterialId?: string;
+      expectedLiveConfigRevision?: number;
       requestId?: number;
     }
   | {

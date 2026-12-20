@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
-import { migrateSimulationConfig } from '../simulation/serialization.ts';
+import {
+  migrateSimulationConfig,
+  SUPPORTED_CONFIG_SCHEMA_VERSIONS,
+  validateUntrustedOverrides,
+} from '../simulation/serialization.ts';
 import {
   classifyDominantLoss,
   diffExperimentConfig,
@@ -28,7 +32,10 @@ import type {
   ObservationDataset,
   SplitStrategy,
 } from '../simulation/experimentalData.ts';
-import type { ExperimentProtocolManifest } from '../simulation/protocolManifest.ts';
+import {
+  buildProtocolManifest,
+  type ExperimentProtocolManifest,
+} from '../simulation/protocolManifest.ts';
 import type {
   ConfigDiffResult,
   ExperimentDurationDays,
@@ -46,11 +53,32 @@ import type {
   ExperimentDomainState,
   QuickPairComparisonResult,
   ReferenceDomainState,
+  ReferenceStatus,
   WorkerCommand,
+  WorkerHealth,
   WorkerMessage,
 } from './protocol.ts';
 
-function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
+function normalizeIncomingConfig(
+  config: SimulationConfig
+): { ok: true; config: SimulationConfig } | { ok: false; error: string } {
+  if (!config || typeof config !== 'object') {
+    return { ok: false, error: 'config must be an object' };
+  }
+  const rawVer = (config as { schemaVersion?: unknown }).schemaVersion;
+  if (
+    rawVer !== undefined &&
+    (typeof rawVer !== 'string' ||
+      (!SUPPORTED_CONFIG_SCHEMA_VERSIONS.has(rawVer) && rawVer !== '0.8.0'))
+  ) {
+    return { ok: false, error: `unsupported config schemaVersion: ${JSON.stringify(rawVer)}` };
+  }
+  if (config.researchOverrides !== undefined) {
+    const ovCheck = validateUntrustedOverrides(config.researchOverrides, 'researchOverrides');
+    if (!ovCheck.valid) {
+      return { ok: false, error: ovCheck.errors.join('; ') };
+    }
+  }
   const cloned = cloneConfig(config);
   const ver = cloned.schemaVersion as string | undefined;
   if (
@@ -64,9 +92,9 @@ function normalizeIncomingConfig(config: SimulationConfig): SimulationConfig {
     const fallback = getPresetForTopology(
       cloned.topology === 'dual-chamber-hcell' ? 'dual-chamber-hcell' : 'air-cathode-mfc'
     );
-    return migrateSimulationConfig(cloned, fallback);
+    return { ok: true, config: migrateSimulationConfig(cloned, fallback) };
   }
-  return cloned;
+  return { ok: true, config: cloned };
 }
 
 const BOOTSTRAP_UNAVAILABLE_BY_FIDELITY: Readonly<
@@ -241,6 +269,7 @@ function createInitialReferenceDomain(config: SimulationConfig): ReferenceDomain
     limitingDiagnosis,
     sanityChecks: runPhysicsSanityChecks(snapshot, cfg),
     generation: 0,
+    liveConfigRevision: 0,
   };
 }
 
@@ -299,11 +328,28 @@ function mergeLiveConfigPatch(
   return candidate;
 }
 
+const WORKER_UNAVAILABLE_MESSAGE =
+  'Simulation worker is unavailable after a fatal error. Restart the worker to recover.';
+
 export interface SimulationController {
   /** Authoritative live laboratory config driving Domain A (Reference) */
   liveConfig: SimulationConfig;
+  /** Monotonic revision of accepted liveConfig edits */
+  liveConfigRevision: number;
+  /** Exact config matching the last completed `reference.snapshot` (atomic scene/result pairing) */
+  resolvedLiveConfig: SimulationConfig;
   /** Domain A: Live developed-biofilm reference predictions (never affected by experiment clock) */
   reference: ReferenceDomainState;
+  /** Explicit lifecycle status of Domain A live reference solve */
+  referenceStatus: ReferenceStatus;
+  /** Error scoped specifically to Domain A reference solve or fatal worker failure */
+  referenceError: string | null;
+  /** True ONLY when worker is healthy, reference is ready, not updating, and matches liveConfigRevision */
+  canSaveReference: boolean;
+  /** Explicit worker health state distinguishing healthy, degraded, and fatal/terminated */
+  workerHealth: WorkerHealth;
+  /** Terminates any dead/degraded worker and spawns a clean replacement preserving liveConfig & Band 2 state */
+  restartWorker: () => void;
   /** Domain B: Independent optional time-dependent experiment */
   experiment: ExperimentDomainState;
   /** Structural vs operating difference between liveConfig and experiment.config */
@@ -342,7 +388,8 @@ export interface SimulationController {
   // Worker utilities
   runQuickPairCompare: (
     onResult: (result: QuickPairComparisonResult) => void,
-    options?: { days?: number; mode?: 'reference' | 'experiment' }
+    options?: { days?: number; mode?: 'reference' | 'experiment' },
+    onError?: (message: string) => void
   ) => void;
   runMatchedMaterialCompare: (
     options: {
@@ -371,19 +418,38 @@ export function useSimulationWorker(
   initialConfig: SimulationConfig = DEFAULT_MFC_CONFIG
 ): SimulationController {
   const workerRef = useRef<Worker | null>(null);
+  const workerEpochRef = useRef(0);
+  const fatalHandledEpochRef = useRef(0);
+  const lastFatalErrorRef = useRef<string | null>(null);
+
   const calibrationWorkerRef = useRef<Worker | null>(null);
   const activeCalibrationReqIdRef = useRef<number | null>(null);
+
   const liveConfigRef = useRef<SimulationConfig>(cloneConfig(initialConfig));
+  const liveConfigRevisionRef = useRef(1);
+  const workerAcceptedLiveRevRef = useRef(0);
+  const restoreTargetExpReqIdRef = useRef<number | null>(null);
   const nextRequestIdRef = useRef(1);
   const latestLiveReqIdRef = useRef(0);
   const inFlightLiveReqIdRef = useRef<number | null>(null);
-  const pendingLiveConfigRef = useRef<SimulationConfig | null>(null);
+  const pendingLiveConfigRef = useRef<{
+    config: SimulationConfig;
+    revision: number;
+  } | null>(null);
+  const liveReqIdsRef = useRef<Set<number>>(new Set());
   const errorReqIdRef = useRef<number | null>(null);
   const latestRefGenRef = useRef(0);
   const latestExpGenRef = useRef(0);
-  const quickPairCallbacksRef = useRef<Map<number, (result: QuickPairComparisonResult) => void>>(
-    new Map()
-  );
+
+  const quickPairCallbacksRef = useRef<
+    Map<
+      number,
+      {
+        onResult: (result: QuickPairComparisonResult) => void;
+        onError?: (message: string) => void;
+      }
+    >
+  >(new Map());
   const matchedCompareCallbacksRef = useRef<
     Map<
       number,
@@ -407,212 +473,639 @@ export function useSimulationWorker(
   const [liveConfig, setLiveConfigState] = useState<SimulationConfig>(() =>
     cloneConfig(initialConfig)
   );
+  const [liveConfigRevision, setLiveConfigRevision] = useState<number>(1);
   const [reference, setReference] = useState<ReferenceDomainState>(() =>
     createInitialReferenceDomain(initialConfig)
   );
+  const [referenceStatus, setReferenceStatus] = useState<ReferenceStatus>('updating');
+  const [referenceError, setReferenceError] = useState<string | null>(null);
+  const [workerHealth, setWorkerHealth] = useState<WorkerHealth>('healthy');
   const [experiment, setExperiment] = useState<ExperimentDomainState>(() =>
     createInitialExperimentDomain(initialConfig)
   );
+  const experimentRef = useRef<ExperimentDomainState>(experiment);
   const [isLiveUpdating, setIsLiveUpdating] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const post = useCallback((command: WorkerCommand): number => {
-    const requestId = nextRequestIdRef.current++;
-    workerRef.current?.postMessage({ ...command, requestId });
-    return requestId;
-  }, []);
-
-  const dispatchOrCoalesceLiveConfig = useCallback(
-    (validatedConfig: SimulationConfig) => {
-      if (inFlightLiveReqIdRef.current !== null) {
-        // Coalesce rapid slider bursts (latest-wins) so intermediate drags never flood the worker queue
-        pendingLiveConfigRef.current = validatedConfig;
-        setIsLiveUpdating(true);
+  const handleFatalWorkerError = useCallback(
+    (message: string, deadWorker: Worker | null, epoch: number) => {
+      if (workerEpochRef.current !== epoch || fatalHandledEpochRef.current === epoch) {
         return;
       }
-      const reqId = post({ type: 'setLiveConfig', config: validatedConfig });
-      inFlightLiveReqIdRef.current = reqId;
-      latestLiveReqIdRef.current = reqId;
-      setIsLiveUpdating(true);
+      fatalHandledEpochRef.current = epoch;
+      lastFatalErrorRef.current = message;
+
+      if (deadWorker === null || workerRef.current === deadWorker) {
+        workerRef.current = null;
+      }
+      if (deadWorker) {
+        try {
+          deadWorker.terminate();
+        } catch {
+          // ignore terminate errors on already-failed worker
+        }
+      }
+
+      const pendingQuick = Array.from(quickPairCallbacksRef.current.values());
+      const pendingMatched = Array.from(matchedCompareCallbacksRef.current.values());
+      quickPairCallbacksRef.current.clear();
+      matchedCompareCallbacksRef.current.clear();
+      liveReqIdsRef.current.clear();
+      inFlightLiveReqIdRef.current = null;
+      pendingLiveConfigRef.current = null;
+      workerAcceptedLiveRevRef.current = 0;
+      restoreTargetExpReqIdRef.current = null;
+      errorReqIdRef.current = nextRequestIdRef.current;
+
+      setWorkerHealth('fatal');
+      setIsLiveUpdating(false);
+      setReferenceStatus('error');
+      setReferenceError(message);
+      setError(message);
+      setExperiment((prev) => {
+        if (!prev.running) return prev;
+        const paused: ExperimentDomainState = {
+          ...prev,
+          running: false,
+          runState: prev.snapshot.state.timeS > 0 || prev.events.length > 0 ? 'paused' : 'ready',
+        };
+        experimentRef.current = paused;
+        return paused;
+      });
+
+      for (const entry of pendingQuick) {
+        entry.onError?.(message);
+      }
+      for (const entry of pendingMatched) {
+        entry.onError?.(message);
+      }
     },
-    [post]
+    []
   );
 
-  useEffect(() => {
-    const worker = new Worker(new URL('./simulation.worker.ts', import.meta.url), {
-      type: 'module',
-    });
-    workerRef.current = worker;
-    latestRefGenRef.current = 0;
-    latestExpGenRef.current = 0;
-    inFlightLiveReqIdRef.current = null;
-    pendingLiveConfigRef.current = null;
-    errorReqIdRef.current = null;
-    const callbacksMap = quickPairCallbacksRef.current;
-    const matchedCallbacksMap = matchedCompareCallbacksRef.current;
-    const calCallbacksMap = calibrationCallbacksRef.current;
-
-    const clearErrorIfScoped = (requestId: number) => {
-      if (
-        errorReqIdRef.current !== null &&
-        requestId > 0 &&
-        requestId >= errorReqIdRef.current
-      ) {
-        errorReqIdRef.current = null;
-        setError(null);
+  const safePostToWorker = useCallback(
+    (command: WorkerCommand, worker: Worker, epoch: number): boolean => {
+      if (workerEpochRef.current !== epoch || workerRef.current !== worker) {
+        return false;
       }
-    };
+      try {
+        worker.postMessage(command);
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? `Simulation worker postMessage failed: ${err.message}`
+            : 'Simulation worker postMessage failed';
+        handleFatalWorkerError(msg, worker, epoch);
+        return false;
+      }
+    },
+    [handleFatalWorkerError]
+  );
 
-    const flushPendingLiveConfigIfReady = () => {
-      if (inFlightLiveReqIdRef.current !== null) return false;
-      const queued = pendingLiveConfigRef.current;
-      if (!queued || !workerRef.current) return false;
+  const post = useCallback(
+    (command: WorkerCommand): number => {
+      const worker = workerRef.current;
+      if (!worker) {
+        const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+        setError(msg);
+        return -1;
+      }
+      const requestId = nextRequestIdRef.current++;
+      const ok = safePostToWorker({ ...command, requestId }, worker, workerEpochRef.current);
+      return ok ? requestId : -1;
+    },
+    [safePostToWorker]
+  );
+
+  /**
+   * Immediately flushes any main-thread coalesced `pendingLiveConfigRef` — or resynchronizes
+   * `liveConfigRef.current` if a prior worker-side error left `workerAcceptedLiveRevRef` behind
+   * `liveConfigRevisionRef` — strictly BEFORE a live-consuming command (`expReset`,
+   * `expApplyIntervention`, `expSetInitialCondition`, `runMatchedMaterialCompare`,
+   * `refreshReferenceAnalytics`) so the worker FIFO queue processes the exact latest accepted
+   * `liveConfigRevision` before the command.
+   */
+  const flushPendingLiveConfigNow = useCallback((): boolean => {
+    const worker = workerRef.current;
+    if (!worker) {
+      const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+      setError(msg);
+      return false;
+    }
+    const queued = pendingLiveConfigRef.current;
+    if (queued) {
       pendingLiveConfigRef.current = null;
       const reqId = nextRequestIdRef.current++;
       inFlightLiveReqIdRef.current = reqId;
       latestLiveReqIdRef.current = reqId;
+      liveReqIdsRef.current.add(reqId);
       setIsLiveUpdating(true);
-      workerRef.current.postMessage({
-        type: 'setLiveConfig',
-        config: queued,
-        requestId: reqId,
-      } satisfies WorkerCommand);
-      return true;
-    };
+      setReferenceStatus('updating');
+      setReferenceError(null);
 
-    worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
-      const msg = event.data;
-      if (msg.type === 'referenceResult') {
+      return safePostToWorker(
+        {
+          type: 'setLiveConfig',
+          config: queued.config,
+          liveConfigRevision: queued.revision,
+          requestId: reqId,
+        },
+        worker,
+        workerEpochRef.current
+      );
+    }
+
+    // Resync worker if a previous live request errored inside the worker (nothing in flight,
+    // nothing queued, yet workerAcceptedLiveRevRef !== liveConfigRevisionRef).
+    if (
+      inFlightLiveReqIdRef.current === null &&
+      workerAcceptedLiveRevRef.current !== liveConfigRevisionRef.current
+    ) {
+      const reqId = nextRequestIdRef.current++;
+      inFlightLiveReqIdRef.current = reqId;
+      latestLiveReqIdRef.current = reqId;
+      liveReqIdsRef.current.add(reqId);
+      setIsLiveUpdating(true);
+      setReferenceStatus('updating');
+      setReferenceError(null);
+
+      return safePostToWorker(
+        {
+          type: 'setLiveConfig',
+          config: cloneConfig(liveConfigRef.current),
+          liveConfigRevision: liveConfigRevisionRef.current,
+          requestId: reqId,
+        },
+        worker,
+        workerEpochRef.current
+      );
+    }
+
+    return true;
+  }, [safePostToWorker]);
+
+  const dispatchOrCoalesceLiveConfig = useCallback(
+    (validatedConfig: SimulationConfig, revision: number) => {
+      const worker = workerRef.current;
+      if (!worker) {
+        pendingLiveConfigRef.current = null;
+        const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+        setIsLiveUpdating(false);
+        setReferenceStatus('error');
+        setReferenceError(msg);
+        setError(msg);
+        return;
+      }
+      if (inFlightLiveReqIdRef.current !== null) {
+        // Coalesce rapid slider bursts (latest-wins) so intermediate drags never flood the worker queue
+        pendingLiveConfigRef.current = { config: validatedConfig, revision };
+        setIsLiveUpdating(true);
+        setReferenceStatus('updating');
+        setReferenceError(null);
+        return;
+      }
+      const reqId = nextRequestIdRef.current++;
+      inFlightLiveReqIdRef.current = reqId;
+      latestLiveReqIdRef.current = reqId;
+      liveReqIdsRef.current.add(reqId);
+      setIsLiveUpdating(true);
+      setReferenceStatus('updating');
+      setReferenceError(null);
+      safePostToWorker(
+        {
+          type: 'setLiveConfig',
+          config: validatedConfig,
+          liveConfigRevision: revision,
+          requestId: reqId,
+        },
+        worker,
+        workerEpochRef.current
+      );
+    },
+    [safePostToWorker]
+  );
+
+  const attachAndInitWorker = useCallback(
+    (
+      worker: Worker,
+      epoch: number,
+      mode: 'initial' | 'restart',
+      onPostFailure: (message: string, deadWorker: Worker, ep: number) => void
+    ) => {
+      const clearErrorIfScoped = (requestId: number) => {
         if (
-          inFlightLiveReqIdRef.current !== null &&
-          msg.requestId >= inFlightLiveReqIdRef.current
+          errorReqIdRef.current !== null &&
+          requestId > 0 &&
+          requestId >= errorReqIdRef.current
         ) {
-          inFlightLiveReqIdRef.current = null;
+          errorReqIdRef.current = null;
+          setError(null);
         }
-        const flushedNewer = flushPendingLiveConfigIfReady();
+      };
 
-        if (msg.reference.generation < latestRefGenRef.current) return;
-        latestRefGenRef.current = msg.reference.generation;
+      const postInitOrFlush = (command: WorkerCommand): boolean => {
+        if (workerEpochRef.current !== epoch || workerRef.current !== worker) {
+          return false;
+        }
+        try {
+          worker.postMessage(command);
+          return true;
+        } catch (err) {
+          const msg =
+            err instanceof Error && err.message
+              ? `Simulation worker postMessage failed: ${err.message}`
+              : 'Simulation worker postMessage failed';
+          onPostFailure(msg, worker, epoch);
+          return false;
+        }
+      };
 
-        // Stale-snapshot race guard: never let an intermediate slider reply overwrite newer pending edits
-        const isAuthoritativeForLatest =
-          (msg.requestId === 0 &&
-            !flushedNewer &&
-            pendingLiveConfigRef.current === null &&
-            inFlightLiveReqIdRef.current === null) ||
-          (!flushedNewer &&
-            pendingLiveConfigRef.current === null &&
-            msg.requestId >= latestLiveReqIdRef.current);
+      const flushPendingLiveConfigIfReady = (): boolean => {
+        if (inFlightLiveReqIdRef.current !== null) return false;
+        const queued = pendingLiveConfigRef.current;
+        if (!queued || workerRef.current !== worker || workerEpochRef.current !== epoch) {
+          return false;
+        }
+        pendingLiveConfigRef.current = null;
+        const reqId = nextRequestIdRef.current++;
+        inFlightLiveReqIdRef.current = reqId;
+        latestLiveReqIdRef.current = reqId;
+        liveReqIdsRef.current.add(reqId);
+        setIsLiveUpdating(true);
+        setReferenceStatus('updating');
+        setReferenceError(null);
+        return safePostToWorker(
+          {
+            type: 'setLiveConfig',
+            config: queued.config,
+            liveConfigRevision: queued.revision,
+            requestId: reqId,
+          },
+          worker,
+          epoch
+        );
+      };
 
-        if (isAuthoritativeForLatest) {
-          setReference(msg.reference);
-          liveConfigRef.current = msg.reference.config;
-          setLiveConfigState(msg.reference.config);
-          setIsLiveUpdating(false);
-          clearErrorIfScoped(msg.requestId);
-        }
-      } else if (msg.type === 'experimentSnapshot') {
-        if (msg.experiment.generation < latestExpGenRef.current) return;
-        latestExpGenRef.current = msg.experiment.generation;
-        setExperiment(msg.experiment);
-        clearErrorIfScoped(msg.requestId);
-      } else if (msg.type === 'quickPairResult') {
-        const cb = callbacksMap.get(msg.requestId);
-        if (cb) {
-          callbacksMap.delete(msg.requestId);
-          cb(msg.result);
-        }
-      } else if (msg.type === 'matchedMaterialCompareResult') {
-        const entry = matchedCallbacksMap.get(msg.requestId);
-        if (entry) {
-          matchedCallbacksMap.delete(msg.requestId);
-          entry.onResult(msg.result);
-        }
-      } else if (msg.type === 'calibrationProgress') {
-        const calEntry = calCallbacksMap.get(msg.requestId);
-        calEntry?.onProgress?.(msg.progress);
-      } else if (msg.type === 'calibrationResult') {
-        const calEntry = calCallbacksMap.get(msg.requestId);
-        if (calEntry) {
-          calCallbacksMap.delete(msg.requestId);
-          calEntry.onResult(msg.report);
-        }
-      } else if (msg.type === 'error') {
-        if (
-          inFlightLiveReqIdRef.current !== null &&
-          msg.requestId >= inFlightLiveReqIdRef.current
-        ) {
-          inFlightLiveReqIdRef.current = null;
-          if (!flushPendingLiveConfigIfReady()) {
-            setIsLiveUpdating(false);
+      worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
+        if (workerEpochRef.current !== epoch || workerRef.current !== worker) return;
+        const msg = event.data;
+
+        if (msg.type === 'referenceResult') {
+          liveReqIdsRef.current.delete(msg.requestId);
+          workerAcceptedLiveRevRef.current = msg.reference.liveConfigRevision;
+          if (
+            inFlightLiveReqIdRef.current !== null &&
+            msg.requestId >= inFlightLiveReqIdRef.current
+          ) {
+            inFlightLiveReqIdRef.current = null;
           }
+          const flushedNewer = flushPendingLiveConfigIfReady();
+
+          if (msg.reference.generation < latestRefGenRef.current) return;
+          latestRefGenRef.current = msg.reference.generation;
+
+          const matchesLatestRevision =
+            msg.reference.liveConfigRevision === liveConfigRevisionRef.current;
+
+          // Stale-snapshot race guard: never let an intermediate slider reply overwrite newer pending edits
+          const isAuthoritativeForLatest =
+            matchesLatestRevision &&
+            ((msg.requestId === 0 &&
+              !flushedNewer &&
+              pendingLiveConfigRef.current === null &&
+              inFlightLiveReqIdRef.current === null) ||
+              (!flushedNewer &&
+                pendingLiveConfigRef.current === null &&
+                msg.requestId >= latestLiveReqIdRef.current));
+
+          if (isAuthoritativeForLatest) {
+            setReference(msg.reference);
+            liveConfigRef.current = msg.reference.config;
+            setLiveConfigState(msg.reference.config);
+            setIsLiveUpdating(false);
+            setReferenceStatus('ready');
+            setReferenceError(null);
+            setWorkerHealth('healthy');
+            clearErrorIfScoped(msg.requestId);
+          }
+        } else if (msg.type === 'experimentSnapshot') {
+          // Suppress intermediate blank t=0 init/pre-seek snapshots during worker recovery so
+          // experimentRef.current and UI never lose preserved history mid-recovery (Issue #32).
+          if (
+            restoreTargetExpReqIdRef.current !== null &&
+            msg.requestId > 0 &&
+            msg.requestId < restoreTargetExpReqIdRef.current
+          ) {
+            return;
+          }
+          if (
+            restoreTargetExpReqIdRef.current !== null &&
+            msg.requestId >= restoreTargetExpReqIdRef.current
+          ) {
+            restoreTargetExpReqIdRef.current = null;
+          }
+          if (msg.experiment.generation < latestExpGenRef.current) return;
+          latestExpGenRef.current = msg.experiment.generation;
+          experimentRef.current = msg.experiment;
+          setExperiment(msg.experiment);
+          clearErrorIfScoped(msg.requestId);
+        } else if (msg.type === 'quickPairResult') {
+          const entry = quickPairCallbacksRef.current.get(msg.requestId);
+          if (entry) {
+            quickPairCallbacksRef.current.delete(msg.requestId);
+            entry.onResult(msg.result);
+          }
+        } else if (msg.type === 'matchedMaterialCompareResult') {
+          const entry = matchedCompareCallbacksRef.current.get(msg.requestId);
+          if (entry) {
+            matchedCompareCallbacksRef.current.delete(msg.requestId);
+            entry.onResult(msg.result);
+          }
+        } else if (msg.type === 'calibrationProgress') {
+          const calEntry = calibrationCallbacksRef.current.get(msg.requestId);
+          calEntry?.onProgress?.(msg.progress);
+        } else if (msg.type === 'calibrationResult') {
+          const calEntry = calibrationCallbacksRef.current.get(msg.requestId);
+          if (calEntry) {
+            calibrationCallbacksRef.current.delete(msg.requestId);
+            calEntry.onResult(msg.report);
+          }
+        } else if (msg.type === 'error') {
+          const wasLiveReq = liveReqIdsRef.current.has(msg.requestId);
+          liveReqIdsRef.current.delete(msg.requestId);
+
+          if (
+            restoreTargetExpReqIdRef.current !== null &&
+            msg.requestId > 0 &&
+            msg.requestId <= restoreTargetExpReqIdRef.current
+          ) {
+            restoreTargetExpReqIdRef.current = null;
+          }
+
+          // Gate clearing inFlightLiveReqIdRef strictly on live requests so non-live errors
+          // cannot prematurely clear an in-flight live reference solve.
+          if (
+            wasLiveReq &&
+            inFlightLiveReqIdRef.current !== null &&
+            msg.requestId >= inFlightLiveReqIdRef.current
+          ) {
+            inFlightLiveReqIdRef.current = null;
+            if (!flushPendingLiveConfigIfReady()) {
+              setIsLiveUpdating(false);
+              setReferenceStatus('error');
+              setReferenceError(msg.message);
+              setWorkerHealth('degraded');
+            }
+          } else if (wasLiveReq && msg.requestId >= latestLiveReqIdRef.current) {
+            setIsLiveUpdating(false);
+            setReferenceStatus('error');
+            setReferenceError(msg.message);
+            setWorkerHealth('degraded');
+          }
+
+          const quickEntry = quickPairCallbacksRef.current.get(msg.requestId);
+          if (quickEntry) {
+            quickPairCallbacksRef.current.delete(msg.requestId);
+            quickEntry.onError?.(msg.message);
+          }
+          const matchedEntry = matchedCompareCallbacksRef.current.get(msg.requestId);
+          if (matchedEntry) {
+            matchedCompareCallbacksRef.current.delete(msg.requestId);
+            matchedEntry.onError?.(msg.message);
+          }
+          const calEntry = calibrationCallbacksRef.current.get(msg.requestId);
+          if (calEntry) {
+            calibrationCallbacksRef.current.delete(msg.requestId);
+            calEntry.onError?.(msg.message);
+          }
+          errorReqIdRef.current = msg.requestId > 0 ? msg.requestId : nextRequestIdRef.current;
+          setError(msg.message);
         }
-        callbacksMap.delete(msg.requestId);
-        const matchedEntry = matchedCallbacksMap.get(msg.requestId);
-        if (matchedEntry) {
-          matchedCallbacksMap.delete(msg.requestId);
-          matchedEntry.onError?.(msg.message);
+      };
+
+      worker.onerror = (ev) => {
+        if (workerEpochRef.current !== epoch || workerRef.current !== worker) return;
+        const message = ev.message || 'Simulation worker error';
+        handleFatalWorkerError(message, worker, epoch);
+      };
+
+      worker.onmessageerror = () => {
+        if (workerEpochRef.current !== epoch || workerRef.current !== worker) return;
+        handleFatalWorkerError(
+          'Simulation worker message deserialization error',
+          worker,
+          epoch
+        );
+      };
+
+      const activeExp = experimentRef.current;
+      const hasPreservedExperiment =
+        mode === 'restart' &&
+        (activeExp.snapshot.state.timeS > 0 ||
+          activeExp.events.length > 0 ||
+          diffExperimentConfig(liveConfigRef.current, activeExp.initialConfig).hasDiff);
+      const needsSeek = hasPreservedExperiment && activeExp.snapshot.state.timeS > 1e-6;
+
+      const initReqId = nextRequestIdRef.current++;
+      const loadReqId = hasPreservedExperiment ? nextRequestIdRef.current++ : null;
+      const seekReqId = needsSeek ? nextRequestIdRef.current++ : null;
+
+      // Arm recovery barrier BEFORE posting `init` so intermediate t=0 init/pre-seek snapshots
+      // never overwrite `experimentRef.current` or flash reset state mid-recovery!
+      restoreTargetExpReqIdRef.current = seekReqId ?? loadReqId;
+      latestLiveReqIdRef.current = initReqId;
+      inFlightLiveReqIdRef.current = initReqId;
+      liveReqIdsRef.current.add(initReqId);
+
+      const postedInit = postInitOrFlush({
+        type: 'init',
+        config: cloneConfig(liveConfigRef.current),
+        initialCondition: mode === 'restart' ? activeExp.initialCondition : 'fresh',
+        durationDays: mode === 'restart' ? activeExp.durationDays : 30,
+        speedMultiplier: mode === 'restart' ? activeExp.speedMultiplier : 43200,
+        liveConfigRevision: liveConfigRevisionRef.current,
+        requestId: initReqId,
+      });
+
+      if (!postedInit) return;
+
+      // On recovery restart, deterministically restore any non-idle or diverged Band 2 run
+      // instead of silently discarding experiment history or interventions!
+      if (hasPreservedExperiment && loadReqId !== null) {
+        const backupManifest = buildProtocolManifest({
+          kind: 'experiment_protocol',
+          initialConfig: activeExp.initialConfig,
+          finalConfig: activeExp.config,
+          initialCondition: activeExp.initialCondition,
+          initialState: activeExp.initialState,
+          durationDays: activeExp.durationDays,
+          interventions: activeExp.events,
+          latestSnapshot: activeExp.snapshot,
+          stabilization: activeExp.stabilization,
+          history: activeExp.history,
+        });
+        const okLoad = postInitOrFlush({
+          type: 'expLoadProtocolManifest',
+          manifest: backupManifest,
+          replayToEnd: false,
+          autoPlay: false,
+          requestId: loadReqId,
+        });
+        if (okLoad && seekReqId !== null) {
+          postInitOrFlush({
+            type: 'expSeek',
+            targetTimeS: activeExp.snapshot.state.timeS,
+            requestId: seekReqId,
+          });
         }
-        const calEntry = calCallbacksMap.get(msg.requestId);
-        if (calEntry) {
-          calCallbacksMap.delete(msg.requestId);
-          calEntry.onError?.(msg.message);
-        }
-        errorReqIdRef.current = msg.requestId > 0 ? msg.requestId : nextRequestIdRef.current;
-        setError(msg.message);
       }
+    },
+    [handleFatalWorkerError, safePostToWorker]
+  );
+
+  useEffect(() => {
+    const quickMap = quickPairCallbacksRef.current;
+    const matchedMap = matchedCompareCallbacksRef.current;
+    const calMap = calibrationCallbacksRef.current;
+    const liveIds = liveReqIdsRef.current;
+
+    const prevWorker = workerRef.current;
+    workerRef.current = null;
+    workerEpochRef.current += 1;
+    const epoch = workerEpochRef.current;
+    if (prevWorker) {
+      try {
+        prevWorker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+
+    quickMap.clear();
+    matchedMap.clear();
+    liveIds.clear();
+    latestRefGenRef.current = 0;
+    latestExpGenRef.current = 0;
+    inFlightLiveReqIdRef.current = null;
+    pendingLiveConfigRef.current = null;
+    workerAcceptedLiveRevRef.current = 0;
+    restoreTargetExpReqIdRef.current = null;
+    errorReqIdRef.current = null;
+    lastFatalErrorRef.current = null;
+    liveConfigRef.current = cloneConfig(initialConfig);
+    liveConfigRevisionRef.current = 1;
+
+    const scheduleEffectFailure = (msg: string, deadWorker: Worker | null, ep: number) => {
+      queueMicrotask(() => {
+        handleFatalWorkerError(msg, deadWorker, ep);
+      });
     };
 
-    worker.onerror = (ev) => {
-      const message = ev.message || 'Simulation worker error';
-      const pendingMatched = Array.from(matchedCallbacksMap.values());
-      const pendingCal = Array.from(calCallbacksMap.values());
-      callbacksMap.clear();
-      matchedCallbacksMap.clear();
-      calCallbacksMap.clear();
-      inFlightLiveReqIdRef.current = null;
-      pendingLiveConfigRef.current = null;
-      errorReqIdRef.current = nextRequestIdRef.current;
-      setIsLiveUpdating(false);
-      setError(message);
-      for (const entry of pendingMatched) {
-        entry.onError?.(message);
-      }
-      for (const entry of pendingCal) {
-        entry.onError?.(message);
-      }
-    };
+    let worker: Worker | null = null;
+    try {
+      worker = new Worker(new URL('./simulation.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? `Failed to start simulation worker: ${err.message}`
+          : 'Failed to start simulation worker';
+      scheduleEffectFailure(msg, null, epoch);
+    }
 
-    const initReqId = nextRequestIdRef.current++;
-    latestLiveReqIdRef.current = initReqId;
-    inFlightLiveReqIdRef.current = initReqId;
-    worker.postMessage({
-      type: 'init',
-      config: cloneConfig(initialConfig),
-      initialCondition: 'fresh',
-      durationDays: 30,
-      speedMultiplier: 43200,
-      requestId: initReqId,
-    } satisfies WorkerCommand);
+    if (worker) {
+      workerRef.current = worker;
+      attachAndInitWorker(worker, epoch, 'initial', scheduleEffectFailure);
+    }
 
     return () => {
-      callbacksMap.clear();
-      matchedCallbacksMap.clear();
-      calCallbacksMap.clear();
+      workerEpochRef.current += 1;
+      quickMap.clear();
+      matchedMap.clear();
+      calMap.clear();
+      liveIds.clear();
       inFlightLiveReqIdRef.current = null;
       pendingLiveConfigRef.current = null;
       if (calibrationWorkerRef.current) {
-        calibrationWorkerRef.current.terminate();
+        try {
+          calibrationWorkerRef.current.terminate();
+        } catch {
+          // ignore
+        }
         calibrationWorkerRef.current = null;
       }
       activeCalibrationReqIdRef.current = null;
-      worker.terminate();
-      workerRef.current = null;
+      if (workerRef.current) {
+        try {
+          workerRef.current.terminate();
+        } catch {
+          // ignore
+        }
+        workerRef.current = null;
+      }
     };
-  }, [initialConfig]);
+  }, [initialConfig, attachAndInitWorker, handleFatalWorkerError]);
+
+  const restartWorker = useCallback(() => {
+    const prevWorker = workerRef.current;
+    workerRef.current = null;
+    workerEpochRef.current += 1;
+    const epoch = workerEpochRef.current;
+    if (prevWorker) {
+      try {
+        prevWorker.terminate();
+      } catch {
+        // ignore terminate errors
+      }
+    }
+
+    quickPairCallbacksRef.current.clear();
+    matchedCompareCallbacksRef.current.clear();
+    liveReqIdsRef.current.clear();
+    latestRefGenRef.current = 0;
+    latestExpGenRef.current = 0;
+    inFlightLiveReqIdRef.current = null;
+    pendingLiveConfigRef.current = null;
+    workerAcceptedLiveRevRef.current = 0;
+    restoreTargetExpReqIdRef.current = null;
+    errorReqIdRef.current = null;
+    lastFatalErrorRef.current = null;
+
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./simulation.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? `Failed to start simulation worker: ${err.message}`
+          : 'Failed to start simulation worker';
+      handleFatalWorkerError(msg, null, epoch);
+      return;
+    }
+
+    workerRef.current = worker;
+    setWorkerHealth('healthy');
+    setIsLiveUpdating(true);
+    setReferenceStatus('updating');
+    setReferenceError(null);
+    setError(null);
+    attachAndInitWorker(worker, epoch, 'restart', handleFatalWorkerError);
+  }, [attachAndInitWorker, handleFatalWorkerError]);
 
   const updateLiveConfig = useCallback(
     (patch: Partial<SimulationConfig>) => {
+      if (patch.researchOverrides !== undefined) {
+        const ovCheck = validateUntrustedOverrides(patch.researchOverrides, 'researchOverrides');
+        if (!ovCheck.valid) {
+          errorReqIdRef.current = nextRequestIdRef.current;
+          setError(ovCheck.errors.join('; '));
+          return;
+        }
+      }
       // Pure computation & validation OUTSIDE setState updater (StrictMode-safe; never posts invalid patches!)
       const candidate = mergeLiveConfigPatch(liveConfigRef.current, patch);
       const check = validateConfig(candidate);
@@ -621,13 +1114,16 @@ export function useSimulationWorker(
         setError(check.errors.join('; '));
         return;
       }
-      if (errorReqIdRef.current !== null) {
+      if (errorReqIdRef.current !== null && workerRef.current !== null) {
         errorReqIdRef.current = null;
         setError(null);
       }
+      const nextRev = liveConfigRevisionRef.current + 1;
+      liveConfigRevisionRef.current = nextRev;
       liveConfigRef.current = candidate;
+      setLiveConfigRevision(nextRev);
       setLiveConfigState(candidate);
-      dispatchOrCoalesceLiveConfig(candidate);
+      dispatchOrCoalesceLiveConfig(candidate, nextRev);
     },
     [dispatchOrCoalesceLiveConfig]
   );
@@ -635,29 +1131,68 @@ export function useSimulationWorker(
   const setLiveConfig = useCallback(
     (newConfig: SimulationConfig) => {
       const normalized = normalizeIncomingConfig(newConfig);
-      const check = validateConfig(normalized);
+      if (!normalized.ok) {
+        errorReqIdRef.current = nextRequestIdRef.current;
+        setError(normalized.error);
+        return;
+      }
+      const check = validateConfig(normalized.config);
       if (!check.valid) {
         errorReqIdRef.current = nextRequestIdRef.current;
         setError(check.errors.join('; '));
         return;
       }
-      if (errorReqIdRef.current !== null) {
+      if (errorReqIdRef.current !== null && workerRef.current !== null) {
         errorReqIdRef.current = null;
         setError(null);
       }
-      liveConfigRef.current = normalized;
-      setLiveConfigState(normalized);
-      dispatchOrCoalesceLiveConfig(normalized);
+      const nextRev = liveConfigRevisionRef.current + 1;
+      liveConfigRevisionRef.current = nextRev;
+      liveConfigRef.current = normalized.config;
+      setLiveConfigRevision(nextRev);
+      setLiveConfigState(normalized.config);
+      dispatchOrCoalesceLiveConfig(normalized.config, nextRev);
     },
     [dispatchOrCoalesceLiveConfig]
   );
 
   const refreshReferenceAnalytics = useCallback(() => {
-    const reqId = post({ type: 'refreshReferenceAnalytics' });
+    const worker = workerRef.current;
+    if (!worker) {
+      const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+      setReferenceStatus('error');
+      setReferenceError(msg);
+      setError(msg);
+      return;
+    }
+    // If a newer coalesced liveConfig is pending OR the worker fell behind after a worker-side
+    // error, flush/resync setLiveConfig directly (computes full fresh reference analytics and
+    // preserves latestLiveReqIdRef without clobbering pendingLiveConfigRef or deadlocking on mismatch!).
+    if (
+      pendingLiveConfigRef.current !== null ||
+      (inFlightLiveReqIdRef.current === null &&
+        workerAcceptedLiveRevRef.current !== liveConfigRevisionRef.current)
+    ) {
+      flushPendingLiveConfigNow();
+      return;
+    }
+    const reqId = nextRequestIdRef.current++;
     inFlightLiveReqIdRef.current = reqId;
     latestLiveReqIdRef.current = reqId;
+    liveReqIdsRef.current.add(reqId);
     setIsLiveUpdating(true);
-  }, [post]);
+    setReferenceStatus('updating');
+    setReferenceError(null);
+    safePostToWorker(
+      {
+        type: 'refreshReferenceAnalytics',
+        expectedLiveConfigRevision: liveConfigRevisionRef.current,
+        requestId: reqId,
+      },
+      worker,
+      workerEpochRef.current
+    );
+  }, [flushPendingLiveConfigNow, safePostToWorker]);
 
   const expPlay = useCallback(() => {
     post({ type: 'expPlay' });
@@ -690,9 +1225,14 @@ export function useSimulationWorker(
 
   const expSetInitialCondition = useCallback(
     (condition: InoculumConditionId) => {
-      post({ type: 'expSetInitialCondition', initialCondition: condition });
+      if (!flushPendingLiveConfigNow()) return;
+      post({
+        type: 'expSetInitialCondition',
+        initialCondition: condition,
+        expectedLiveConfigRevision: liveConfigRevisionRef.current,
+      });
     },
-    [post]
+    [flushPendingLiveConfigNow, post]
   );
 
   const expSetDuration = useCallback(
@@ -710,9 +1250,18 @@ export function useSimulationWorker(
       speedMultiplier?: number;
       autoPlay?: boolean;
     }) => {
+      if (options?.syncFromLive) {
+        if (!flushPendingLiveConfigNow()) return;
+        post({
+          type: 'expReset',
+          ...options,
+          expectedLiveConfigRevision: liveConfigRevisionRef.current,
+        });
+        return;
+      }
       post({ type: 'expReset', ...options });
     },
-    [post]
+    [flushPendingLiveConfigNow, post]
   );
 
   const expReplayProtocol = useCallback(
@@ -739,24 +1288,43 @@ export function useSimulationWorker(
 
   const expApplyIntervention = useCallback(
     (label?: string) => {
-      post({ type: 'expApplyIntervention', ...(label ? { label } : {}) });
+      if (!flushPendingLiveConfigNow()) return;
+      post({
+        type: 'expApplyIntervention',
+        ...(label ? { label } : {}),
+        expectedLiveConfigRevision: liveConfigRevisionRef.current,
+      });
     },
-    [post]
+    [flushPendingLiveConfigNow, post]
   );
 
   const runQuickPairCompare = useCallback(
     (
       onResult: (result: QuickPairComparisonResult) => void,
-      options?: { days?: number; mode?: 'reference' | 'experiment' }
+      options?: { days?: number; mode?: 'reference' | 'experiment' },
+      onError?: (message: string) => void
     ) => {
-      const reqId = post({
-        type: 'runQuickPairCompare',
-        days: options?.days,
-        mode: options?.mode ?? 'reference',
-      });
-      quickPairCallbacksRef.current.set(reqId, onResult);
+      const worker = workerRef.current;
+      if (!worker) {
+        const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+        setError(msg);
+        onError?.(msg);
+        return;
+      }
+      const reqId = nextRequestIdRef.current++;
+      quickPairCallbacksRef.current.set(reqId, { onResult, onError });
+      safePostToWorker(
+        {
+          type: 'runQuickPairCompare',
+          days: options?.days,
+          mode: options?.mode ?? 'reference',
+          requestId: reqId,
+        },
+        worker,
+        workerEpochRef.current
+      );
     },
-    [post]
+    [safePostToWorker]
   );
 
   const runMatchedMaterialCompare = useCallback(
@@ -769,21 +1337,49 @@ export function useSimulationWorker(
       onResult: (result: MatchedMaterialCompareResult) => void,
       onError?: (message: string) => void
     ): number => {
-      const reqId = post({
-        type: 'runMatchedMaterialCompare',
-        kind: options.kind,
-        compareMaterialId: options.compareMaterialId,
-        baseMaterialId: options.baseMaterialId,
-      });
+      if (!workerRef.current) {
+        const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+        setError(msg);
+        onError?.(msg);
+        return -1;
+      }
+      if (!flushPendingLiveConfigNow()) {
+        const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+        onError?.(msg);
+        return -1;
+      }
+      const worker = workerRef.current;
+      if (!worker) {
+        const msg = lastFatalErrorRef.current ?? WORKER_UNAVAILABLE_MESSAGE;
+        onError?.(msg);
+        return -1;
+      }
+      const reqId = nextRequestIdRef.current++;
       matchedCompareCallbacksRef.current.set(reqId, { onResult, onError });
-      return reqId;
+      const ok = safePostToWorker(
+        {
+          type: 'runMatchedMaterialCompare',
+          kind: options.kind,
+          compareMaterialId: options.compareMaterialId,
+          baseMaterialId: options.baseMaterialId,
+          expectedLiveConfigRevision: liveConfigRevisionRef.current,
+          requestId: reqId,
+        },
+        worker,
+        workerEpochRef.current
+      );
+      return ok ? reqId : -1;
     },
-    [post]
+    [flushPendingLiveConfigNow, safePostToWorker]
   );
 
   const terminateCalibrationWorker = useCallback(() => {
     if (calibrationWorkerRef.current) {
-      calibrationWorkerRef.current.terminate();
+      try {
+        calibrationWorkerRef.current.terminate();
+      } catch {
+        // ignore
+      }
       calibrationWorkerRef.current = null;
     }
     activeCalibrationReqIdRef.current = null;
@@ -813,39 +1409,69 @@ export function useSimulationWorker(
       activeCalibrationReqIdRef.current = reqId;
       calibrationCallbacksRef.current.set(reqId, { onResult, onError, onProgress });
 
-      const calWorker = new Worker(new URL('./compute.worker.ts', import.meta.url), {
-        type: 'module',
-      });
+      let settled = false;
+      const failOnce = (message: string) => {
+        if (settled || activeCalibrationReqIdRef.current !== reqId) return;
+        settled = true;
+        const entry = calibrationCallbacksRef.current.get(reqId);
+        calibrationCallbacksRef.current.delete(reqId);
+        terminateCalibrationWorker();
+        entry?.onError?.(message);
+      };
+
+      let calWorker: Worker;
+      try {
+        calWorker = new Worker(new URL('./compute.worker.ts', import.meta.url), {
+          type: 'module',
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? `Failed to start calibration worker: ${err.message}`
+            : 'Failed to start calibration worker';
+        failOnce(msg);
+        return reqId;
+      }
+
       calibrationWorkerRef.current = calWorker;
 
       calWorker.onmessage = (event: MessageEvent<ComputeWorkerMessage>) => {
+        if (
+          settled ||
+          calibrationWorkerRef.current !== calWorker ||
+          activeCalibrationReqIdRef.current !== reqId
+        ) {
+          return;
+        }
         const msg = event.data;
-        if (msg.jobId !== reqId || activeCalibrationReqIdRef.current !== reqId) return;
+        if (msg.jobId !== reqId) return;
         const entry = calibrationCallbacksRef.current.get(reqId);
         if (!entry) return;
 
         if (msg.type === 'calibrationProgress') {
           entry.onProgress?.(msg.progress);
         } else if (msg.type === 'calibrationResult') {
+          settled = true;
           calibrationCallbacksRef.current.delete(reqId);
           terminateCalibrationWorker();
           entry.onResult(msg.report);
         } else if (msg.type === 'error') {
-          calibrationCallbacksRef.current.delete(reqId);
-          terminateCalibrationWorker();
-          entry.onError?.(msg.message);
+          failOnce(msg.message);
         } else if (msg.type === 'cancelled') {
+          settled = true;
           calibrationCallbacksRef.current.delete(reqId);
           terminateCalibrationWorker();
         }
       };
 
       calWorker.onerror = (ev) => {
-        if (activeCalibrationReqIdRef.current !== reqId) return;
-        const entry = calibrationCallbacksRef.current.get(reqId);
-        calibrationCallbacksRef.current.delete(reqId);
-        terminateCalibrationWorker();
-        entry?.onError?.(ev.message || 'Calibration worker error');
+        if (calibrationWorkerRef.current !== calWorker) return;
+        failOnce(ev.message || 'Calibration worker error');
+      };
+
+      calWorker.onmessageerror = () => {
+        if (calibrationWorkerRef.current !== calWorker) return;
+        failOnce('Calibration worker message deserialization error');
       };
 
       const cmd: ComputeWorkerCommand = {
@@ -857,7 +1483,15 @@ export function useSimulationWorker(
         splitStrategy: options.splitStrategy,
         autoDropJLimO2: options.autoDropJLimO2,
       };
-      calWorker.postMessage(cmd);
+      try {
+        calWorker.postMessage(cmd);
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? `Calibration worker postMessage failed: ${err.message}`
+            : 'Calibration worker postMessage failed';
+        failOnce(msg);
+      }
       return reqId;
     },
     [terminateCalibrationWorker]
@@ -883,10 +1517,25 @@ export function useSimulationWorker(
     [liveConfig, experiment.config]
   );
 
+  const resolvedLiveConfig = reference.config;
+  const canSaveReference =
+    workerHealth === 'healthy' &&
+    referenceStatus === 'ready' &&
+    !isLiveUpdating &&
+    referenceError === null &&
+    reference.liveConfigRevision === liveConfigRevision;
+
   return useMemo(
     () => ({
       liveConfig,
+      liveConfigRevision,
+      resolvedLiveConfig,
       reference,
+      referenceStatus,
+      referenceError,
+      canSaveReference,
+      workerHealth,
+      restartWorker,
       experiment,
       configDiff,
       isLiveUpdating,
@@ -912,7 +1561,14 @@ export function useSimulationWorker(
     }),
     [
       liveConfig,
+      liveConfigRevision,
+      resolvedLiveConfig,
       reference,
+      referenceStatus,
+      referenceError,
+      canSaveReference,
+      workerHealth,
+      restartWorker,
       experiment,
       configDiff,
       isLiveUpdating,

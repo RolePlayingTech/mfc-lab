@@ -1,7 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import ReactReconciler from 'react-reconciler';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import { cloneConfig } from '../../src/simulation/engine.ts';
+import {
+  buildProtocolManifest,
+  replayProtocolDeterministic,
+} from '../../src/simulation/protocolManifest.ts';
+import { runSweep1D, type Sweep1DRequest } from '../../src/simulation/sweeps.ts';
 import type { SimulationConfig } from '../../src/simulation/types.ts';
+import type { ComputeWorkerCommand, ComputeWorkerMessage } from '../../src/worker/compute.worker.ts';
 import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
+import { useComputeWorker } from '../../src/worker/useComputeWorker.ts';
+import { useSimulationWorker } from '../../src/worker/useSimulationWorker.ts';
 
 describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', () => {
   let posted: WorkerMessage[];
@@ -328,5 +339,997 @@ describe('Dual-Domain Simulation Web Worker protocol & Issue #1/#2 invariants', 
     const errMsg = lastByType('error');
     expect(errMsg).toBeDefined();
     expect(errMsg?.message).toContain('incompatible');
+  });
+
+  it('Issue #30 worker barrier: rejects live-consuming commands when expectedLiveConfigRevision does not match worker revision', () => {
+    // Worker starts at revision 1 after init
+    dispatch({
+      type: 'updateLiveConfig',
+      patch: { externalResistanceOhm: 310 },
+      liveConfigRevision: 2,
+      requestId: 50,
+    });
+    const ref2 = lastByType('referenceResult')?.reference;
+    expect(ref2?.liveConfigRevision).toBe(2);
+
+    // Mismatched expectedLiveConfigRevision must error without mutating experiment or returning stale compare
+    posted.length = 0;
+    dispatch({
+      type: 'expReset',
+      syncFromLive: true,
+      expectedLiveConfigRevision: 5,
+      requestId: 51,
+    });
+    expect(lastByType('error')?.message).toContain('liveConfigRevision mismatch');
+    expect(lastByType('experimentSnapshot')).toBeUndefined();
+
+    posted.length = 0;
+    dispatch({
+      type: 'expApplyIntervention',
+      expectedLiveConfigRevision: 5,
+      requestId: 52,
+    });
+    expect(lastByType('error')?.message).toContain('liveConfigRevision mismatch');
+    expect(lastByType('experimentSnapshot')).toBeUndefined();
+
+    posted.length = 0;
+    dispatch({
+      type: 'runMatchedMaterialCompare',
+      kind: 'anode',
+      compareMaterialId: 'carbon-felt',
+      expectedLiveConfigRevision: 5,
+      requestId: 53,
+    });
+    expect(lastByType('error')?.message).toContain('liveConfigRevision mismatch');
+    expect(lastByType('matchedMaterialCompareResult')).toBeUndefined();
+
+    posted.length = 0;
+    dispatch({
+      type: 'refreshReferenceAnalytics',
+      expectedLiveConfigRevision: 5,
+      requestId: 54,
+    });
+    expect(lastByType('error')?.message).toContain('liveConfigRevision mismatch');
+    expect(lastByType('referenceResult')).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// Headless React 18 Hook Harness + Deterministic Delayed Worker Harness
+// ============================================================================
+
+const noop = () => {};
+type TestHostConfig = ReactReconciler.HostConfig<
+  string,
+  Record<string, unknown>,
+  Record<string, unknown>,
+  Record<string, unknown>,
+  Record<string, unknown>,
+  never,
+  never,
+  Record<string, unknown>,
+  Record<string, unknown>,
+  null,
+  never,
+  ReturnType<typeof setTimeout>,
+  number
+> & {
+  getCurrentEventPriority: () => number;
+  supportsMicrotasks: boolean;
+  scheduleMicrotask: (fn: () => void) => void;
+  now: () => number;
+  getInstanceFromNode: () => null;
+  beforeActiveInstanceBlur: () => void;
+  afterActiveInstanceBlur: () => void;
+  prepareScopeUpdate: () => void;
+  getInstanceFromScope: () => null;
+  detachDeletedInstance: () => void;
+};
+
+const testHostConfig: TestHostConfig = {
+  supportsMutation: true,
+  supportsPersistence: false,
+  supportsHydration: false,
+  supportsMicrotasks: true,
+  scheduleMicrotask: queueMicrotask,
+  isPrimaryRenderer: false,
+  now: Date.now,
+  createInstance: () => ({}),
+  createTextInstance: () => ({}),
+  appendInitialChild: noop,
+  appendChild: noop,
+  appendChildToContainer: noop,
+  insertBefore: noop,
+  insertInContainerBefore: noop,
+  removeChild: noop,
+  removeChildFromContainer: noop,
+  finalizeInitialChildren: () => false,
+  prepareUpdate: () => null,
+  commitUpdate: noop,
+  commitTextUpdate: noop,
+  commitMount: noop,
+  shouldSetTextContent: () => false,
+  getRootHostContext: () => ({}),
+  getChildHostContext: () => ({}),
+  getPublicInstance: (inst) => inst,
+  prepareForCommit: () => null,
+  resetAfterCommit: noop,
+  preparePortalMount: noop,
+  clearContainer: noop,
+  scheduleTimeout: setTimeout,
+  cancelTimeout: clearTimeout,
+  noTimeout: -1,
+  getCurrentEventPriority: () => 16,
+  getInstanceFromNode: () => null,
+  beforeActiveInstanceBlur: noop,
+  afterActiveInstanceBlur: noop,
+  prepareScopeUpdate: noop,
+  getInstanceFromScope: () => null,
+  detachDeletedInstance: noop,
+};
+
+const testReconciler = ReactReconciler(testHostConfig);
+
+interface MountedHook<T> {
+  readonly current: () => T;
+  readonly act: (fn: () => void) => void;
+  readonly flush: () => void;
+  readonly unmount: () => void;
+}
+
+function mountHook<T>(useHook: () => T): MountedHook<T> {
+  let latest: T;
+  function Harness() {
+    latest = useHook();
+    return null;
+  }
+  const container: Record<string, unknown> = {};
+  const root = testReconciler.createContainer(
+    container,
+    0,
+    null,
+    false,
+    null,
+    '',
+    () => {},
+    null
+  );
+  const flush = () => {
+    testReconciler.flushPassiveEffects();
+  };
+  testReconciler.flushSync(() => {
+    testReconciler.updateContainer(createElement(Harness), root, null, null);
+  }, undefined);
+  flush();
+
+  return {
+    current: () => latest,
+    act: (fn: () => void) => {
+      testReconciler.flushSync(() => {
+        fn();
+      }, undefined);
+      flush();
+    },
+    flush,
+    unmount: () => {
+      testReconciler.flushSync(() => {
+        testReconciler.updateContainer(null, root, null, null);
+      }, undefined);
+      flush();
+    },
+  };
+}
+
+class DelayedSimWorker {
+  onmessage: ((ev: MessageEvent<WorkerMessage>) => void) | null = null;
+  onerror: ((ev: ErrorEvent) => void) | null = null;
+  onmessageerror: ((ev: MessageEvent) => void) | null = null;
+  terminated = false;
+  readonly queue: WorkerCommand[] = [];
+  throwOnNextPost: Error | null = null;
+  failNextMatchingCmd: {
+    predicate: (cmd: WorkerCommand) => boolean;
+    message: string;
+  } | null = null;
+  private workerOnMessage: ((ev: MessageEvent<WorkerCommand>) => void) | null = null;
+  private readonly outbox: WorkerMessage[] = [];
+  private readonly readyPromise: Promise<void>;
+
+  constructor() {
+    this.readyPromise = this.bootWorkerKernel();
+  }
+
+  private async bootWorkerKernel(): Promise<void> {
+    vi.resetModules();
+    const mockSelf: {
+      onmessage: ((ev: MessageEvent<WorkerCommand>) => void) | null;
+      postMessage: (msg: WorkerMessage) => void;
+    } = {
+      onmessage: null,
+      postMessage: (msg: WorkerMessage) => {
+        this.outbox.push(msg);
+      },
+    };
+    vi.stubGlobal('self', mockSelf);
+    await import('../../src/worker/simulation.worker.ts');
+    this.workerOnMessage = mockSelf.onmessage;
+  }
+
+  async ready(): Promise<void> {
+    await this.readyPromise;
+  }
+
+  postMessage(cmd: WorkerCommand): void {
+    if (this.throwOnNextPost) {
+      const err = this.throwOnNextPost;
+      this.throwOnNextPost = null;
+      throw err;
+    }
+    this.queue.push(cmd);
+  }
+
+  terminate(): void {
+    this.terminated = true;
+    this.queue.length = 0;
+  }
+
+  stepOne(act: (fn: () => void) => void): boolean {
+    if (this.terminated || this.queue.length === 0) return false;
+    const cmd = this.queue.shift()!;
+    if (this.failNextMatchingCmd && this.failNextMatchingCmd.predicate(cmd)) {
+      const errMsg = this.failNextMatchingCmd.message;
+      this.failNextMatchingCmd = null;
+      act(() => {
+        this.onmessage?.({
+          data: { type: 'error', message: errMsg, requestId: cmd.requestId ?? 0 },
+        } as MessageEvent<WorkerMessage>);
+      });
+      return true;
+    }
+    this.outbox.length = 0;
+    this.workerOnMessage?.({ data: cmd } as MessageEvent<WorkerCommand>);
+    const replies = [...this.outbox];
+    this.outbox.length = 0;
+    for (const msg of replies) {
+      act(() => {
+        this.onmessage?.({ data: msg } as MessageEvent<WorkerMessage>);
+      });
+    }
+    return true;
+  }
+
+  drainAll(act: (fn: () => void) => void): number {
+    let steps = 0;
+    while (this.stepOne(act)) {
+      steps += 1;
+      if (steps > 200) throw new Error('DelayedSimWorker drainAll exceeded safety limit');
+    }
+    return steps;
+  }
+
+  emitFatalError(message: string, act: (fn: () => void) => void): void {
+    act(() => {
+      this.onerror?.({ message } as ErrorEvent);
+    });
+  }
+
+  emitMessageError(act: (fn: () => void) => void): void {
+    act(() => {
+      this.onmessageerror?.({} as MessageEvent);
+    });
+  }
+
+  injectLateMessage(msg: WorkerMessage, act: (fn: () => void) => void): void {
+    act(() => {
+      this.onmessage?.({ data: msg } as MessageEvent<WorkerMessage>);
+    });
+  }
+}
+
+describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pairing & fatal recovery', () => {
+  let spawnedSimWorkers: DelayedSimWorker[];
+  let nextConstructError: Error | null;
+
+  beforeEach(() => {
+    spawnedSimWorkers = [];
+    nextConstructError = null;
+    class MockWorker {
+      constructor() {
+        if (nextConstructError) {
+          const err = nextConstructError;
+          nextConstructError = null;
+          throw err;
+        }
+        const inst = new DelayedSimWorker();
+        spawnedSimWorkers.push(inst);
+        return inst;
+      }
+    }
+    vi.stubGlobal('Worker', MockWorker);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('Issue #30: A/B/C rapid edits + expApplyIntervention binds to exact B (never stale A) and preserves export/replay', async () => {
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      const w = spawnedSimWorkers[0];
+      await w.ready();
+
+      // Before init completes, canSaveReference MUST be false and referenceStatus === 'updating'
+      expect(hook.current().referenceStatus).toBe('updating');
+      expect(hook.current().canSaveReference).toBe(false);
+
+      // Complete init
+      w.drainAll(hook.act);
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().canSaveReference).toBe(true);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(150);
+
+      // Advance experiment to Day 5 (frozen at 150 Ω)
+      hook.act(() => {
+        hook.current().expSeek(5 * 86400);
+      });
+      w.drainAll(hook.act);
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(5 * 86400, 6);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(150);
+
+      // Rapid sequence while worker is completely delayed (ZERO responses processed yet!):
+      // 1. Edit A (300 Ω) -> dispatched in flight
+      // 2. Edit B (520 Ω) -> coalesced in pendingLiveConfigRef
+      // 3. expApplyIntervention('Step to B=520') -> MUST flush B first with barrier revision!
+      // 4. Edit C (750 Ω) -> coalesced after the intervention!
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 300 });
+        hook.current().updateLiveConfig({ externalResistanceOhm: 520 });
+      });
+
+      // Atomic pairing check: liveConfig is ahead (520 Ω), resolvedLiveConfig is still 150 Ω paired with reference.snapshot!
+      expect(hook.current().liveConfig.externalResistanceOhm).toBe(520);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(150);
+      expect(hook.current().reference.config.externalResistanceOhm).toBe(150);
+      expect(hook.current().referenceStatus).toBe('updating');
+      expect(hook.current().canSaveReference).toBe(false);
+
+      hook.act(() => {
+        hook.current().expApplyIntervention('Step to B=520');
+        hook.current().updateLiveConfig({ externalResistanceOhm: 750 });
+      });
+
+      // Now process delayed worker commands one by one
+      w.drainAll(hook.act);
+
+      const finalCtrl = hook.current();
+      // Live domain settled on exact Edit C (750 Ω)
+      expect(finalCtrl.liveConfig.externalResistanceOhm).toBe(750);
+      expect(finalCtrl.resolvedLiveConfig.externalResistanceOhm).toBe(750);
+      expect(finalCtrl.reference.config.externalResistanceOhm).toBe(750);
+      expect(finalCtrl.reference.liveConfigRevision).toBe(finalCtrl.liveConfigRevision);
+      expect(finalCtrl.referenceStatus).toBe('ready');
+      expect(finalCtrl.canSaveReference).toBe(true);
+      expect(finalCtrl.error).toBeNull();
+
+      // Experiment intervention bound to exact Edit B (520 Ω), NEVER stale A (300 Ω)!
+      expect(finalCtrl.experiment.config.externalResistanceOhm).toBe(520);
+      expect(finalCtrl.experiment.events.length).toBe(1);
+      expect(finalCtrl.experiment.events[0].label).toBe('Step to B=520');
+      expect(finalCtrl.experiment.events[0].changes[0].previousValue).toBe(150);
+      expect(finalCtrl.experiment.events[0].changes[0].currentValue).toBe(520);
+
+      // Export & deterministic replay preserves exact 150 -> 520 intervention
+      const exported = buildProtocolManifest({
+        kind: 'experiment_protocol',
+        initialConfig: finalCtrl.experiment.initialConfig,
+        finalConfig: finalCtrl.experiment.config,
+        initialCondition: finalCtrl.experiment.initialCondition,
+        initialState: finalCtrl.experiment.initialState,
+        durationDays: finalCtrl.experiment.durationDays,
+        interventions: finalCtrl.experiment.events,
+        latestSnapshot: finalCtrl.experiment.snapshot,
+        history: finalCtrl.experiment.history,
+      });
+      const replayed = replayProtocolDeterministic({
+        initialConfig: exported.initialConfig,
+        initialCondition: exported.initialCondition,
+        initialState: exported.initialState,
+        interventions: exported.interventions,
+        targetTimeS: 7 * 86400,
+        maxTimeS: exported.durationDays * 86400,
+      });
+      expect(replayed.activeConfig.externalResistanceOhm).toBe(520);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it('Issue #30 (+ #6): rapid A/B/C edits + expReset(syncFromLive), runMatchedMaterialCompare, refreshReferenceAnalytics, topology switch & L0/L2', async () => {
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      const w = spawnedSimWorkers[0];
+      await w.ready();
+      w.drainAll(hook.act);
+
+      // 1. Rapid A (in flight) -> B (coalesced, H-Cell L0 @ 410 Ω) -> expReset(syncFromLive: true)
+      const hcellL0: SimulationConfig = {
+        ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+        fidelity: 'L0',
+        externalResistanceOhm: 410,
+      };
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 290 });
+        hook.current().setLiveConfig(hcellL0);
+        hook.current().expReset({ syncFromLive: true, initialCondition: 'partial', durationDays: 14 });
+      });
+      w.drainAll(hook.act);
+      expect(hook.current().experiment.config.topology).toBe('dual-chamber-hcell');
+      expect(hook.current().experiment.config.fidelity).toBe('L0');
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(410);
+      expect(hook.current().experiment.initialCondition).toBe('partial');
+      expect(hook.current().experiment.durationDays).toBe(14);
+
+      // 2. Rapid A (in flight) -> invalid edit (rejected cleanly without advancing revision) -> B (Air-Cathode L2 felt @ 610 Ω) -> runMatchedMaterialCompare
+      const airL2: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        fidelity: 'L2',
+        anodeMaterialId: 'carbon-felt',
+        anodeThicknessM: 0.008,
+        externalResistanceOhm: 610,
+      };
+      let compareResultResistance: number | null = null;
+      let compareErr: string | null = null;
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 333 });
+        // Invalid edit must be rejected without corrupting pending or liveConfigRevision
+        hook.current().updateLiveConfig({ externalResistanceOhm: -50 });
+        hook.current().setLiveConfig(airL2);
+        hook.current().runMatchedMaterialCompare(
+          { kind: 'anode', compareMaterialId: 'graphite-brush' },
+          (res) => {
+            compareResultResistance = res.sideA.config.externalResistanceOhm;
+          },
+          (msg) => {
+            compareErr = msg;
+          }
+        );
+      });
+      w.drainAll(hook.act);
+      expect(compareErr).toBeNull();
+      expect(compareResultResistance).toBe(610);
+      expect(hook.current().resolvedLiveConfig.fidelity).toBe('L2');
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(610);
+
+      // 3. Rapid A (in flight) -> B (coalesced @ 820 Ω) -> refreshReferenceAnalytics MUST NOT clobber pending B!
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 240 });
+        hook.current().updateLiveConfig({ externalResistanceOhm: 820 });
+        hook.current().refreshReferenceAnalytics();
+      });
+      w.drainAll(hook.act);
+      expect(hook.current().reference.config.externalResistanceOhm).toBe(820);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(820);
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().canSaveReference).toBe(true);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it('Issue #32: handles fatal onerror/onmessageerror/postMessage/constructor errors with single-fire callbacks, stale-save guard, and restartWorker() preserving Band 2 history', async () => {
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      const w1 = spawnedSimWorkers[0];
+      await w1.ready();
+      w1.drainAll(hook.act);
+
+      // Build non-trivial Band 2 history (Day 6 + logged intervention at Day 3)
+      hook.act(() => {
+        hook.current().expSeek(3 * 86400);
+      });
+      w1.drainAll(hook.act);
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 360 });
+        hook.current().expApplyIntervention('Day 3 step');
+      });
+      w1.drainAll(hook.act);
+      hook.act(() => {
+        hook.current().expSeek(6 * 86400);
+      });
+      w1.drainAll(hook.act);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+
+      // Start an in-flight live edit (480 Ω) and a matched compare, then crash worker TWICE
+      let compareErrorCount = 0;
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 480 });
+        hook.current().runMatchedMaterialCompare(
+          { kind: 'anode', compareMaterialId: 'carbon-felt' },
+          () => {},
+          () => {
+            compareErrorCount += 1;
+          }
+        );
+      });
+
+      w1.emitFatalError('Simulated worker crash', hook.act);
+      // Duplicate fatal event and late message from dead worker must NOT double-fire or overwrite state!
+      w1.emitFatalError('Second duplicate crash', hook.act);
+      w1.injectLateMessage(
+        {
+          type: 'referenceResult',
+          reference: { ...hook.current().reference, generation: 999 },
+          requestId: 999,
+        },
+        hook.act
+      );
+
+      expect(w1.terminated).toBe(true);
+      expect(compareErrorCount).toBe(1);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().referenceStatus).toBe('error');
+      expect(hook.current().referenceError).toContain('Simulated worker crash');
+      expect(hook.current().isLiveUpdating).toBe(false);
+      // CRITICAL Issue #32 guard: stale reference MUST NOT be saveable even though isLiveUpdating is false!
+      expect(hook.current().canSaveReference).toBe(false);
+
+      // Calling compare while dead must fail cleanly ONCE without hanging
+      let deadCompareErrCount = 0;
+      hook.act(() => {
+        hook.current().runMatchedMaterialCompare(
+          { kind: 'anode', compareMaterialId: 'carbon-felt' },
+          () => {},
+          () => {
+            deadCompareErrCount += 1;
+          }
+        );
+      });
+      expect(deadCompareErrCount).toBe(1);
+
+      // Restart worker -> step ONLY `init` first and verify Band 2 does NOT flash to t=0!
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      expect(spawnedSimWorkers.length).toBe(2);
+      const w2 = spawnedSimWorkers[1];
+      await w2.ready();
+
+      // Step 1 processes `init` only (worker emits intermediate blank t=0 experimentSnapshot)
+      w2.stepOne(hook.act);
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+
+      // Crash w2 MID-RECOVERY (after `init`, BEFORE `expLoadProtocolManifest`/`expSeek` execute!)
+      w2.emitFatalError('Mid-recovery crash', hook.act);
+      expect(w2.terminated).toBe(true);
+      expect(hook.current().workerHealth).toBe('fatal');
+      // Preserved Day 6 + Day 3 intervention must STILL be intact!
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+
+      // Second restart recovers BOTH liveConfig (480 Ω) AND Day 6 + Day 3 intervention cleanly!
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      expect(spawnedSimWorkers.length).toBe(3);
+      const w3 = spawnedSimWorkers[2];
+      await w3.ready();
+      w3.drainAll(hook.act);
+
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().referenceError).toBeNull();
+      expect(hook.current().canSaveReference).toBe(true);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(480);
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+
+      // Inject postMessage throw on w3 -> terminates w3, fires callback strictly once, marks fatal
+      let postThrowErrCount = 0;
+      w3.throwOnNextPost = new Error('DataCloneError mock');
+      hook.act(() => {
+        hook.current().runMatchedMaterialCompare(
+          { kind: 'cathode', compareMaterialId: 'mno2' },
+          () => {},
+          () => {
+            postThrowErrCount += 1;
+          }
+        );
+      });
+      expect(w3.terminated).toBe(true);
+      expect(postThrowErrCount).toBe(1);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().canSaveReference).toBe(false);
+
+      // Inject constructor throw during restart -> stays fatal without uncaught exception
+      nextConstructError = new Error('CSP blocked Worker script');
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().referenceError).toContain('CSP blocked Worker script');
+      expect(hook.current().canSaveReference).toBe(false);
+
+      // Recover cleanly once constructor succeeds
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      const w4 = spawnedSimWorkers[3];
+      await w4.ready();
+      w4.drainAll(hook.act);
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().canSaveReference).toBe(true);
+
+      // Inject messageerror on w4 -> terminates dead worker, fires callback once, marks fatal
+      let msgErrCount = 0;
+      hook.act(() => {
+        hook.current().runMatchedMaterialCompare(
+          { kind: 'anode', compareMaterialId: 'carbon-felt' },
+          () => {},
+          () => {
+            msgErrCount += 1;
+          }
+        );
+      });
+      w4.emitMessageError(hook.act);
+      expect(w4.terminated).toBe(true);
+      expect(msgErrCount).toBe(1);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().canSaveReference).toBe(false);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it('Issue #30/#32: recovers cleanly from worker-side setLiveConfig error via refreshReferenceAnalytics/compare without revision deadlock, and isolates non-live errors from in-flight live solves', async () => {
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      const w = spawnedSimWorkers[0];
+      await w.ready();
+      w.drainAll(hook.act);
+      expect(hook.current().canSaveReference).toBe(true);
+
+      // 1. Inject a worker-side error on setLiveConfig(440 Ω): worker stays at rev=1, main is at rev=2
+      w.failNextMatchingCmd = {
+        predicate: (cmd) => cmd.type === 'setLiveConfig',
+        message: 'Transient worker-side solver error',
+      };
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 440 });
+      });
+      w.drainAll(hook.act);
+
+      expect(hook.current().workerHealth).toBe('degraded');
+      expect(hook.current().referenceStatus).toBe('error');
+      expect(hook.current().referenceError).toContain('Transient worker-side solver error');
+      expect(hook.current().canSaveReference).toBe(false);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(150);
+
+      // Calling refreshReferenceAnalytics MUST resync setLiveConfig(440 Ω, rev=2) instead of deadlocking!
+      hook.act(() => {
+        hook.current().refreshReferenceAnalytics();
+      });
+      w.drainAll(hook.act);
+
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().referenceError).toBeNull();
+      expect(hook.current().canSaveReference).toBe(true);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(440);
+
+      // 2. Inject another worker-side error on setLiveConfig(580 Ω), then call runMatchedMaterialCompare
+      w.failNextMatchingCmd = {
+        predicate: (cmd) => cmd.type === 'setLiveConfig',
+        message: 'Transient error #2',
+      };
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 580 });
+      });
+      w.drainAll(hook.act);
+      expect(hook.current().referenceStatus).toBe('error');
+
+      let compareResistance: number | null = null;
+      let compareError: string | null = null;
+      hook.act(() => {
+        hook.current().runMatchedMaterialCompare(
+          { kind: 'anode', compareMaterialId: 'carbon-felt' },
+          (res) => {
+            compareResistance = res.sideA.config.externalResistanceOhm;
+          },
+          (msg) => {
+            compareError = msg;
+          }
+        );
+      });
+      w.drainAll(hook.act);
+      expect(compareError).toBeNull();
+      expect(compareResistance).toBe(580);
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().canSaveReference).toBe(true);
+
+      // 3. Non-live error while a live setLiveConfig is in flight must NOT clear isLiveUpdating prematurely
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 640 });
+      });
+      // Inject an out-of-band non-live error with a higher requestId before the live solve completes
+      w.injectLateMessage(
+        { type: 'error', message: 'Non-live expStep error', requestId: 9999 },
+        hook.act
+      );
+      expect(hook.current().isLiveUpdating).toBe(true);
+      expect(hook.current().referenceStatus).toBe('updating');
+
+      w.drainAll(hook.act);
+      expect(hook.current().isLiveUpdating).toBe(false);
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(640);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it('Issue #32: handles initial-mount Worker constructor throw (startup/CSP failure) cleanly and recovers via restartWorker()', async () => {
+    nextConstructError = new Error('Initial CSP Worker startup blocked');
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      // Flush effect microtask scheduled on constructor failure
+      await Promise.resolve();
+      hook.flush();
+
+      expect(spawnedSimWorkers.length).toBe(0);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().referenceStatus).toBe('error');
+      expect(hook.current().referenceError).toContain('Initial CSP Worker startup blocked');
+      expect(hook.current().canSaveReference).toBe(false);
+
+      // Recovery via restartWorker() spawns fresh worker and brings reference to ready
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      expect(spawnedSimWorkers.length).toBe(1);
+      const w = spawnedSimWorkers[0];
+      await w.ready();
+      w.drainAll(hook.act);
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().canSaveReference).toBe(true);
+    } finally {
+      hook.unmount();
+    }
+  });
+});
+
+class MockComputeWorkerInstance {
+  onmessage: ((ev: MessageEvent<ComputeWorkerMessage>) => void) | null = null;
+  onerror: ((ev: ErrorEvent) => void) | null = null;
+  onmessageerror: ((ev: MessageEvent) => void) | null = null;
+  terminated = false;
+  readonly sent: ComputeWorkerCommand[] = [];
+  throwOnNextPost: Error | null = null;
+
+  postMessage(cmd: ComputeWorkerCommand): void {
+    if (this.throwOnNextPost) {
+      const err = this.throwOnNextPost;
+      this.throwOnNextPost = null;
+      throw err;
+    }
+    this.sent.push(cmd);
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+describe('Issue #32 — useComputeWorker fatal recovery & compute.worker.ts bounded cancellation', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('terminates dead compute worker on onerror/postMessage/constructor throws, fires onError once, and spawns a fresh worker on retry or restartWorker()', () => {
+    const instances: MockComputeWorkerInstance[] = [];
+    let nextConstructErr: Error | null = null;
+
+    class MockComputeWorker {
+      constructor() {
+        if (nextConstructErr) {
+          const err = nextConstructErr;
+          nextConstructErr = null;
+          throw err;
+        }
+        const inst = new MockComputeWorkerInstance();
+        instances.push(inst);
+        return inst;
+      }
+    }
+    vi.stubGlobal('Worker', MockComputeWorker);
+
+    const hook = mountHook(() => useComputeWorker());
+    try {
+      const dummyReq: Sweep1DRequest<'externalResistanceOhm'> = {
+        baseConfig: AIR_CATHODE_MFC_PRESET,
+        parameterId: 'externalResistanceOhm',
+        min: 50,
+        max: 500,
+        steps: 2,
+        spacing: 'linear',
+        mode: 'reference',
+      };
+      const genuineSweepResult = runSweep1D(dummyReq);
+
+      // 1. Constructor throw -> single-fire onError, workerHealth === 'fatal', busy === false
+      nextConstructErr = new Error('CSP compute worker load failed');
+      let errCount1 = 0;
+      hook.act(() => {
+        hook.current().runSweep1D(dummyReq, () => {}, () => {
+          errCount1 += 1;
+        });
+      });
+      expect(errCount1).toBe(1);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().busy).toBe(false);
+      expect(instances.length).toBe(0);
+
+      // 2. Retry spawns worker #1; trigger double onerror + late result -> terminate called, onError fires ONCE
+      let errCount2 = 0;
+      let resCount2 = 0;
+      hook.act(() => {
+        hook.current().runSweep1D(
+          dummyReq,
+          () => {
+            resCount2 += 1;
+          },
+          () => {
+            errCount2 += 1;
+          }
+        );
+      });
+      expect(instances.length).toBe(1);
+      const w1 = instances[0];
+      expect(hook.current().busy).toBe(true);
+
+      hook.act(() => {
+        w1.onerror?.({ message: 'Compute worker crashed' } as ErrorEvent);
+        w1.onerror?.({ message: 'Duplicate crash' } as ErrorEvent);
+        w1.onmessage?.({
+          data: { type: 'result', jobId: 2, kind: 'sweep1d', result: genuineSweepResult },
+        } as MessageEvent<ComputeWorkerMessage>);
+      });
+      expect(w1.terminated).toBe(true);
+      expect(errCount2).toBe(1);
+      expect(resCount2).toBe(0);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().busy).toBe(false);
+
+      // 3. Explicit restartWorker() spawns brand-new worker #2 (NEVER reuses dead w1!)
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      expect(instances.length).toBe(2);
+      const w2 = instances[1];
+      expect(w2).not.toBe(w1);
+      expect(hook.current().workerHealth).toBe('healthy');
+
+      // 4. postMessage throw on w2 -> terminates w2, calls onError ONCE, marks fatal
+      w2.throwOnNextPost = new Error('Clone failure');
+      let errCount3 = 0;
+      hook.act(() => {
+        hook.current().runSweep1D(dummyReq, () => {}, () => {
+          errCount3 += 1;
+        });
+      });
+      expect(w2.terminated).toBe(true);
+      expect(errCount3).toBe(1);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().busy).toBe(false);
+
+      // 5. Next dispatch automatically creates fresh worker #3 and resolves cleanly
+      let resCount4 = 0;
+      let jobId4 = 0;
+      hook.act(() => {
+        jobId4 = hook.current().runSweep1D(dummyReq, () => {
+          resCount4 += 1;
+        });
+      });
+      expect(instances.length).toBe(3);
+      const w3 = instances[2];
+      hook.act(() => {
+        w3.onmessage?.({
+          data: { type: 'result', jobId: jobId4, kind: 'sweep1d', result: genuineSweepResult },
+        } as MessageEvent<ComputeWorkerMessage>);
+      });
+      expect(resCount4).toBe(1);
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().busy).toBe(false);
+
+      // 6. messageerror on w3 terminates w3, notifies pending callback once, marks fatal
+      let msgErrCount = 0;
+      hook.act(() => {
+        hook.current().runSweep1D(dummyReq, () => {}, () => {
+          msgErrCount += 1;
+        });
+      });
+      hook.act(() => {
+        w3.onmessageerror?.({} as MessageEvent);
+      });
+      expect(w3.terminated).toBe(true);
+      expect(msgErrCount).toBe(1);
+      expect(hook.current().workerHealth).toBe('fatal');
+      expect(hook.current().busy).toBe(false);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it('bounds compute.worker.ts cancelledJobs and prevents tombstone accumulation across repeated completions and unknown cancellations', async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const posted: ComputeWorkerMessage[] = [];
+      const mockSelf: {
+        onmessage: ((ev: MessageEvent<ComputeWorkerCommand>) => void) | null;
+        postMessage: (msg: ComputeWorkerMessage) => void;
+      } = {
+        onmessage: null,
+        postMessage: (msg) => posted.push(msg),
+      };
+      vi.stubGlobal('self', mockSelf);
+      const computeMod = await import('../../src/worker/compute.worker.ts');
+
+      const dispatch = (cmd: ComputeWorkerCommand) => {
+        mockSelf.onmessage?.({ data: cmd } as MessageEvent<ComputeWorkerCommand>);
+      };
+
+      // Simulate 150 ValidationPreview jobs completing followed by React cleanup cancelJob(id)
+      for (let id = 1; id <= 150; id++) {
+        dispatch({
+          type: 'evaluateValidationPreview',
+          jobId: id,
+          request: {
+            config: AIR_CATHODE_MFC_PRESET,
+            isL0: false,
+            activeDataset: null,
+            splitGroups: [],
+            calibrationReport: null,
+            selectedBenchmark: null,
+          },
+        });
+        vi.runAllTimers();
+        // Post-completion cleanup cancellation must NOT accumulate tombstones!
+        dispatch({ type: 'cancelJob', jobId: id });
+      }
+      expect(computeMod.getPendingCancellationCount()).toBe(0);
+
+      // Active job cancellation still aborts immediately with 0 retained tombstones
+      posted.length = 0;
+      dispatch({
+        type: 'evaluateValidationPreview',
+        jobId: 200,
+        request: {
+          config: AIR_CATHODE_MFC_PRESET,
+          isL0: false,
+          activeDataset: null,
+          splitGroups: [],
+          calibrationReport: null,
+          selectedBenchmark: null,
+        },
+      });
+      dispatch({ type: 'cancelJob', jobId: 200 });
+      vi.runAllTimers();
+      expect(posted.some((m) => m.type === 'cancelled' && m.jobId === 200)).toBe(true);
+      expect(posted.some((m) => m.type === 'validationPreviewResult' && m.jobId === 200)).toBe(false);
+      expect(computeMod.getPendingCancellationCount()).toBe(0);
+
+      // Even 200 unseen future cancel IDs stay strictly bounded (<= 64)
+      for (let id = 10_000; id < 10_200; id++) {
+        dispatch({ type: 'cancelJob', jobId: id });
+      }
+      expect(computeMod.getPendingCancellationCount()).toBeLessThanOrEqual(64);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

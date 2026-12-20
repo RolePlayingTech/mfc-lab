@@ -22,6 +22,7 @@ export interface ProtocolI18nDictionary {
   readonly dismissImport: string;
   readonly importInvalidTitle: string;
   readonly importInvalidFallback: string;
+  readonly importUnexpectedError: string;
   readonly importFileTooLarge: string;
   readonly importFileReadFailed: string;
   readonly scopeToggleShow: string;
@@ -56,6 +57,8 @@ export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
     dismissImport: 'Cancel',
     importInvalidTitle: 'Protocol manifest validation failed',
     importInvalidFallback: 'Invalid protocol manifest',
+    importUnexpectedError:
+      'Unexpected error while parsing or validating the protocol manifest. Active experiment was left untouched.',
     importFileTooLarge: 'Protocol file exceeds the 5 MB safety limit.',
     importFileReadFailed: 'Could not read the selected protocol file.',
     scopeToggleShow: 'Show scope',
@@ -89,6 +92,8 @@ export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
     dismissImport: 'Anuluj',
     importInvalidTitle: 'Błąd walidacji manifestu protokołu',
     importInvalidFallback: 'Nieprawidłowy manifest protokołu',
+    importUnexpectedError:
+      'Nieoczekiwany błąd podczas odczytu lub walidacji manifestu protokołu. Aktywny eksperyment pozostał bez zmian.',
     importFileTooLarge: 'Plik protokołu przekracza limit bezpieczeństwa 5 MB.',
     importFileReadFailed: 'Nie udało się odczytać wybranego pliku protokołu.',
     scopeToggleShow: 'Pokaż zakres',
