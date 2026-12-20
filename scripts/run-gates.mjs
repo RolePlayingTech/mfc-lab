@@ -9,15 +9,16 @@
  * retries a failing gate and never marks a skipped or unavailable gate as passed.
  *
  * Usage:
- *   node scripts/run-gates.mjs [--skip-ci] [--mobile] [--xbrowser] [--perf] [--grep <pattern>] [--publish]
+ *   node scripts/run-gates.mjs [--skip-ci] [--mobile|--desktop-only] [--xbrowser] [--perf] [--grep <pattern>] [--publish]
  *     --skip-ci   reuse the installed node_modules instead of `npm ci` (recorded as SKIPPED; blocks full pass)
- *     --mobile    run tablet/mobile Playwright projects (tablet-landscape, tablet-portrait, mobile-portrait, mobile-compact)
+ *     --mobile    explicit full mobile/tablet coverage (default; retained for compatibility)
+ *     --desktop-only  diagnostic run; excludes mobile/tablet, never publishable
  *     --xbrowser  additionally run Playwright Firefox and WebKit projects when installed (marks missing binaries UNAVAILABLE)
  *     --perf      also run `npm run perf:baseline` (writes gate-logs/<stamp>/perf.json)
  *     --grep      forward a Playwright --grep filter (recorded; partial E2E is never a full pass)
- *     --publish   ONLY if every required gate passed on a clean tree: push HEAD to origin under its
- *                 branch name, fast-forward origin/main to HEAD (plain push, never --force; rejected
- *                 unless origin/main is an ancestor of HEAD) and record the remote SHAs afterwards
+ *     --publish   ONLY after all gates pass on a clean, exclusive checkout: atomically push the captured
+ *                 verified SHA to origin/main (and the current branch if applicable), never force,
+ *                 verify exact remote refs and fail if publication is not verified
  *
  * Double-click helper for Windows Explorer: scripts/run-gates.cmd
  */
@@ -27,30 +28,51 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { finished } from 'node:stream/promises';
 
 const args = process.argv.slice(2);
-const has = (flag) => args.includes(flag);
-const argValue = (flag) => {
-  const i = args.indexOf(flag);
-  return i !== -1 && args[i + 1] ? args[i + 1] : null;
-};
+const root = process.cwd();
+const has = (flag) => options.flags.has(flag);
 
-if (has('--help') || has('-h')) {
-  process.stdout.write(
-    [
-      'Usage: node scripts/run-gates.mjs [--skip-ci] [--mobile] [--xbrowser] [--perf] [--grep <pattern>] [--publish]',
-      '  --skip-ci   reuse installed node_modules (recorded as SKIPPED; never a full pass)',
-      '  --mobile    also run Playwright tablet/mobile projects (emulated viewport/touch, NOT physical devices)',
-      '  --xbrowser  also run Playwright --project=firefox and --project=webkit when binaries are installed',
-      '  --perf      also run npm run perf:baseline into gate-logs/<stamp>/perf.json',
-      '  --grep      forward Playwright --grep filter (partial E2E; never a full pass)',
-      '  --publish   fast-forward push clean verified HEAD to origin/main (never --force)',
-    ].join('\n') + '\n'
-  );
-  process.exit(0);
+function parseArgs(argv) {
+  const flags = new Set();
+  const allowed = new Set(['--help', '-h', '--skip-ci', '--mobile', '--desktop-only', '--xbrowser', '--perf', '--grep', '--publish']);
+  let grep = null;
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (!allowed.has(flag)) throw new Error(`Unknown option: ${flag}`);
+    if (flags.has(flag)) throw new Error(`Duplicate option: ${flag}`);
+    flags.add(flag);
+    if (flag === '--grep') {
+      grep = argv[++i];
+      if (!grep || !grep.trim() || grep.startsWith('--')) throw new Error('--grep requires a nonempty pattern');
+    }
+  }
+  if (flags.has('--mobile') && flags.has('--desktop-only')) throw new Error('--mobile and --desktop-only are mutually exclusive');
+  if (flags.has('--publish') && ['--skip-ci', '--grep', '--desktop-only'].some((f) => flags.has(f))) {
+    throw new Error('--publish requires a clean install and all desktop/mobile tests, without a grep filter');
+  }
+  return { flags, grep };
 }
 
-const root = process.cwd();
+let options;
+try {
+  options = parseArgs(args);
+} catch (error) {
+  process.stderr.write(`[gates] ${error.message}\n`);
+  process.exit(2);
+}
+if (has('--help') || has('-h')) {
+  process.stdout.write([
+    'Usage: node scripts/run-gates.mjs [--skip-ci] [--mobile|--desktop-only] [--xbrowser] [--perf] [--grep <pattern>] [--publish]',
+    '  Default: clean install, verify, static/browser smoke, desktop + all four mobile/tablet projects.',
+    '  --skip-ci, --desktop-only, --grep: diagnostic runs; never a full pass or publishable.',
+    '  --xbrowser: additionally require Firefox and WebKit when requested (install binaries first).',
+    '  --perf: additionally require the performance baseline.',
+    '  --publish: atomically fast-forward the exact verified SHA, then verify remote refs. Never force.',
+  ].join('\n') + '\n');
+  process.exit(0);
+}
 
 function parseSemver(version) {
   const match = String(version).trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
@@ -167,359 +189,303 @@ function enforceNodeEngine() {
 }
 
 const requiredNodeRange = enforceNodeEngine();
-
-const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const outDir = path.join(root, 'gate-logs', stamp);
-fs.mkdirSync(outDir, { recursive: true });
-
 const cpuCount = os.cpus().length;
-const lowCoreHost = cpuCount <= 4;
-const vitestMaxWorkers = lowCoreHost ? 1 : 'default';
-// On <=4-core hosts cap Vitest to 1 worker (`npm run verify` -> `test:ci` -> `--maxWorkers=1`);
-// on >4-core hosts use Vitest's multi-core default via `npm run test` so reporting stays truthful.
-const verifyCmd = lowCoreHost
-  ? 'npm run typecheck && npm run lint && npx vitest run tests/unit --maxWorkers=1 && npm run build'
-  : 'npm run typecheck && npm run lint && npm run test && npm run build';
+const availableParallelism = os.availableParallelism();
+const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+const evidenceDir = path.join(root, 'gate-logs');
+fs.mkdirSync(evidenceDir, { recursive: true });
+const lockDir = path.join(evidenceDir, '.run-lock');
+try {
+  fs.mkdirSync(lockDir);
+  fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, stamp }));
+} catch (error) {
+  process.stderr.write(`[gates] Could not acquire exclusive gate-run lock: ${error.message}. Check for another runner; remove a stale lock only after confirming its owner is inactive.\n`);
+  process.exit(1);
+}
+const outDir = fs.mkdtempSync(path.join(evidenceDir, `${stamp}-`));
+const results = [];
+const identityChecks = [];
+let browserMatrix = null;
 
-const MOBILE_TABLET_PROJECTS = [
-  'tablet-landscape',
-  'tablet-portrait',
-  'mobile-portrait',
-  'mobile-compact',
-];
-const mobileProjectFlags = MOBILE_TABLET_PROJECTS.map((p) => `--project=${p}`).join(' ');
+// All dynamic arguments are passed as argv, never shell-interpolated. Windows npm.cmd
+// requires cmd.exe; this wrapper accepts ONLY fixed, internally-authored npm arguments.
+const cmd = (executable, ...argv) => ({ executable, argv });
+const node = (...argv) => cmd(process.execPath, ...argv);
+const git = (...argv) => cmd('git', ...argv);
+const npm = (...argv) => process.platform === 'win32'
+  ? cmd('cmd.exe', '/d', '/s', '/c', `npm.cmd ${argv.join(' ')}`)
+  : cmd('npm', ...argv);
+const displayCommand = (command) => [command.executable, ...command.argv]
+  .map((arg) => /^[A-Za-z0-9_./:=@-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(' ');
+const playwright = (project, reportPath) => ({
+  command: node('node_modules/@playwright/test/cli.js', 'test', `--project=${project}`,
+    '--reporter=line,json', '--forbid-only', `--output=${path.join(outDir, 'playwright', project)}`, ...(options.grep ? ['--grep', options.grep] : [])),
+  project,
+  reportPath,
+  env: { PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath, MFC_SCREENSHOT_DIR: path.join(outDir, 'screens', project),
+    ...(project === 'firefox' || project === 'webkit' ? { PLAYWRIGHT_XBROWSER: '1' } : {}) },
+});
 
-const grep = argValue('--grep');
-const grepArg = grep ? ` --grep ${JSON.stringify(grep)}` : '';
-const runMobile = has('--mobile');
-const runXBrowser = has('--xbrowser');
-
+const MOBILE_TABLET_PROJECTS = ['tablet-landscape', 'tablet-portrait', 'mobile-portrait', 'mobile-compact'];
+const projectStep = (id, project, browser) => ({
+  id, ...playwright(project, path.join(outDir, `${id}.json`)), requiresBrowser: browser,
+});
 const steps = [
-  { id: 'env-node', cmd: 'node -v' },
-  { id: 'env-npm', cmd: 'npm -v' },
-  { id: 'git-head', cmd: 'git rev-parse HEAD' },
-  { id: 'git-branch', cmd: 'git rev-parse --abbrev-ref HEAD' },
-  { id: 'git-status', cmd: 'git status --porcelain' },
-  { id: 'npm-ci', cmd: 'npm ci --no-audit --no-fund', skip: has('--skip-ci') ? 'requested --skip-ci' : null },
-  { id: 'verify', cmd: verifyCmd },
-  { id: 'smoke-static', cmd: 'npm run smoke:static' },
-  { id: 'smoke-static-browser', cmd: 'node scripts/smoke-static.mjs --browser' },
-  {
-    id: 'e2e-chromium',
-    cmd: `npx playwright test --project=desktop-chromium --reporter=line${grepArg}`,
-    // Screenshots taken by the specs' maybeShot() land next to the logs as visual evidence.
-    env: { MFC_SCREENSHOT_DIR: path.join(outDir, 'screens') },
-    requiresBrowser: 'chromium',
-  },
-  ...(runMobile
-    ? [
-        {
-          id: 'e2e-mobile-tablet',
-          cmd: `npx playwright test ${mobileProjectFlags} --reporter=line${grepArg}`,
-          env: { MFC_SCREENSHOT_DIR: path.join(outDir, 'screens') },
-          requiresBrowser: 'chromium',
-        },
-      ]
-    : []),
-  ...(runXBrowser
-    ? [
-        {
-          id: 'e2e-firefox',
-          cmd: `npx playwright test --project=firefox --reporter=line${grepArg}`,
-          env: { PLAYWRIGHT_XBROWSER: '1' },
-          optional: true,
-          requiresBrowser: 'firefox',
-        },
-        {
-          id: 'e2e-webkit',
-          cmd: `npx playwright test --project=webkit --reporter=line${grepArg}`,
-          env: { PLAYWRIGHT_XBROWSER: '1' },
-          optional: true,
-          requiresBrowser: 'webkit',
-        },
-      ]
-    : []),
-  { id: 'npm-audit', cmd: 'npm audit --omit=dev', optional: true },
-  { id: 'npm-audit-all', cmd: 'npm audit', optional: true },
-  ...(has('--perf')
-    ? [{ id: 'perf-baseline', cmd: `npm run perf:baseline -- --out "${path.join(outDir, 'perf.json')}"` }]
-    : []),
+  { id: 'env-node', command: node('-v') },
+  { id: 'env-npm', command: npm('-v') },
+  { id: 'npm-ci', command: npm('ci', '--no-audit', '--no-fund'), skip: has('--skip-ci') ? 'requested --skip-ci' : null },
+  // npm verify is the canonical single-worker unit + harness + type/lint/build gate on every host.
+  { id: 'verify', command: npm('run', 'verify') },
+  { id: 'smoke-static', command: npm('run', 'smoke:static') },
+  { id: 'smoke-static-browser', command: node('scripts/smoke-static.mjs', '--browser'), requiresBrowser: 'chromium' },
+  projectStep('e2e-chromium', 'desktop-chromium', 'chromium'),
+  ...(!has('--desktop-only') ? MOBILE_TABLET_PROJECTS.map((project) => projectStep(`e2e-${project}`, project, 'chromium')) : []),
+  ...(has('--xbrowser') ? [
+    projectStep('e2e-firefox', 'firefox', 'firefox'),
+    projectStep('e2e-webkit', 'webkit', 'webkit'),
+  ] : []),
+  { id: 'npm-audit', command: npm('audit', '--omit=dev'), optional: true },
+  { id: 'npm-audit-all', command: npm('audit'), optional: true },
+  ...(has('--perf') ? [{ id: 'perf-baseline', command: node('scripts/perf-baseline.mjs', '--out', path.join(outDir, 'perf.json')), requiresBrowser: 'chromium' }] : []),
 ];
 
 async function detectPlaywrightBrowsers() {
-  const playwrightEntry = path.join(root, 'node_modules', '@playwright', 'test', 'index.mjs');
+  const entry = path.join(root, 'node_modules', '@playwright', 'test', 'index.mjs');
   try {
-    const pw = fs.existsSync(playwrightEntry)
-      ? await import(pathToFileURL(playwrightEntry).href)
-      : await import('@playwright/test');
-    const inspect = (browserType) => {
+    const pw = await import(pathToFileURL(entry).href);
+    const inspect = (type) => {
       try {
-        const executablePath = browserType.executablePath();
-        return {
-          installed: Boolean(executablePath && fs.existsSync(executablePath)),
-          executablePath,
-        };
-      } catch (err) {
-        return {
-          installed: false,
-          executablePath: null,
-          error: err instanceof Error ? err.message : String(err),
-        };
+        const executablePath = type.executablePath();
+        return { installed: Boolean(executablePath && fs.existsSync(executablePath)), executablePath };
+      } catch (error) {
+        return { installed: false, executablePath: null, error: String(error) };
       }
     };
-    return {
-      detected: true,
-      chromium: inspect(pw.chromium),
-      firefox: inspect(pw.firefox),
-      webkit: inspect(pw.webkit),
-    };
-  } catch (err) {
-    return {
-      detected: false,
-      error: err instanceof Error ? err.message : String(err),
-      chromium: { installed: false, executablePath: null },
-      firefox: { installed: false, executablePath: null },
-      webkit: { installed: false, executablePath: null },
-    };
+    return { detected: true, chromium: inspect(pw.chromium), firefox: inspect(pw.firefox), webkit: inspect(pw.webkit) };
+  } catch (error) {
+    return { detected: false, error: String(error), chromium: { installed: false }, firefox: { installed: false }, webkit: { installed: false } };
   }
 }
 
-function run(cmd, logFile, extraEnv = {}) {
-  return new Promise((resolve) => {
-    const started = Date.now();
-    const log = fs.createWriteStream(logFile);
-    log.write(`$ ${cmd}\n# cwd ${root}\n# started ${new Date(started).toISOString()}\n\n`);
-    const child = spawn(cmd, { cwd: root, shell: true, env: { ...process.env, FORCE_COLOR: '0', CI: '1', ...extraEnv } });
-    let tail = '';
-    const onData = (buf) => {
-      const text = buf.toString();
-      log.write(text);
-      tail = (tail + text).slice(-4000);
-    };
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    child.on('close', (code) => {
-      const seconds = (Date.now() - started) / 1000;
-      log.end(`\n# exit ${code} after ${seconds.toFixed(1)} s\n`);
-      resolve({ code, seconds, tail });
+async function run(command, logFile, extraEnv = {}, capture = false) {
+  const started = Date.now();
+  const log = fs.createWriteStream(logFile);
+  // Register completion/error handler before writing to avoid unhandled stream errors.
+  const logDone = finished(log);
+  logDone.catch(() => {});
+  log.write(`$ ${displayCommand(command)}\n# cwd ${root}\n# started ${new Date(started).toISOString()}\n\n`);
+  let tail = '', stdout = '', spawnError = null;
+  const code = await new Promise((resolve) => {
+    const child = spawn(command.executable, command.argv, {
+      cwd: root, shell: false, env: { ...process.env, FORCE_COLOR: '0', CI: '1', ...extraEnv },
     });
+    const onData = (buf, isStdout) => {
+      const value = buf.toString();
+      log.write(value);
+      tail = (tail + value).slice(-4000);
+      if (capture && isStdout) stdout += value;
+    };
+    child.stdout.on('data', (buf) => onData(buf, true));
+    child.stderr.on('data', (buf) => onData(buf, false));
+    child.on('error', (err) => {
+      spawnError = err.message;
+      log.write(`\n# spawn error: ${spawnError}\n`);
+    });
+    child.on('close', (exitCode) => resolve(spawnError ? null : exitCode));
   });
+  const seconds = (Date.now() - started) / 1000;
+  log.end(`\n# exit ${code} after ${seconds.toFixed(1)} s\n`);
+  await logDone;
+  return { code, seconds, tail, stdout, spawnError };
 }
 
-let browserMatrix = null;
-const results = [];
-let blocked = false;
-
-for (const [index, step] of steps.entries()) {
-  const logFile = path.join(outDir, `${String(index).padStart(2, '0')}-${step.id}.log`);
-
-  if (step.requiresBrowser && !browserMatrix) {
-    browserMatrix = await detectPlaywrightBrowsers();
-  }
-
-  // Optional diagnostics (audit, extra browsers) still run after a failure; required gates do not.
-  if (step.skip || (blocked && !step.optional)) {
-    const reason = step.skip ?? 'not run: an earlier required gate failed';
-    fs.writeFileSync(logFile, `$ ${step.cmd}\n# SKIPPED: ${reason}\n`);
-    results.push({ ...step, status: 'SKIPPED', reason, code: null, seconds: 0 });
-    continue;
-  }
-
-  if (step.requiresBrowser) {
-    if (!browserMatrix?.detected) {
-      const reason = `Playwright package unavailable in node_modules (${browserMatrix?.error ?? 'not installed'})`;
-      fs.writeFileSync(logFile, `$ ${step.cmd}\n# UNAVAILABLE: ${reason}\n`);
-      const status = step.optional ? 'UNAVAILABLE' : 'FAIL';
-      results.push({ ...step, status, reason, code: null, seconds: 0 });
-      process.stdout.write(`[gates] ${step.id}: ${status} (${reason})\n`);
-      if (!step.optional) blocked = true;
-      continue;
+async function checkIdentity(label) {
+  const entries = [
+    ['root', git('rev-parse', '--show-toplevel')],
+    ['sha', git('rev-parse', '--verify', 'HEAD^{commit}')],
+    ['branch', git('rev-parse', '--abbrev-ref', 'HEAD')],
+    ['status', git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')],
+    ['index', git('ls-files', '-v', '-z')],
+  ];
+  const values = {};
+  for (const [key, command] of entries) {
+    const r = await run(command, path.join(outDir, `identity-${label}-${key}.log`), {}, true);
+    if (r.code !== 0) {
+      const result = { label, ok: false, reason: `git ${key} failed` };
+      identityChecks.push(result);
+      return result;
     }
-    const browserInfo = browserMatrix[step.requiresBrowser];
-    if (browserInfo && !browserInfo.installed) {
-      const reason = `Playwright ${step.requiresBrowser} binary not installed (${browserInfo.executablePath ?? 'unknown path'})`;
-      fs.writeFileSync(logFile, `$ ${step.cmd}\n# UNAVAILABLE: ${reason}\n`);
-      const status = step.optional ? 'UNAVAILABLE' : 'FAIL';
-      results.push({ ...step, status, reason, code: null, seconds: 0 });
-      process.stdout.write(`[gates] ${step.id}: ${status} (${reason})\n`);
-      if (!step.optional) blocked = true;
-      continue;
-    }
+    values[key] = r.stdout;
   }
-
-  process.stdout.write(`[gates] ${step.id}: ${step.cmd}\n`);
-  const { code, seconds, tail } = await run(step.cmd, logFile, step.env);
-  const status = code === 0 ? 'PASS' : step.optional ? 'FAIL(optional)' : 'FAIL';
-  results.push({ ...step, status, code, seconds, tail: tail.split('\n').slice(-12).join('\n') });
-  process.stdout.write(`[gates] ${step.id}: ${status} (${seconds.toFixed(1)} s)\n`);
-  if (status === 'FAIL' && !step.id.startsWith('env') && !step.id.startsWith('git')) blocked = true;
+  const sha = values.sha.trim();
+  const branch = values.branch.trim();
+  const hiddenIndex = values.index.split('\0').some((entry) => /^[a-zS] /.test(entry));
+  const valid = !hiddenIndex && /^[0-9a-f]{40,64}$/.test(sha) && branch && path.resolve(values.root.trim()) === path.resolve(root);
+  const result = { label, ok: Boolean(valid), sha, branch, dirty: values.status.length !== 0,
+    ...(!valid ? { reason: hiddenIndex ? 'index contains assume-unchanged or skip-worktree entries' : 'run from repository root with a valid commit/branch' } : {}) };
+  identityChecks.push(result);
+  return result;
 }
+const matches = (a, b) => a.ok && b.ok && a.sha === b.sha && a.branch === b.branch && !a.dirty && !b.dirty;
 
-if (!browserMatrix) {
-  browserMatrix = await detectPlaywrightBrowsers();
-}
-
-const statusIndex = steps.findIndex((st) => st.id === 'git-status');
-const statusLog = fs.readFileSync(
-  path.join(outDir, `${String(statusIndex).padStart(2, '0')}-git-status.log`),
-  'utf8'
-);
-// Any porcelain entry (modified, staged, untracked, renamed, conflicted, type change…) = dirty.
-const dirtyTree = statusLog
-  .split('\n')
-  .some((line) => line.length > 3 && !line.startsWith('$ ') && !line.startsWith('# '));
-const partialE2e = Boolean(grep);
-
-const stepById = (id) => results.find((r) => r.id === id);
-const formatBrowserStatus = (stepId, browserKey, runFlagHint) => {
-  const step = stepById(stepId);
-  const installed = browserMatrix?.[browserKey]?.installed ?? false;
-  if (!step) {
-    return installed
-      ? `NOT RUN (binary installed; pass ${runFlagHint} to run)`
-      : `UNAVAILABLE (binary not installed; pass ${runFlagHint} after npx playwright install ${browserKey})`;
-  }
-  if (step.status === 'PASS') return 'PASS';
-  if (step.status === 'UNAVAILABLE') return `UNAVAILABLE (${step.reason})`;
-  return `${step.status}${step.reason ? ` (${step.reason})` : ''}`;
-};
-
-const desktopStep = stepById('e2e-chromium');
-const mobileStep = stepById('e2e-mobile-tablet');
-const mobileStepIndex = steps.findIndex((st) => st.id === 'e2e-mobile-tablet');
-let mobileExecutedProjects = [];
-if (mobileStep && mobileStepIndex !== -1 && mobileStep.status !== 'SKIPPED' && mobileStep.status !== 'UNAVAILABLE') {
-  try {
-    const mobileLog = fs.readFileSync(
-      path.join(outDir, `${String(mobileStepIndex).padStart(2, '0')}-e2e-mobile-tablet.log`),
-      'utf8'
-    );
-    mobileExecutedProjects = MOBILE_TABLET_PROJECTS.filter((proj) => mobileLog.includes(`[${proj}]`));
-  } catch {
-    mobileExecutedProjects = [];
-  }
-}
-const mobileMissingProjects = MOBILE_TABLET_PROJECTS.filter((proj) => !mobileExecutedProjects.includes(proj));
-const formatMobileCoverage = () => {
-  if (!mobileStep) {
-    return `NOT RUN (pass --mobile to run matching specs across ${MOBILE_TABLET_PROJECTS.join(', ')} via Playwright emulation)`;
-  }
-  if (mobileExecutedProjects.length > 0) {
-    const executedNote = `executed matching specs in: ${mobileExecutedProjects.join(', ')}`;
-    const emptyNote =
-      mobileMissingProjects.length > 0
-        ? `; 0 matching specs in: ${mobileMissingProjects.join(', ')}`
-        : '';
-    return `${mobileStep.status} (Playwright Chromium viewport/touch emulation — ${executedNote}${emptyNote} — NOT physical hardware)`;
-  }
-  return `${mobileStep.status} (Playwright Chromium viewport/touch emulation across ${MOBILE_TABLET_PROJECTS.join(', ')}; inspect log for matched projects — NOT physical hardware)`;
-};
-const coverageDisclosure = {
-  desktopChromium: desktopStep
-    ? `${desktopStep.status} (Playwright headless Chromium / SwiftShader software WebGL2 — NOT hardware GPU evidence)`
-    : 'NOT RUN',
-  mobileTabletEmulated: formatMobileCoverage(),
-  firefox: formatBrowserStatus('e2e-firefox', 'firefox', '--xbrowser'),
-  webkit: formatBrowserStatus('e2e-webkit', 'webkit', '--xbrowser'),
-  physicalMobileDevices:
-    'NOT TESTED (automated Playwright runner uses desktop viewport/touch emulation only; physical iOS Safari / Android Chrome require manual device verification)',
-  hardwareGpu: has('--perf')
-    ? 'See perf.json webgl.isSoftwareRenderer (software SwiftShader is NOT hardware GPU evidence)'
-    : 'NOT TESTED (Playwright E2E uses software SwiftShader WebGL2; run npm run perf:baseline on a GPU host for real GPU profiling)',
-};
-
-const summary = {
-  stamp,
-  dirtyTree,
-  partialE2e,
-  host: {
-    platform: process.platform,
-    release: os.release(),
-    cpus: cpuCount,
-    lowCoreHost,
-    vitestMaxWorkers,
-    node: process.version,
-    requiredNodeEngine: requiredNodeRange,
-  },
-  args,
-  browserMatrix,
-  coverageDisclosure,
-  results: results.map(({ id, cmd, status, code, seconds, reason }) => ({ id, cmd, status, code, seconds, reason })),
-  // A dirty tree or a --grep subset can never count as a full pass of the recorded HEAD.
-  allRequiredPassed:
-    !dirtyTree &&
-    !partialE2e &&
-    results.every((r) => r.status === 'PASS' || r.optional || r.id === 'git-status'),
-};
-
-// Optional publication of exactly the verified commit (AGENTS.md §7 remote-integration gate).
-if (has('--publish')) {
-  const statusStep = results.find((r) => r.id === 'git-status');
-  const dirty = dirtyTree;
-  const publish = [];
-  const pubRun = async (id, cmd) => {
-    const logFile = path.join(outDir, `pub-${id}.log`);
-    process.stdout.write(`[publish] ${id}: ${cmd}\n`);
-    const r = await run(cmd, logFile, { GIT_TERMINAL_PROMPT: '0' });
-    publish.push({ id, cmd, code: r.code, tail: r.tail.trim().split('\n').slice(-4).join('\n') });
-    return r.code === 0;
+function readProjectReport(file, project) {
+  const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const all = [];
+  const visit = (suite) => {
+    for (const spec of suite.specs ?? []) for (const test of spec.tests ?? []) all.push(test);
+    for (const child of suite.suites ?? []) visit(child);
   };
-  if (!summary.allRequiredPassed || !statusStep || dirty) {
-    publish.push({
-      id: 'refused',
-      cmd: '-',
-      code: null,
-      tail: dirty
-        ? 'working tree not clean'
-        : partialE2e
-          ? 'partial E2E (--grep)'
-          : has('--skip-ci')
-            ? 'skipped clean lockfile install (--skip-ci)'
-            : 'required gate failed',
-    });
-  } else {
-    const branch = results.find((r) => r.id === 'git-branch')?.tail?.trim().split('\n')[0] ?? '';
-    const ok =
-      (await pubRun('fetch', 'git fetch origin')) &&
-      (await pubRun('ff-check', 'git merge-base --is-ancestor origin/main HEAD')) &&
-      (branch && branch !== 'HEAD' && branch !== 'main' ? await pubRun('push-branch', `git push origin HEAD:refs/heads/${branch}`) : true) &&
-      (await pubRun('push-main', 'git push origin HEAD:refs/heads/main'));
-    await pubRun('remote-heads', 'git ls-remote origin refs/heads/main' + (branch && branch !== 'HEAD' ? ` refs/heads/${branch}` : ''));
-    await pubRun('local-head', 'git rev-parse HEAD');
-    summary.published = ok;
+  for (const suite of report.suites ?? []) visit(suite);
+  if (!all.length || all.some((test) => test.projectName !== project)) throw new Error(`missing or mismatched project results for ${project}`);
+  const passed = all.filter((test) => test.status === 'expected' && test.results?.some((r) => r.status === 'passed')).length;
+  const skipped = all.filter((test) => test.status === 'skipped').length;
+  const expectedFailures = all.filter((test) => test.status === 'expected' && !test.results?.some((r) => r.status === 'passed')).length;
+  const flaky = all.filter((test) => test.status === 'flaky').length;
+  const unexpected = all.filter((test) => test.status === 'unexpected').length;
+  if (passed === 0 || unexpected || flaky || passed + skipped + expectedFailures !== all.length) {
+    throw new Error(`invalid/incomplete project coverage for ${project}: ${passed} passed, ${skipped} skipped, ${expectedFailures} expected failures, ${unexpected} unexpected, ${flaky} flaky`);
   }
-  summary.publish = publish;
+  return { project, total: all.length, passed, skipped, expectedFailures, flaky, unexpected };
 }
 
-fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
-const md = [
-  `# Gate run ${stamp}`,
-  '',
-  `Host: ${summary.host.platform} ${summary.host.release}, ${summary.host.cpus} CPUs${summary.host.lowCoreHost ? ' (low-core cap: Vitest --maxWorkers=1)' : ''}, Node ${summary.host.node} (engines: \`${summary.host.requiredNodeEngine}\`)`,
-  '',
-  `Overall: ${summary.allRequiredPassed ? 'ALL REQUIRED GATES PASSED' : 'NOT A FULL PASS'}${dirtyTree ? ' — working tree was dirty (results do not describe HEAD alone)' : ''}${partialE2e ? ' — partial E2E (--grep)' : ''}${has('--skip-ci') ? ' — clean lockfile install skipped (--skip-ci)' : ''}`,
-  '',
-  '| Step | Command | Status | Exit | Time (s) |',
-  '|---|---|---|---|---|',
-  ...summary.results.map((r) => `| ${r.id} | \`${r.cmd}\` | ${r.status}${r.reason ? ` (${r.reason})` : ''} | ${r.code ?? '–'} | ${r.seconds.toFixed(1)} |`),
-  '',
-  '## Browser, Device & Hardware Coverage Disclosure',
-  '',
-  '| Target | Installed | Status / Scope Disclosure |',
-  '|---|---|---|',
-  `| Desktop Chromium (\`desktop-chromium\`) | ${browserMatrix.chromium.installed ? 'yes' : 'no'} | ${coverageDisclosure.desktopChromium} |`,
-  `| Mobile & Tablet Emulation (\`tablet-*\`, \`mobile-*\`) | ${browserMatrix.chromium.installed ? 'yes (Chromium)' : 'no'} | ${coverageDisclosure.mobileTabletEmulated} |`,
-  `| Firefox (\`firefox\`) | ${browserMatrix.firefox.installed ? 'yes' : 'no'} | ${coverageDisclosure.firefox} |`,
-  `| WebKit / Safari (\`webkit\`) | ${browserMatrix.webkit.installed ? 'yes' : 'no'} | ${coverageDisclosure.webkit} |`,
-  `| Physical Mobile Devices (iOS / Android) | n/a | ${coverageDisclosure.physicalMobileDevices} |`,
-  `| Real Hardware GPU | n/a | ${coverageDisclosure.hardwareGpu} |`,
-  '',
-  ...(summary.publish
-    ? ['## Publish', '', ...summary.publish.map((p) => `- ${p.id}: \`${p.cmd}\` → exit ${p.code ?? '–'}\n\n  \`\`\`\n  ${p.tail.replace(/\n/g, '\n  ')}\n  \`\`\``), '']
-    : []),
-  ...results.filter((r) => r.tail).map((r) => `<details><summary>${r.id} tail</summary>\n\n\`\`\`\n${r.tail}\n\`\`\`\n</details>`),
-].join('\n');
-fs.writeFileSync(path.join(outDir, 'summary.md'), md);
-fs.writeFileSync(path.join(root, 'gate-logs', 'LATEST'), stamp);
-process.stdout.write(`[gates] evidence written to ${outDir}\n`);
-process.exitCode = summary.allRequiredPassed ? 0 : 1;
+async function main() {
+  const initial = await checkIdentity('initial');
+  let blocked = !initial.ok || (has('--publish') && initial.dirty);
+  let mutated = false;
+  for (const [index, step] of steps.entries()) {
+    const logFile = path.join(outDir, `${String(index).padStart(2, '0')}-${step.id}.log`);
+    const printable = displayCommand(step.command);
+    const record = (r) => results.push({ id: step.id, cmd: printable, optional: Boolean(step.optional), ...r });
+    const skipReason = step.skip ?? (blocked && !step.optional ? 'not run: an earlier required gate/identity check failed' : null);
+    if (skipReason) {
+      fs.writeFileSync(logFile, `$ ${printable}\n# SKIPPED: ${skipReason}\n`);
+      record({ status: 'SKIPPED', reason: skipReason, code: null, seconds: 0 });
+      continue;
+    }
+    if (step.requiresBrowser) {
+      browserMatrix ??= await detectPlaywrightBrowsers();
+      if (!browserMatrix[step.requiresBrowser]?.installed) {
+        const reason = `Playwright ${step.requiresBrowser} unavailable: ${browserMatrix[step.requiresBrowser]?.executablePath ?? browserMatrix.error ?? 'binary missing'}`;
+        fs.writeFileSync(logFile, `$ ${printable}\n# UNAVAILABLE: ${reason}\n`);
+        record({ status: 'UNAVAILABLE', reason, code: null, seconds: 0 });
+        blocked = true;
+        continue;
+      }
+    }
+    process.stdout.write(`[gates] ${step.id}: ${printable}\n`);
+    const runResult = await run(step.command, logFile, step.env);
+    let status = runResult.code === 0 ? 'PASS' : step.optional ? 'FAIL(optional)' : 'FAIL';
+    let reason = runResult.spawnError ?? undefined;
+    let coverage;
+    if (status === 'PASS' && step.project) {
+      try {
+        coverage = readProjectReport(step.reportPath, step.project);
+      } catch (error) {
+        status = 'FAIL';
+        reason = error.message;
+      }
+    }
+    record({ status, reason, code: runResult.code, seconds: runResult.seconds, coverage, tail: runResult.tail.split('\n').slice(-12).join('\n') });
+    process.stdout.write(`[gates] ${step.id}: ${status} (${runResult.seconds.toFixed(1)} s)\n`);
+    if (status === 'FAIL' && !step.optional) blocked = true;
+    if (!step.optional && initial.ok && !initial.dirty) {
+      const checkpoint = await checkIdentity(`after-${step.id}`);
+      if (!matches(initial, checkpoint)) {
+        mutated = true;
+        blocked = true;
+        process.stderr.write(`[gates] Candidate changed during ${step.id}; refusing full verification.\n`);
+      }
+    }
+  }
+  browserMatrix ??= await detectPlaywrightBrowsers();
+  const finalIdentity = await checkIdentity('final');
+  if (!matches(initial, finalIdentity)) mutated ||= initial.ok && !initial.dirty;
+  const partialE2e = Boolean(options.grep) || has('--desktop-only');
+  const allRequiredPassed = Boolean(initial.ok && !initial.dirty && matches(initial, finalIdentity) && !mutated &&
+    !partialE2e && !has('--skip-ci') && results.every((r) => r.status === 'PASS' || r.optional));
+  const summary = {
+    stamp, candidateSha: initial.sha ?? null, verifiedSha: allRequiredPassed ? initial.sha : null,
+    candidateBranch: initial.branch ?? null, dirtyTree: !initial.ok || initial.dirty || !finalIdentity.ok || finalIdentity.dirty,
+    identityChanged: mutated, identityChecks, partialE2e, allRequiredPassed,
+    host: { platform: process.platform, release: os.release(), cpus: cpuCount, availableParallelism,
+      vitestMaxWorkers: 1, node: process.version, requiredNodeEngine: requiredNodeRange },
+    args, browserMatrix, results, published: false, publishedSha: null,
+    publication: has('--publish') ? 'refused' : 'not_requested',
+  };
+  if (has('--publish')) {
+    if (allRequiredPassed) await publish(summary, initial);
+    else summary.publicationReason = 'required gates, candidate identity or clean-tree conditions not satisfied';
+  }
+  const browserStatus = (id) => {
+    const step = results.find((r) => r.id === id);
+    return step ? `${step.status}${step.coverage ? ` (${step.coverage.passed} passed, ${step.coverage.skipped} skipped, ${step.coverage.expectedFailures} expected failures)` : ''}${step.reason ? ` — ${step.reason}` : ''}` : 'NOT RUN';
+  };
+  summary.coverageDisclosure = {
+    desktopChromium: `${browserStatus('e2e-chromium')} (Playwright Chromium / SwiftShader; not hardware GPU evidence)`,
+    mobileTabletEmulated: MOBILE_TABLET_PROJECTS.map((p) => `${p}: ${browserStatus(`e2e-${p}`)}`).join('; ') + ' (viewport/touch emulation, NOT physical devices)',
+    firefox: browserStatus('e2e-firefox'), webkit: browserStatus('e2e-webkit'),
+    physicalMobileDevices: 'NOT TESTED (requires real iOS/Android devices)',
+    hardwareGpu: has('--perf') ? 'See perf.json renderer disclosure; software is NOT hardware GPU evidence' : 'NOT TESTED',
+  };
+  fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  const md = [
+    `# Gate run ${stamp}`, '',
+    `Candidate: ${summary.candidateSha ?? 'unavailable'} (${summary.candidateBranch ?? 'unknown'})`,
+    `Verified SHA: ${summary.verifiedSha ?? 'NONE'}`,
+    `Host: ${summary.host.platform} ${summary.host.release}, ${availableParallelism}/${cpuCount} available/logical CPUs, Node ${process.version}; Vitest maxWorkers=1`, '',
+    `Overall: ${summary.allRequiredPassed ? 'ALL REQUIRED GATES PASSED' : 'NOT A FULL PASS'}`,
+    `Publication: ${summary.publication}${summary.publishedSha ? ` (${summary.publishedSha})` : ''}${summary.publicationReason ? ` — ${summary.publicationReason}` : ''}`, '',
+    '| Step | Command | Status | Exit | Time (s) |', '|---|---|---|---|---|',
+    ...results.map((r) => `| ${r.id} | \`${r.cmd.replace(/\|/g, '\\|')}\` | ${r.status}${r.reason ? ` (${r.reason})` : ''} | ${r.code ?? '–'} | ${r.seconds.toFixed(1)} |`), '',
+    '## Browser, Device & Hardware Coverage', '',
+    ...Object.entries(summary.coverageDisclosure).map(([key, value]) => `- ${key}: ${value}`), '',
+    '## Candidate integrity checks', '',
+    ...identityChecks.map((c) => `- ${c.label}: ${c.ok ? `${c.sha} / ${c.branch} / ${c.dirty ? 'DIRTY' : 'clean'}` : c.reason}`),
+    ...(summary.publish ? ['', '## Publication commands', ...summary.publish.map((p) => `- \`${p.cmd}\`: exit ${p.code ?? '–'}`)] : []),
+    ...results.filter((r) => r.tail).map((r) => `<details><summary>${r.id} tail</summary>\n\n\`\`\`\n${r.tail}\n\`\`\`\n</details>`),
+  ].join('\n');
+  fs.writeFileSync(path.join(outDir, 'summary.md'), md);
+  fs.writeFileSync(path.join(evidenceDir, 'LATEST'), path.basename(outDir));
+  process.stdout.write(`[gates] evidence written to ${outDir}\n`);
+  process.exitCode = summary.allRequiredPassed && (!has('--publish') || summary.published) ? 0 : 1;
+}
+
+// Do not rely on mutable HEAD or accept partial multi-ref publication. Verify from the
+// remote after a plain atomic push, and refuse remote races/failed verification.
+async function publish(summary, initial) {
+  summary.publish = [];
+  const pubRun = async (id, command) => {
+    const r = await run(command, path.join(outDir, `pub-${id}.log`), { GIT_TERMINAL_PROMPT: '0' }, true);
+    summary.publish.push({ id, cmd: displayCommand(command), code: r.code, tail: r.tail.trim() });
+    return r;
+  };
+  const fail = (why) => {
+    summary.publication = 'failed';
+    summary.publicationReason = why;
+  };
+  if (!matches(initial, await checkIdentity('before-fetch'))) return fail('candidate changed before publication');
+  if ((await pubRun('fetch', git('fetch', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main'))).code !== 0) return fail('fetch failed');
+  if ((await pubRun('ff-check', git('merge-base', '--is-ancestor', 'refs/remotes/origin/main', initial.sha))).code !== 0) return fail('candidate is not a fast-forward of origin/main');
+  if (!matches(initial, await checkIdentity('before-push'))) return fail('candidate changed before push');
+  const refs = ['refs/heads/main'];
+  if (initial.branch !== 'HEAD' && initial.branch !== 'main') refs.push(`refs/heads/${initial.branch}`);
+  const pushed = await pubRun('push', git('push', '--atomic', 'origin', ...refs.map((ref) => `${initial.sha}:${ref}`)));
+  if (pushed.code !== 0) return fail('atomic fast-forward push failed');
+  const remote = await pubRun('remote-heads', git('ls-remote', '--exit-code', 'origin', ...refs));
+  const remoteRefs = new Map(remote.stdout.trim().split('\n').map((line) => {
+    const [sha, ref] = line.trim().split(/\s+/);
+    return [ref, sha];
+  }));
+  if (remote.code !== 0 || !refs.every((ref) => remoteRefs.get(ref) === initial.sha)) {
+    return fail('unable to verify exact remote SHA after push; inspect remote state, do not claim publication');
+  }
+  summary.published = true;
+  summary.publishedSha = initial.sha;
+  summary.publication = 'verified';
+}
+
+try {
+  await main();
+} finally {
+  fs.rmSync(lockDir, { recursive: true, force: true });
+}

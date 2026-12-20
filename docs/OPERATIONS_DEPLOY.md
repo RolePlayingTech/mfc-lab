@@ -57,7 +57,7 @@ export PATH="/home/admin/.local/node-v24.19.0/bin:$PATH"
 node -v   # must satisfy package.json engines.node (^22.12.0 || >=24.0.0)
 ```
 
-[`scripts/run-gates.mjs`](../scripts/run-gates.mjs) checks `process.versions.node` against `package.json` `engines.node` immediately at startup and aborts with exact remediation instructions if launched under `/usr/bin/node` (v20). On hosts with `<= 4` logical CPUs, `run-gates.mjs`, `npm run test:ci`, and `npm run verify` cap Vitest to `--maxWorkers=1` so the 2-vCPU host never starves worker threads or triggers spurious 5 s timeouts (while `npm run test` retains Vitest's multi-core default on developer machines).
+[`scripts/run-gates.mjs`](../scripts/run-gates.mjs) checks `process.versions.node` against `package.json` `engines.node` immediately at startup and aborts with exact remediation instructions if launched under `/usr/bin/node` (v20). The canonical gate runner calls `npm run verify`, which uses `npm run test:ci` with `--maxWorkers=1` on all hosts and runs dependency-free harness regression tests as well (while `npm run test` retains Vitest's multi-core default on developer machines).
 
 ---
 
@@ -67,25 +67,34 @@ node -v   # must satisfy package.json engines.node (^22.12.0 || >=24.0.0)
 
 1. **Confirm clean `main` synchronized with `origin/main`:**
    ```bash
+   set -euo pipefail
    cd /var/www/mfc-lab
    export PATH="/home/admin/.local/node-v24.19.0/bin:$PATH"
    git fetch origin
-   git status --porcelain                      # MUST be empty (never deploy a dirty tree)
-   git rev-parse --abbrev-ref HEAD             # MUST be main
-   test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" && echo "SYNCED"
+   test -z "$(git status --porcelain=v1 --untracked-files=all)"
+   test "$(git rev-parse --abbrev-ref HEAD)" = main
+   candidate_sha="$(git rev-parse HEAD)"
+   test "$candidate_sha" = "$(git rev-parse origin/main)"
    ```
 2. **Confirm no competing builds, previews, or test runners are active on `/var/www/mfc-lab`:**
    - Ensure no parallel agent or background task is writing to `dist/`, `node_modules/`, `gate-logs/`, or holding port `4173`.
 3. **Run full local quality gates on the exact commit to deploy:**
    ```bash
-   node scripts/run-gates.mjs --mobile
+   node scripts/run-gates.mjs
    # Add --perf when 3D scene, worker scheduling, or bundle splitting changed.
-   # Add --xbrowser when Firefox/WebKit binaries are installed.
+   # Add --xbrowser when Firefox/WebKit binaries are installed. Explicit request requires both.
    ```
-   - Inspect `gate-logs/$(cat gate-logs/LATEST)/summary.md` and confirm:
-     - `Overall: ALL REQUIRED GATES PASSED`
-     - Clean working tree (`dirtyTree: false`)
-     - `verify`, `smoke-static`, `smoke-static-browser`, `e2e-chromium`, and `e2e-mobile-tablet` all `PASS`.
+   - Use the **exact run directory printed on completion** (do not trust a stale/concurrently updated `LATEST`). Inspect summary.md and summary.json: all required gates passed, verifiedSha equals candidate_sha, dirtyTree=false, identityChanged=false; each desktop/mobile project has a nonzero executed pass count. Requested Firefox/WebKit/performance gates must also pass; emulated tests are not physical-device evidence.
+   - Before calling the deployment script, re-fetch and fail closed (same shell, exclusive checkout):
+     ```bash
+     # Pass the exact summary.json path printed by the successful runner.
+     node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (!s.allRequiredPassed || s.verifiedSha!==process.argv[2] || s.dirtyTree || s.identityChanged) process.exit(1)' "$summary_json" "$candidate_sha"
+     git fetch origin
+     test "$(git rev-parse HEAD)" = "$candidate_sha"
+     test "$(git rev-parse origin/main)" = "$candidate_sha"
+     test -z "$(git status --porcelain=v1 --untracked-files=all)"
+     ```
+   - Set `summary_json` to the exact successful run's absolute summary.json path before this check. On any failure stop, investigate and repeat verification on the new candidate; do not deploy. The host-installed deploy script is outside this repository; these are mandatory operator guards, not a claim that the external script has already been updated.
 4. **Verify disk space and current release symlinks:**
    ```bash
    df -h /srv/mfc-lab

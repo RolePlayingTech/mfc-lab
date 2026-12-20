@@ -13,13 +13,15 @@ MFC Lab is a browser-first, local-first virtual laboratory for microbial fuel ce
 ```bash
 npm ci                    # clean lockfile install (Node ^22.12.0 || >=24.0.0, 0 npm audit vulnerabilities)
 npm run dev               # local dev server (http://localhost:5173)
-npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (192 unit tests, --maxWorkers=1) + Vite 7 build
+npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (--maxWorkers=1) + harness regression tests + Vite 7 build
 npm run smoke:static      # standalone Node HTTP static-hosting & strict CSP verification (not vite preview)
 npm run test:e2e          # Playwright E2E suite (21 desktop + 5 emulated mobile/tablet runs)
 npm run test:e2e:mobile   # Emulated tablet/mobile E2E only (1024×768, 768×1024, 390×844, 360×740)
-node scripts/run-gates.mjs --mobile   # full evidence-recording gate runner (writes gate-logs/<UTC-stamp>/summary.md)
+node scripts/run-gates.mjs   # full evidence-recording gate runner (writes gate-logs/<UTC-stamp>/summary.md)
 npm run perf:baseline     # Hardware GPU / SwiftShader frame-time, bundle & 5x WebGL leak check
 ```
+
+Local quality gates only (no GitHub Actions). The default runner includes desktop and all four mobile/tablet projects; diagnostic flags `--skip-ci`, `--desktop-only` and `--grep` cannot publish. See [next iteration](docs/ROADMAP.md#next-iteration--2026-12-20) and [operational runbook](docs/OPERATIONS_DEPLOY.md).
 
 ## Implemented capabilities
 

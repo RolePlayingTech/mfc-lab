@@ -13,13 +13,15 @@ MFC Lab to przeglądarkowe, lokalne laboratorium wirtualne dla mikrobiologicznyc
 ```bash
 npm ci                    # czysta instalacja z lockfile (Node ^22.12.0 || >=24.0.0, 0 podatności npm audit)
 npm run dev               # lokalny serwer deweloperski (http://localhost:5173)
-npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (192 testy jednostkowe, --maxWorkers=1) + build Vite 7
+npm run verify            # tsc --noEmit + ESLint 10 + Vitest 5 (--maxWorkers=1) + testy harnessu + build Vite 7
 npm run smoke:static      # weryfikacja statycznego serwowania i ścisłego CSP w Node HTTP (bez vite preview)
 npm run test:e2e          # testy Playwright E2E (21 desktop + 5 emulowanych tablet/mobile)
 npm run test:e2e:mobile   # wyłącznie emulowane E2E tablet/mobile (1024×768, 768×1024, 390×844, 360×740)
-node scripts/run-gates.mjs --mobile   # pełny runner bramek jakości z logami w gate-logs/<UTC>/summary.md
+node scripts/run-gates.mjs   # pełny runner bramek jakości z logami w gate-logs/<UTC>/summary.md
 npm run perf:baseline     # profilowanie GPU/SwiftShader, rozmiaru paczek i wycieków WebGL
 ```
+
+Bramki jakości są wykonywane lokalnie (bez GitHub Actions). Runner domyślnie obejmuje desktop i cztery projekty mobile/tablet; flagi diagnostyczne `--skip-ci`, `--desktop-only` i `--grep` nie dopuszczają publikacji. Zobacz [plan kolejnej iteracji](docs/ROADMAP.md#next-iteration--2026-12-20) i [procedury wdrożeniowe](docs/OPERATIONS_DEPLOY.md).
 
 ## Zrealizowane możliwości i trzy tryby pracy
 

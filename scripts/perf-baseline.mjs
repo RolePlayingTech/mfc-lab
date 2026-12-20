@@ -34,6 +34,9 @@ function getArg(flag, fallback) {
 
 const distDir = path.resolve(process.cwd(), getArg('--dir', 'dist'));
 const rendererMode = getArg('--renderer', 'both'); // 'both' | 'swiftshader' | 'hardware'
+assert.ok(['both', 'swiftshader', 'hardware'].includes(rendererMode) &&
+  (!args.includes('--renderer') || Boolean(args[args.indexOf('--renderer') + 1])),
+  'Invalid --renderer: expected both, swiftshader, or hardware');
 const jsonOutPath = getArg('--out', getArg('--json', ''));
 
 const STRICT_CSP = [

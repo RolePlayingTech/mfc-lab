@@ -100,7 +100,7 @@ function startStaticServer(rootDir, mountBase) {
     }
 
     // Never expose source maps or Cloudflare _headers metadata publicly
-    if (target.endsWith('.map') || path.basename(target) === '_headers') {
+    if (target.toLowerCase().endsWith('.map') || path.basename(target).toLowerCase() === '_headers') {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
       return;
@@ -200,9 +200,9 @@ async function runBrowserSmoke(baseUrl) {
       });
     });
 
-    page.on('request', (req) => {
+    context.on('request', (req) => {
       const u = req.url();
-      if ((u.startsWith('http://') || u.startsWith('https://')) && !u.startsWith(origin)) {
+      if ((u.startsWith('http://') || u.startsWith('https://')) && new URL(u).origin !== origin) {
         externalRequests.push(u);
       }
     });
@@ -270,9 +270,18 @@ async function main() {
   assert.ok(fs.existsSync(path.join(distDir, 'index.html')), `Missing ${path.join(distDir, 'index.html')} — run npm run build first`);
 
   const { server, baseUrl } = await startStaticServer(distDir, basePath);
+  const localOrigin = new URL(baseUrl).origin;
+  // The standalone smoke process must not fetch external assets or follow redirects.
+  // Browser CSP alone cannot protect the Node HTTP integrity scan.
+  const fetchLocal = (reference) => {
+    const url = new URL(reference, baseUrl);
+    assert.equal(url.origin, localOrigin, `External asset reference rejected: ${url.href}`);
+    assert.ok(!url.username && !url.password, 'Credential-bearing asset URL rejected');
+    return fetch(url, { redirect: 'error' });
+  };
   try {
     // 1. Entry HTML check
-    const htmlRes = await fetch(baseUrl);
+    const htmlRes = await fetchLocal(baseUrl);
     assert.equal(htmlRes.status, 200, `GET ${baseUrl} returned ${htmlRes.status}`);
     assert.equal(htmlRes.headers.get('content-type'), 'text/html; charset=utf-8');
     assert.match(htmlRes.headers.get('cache-control') ?? '', /no-cache/);
@@ -302,7 +311,7 @@ async function main() {
 
     for (const ref of refs) {
       const assetUrl = new URL(ref, baseUrl).href;
-      const res = await fetch(assetUrl);
+      const res = await fetchLocal(assetUrl);
       assert.equal(res.status, 200, `Asset ${ref} (${assetUrl}) returned HTTP ${res.status}`);
       const ctype = res.headers.get('content-type') ?? '';
       const cache = res.headers.get('cache-control') ?? '';
@@ -335,7 +344,7 @@ async function main() {
     assert.ok(discoveredWorkers.size >= 1, 'No hashed simulation.worker-*.js reference found in built JS chunks');
     for (const workerFile of discoveredWorkers) {
       const workerUrl = new URL(`assets/${workerFile}`, baseUrl).href;
-      const wRes = await fetch(workerUrl);
+      const wRes = await fetchLocal(workerUrl);
       assert.equal(wRes.status, 200, `Worker ${workerUrl} returned HTTP ${wRes.status}`);
       assert.equal(wRes.headers.get('content-type'), 'text/javascript; charset=utf-8');
       assert.match(wRes.headers.get('cache-control') ?? '', /immutable/);
@@ -354,14 +363,12 @@ async function main() {
     for (const jsFile of diskJsFiles) {
       if (checkedAssetPaths.has(jsFile)) continue;
       const jsUrl = new URL(`assets/${jsFile}`, baseUrl).href;
-      const res = await fetch(jsUrl);
+      const res = await fetchLocal(jsUrl);
       assert.equal(res.status, 200, `Lazy chunk ${jsFile} returned HTTP ${res.status}`);
       assert.equal(res.headers.get('content-type'), 'text/javascript; charset=utf-8');
       assert.match(res.headers.get('cache-control') ?? '', /immutable/);
       const text = await res.text();
       assertCleanBundleText(jsFile, text);
-      const lazyMapRes = await fetch(`${jsUrl}.map`);
-      assert.equal(lazyMapRes.status, 404, `Expected 404 for lazy source map ${jsFile}.map, got ${lazyMapRes.status}`);
       checkedAssetPaths.add(jsFile);
       checkedAssets.push({
         ref: `assets/${jsFile}`,
@@ -374,13 +381,19 @@ async function main() {
 
     // 4. Verify source maps & _headers are NOT publicly served (404) and path traversal is rejected
     assert.ok(entryJsUrl, 'Entry index-*.js chunk not found');
-    const mapRes = await fetch(`${entryJsUrl}.map`);
-    assert.equal(mapRes.status, 404, `Expected 404 for public source map fetch, got ${mapRes.status}`);
+    const mapFiles = new Set([
+      ...diskJsFiles.map((name) => `${name}.map`),
+      ...fs.readdirSync(assetsDir).filter((name) => name.toLowerCase().endsWith('.map')),
+    ]);
+    for (const mapFile of mapFiles) {
+      const mapRes = await fetchLocal(new URL(`assets/${encodeURIComponent(mapFile)}`, baseUrl).href);
+      assert.equal(mapRes.status, 404, `Expected 404 for public source map ${mapFile}, got ${mapRes.status}`);
+    }
 
-    const headersFileRes = await fetch(new URL('_headers', baseUrl).href);
+    const headersFileRes = await fetchLocal(new URL('_headers', baseUrl).href);
     assert.equal(headersFileRes.status, 404, `Expected 404 for _headers metadata file, got ${headersFileRes.status}`);
 
-    const traversalRes = await fetch(`${baseUrl}%2e%2e/package.json`);
+    const traversalRes = await fetchLocal(`${baseUrl}%2e%2e/package.json`);
     assert.ok(
       traversalRes.status === 403 || traversalRes.status === 404,
       `Expected 403/404 for path traversal, got ${traversalRes.status}`
@@ -394,13 +407,37 @@ async function main() {
       .split(/\r?\n/)
       .filter((line) => line.trim() !== '' && !line.trim().startsWith('#'))
       .join('\n');
-    assert.ok(activeHeaderLines.includes("script-src 'self'"), '_headers missing strict script-src');
-    assert.ok(activeHeaderLines.includes("style-src 'self'"), '_headers missing strict style-src');
+    const cspLines = activeHeaderLines.split('\n').map((line) => line.trim())
+      .filter((line) => /^Content-Security-Policy:/i.test(line));
+    assert.deepEqual(cspLines.map((line) => line.slice(line.indexOf(':') + 1).trim()), [STRICT_CSP],
+      '_headers CSP must exactly match the standalone production policy');
     assert.equal(activeHeaderLines.includes('unsafe-inline'), false, '_headers must not contain unsafe-inline');
     assert.equal(activeHeaderLines.includes('unsafe-eval'), false, '_headers must not contain unsafe-eval');
     assert.equal(/Cross-Origin-(Opener|Embedder)-Policy/i.test(activeHeaderLines), false, '_headers must not enable COOP/COEP');
-    assert.ok(activeHeaderLines.includes('! Cache-Control'), '_headers must detach Cache-Control under /assets/* before setting immutable');
-    assert.ok(activeHeaderLines.includes('immutable'), '_headers missing immutable asset rule');
+    const blocks = new Map();
+    let scope;
+    for (const line of activeHeaderLines.split('\n')) {
+      if (!/^\s/.test(line)) {
+        scope = line.trim();
+        assert.ok(!blocks.has(scope), `Duplicate _headers scope ${scope}`);
+        blocks.set(scope, []);
+      } else {
+        assert.ok(scope, 'Header without path scope');
+        blocks.get(scope).push(line.trim());
+      }
+    }
+    assert.deepEqual([...blocks.keys()].sort(), ['/*', '/assets/*'], '_headers must scope policy to all paths and caching to assets');
+    assert.deepEqual(blocks.get('/*').sort(), [
+      'X-Content-Type-Options: nosniff',
+      'X-Frame-Options: DENY',
+      'Referrer-Policy: strict-origin-when-cross-origin',
+      'Permissions-Policy: camera=(), microphone=(), geolocation=()',
+      `Content-Security-Policy: ${STRICT_CSP}`,
+      'Cache-Control: no-cache, must-revalidate',
+    ].sort(), '_headers global security/cache policy mismatch');
+    assert.deepEqual(blocks.get('/assets/*'), [
+      '! Cache-Control', 'Cache-Control: public, max-age=31536000, immutable',
+    ], '_headers asset cache override mismatch');
 
     // 6. Optional real-browser verification against the standalone static server
     if (runBrowser) {
