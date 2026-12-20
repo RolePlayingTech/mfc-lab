@@ -491,7 +491,11 @@ export function AirCathodeAssembly({
   const baseRimColor = studioTheme === 'dark' ? '#64748b' : '#7a8ca3';
 
   return (
-    <group ref={rootGroupRef} name="air_cathode_mfc_reactor">
+    <group
+      ref={rootGroupRef}
+      name="air_cathode_mfc_reactor"
+      userData={{ reactorScaleUnitsPerM: layout.scale }}
+    >
       {/* Precision anodized-aluminum laboratory benchtop baseplate with machined silver chamfer trim */}
       <group position={[0, baseY - 0.05, 0.24]} name="lab_baseplate">
         <mesh receiveShadow castShadow>
@@ -612,7 +616,7 @@ export function AirCathodeAssembly({
           studioTheme={studioTheme}
           quality={quality}
         />
-        {!hideFrontWall && (
+        <group name="front_acrylic_wall" visible={!hideFrontWall}>
           <AcrylicPanel
             position={[0, 0, halfZ + 0.03]}
             size={[chamberLenX - 0.02, chamberH + 0.06, 0.06]}
@@ -623,7 +627,7 @@ export function AirCathodeAssembly({
             quality={quality}
             nonBlocking
           />
-        )}
+        </group>
       </group>
 
       {/* Anaerobic wastewater anolyte volume (non-blocking, excluded from CAD export) */}

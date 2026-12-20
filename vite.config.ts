@@ -1,8 +1,30 @@
+import { execSync } from 'node:child_process';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+function resolveBuildSha(): string {
+  const envSha = process.env.MFC_BUILD_SHA?.trim();
+  if (envSha) return envSha.slice(0, 12);
+  try {
+    const sha = execSync('git rev-parse --short HEAD', {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return sha || 'local';
+  } catch {
+    return 'local';
+  }
+}
+
+const buildSha = resolveBuildSha();
+const buildTime = process.env.MFC_BUILD_TIME?.trim() || new Date().toISOString();
+
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __MFC_LAB_BUILD_SHA__: JSON.stringify(buildSha),
+    __MFC_LAB_BUILD_TIME__: JSON.stringify(buildTime),
+  },
   worker: {
     format: 'es',
   },

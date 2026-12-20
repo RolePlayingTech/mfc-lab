@@ -102,12 +102,18 @@ export interface ShowcaseUiStrings {
   readonly lossesSegCathode: string;
   readonly l2HonestyBadge: string;
   readonly l2ThicknessLabel: string;
+  readonly l2FixedThicknessTag: string;
+  readonly l2FixedThicknessNote: string;
   readonly l2MaterialCompare: string;
   readonly l2CollectorSide: string;
   readonly l2AnolyteSide: string;
   readonly l2AnoxicLabel: string;
   readonly l2SolidDropLabel: string;
   readonly l2IonicDropLabel: string;
+  readonly syncUpdatingBadge: string;
+  readonly syncErrorBadge: string;
+  readonly syncRetryBtn: string;
+  readonly syncRestartBtn: string;
   readonly timelapsePlay: string;
   readonly timelapsePause: string;
   readonly timelapseRestart: string;
@@ -483,12 +489,19 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     lossesSegCathode: 'η_cat',
     l2HonestyBadge: '1D Computed L2 Profile (N=40) — not a 3D CFD solution',
     l2ThicknessLabel: 'Anode thickness L_a',
+    l2FixedThicknessTag: 'Fixed reference thickness',
+    l2FixedThicknessNote:
+      'Thin-sheet and planar anodes have a fixed catalog thickness (e.g. carbon cloth 0.35 mm, wet uncompressed basis). Select carbon felt or graphite brush to sweep porous depth.',
     l2MaterialCompare: 'Quick material compare',
     l2CollectorSide: 'x = 0 (collector)',
     l2AnolyteSide: 'x = L_a (anolyte)',
     l2AnoxicLabel: 'Anoxic zone',
     l2SolidDropLabel: 'Solid Δφ_s',
     l2IonicDropLabel: 'Pore Δφ_l',
+    syncUpdatingBadge: 'Updating live result… showing last resolved state',
+    syncErrorBadge: 'Live solve failed — showing last valid state',
+    syncRetryBtn: 'Retry',
+    syncRestartBtn: 'Restart worker',
     timelapsePlay: 'Play',
     timelapsePause: 'Pause',
     timelapseRestart: 'Restart Day 0',
@@ -608,12 +621,19 @@ export const SHOWCASE_UI: Readonly<Record<Locale, ShowcaseUiStrings>> = {
     lossesSegCathode: 'η_kat',
     l2HonestyBadge: 'Obliczony profil 1D L2 (N=40) — nie jest symulacją 3D CFD',
     l2ThicknessLabel: 'Grubość anody L_a',
+    l2FixedThicknessTag: 'Stała grubość referencyjna',
+    l2FixedThicknessNote:
+      'Anody arkuszowe i płaskie mają stałą grubość katalogową (np. tkanina węglowa 0,35 mm, stan mokry bez ściskania). Wybierz filc węglowy lub szczotkę grafitową, aby regulować grubość porowatą.',
     l2MaterialCompare: 'Szybkie porównanie materiałów',
     l2CollectorSide: 'x = 0 (kolektor)',
     l2AnolyteSide: 'x = L_a (anolit)',
     l2AnoxicLabel: 'Strefa beztlenowa',
     l2SolidDropLabel: 'Spadek w matrycy Δφ_s',
     l2IonicDropLabel: 'Spadek w porach Δφ_l',
+    syncUpdatingBadge: 'Przeliczanie… wyświetlono ostatni rozwiązany stan',
+    syncErrorBadge: 'Błąd obliczeń — pokazano ostatni poprawny stan',
+    syncRetryBtn: 'Ponów',
+    syncRestartBtn: 'Restartuj silnik',
     timelapsePlay: 'Start',
     timelapsePause: 'Pauza',
     timelapseRestart: 'Restart Dzień 0',

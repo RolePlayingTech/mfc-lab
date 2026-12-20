@@ -1,4 +1,6 @@
 import type { Locale } from '../i18n/types.ts';
+import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
+import type { ReferenceStatus, WorkerHealth } from '../worker/protocol.ts';
 
 export interface SceneCopyStrings {
   readonly fidelityL0: string;
@@ -44,6 +46,96 @@ export interface SceneCopyStrings {
   readonly oledOcv: string;
   readonly fallback2dFlowCue: string;
   readonly fallback2dL2Title: string;
+  readonly syncUpdatingBadge: string;
+  readonly syncUpdatingDetail: string;
+  readonly syncErrorBadge: string;
+  readonly syncRetryBtn: string;
+  readonly syncRestartBtn: string;
+}
+
+export interface AtomicSceneSyncInput {
+  readonly sceneSource: 'reference' | 'experiment';
+  readonly liveConfig: SimulationConfig;
+  readonly liveConfigRevision: number;
+  readonly resolvedLiveConfig: SimulationConfig;
+  readonly referenceConfig: SimulationConfig;
+  readonly referenceSnapshot: SimulationSnapshot;
+  readonly referenceLiveConfigRevision: number;
+  readonly referenceStatus: ReferenceStatus;
+  readonly referenceError: string | null;
+  readonly isLiveUpdating: boolean;
+  readonly workerHealth: WorkerHealth;
+  readonly workerError: string | null;
+  readonly experimentConfig: SimulationConfig;
+  readonly experimentSnapshot: SimulationSnapshot;
+}
+
+export interface AtomicSceneSyncResult {
+  readonly config: SimulationConfig;
+  readonly snapshot: SimulationSnapshot;
+  readonly status: ReferenceStatus;
+  readonly errorMessage: string | null;
+  readonly isOutOfSync: boolean;
+  readonly requestedRevision: number;
+  readonly resolvedRevision: number;
+  readonly needsWorkerRestart: boolean;
+}
+
+/**
+ * Pure atomic `{ config, snapshot }` pairing contract (Issue #37):
+ * - In `'reference'` mode, ALWAYS pairs `resolvedLiveConfig` (canonical `reference.config`)
+ *   with `reference.snapshot`, NEVER pairing ahead `liveConfig` edits onto a previous snapshot.
+ * - Reports explicit `'updating'` whenever live edits are ahead of the resolved revision or
+ *   computing, and `'error'` whenever a reference solve or fatal worker failure occurred.
+ * - In `'experiment'` mode, preserves Band 2 independence (`experiment.config` + `experiment.snapshot`)
+ *   while still surfacing fatal worker failure clearly.
+ */
+export function resolveAtomicScenePair(input: AtomicSceneSyncInput): AtomicSceneSyncResult {
+  const needsWorkerRestart = input.workerHealth === 'fatal' || input.workerHealth === 'degraded';
+
+  if (input.sceneSource === 'experiment') {
+    const isFatal = input.workerHealth === 'fatal';
+    return {
+      config: input.experimentConfig,
+      snapshot: input.experimentSnapshot,
+      status: isFatal ? 'error' : 'ready',
+      errorMessage: isFatal ? (input.workerError ?? input.referenceError) : null,
+      isOutOfSync: false,
+      requestedRevision: input.liveConfigRevision,
+      resolvedRevision: input.referenceLiveConfigRevision,
+      needsWorkerRestart,
+    };
+  }
+
+  // Strictly bind geometry, labels, and computed L2 profiles to the last resolved reference config
+  const atomicConfig = input.resolvedLiveConfig ?? input.referenceConfig;
+  const revisionAhead = input.referenceLiveConfigRevision !== input.liveConfigRevision;
+  const configRefDiffers = input.liveConfig !== atomicConfig;
+
+  let status: ReferenceStatus;
+  if (input.referenceStatus === 'error' || input.workerHealth === 'fatal') {
+    status = 'error';
+  } else if (
+    input.referenceStatus === 'updating' ||
+    input.isLiveUpdating ||
+    revisionAhead ||
+    configRefDiffers
+  ) {
+    status = 'updating';
+  } else {
+    status = 'ready';
+  }
+
+  return {
+    config: atomicConfig,
+    snapshot: input.referenceSnapshot,
+    status,
+    errorMessage: status === 'error' ? (input.referenceError ?? input.workerError) : null,
+    isOutOfSync: status !== 'ready',
+    requestedRevision: input.liveConfigRevision,
+    resolvedRevision: input.referenceLiveConfigRevision,
+    needsWorkerRestart,
+  };
 }
 
 export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
@@ -93,6 +185,11 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     oledOcv: 'OCV  ∞ Ω',
     fallback2dFlowCue: 'Schematic transport',
     fallback2dL2Title: 'L2 Computed 1D Field',
+    syncUpdatingBadge: 'Updating scene…',
+    syncUpdatingDetail: 'Showing last resolved result while the new configuration computes.',
+    syncErrorBadge: 'Solve failed — showing last valid state',
+    syncRetryBtn: 'Retry',
+    syncRestartBtn: 'Restart worker',
   },
   pl: {
     fidelityL0: 'L0 Obwód',
@@ -141,6 +238,11 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     oledOcv: 'OCV  ∞ Ω',
     fallback2dFlowCue: 'Transport schematyczny',
     fallback2dL2Title: 'Obliczone pole 1D L2',
+    syncUpdatingBadge: 'Aktualizowanie sceny…',
+    syncUpdatingDetail: 'Pokazano ostatni rozwiązany wynik podczas przeliczania nowych ustawień.',
+    syncErrorBadge: 'Błąd obliczeń — pokazano ostatni poprawny stan',
+    syncRetryBtn: 'Ponów',
+    syncRestartBtn: 'Restartuj silnik',
   },
 };
 

@@ -6,6 +6,7 @@ import {
   EXPLORE_SCENARIOS,
   getPresetForTopology,
 } from '../../data/presets.ts';
+import { formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ReactorPartId } from '../../scene/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
@@ -121,7 +122,7 @@ export const ExplorePanel = memo(function ExplorePanel({
           <div className="slider-header">
             <span>{t.parameters.temperature}</span>
             <strong>
-              {tempC.toFixed(0)} {t.units.celsius}
+              {formatFixedLocale(tempC, 0, locale)} {t.units.celsius}
             </strong>
           </div>
           <input
@@ -151,7 +152,7 @@ export const ExplorePanel = memo(function ExplorePanel({
           <div className="slider-header">
             <span>{t.parameters.initialCod}</span>
             <strong>
-              {codMgL.toFixed(0)} {t.units.mgPerL}
+              {formatFixedLocale(codMgL, 0, locale)} {t.units.mgPerL}
             </strong>
           </div>
           <input
@@ -176,17 +177,17 @@ export const ExplorePanel = memo(function ExplorePanel({
           <div className="kpi">
             <span className="kpi-label">{t.metrics.powerDensity}</span>
             <strong className="kpi-value">
-              {powerDensityMwM2.toFixed(1)} {t.units.milliwattsPerM2}
+              {formatFixedLocale(powerDensityMwM2, 1, locale)} {t.units.milliwattsPerM2}
             </strong>
             <small>{powerAnalogy}</small>
           </div>
           <div className="kpi">
             <span className="kpi-label">{t.explore.referenceFeedCodLabel}</span>
             <strong className="kpi-value">
-              {codMgL.toFixed(0)} {t.units.mgPerL}
+              {formatFixedLocale(codMgL, 0, locale)} {t.units.mgPerL}
             </strong>
             <small>
-              {t.metrics.biofilmProxy}: {(snapshot.biofilmCoverage * 100).toFixed(0)}%
+              {t.metrics.biofilmProxy}: {formatFixedLocale(snapshot.biofilmCoverage * 100, 0, locale)}%
             </small>
           </div>
         </div>

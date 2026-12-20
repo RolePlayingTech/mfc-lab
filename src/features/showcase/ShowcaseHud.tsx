@@ -16,7 +16,7 @@ import type {
   SimulationSnapshot,
   SubstrateType,
 } from '../../simulation/types.ts';
-import type { ExperimentDomainState } from '../../worker/protocol.ts';
+import type { ExperimentDomainState, ReferenceStatus } from '../../worker/protocol.ts';
 import {
   SHOWCASE_CHAPTERS,
   SHOWCASE_L2_MATERIALS,
@@ -41,11 +41,19 @@ export interface ShowcaseHudProps {
   isFullscreen: boolean;
   anatomyView: 'exploded' | 'cutaway';
   activeL2Field: Exclude<L2FieldKey, 'off'>;
+  /** Atomic resolved config paired strictly with `snapshot` (Issue #37) */
   config: SimulationConfig;
+  /** Live requested config for responsive control positions while worker solves */
+  requestedConfig?: SimulationConfig;
   snapshot: SimulationSnapshot;
   limitingDiagnosis: LimitingMechanismDiagnosis;
   optimalResistanceOhm: number | null;
   experiment: ExperimentDomainState;
+  /** Explicit atomic sync status for pending/error disclosure (Issue #37) */
+  syncStatus?: ReferenceStatus;
+  syncError?: string | null;
+  needsWorkerRestart?: boolean;
+  onRetrySync?: () => void;
   /** Non-destructive Band 2 preservation indicator when entering Ch 6 with an active Lab run */
   band2PreservedNotice?: boolean;
   /** True when Ch 6 demo snapshot will automatically restore user's Band 2 run on exit */
@@ -153,10 +161,10 @@ function TimelapseSparkline({
     <div className="sc-sparkline-box" data-testid="showcase-timelapse-sparkline">
       <div className="sc-sparkline-legend">
         <span className="sc-spark-item spark-v">
-          <i /> {ui.timelapseSparkVoltage} ({(maxV * 1000).toFixed(0)} mV)
+          <i /> {ui.timelapseSparkVoltage} ({formatLocaleFixed(maxV * 1000, 0, locale)} mV)
         </span>
         <span className="sc-spark-item spark-bio">
-          <i /> {ui.timelapseSparkBiofilm} ({maxBio.toFixed(0)} µm)
+          <i /> {ui.timelapseSparkBiofilm} ({formatLocaleFixed(maxBio, 0, locale)} µm)
         </span>
         <span className="sc-spark-item spark-cod">
           <i /> {ui.timelapseSparkCod}
@@ -191,10 +199,15 @@ export function ShowcaseHud({
   anatomyView,
   activeL2Field,
   config,
+  requestedConfig,
   snapshot,
   limitingDiagnosis,
   optimalResistanceOhm,
   experiment,
+  syncStatus = 'ready',
+  syncError = null,
+  needsWorkerRestart = false,
+  onRetrySync,
   band2PreservedNotice = false,
   band2DemoRestorePending = false,
   onSelectChapter,
@@ -234,10 +247,19 @@ export function ShowcaseHud({
     });
   }, [chapterIndex]);
 
-  const isOcv = !Number.isFinite(config.externalResistanceOhm);
+  const controlConfig = requestedConfig ?? config;
+  const isOcv = !Number.isFinite(controlConfig.externalResistanceOhm);
   const rExtSliderVal = isOcv
     ? 1500
-    : Math.min(1500, Math.max(10, Math.round(config.externalResistanceOhm)));
+    : Math.min(1500, Math.max(10, Math.round(controlConfig.externalResistanceOhm)));
+
+  const isAdjustablePorousAnode =
+    controlConfig.anodeMaterialId === 'carbon-felt' ||
+    controlConfig.anodeMaterialId === 'graphite-brush';
+  const ch5SliderMinMm = controlConfig.anodeMaterialId === 'graphite-brush' ? 5 : 2;
+  const ch5SliderMaxMm = controlConfig.anodeMaterialId === 'graphite-brush' ? 25 : 20;
+  const controlThicknessMm = controlConfig.anodeThicknessM * 1000;
+  const resolvedThicknessMm = config.anodeThicknessM * 1000;
 
   const activeMicrobe = getMicrobe(config.microbeId);
   const l2Meta = useMemo(() => {
@@ -276,6 +298,7 @@ export function ShowcaseHud({
     <div
       className={`sc-hud-layer ${lowBlur ? 'is-low-blur' : ''}`}
       data-testid="showcase-hud"
+      data-sync-status={syncStatus}
     >
       {/* Top Flex Stack: Header Bar + Non-Overlapping Centered Honesty Banner */}
       <div className="sc-top-stack">
@@ -409,6 +432,44 @@ export function ShowcaseHud({
             <span>{ui.fallback2dSubtext}</span>
           </div>
         )}
+
+        {/* Explicit Atomic Scene Pending/Error Status Banner (Issue #37) */}
+        {syncStatus === 'updating' && (
+          <div className="sc-honesty-slot">
+            <div
+              className="sc-honesty-banner sc-sync-banner is-updating"
+              role="status"
+              aria-live="polite"
+              data-testid="showcase-sync-status"
+            >
+              <span className="sc-honesty-dot" aria-hidden="true" />
+              <span>{ui.syncUpdatingBadge}</span>
+            </div>
+          </div>
+        )}
+        {syncStatus === 'error' && (
+          <div className="sc-honesty-slot">
+            <div
+              className="sc-honesty-banner sc-sync-banner is-error"
+              role="alert"
+              data-testid="showcase-sync-error"
+              title={syncError ?? ui.syncErrorBadge}
+            >
+              <span className="sc-honesty-dot" aria-hidden="true" />
+              <span>{ui.syncErrorBadge}</span>
+              {onRetrySync && (
+                <button
+                  type="button"
+                  className="sc-action-chip sc-sync-retry-btn"
+                  data-testid="showcase-sync-retry-btn"
+                  onClick={onRetrySync}
+                >
+                  {needsWorkerRestart ? ui.syncRestartBtn : ui.syncRetryBtn}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Left Floating Story & Interactive Controls Card */}
@@ -426,11 +487,11 @@ export function ShowcaseHud({
         <div className="sc-kpi-grid" data-testid="showcase-kpi-strip">
           <div className="sc-kpi-cell">
             <span>{ui.kpiVoltage}</span>
-            <strong>{(displaySnap.outputs.voltageV * 1000).toFixed(0)} mV</strong>
+            <strong>{formatLocaleFixed(displaySnap.outputs.voltageV * 1000, 0, locale)} mV</strong>
           </div>
           <div className="sc-kpi-cell">
             <span>{ui.kpiPower}</span>
-            <strong>{displaySnap.powerDensityMWPerM2.toFixed(0)} mW/m²</strong>
+            <strong>{formatLocaleFixed(displaySnap.powerDensityMWPerM2, 0, locale)} mW/m²</strong>
           </div>
           <div className="sc-kpi-cell">
             <span>{ui.kpiCe}</span>
@@ -470,8 +531,8 @@ export function ShowcaseHud({
               <div className="sc-pill-switch" role="group" aria-label={ui.ariaReactorTopology}>
                 <button
                   type="button"
-                  className={config.topology === 'air-cathode-mfc' ? 'active' : ''}
-                  aria-pressed={config.topology === 'air-cathode-mfc'}
+                  className={controlConfig.topology === 'air-cathode-mfc' ? 'active' : ''}
+                  aria-pressed={controlConfig.topology === 'air-cathode-mfc'}
                   data-testid="showcase-topo-air"
                   onClick={() => onTopologyChange('air-cathode-mfc')}
                 >
@@ -479,8 +540,8 @@ export function ShowcaseHud({
                 </button>
                 <button
                   type="button"
-                  className={config.topology === 'dual-chamber-hcell' ? 'active' : ''}
-                  aria-pressed={config.topology === 'dual-chamber-hcell'}
+                  className={controlConfig.topology === 'dual-chamber-hcell' ? 'active' : ''}
+                  aria-pressed={controlConfig.topology === 'dual-chamber-hcell'}
                   data-testid="showcase-topo-hcell"
                   onClick={() => onTopologyChange('dual-chamber-hcell')}
                 >
@@ -512,7 +573,7 @@ export function ShowcaseHud({
           <div className="sc-chapter-controls" data-testid="showcase-ch3-controls">
             <div className="sc-microbe-grid">
               {SHOWCASE_MICROBE_PRESETS.map((preset) => {
-                const isSelected = config.microbeId === preset.microbeId;
+                const isSelected = controlConfig.microbeId === preset.microbeId;
                 return (
                   <button
                     key={preset.microbeId}
@@ -534,7 +595,7 @@ export function ShowcaseHud({
               <span>
                 <strong>{activeMicrobe.scientificName}</strong> · {ui.microSubstrateTag}:{' '}
                 {ui.substrateLabels[config.substrateType]} · {ui.microCompatLabel}:{' '}
-                {(snapshot.substrateCompatibilityFactor * 100).toFixed(0)}%
+                {formatLocaleFixed(snapshot.substrateCompatibilityFactor * 100, 0, locale)}%
               </span>
               <span className="sc-micro-note">{ui.microScaleNote}</span>
             </div>
@@ -547,7 +608,7 @@ export function ShowcaseHud({
             <div className="sc-slider-header">
               <label htmlFor="sc-rext-slider">{ui.lossesLoadLabel}</label>
               <strong data-testid="showcase-rext-readout">
-                {isOcv ? '∞ Ω (OCV)' : `${Math.round(config.externalResistanceOhm)} Ω`}
+                {isOcv ? '∞ Ω (OCV)' : `${Math.round(controlConfig.externalResistanceOhm)} Ω`}
               </strong>
             </div>
             <input
@@ -585,7 +646,7 @@ export function ShowcaseHud({
             <div className="sc-loss-bar-block">
               <div className="sc-slider-header">
                 <span>{ui.lossesBudgetTitle}</span>
-                <span>E_emf {(losses.reversibleVoltageV * 1000).toFixed(0)} mV</span>
+                <span>E_emf {formatLocaleFixed(losses.reversibleVoltageV * 1000, 0, locale)} mV</span>
               </div>
               <div className="sc-stacked-bar" role="presentation">
                 <span className="seg-term" style={{ width: `${pctTerm}%` }} />
@@ -597,20 +658,24 @@ export function ShowcaseHud({
               <div className="sc-stacked-legend" data-testid="showcase-loss-bar-legend">
                 <span className="sc-seg-legend-item seg-term">
                   <i aria-hidden="true" /> {ui.lossesSegTerm}{' '}
-                  <strong>{(losses.terminalVoltageV * 1000).toFixed(0)}</strong>
+                  <strong>{formatLocaleFixed(losses.terminalVoltageV * 1000, 0, locale)}</strong>
                 </span>
                 <span className="sc-seg-legend-item seg-anode">
                   <i aria-hidden="true" /> {ui.lossesSegAnode}{' '}
-                  <strong>{(losses.anodeActivationLossV * 1000).toFixed(0)}</strong>
+                  <strong>{formatLocaleFixed(losses.anodeActivationLossV * 1000, 0, locale)}</strong>
                 </span>
                 <span className="sc-seg-legend-item seg-ohmic">
                   <i aria-hidden="true" /> {ui.lossesSegOhmic}{' '}
-                  <strong>{(losses.ohmicLossV * 1000).toFixed(0)}</strong>
+                  <strong>{formatLocaleFixed(losses.ohmicLossV * 1000, 0, locale)}</strong>
                 </span>
                 <span className="sc-seg-legend-item seg-cathode">
                   <i aria-hidden="true" /> {ui.lossesSegCathode}{' '}
                   <strong>
-                    {((losses.cathodeActivationLossV + losses.concentrationLossV) * 1000).toFixed(0)}
+                    {formatLocaleFixed(
+                      (losses.cathodeActivationLossV + losses.concentrationLossV) * 1000,
+                      0,
+                      locale
+                    )}
                   </strong>
                 </span>
               </div>
@@ -657,28 +722,50 @@ export function ShowcaseHud({
                   <span>{ui.l2CollectorSide}</span>
                   <span>
                     {ui.l2AnolyteSide} (
-                    {formatLocaleFixed(config.anodeThicknessM * 1000, 1, locale)} mm)
+                    {formatLocaleFixed(resolvedThicknessMm, resolvedThicknessMm < 1 ? 2 : 1, locale)}{' '}
+                    mm)
                   </span>
                 </div>
               </div>
             )}
 
-            <div className="sc-slider-header">
-              <label htmlFor="sc-thickness-slider">{ui.l2ThicknessLabel}</label>
-              <strong data-testid="showcase-thickness-readout">
-                {formatLocaleFixed(config.anodeThicknessM * 1000, 1, locale)} mm
-              </strong>
-            </div>
-            <input
-              id="sc-thickness-slider"
-              data-testid="showcase-thickness-slider"
-              type="range"
-              min={0.4}
-              max={20}
-              step={0.2}
-              value={Number((config.anodeThicknessM * 1000).toFixed(1))}
-              onChange={(e) => onAnodeThicknessMmChange(Number(e.target.value))}
-            />
+            {isAdjustablePorousAnode ? (
+              <>
+                <div className="sc-slider-header">
+                  <label htmlFor="sc-thickness-slider">{ui.l2ThicknessLabel}</label>
+                  <strong data-testid="showcase-thickness-readout">
+                    {formatLocaleFixed(controlThicknessMm, 1, locale)} mm
+                  </strong>
+                </div>
+                <input
+                  id="sc-thickness-slider"
+                  data-testid="showcase-thickness-slider"
+                  type="range"
+                  min={ch5SliderMinMm}
+                  max={ch5SliderMaxMm}
+                  step={0.2}
+                  value={Number(
+                    Math.min(ch5SliderMaxMm, Math.max(ch5SliderMinMm, controlThicknessMm)).toFixed(1)
+                  )}
+                  onChange={(e) => onAnodeThicknessMmChange(Number(e.target.value))}
+                />
+              </>
+            ) : (
+              <div
+                className="sc-fixed-thickness-box"
+                data-testid="showcase-thickness-fixed-readout"
+              >
+                <div className="sc-slider-header">
+                  <span>{ui.l2ThicknessLabel}</span>
+                  <strong data-testid="showcase-thickness-readout">
+                    {formatLocaleFixed(controlThicknessMm, 2, locale)} mm
+                  </strong>
+                </div>
+                <div className="sc-micro-note">
+                  <strong>{ui.l2FixedThicknessTag}:</strong> {ui.l2FixedThicknessNote}
+                </div>
+              </div>
+            )}
 
             <div className="sc-mini-label">{ui.l2MaterialCompare}</div>
             <div className="sc-mat-row">
@@ -686,8 +773,8 @@ export function ShowcaseHud({
                 <button
                   key={mat.materialId}
                   type="button"
-                  className={`sc-action-chip ${config.anodeMaterialId === mat.materialId ? 'is-active' : ''}`}
-                  aria-pressed={config.anodeMaterialId === mat.materialId}
+                  className={`sc-action-chip ${controlConfig.anodeMaterialId === mat.materialId ? 'is-active' : ''}`}
+                  aria-pressed={controlConfig.anodeMaterialId === mat.materialId}
                   data-testid={`showcase-mat-${mat.materialId}`}
                   onClick={() => onSelectAnodeMaterial(mat.materialId)}
                 >
@@ -712,7 +799,9 @@ export function ShowcaseHud({
                 </span>
                 <span>
                   {ui.l2AnoxicLabel}:{' '}
-                  <strong>{(snapshot.l2Profile.anoxicFraction * 100).toFixed(0)}%</strong>
+                  <strong>
+                    {formatLocaleFixed(snapshot.l2Profile.anoxicFraction * 100, 0, locale)}%
+                  </strong>
                 </span>
               </div>
             )}
@@ -811,7 +900,9 @@ export function ShowcaseHud({
               </span>
               <span>
                 {ui.timelapseCodRemoval}:{' '}
-                <strong>{(experiment.snapshot.codRemovalFraction * 100).toFixed(0)}%</strong>
+                <strong>
+                  {formatLocaleFixed(experiment.snapshot.codRemovalFraction * 100, 0, locale)}%
+                </strong>
               </span>
               <span>
                 {ui.timelapseEnergy}:{' '}

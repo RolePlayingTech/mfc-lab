@@ -284,7 +284,11 @@ export function DualChamberAssembly({
   const baseRimColor = studioTheme === 'dark' ? '#64748b' : '#7a8ca3';
 
   return (
-    <group ref={rootGroupRef} name="dual_chamber_hcell_reactor">
+    <group
+      ref={rootGroupRef}
+      name="dual_chamber_hcell_reactor"
+      userData={{ reactorScaleUnitsPerM: layout.scale }}
+    >
       {/* Precision anodized-aluminum laboratory benchtop baseplate */}
       <group position={[0, baseY - 0.05, 0.24]} name="lab_baseplate">
         <mesh receiveShadow castShadow>
@@ -377,7 +381,7 @@ export function DualChamberAssembly({
           studioTheme={studioTheme}
           quality={quality}
         />
-        {!hideFrontWall && (
+        <group name="anode_front_acrylic_wall" visible={!hideFrontWall}>
           <AcrylicPanel
             position={[0, 0, halfZ + 0.025]}
             size={[halfCellLenX, chamberH + 0.04, 0.05]}
@@ -388,7 +392,7 @@ export function DualChamberAssembly({
             quality={quality}
             nonBlocking
           />
-        )}
+        </group>
         {/* Anaerobic anolyte fluid (excluded from CAD export) */}
         <mesh
           name="anolyte_fluid"
@@ -464,7 +468,7 @@ export function DualChamberAssembly({
           studioTheme={studioTheme}
           quality={quality}
         />
-        {!hideFrontWall && (
+        <group name="cathode_front_acrylic_wall" visible={!hideFrontWall}>
           <AcrylicPanel
             position={[0, 0, halfZ + 0.025]}
             size={[halfCellLenX, chamberH + 0.04, 0.05]}
@@ -475,7 +479,7 @@ export function DualChamberAssembly({
             quality={quality}
             nonBlocking
           />
-        )}
+        </group>
         {/* Aerobic catholyte fluid (excluded from CAD export) */}
         <mesh
           name="catholyte_fluid"

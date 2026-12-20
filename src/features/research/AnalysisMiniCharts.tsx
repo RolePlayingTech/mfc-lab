@@ -11,6 +11,26 @@ import type {
   SensitivityBar,
   SolverStatus,
 } from '../../simulation/types.ts';
+import { ANALYSIS_CHART_I18N } from './analysisChartI18n.ts';
+
+function sampleEvenIndices(length: number, maxRows = 12): number[] {
+  if (length <= 0) return [];
+  if (length <= maxRows) {
+    return Array.from({ length }, (_, idx) => idx);
+  }
+  const indices: number[] = [];
+  const last = length - 1;
+  const step = last / (maxRows - 1);
+  let prev = -1;
+  for (let i = 0; i < maxRows; i++) {
+    const idx = i === maxRows - 1 ? last : Math.round(i * step);
+    if (idx !== prev) {
+      indices.push(idx);
+      prev = idx;
+    }
+  }
+  return indices;
+}
 
 export interface OperatingPointMarker {
   currentDensityApm2: number;
@@ -67,6 +87,7 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
 }: PolarizationChartProps) {
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const pointRefs = useRef<Array<SVGGElement | null>>([]);
+  const ac = ANALYSIS_CHART_I18N[locale];
 
   useEffect(() => {
     setSelectedIdx((prev) => (prev !== null && prev >= points.length ? null : prev));
@@ -263,10 +284,10 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
 
         {/* Left Y ticks (Voltage mV) */}
         <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fill="var(--chart-blue)" fontSize="9.5" fontWeight="600">
-          {maxV.toFixed(0)}
+          {formatFixedLocale(maxV, 0, locale)}
         </text>
         <text x={padLeft - 4} y={padTop + plotH * 0.5 + 3} textAnchor="end" fill="var(--chart-blue)" fontSize="9.5">
-          {(maxV * 0.5).toFixed(0)}
+          {formatFixedLocale(maxV * 0.5, 0, locale)}
         </text>
         <text x={padLeft - 4} y={padTop + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="9">
           0 mV
@@ -274,7 +295,7 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
 
         {/* Right Y ticks (Power density mW/m²) */}
         <text x={width - padRight + 4} y={padTop + 4} textAnchor="start" fill="var(--chart-teal)" fontSize="9.5" fontWeight="600">
-          {maxPD.toFixed(0)}
+          {formatFixedLocale(maxPD, 0, locale)}
         </text>
         <text
           x={width - padRight + 4}
@@ -283,7 +304,7 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
           fill="var(--chart-teal)"
           fontSize="9.5"
         >
-          {(maxPD * 0.5).toFixed(0)}
+          {formatFixedLocale(maxPD * 0.5, 0, locale)}
         </text>
         <text
           x={width - padRight + 4}
@@ -481,7 +502,12 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
             <strong>{formatFixedLocale(selectedPoint.powerDensityWpm2 * 1000, 1, locale)}</strong>{' '}
             {t.units.milliwattsPerM2}
           </span>
-          <button type="button" className="btn-snap" onClick={() => setSelectedIdx(null)}>
+          <button
+            type="button"
+            className="btn-snap"
+            aria-label={ac.closeReadout}
+            onClick={() => setSelectedIdx(null)}
+          >
             ×
           </button>
         </div>
@@ -520,6 +546,37 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
           )}
         </div>
       )}
+
+      <details className="chart-data-table-details" data-testid="polarization-data-table">
+        <summary className="chart-data-table-summary">
+          {ac.tableSummary} ({points.length})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ac.colResistance}</th>
+                <th scope="col">{ac.colCurrentDensity}</th>
+                <th scope="col">{ac.colVoltageMv}</th>
+                <th scope="col">{ac.colPowerDensity}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sampleEvenIndices(points.length, 14).map((idx) => {
+                const pt = points[idx];
+                return (
+                  <tr key={`${pt.externalResistanceOhm}-${idx}`}>
+                    <td>{formatResistanceCompact(pt.externalResistanceOhm, t.units.ohms, locale)}</td>
+                    <td>{formatFixedLocale(pt.currentDensityApm2, 2, locale)}</td>
+                    <td>{formatFixedLocale(pt.voltageV * 1000, 1, locale)}</td>
+                    <td>{formatFixedLocale(pt.powerDensityWpm2 * 1000, 1, locale)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 });
@@ -558,6 +615,20 @@ export const HalfCellPolarizationChart = /*#__PURE__*/ memo(function HalfCellPol
   t,
   locale = 'en',
 }: HalfCellPolarizationChartProps) {
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const pointRefs = useRef<Array<SVGGElement | null>>([]);
+  const ac = ANALYSIS_CHART_I18N[locale];
+
+  const validPoints = points.filter(
+    (p) =>
+      Number.isFinite(p.anodeOperatingPotentialSheV) &&
+      Number.isFinite(p.cathodeOperatingPotentialSheV)
+  );
+
+  useEffect(() => {
+    setSelectedIdx((prev) => (prev !== null && prev >= validPoints.length ? null : prev));
+  }, [validPoints.length]);
+
   if (isL0) {
     return (
       <div className="chart-unavailable-box" data-testid="half-cell-unavailable-l0">
@@ -566,11 +637,6 @@ export const HalfCellPolarizationChart = /*#__PURE__*/ memo(function HalfCellPol
     );
   }
 
-  const validPoints = points.filter(
-    (p) =>
-      Number.isFinite(p.anodeOperatingPotentialSheV) &&
-      Number.isFinite(p.cathodeOperatingPotentialSheV)
-  );
   if (validPoints.length < 2) {
     return (
       <div className="chart-empty">
@@ -656,6 +722,38 @@ export const HalfCellPolarizationChart = /*#__PURE__*/ memo(function HalfCellPol
       : t.research.electrochemistryLedger.scaleAgAgCl;
   const showZeroLine = yMin < -0.02 && yMax > 0.02;
   const showPeakMarker = Boolean(peakPowerPoint && peakPowerPoint.powerDensityWpm2 > 1e-9);
+  const selectedPoint =
+    selectedIdx !== null && selectedIdx >= 0 && selectedIdx < validPoints.length
+      ? validPoints[selectedIdx]
+      : null;
+  const rovingIdx =
+    selectedIdx !== null && selectedIdx >= 0 && selectedIdx < validPoints.length ? selectedIdx : 0;
+
+  const focusPoint = (nextIdx: number) => {
+    setSelectedIdx(nextIdx);
+    pointRefs.current[nextIdx]?.focus();
+  };
+
+  const handlePointKeyDown = (idx: number, ev: KeyboardEvent<SVGGElement>) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      setSelectedIdx((prev) => (prev === idx ? null : idx));
+    } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      focusPoint(Math.min(validPoints.length - 1, idx + 1));
+    } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      focusPoint(Math.max(0, idx - 1));
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      focusPoint(0);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      focusPoint(validPoints.length - 1);
+    } else if (ev.key === 'Escape') {
+      setSelectedIdx(null);
+    }
+  };
 
   return (
     <div
@@ -866,6 +964,66 @@ export const HalfCellPolarizationChart = /*#__PURE__*/ memo(function HalfCellPol
           </>
         )}
 
+        {/* Interactive touch/keyboard inspection targets along half-cell curves */}
+        {validPoints.map((pt, idx) => {
+          const cx = toX(pt.currentDensityApm2);
+          const cyCat = toY(toRef(pt.cathodeOperatingPotentialSheV));
+          const cyAn = toY(toRef(pt.anodeOperatingPotentialSheV));
+          const isSelected = selectedIdx === idx;
+          return (
+            <g
+              key={`${pt.externalResistanceOhm}-${idx}`}
+              ref={(el) => {
+                pointRefs.current[idx] = el;
+              }}
+              role="button"
+              tabIndex={idx === rovingIdx ? 0 : -1}
+              aria-pressed={isSelected}
+              aria-label={`${ac.halfCellPointAriaPrefix}: R=${formatResistanceCompact(pt.externalResistanceOhm, t.units.ohms, locale)}, j=${formatFixedLocale(pt.currentDensityApm2, 2, locale)} ${t.units.amperesPerM2}, E_cat=${formatSignedVolts(toRef(pt.cathodeOperatingPotentialSheV), locale)} ${t.units.volts} ${scaleSuffix}, E_an=${formatSignedVolts(toRef(pt.anodeOperatingPotentialSheV), locale)} ${t.units.volts} ${scaleSuffix}`}
+              style={{ cursor: 'pointer' }}
+              onPointerDown={() => setSelectedIdx(idx)}
+              onClick={() => setSelectedIdx(idx)}
+              onFocus={() => setSelectedIdx(idx)}
+              onKeyDown={(ev) => handlePointKeyDown(idx, ev)}
+            >
+              <circle cx={cx} cy={cyCat} r={10} fill="transparent" />
+              <circle cx={cx} cy={cyAn} r={10} fill="transparent" />
+              {isSelected && (
+                <>
+                  <line
+                    x1={cx}
+                    y1={padTop}
+                    x2={cx}
+                    y2={padTop + plotH}
+                    stroke="var(--accent)"
+                    strokeWidth="1.1"
+                    strokeDasharray="2 2"
+                    pointerEvents="none"
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cyCat}
+                    r="4"
+                    fill="var(--chart-blue)"
+                    stroke="var(--surface)"
+                    strokeWidth="1.5"
+                    pointerEvents="none"
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cyAn}
+                    r="4"
+                    fill="var(--chart-orange)"
+                    stroke="var(--surface)"
+                    strokeWidth="1.5"
+                    pointerEvents="none"
+                  />
+                </>
+              )}
+            </g>
+          );
+        })}
+
         {/* X ticks */}
         <text x={padLeft} y={height - 6} textAnchor="start" fill="var(--muted)" fontSize="9">
           0
@@ -877,13 +1035,55 @@ export const HalfCellPolarizationChart = /*#__PURE__*/ memo(function HalfCellPol
           fill="var(--muted)"
           fontSize="9"
         >
-          {(maxJ * 0.5).toFixed(2)}
+          {formatFixedLocale(maxJ * 0.5, 2, locale)}
         </text>
         <text x={width - padRight} y={height - 6} textAnchor="end" fill="var(--muted)" fontSize="9">
-          j<tspan baselineShift="sub" fontSize="6.5">a</tspan>: {maxJ.toFixed(2)}{' '}
+          j<tspan baselineShift="sub" fontSize="6.5">a</tspan>: {formatFixedLocale(maxJ, 2, locale)}{' '}
           {t.units.amperesPerM2}
         </text>
       </svg>
+
+      {selectedPoint ? (
+        <div
+          className="chart-interactive-readout"
+          data-testid="half-cell-point-readout"
+          aria-live="polite"
+        >
+          <span>
+            R<sub>ext</sub>:{' '}
+            <strong>
+              {formatResistanceCompact(selectedPoint.externalResistanceOhm, t.units.ohms, locale)}
+            </strong>
+          </span>
+          <span>
+            j<sub>a</sub>:{' '}
+            <strong>{formatFixedLocale(selectedPoint.currentDensityApm2, 2, locale)}</strong>{' '}
+            {t.units.amperesPerM2}
+          </span>
+          <span>
+            E<sub>cat</sub>:{' '}
+            <strong>{formatSignedVolts(toRef(selectedPoint.cathodeOperatingPotentialSheV), locale)}</strong>{' '}
+            {t.units.volts} {scaleSuffix}
+          </span>
+          <span>
+            E<sub>an</sub>:{' '}
+            <strong>{formatSignedVolts(toRef(selectedPoint.anodeOperatingPotentialSheV), locale)}</strong>{' '}
+            {t.units.volts} {scaleSuffix}
+          </span>
+          <button
+            type="button"
+            className="btn-snap"
+            aria-label={ac.closeReadout}
+            onClick={() => setSelectedIdx(null)}
+          >
+            ×
+          </button>
+        </div>
+      ) : (
+        <div className="chart-inspect-bar">
+          <span className="chart-inspect-hint">{ac.tapHint}</span>
+        </div>
+      )}
 
       <div className="chart-caption-strip">
         <span className="chart-caption-meta">{t.research.diagnostics.halfCellEquationCaption}</span>
@@ -892,6 +1092,43 @@ export const HalfCellPolarizationChart = /*#__PURE__*/ memo(function HalfCellPol
           <sub>c</sub>={formatFixedLocale(cathodeAreaCm2, 0, locale)} {t.units.squareCm}
         </span>
       </div>
+
+      <details className="chart-data-table-details" data-testid="half-cell-data-table">
+        <summary className="chart-data-table-summary">
+          {ac.tableSummary} ({validPoints.length})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ac.colResistance}</th>
+                <th scope="col">{ac.colCurrentDensity}</th>
+                <th scope="col">
+                  {ac.colCathodePotential} {scaleSuffix}
+                </th>
+                <th scope="col">
+                  {ac.colAnodePotential} {scaleSuffix}
+                </th>
+                <th scope="col">{ac.colVoltageMv}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sampleEvenIndices(validPoints.length, 14).map((idx) => {
+                const pt = validPoints[idx];
+                return (
+                  <tr key={`${pt.externalResistanceOhm}-${idx}`}>
+                    <td>{formatResistanceCompact(pt.externalResistanceOhm, t.units.ohms, locale)}</td>
+                    <td>{formatFixedLocale(pt.currentDensityApm2, 2, locale)}</td>
+                    <td>{formatSignedVolts(toRef(pt.cathodeOperatingPotentialSheV), locale)}</td>
+                    <td>{formatSignedVolts(toRef(pt.anodeOperatingPotentialSheV), locale)}</td>
+                    <td>{formatFixedLocale(pt.voltageV * 1000, 1, locale)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 });
@@ -911,6 +1148,14 @@ export const CathodeTafelChart = /*#__PURE__*/ memo(function CathodeTafelChart({
   t,
   locale = 'en',
 }: CathodeTafelChartProps) {
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const pointRefs = useRef<Array<SVGGElement | null>>([]);
+  const ac = ANALYSIS_CHART_I18N[locale];
+
+  useEffect(() => {
+    setSelectedIdx((prev) => (prev !== null && prev >= tafel.points.length ? null : prev));
+  }, [tafel.points.length]);
+
   if (!tafel.available) {
     return (
       <div className="chart-unavailable-box" data-testid="cathode-tafel-unavailable-l0">
@@ -977,6 +1222,39 @@ export const CathodeTafelChart = /*#__PURE__*/ memo(function CathodeTafelChart({
     tafel.log10LimitingCurrentDensity !== null &&
     tafel.log10LimitingCurrentDensity >= xMin &&
     tafel.log10LimitingCurrentDensity <= xMax;
+
+  const selectedPoint =
+    selectedIdx !== null && selectedIdx >= 0 && selectedIdx < tafel.points.length
+      ? tafel.points[selectedIdx]
+      : null;
+  const rovingIdx =
+    selectedIdx !== null && selectedIdx >= 0 && selectedIdx < tafel.points.length ? selectedIdx : 0;
+
+  const focusPoint = (nextIdx: number) => {
+    setSelectedIdx(nextIdx);
+    pointRefs.current[nextIdx]?.focus();
+  };
+
+  const handlePointKeyDown = (idx: number, ev: KeyboardEvent<SVGGElement>) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      setSelectedIdx((prev) => (prev === idx ? null : idx));
+    } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      focusPoint(Math.min(tafel.points.length - 1, idx + 1));
+    } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      focusPoint(Math.max(0, idx - 1));
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      focusPoint(0);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      focusPoint(tafel.points.length - 1);
+    } else if (ev.key === 'Escape') {
+      setSelectedIdx(null);
+    }
+  };
 
   return (
     <div className="chart-box" data-testid="cathode-tafel-chart">
@@ -1052,10 +1330,10 @@ export const CathodeTafelChart = /*#__PURE__*/ memo(function CathodeTafelChart({
           {t.research.diagnostics.tafelYAxisLabel}
         </text>
         <text x={padLeft - 4} y={padTop + 4} textAnchor="end" fill="var(--text)" fontSize="9" fontWeight="600">
-          {etaMaxMv.toFixed(0)}
+          {formatFixedLocale(etaMaxMv, 0, locale)}
         </text>
         <text x={padLeft - 4} y={padTop + plotH * 0.5 + 3} textAnchor="end" fill="var(--muted)" fontSize="9">
-          {(etaMaxMv * 0.5).toFixed(0)}
+          {formatFixedLocale(etaMaxMv * 0.5, 0, locale)}
         </text>
         <text x={padLeft - 4} y={padTop + plotH + 3} textAnchor="end" fill="var(--muted)" fontSize="9">
           0
@@ -1105,17 +1383,107 @@ export const CathodeTafelChart = /*#__PURE__*/ memo(function CathodeTafelChart({
           />
         )}
 
+        {/* Interactive touch/keyboard inspection targets along cathode Tafel curve */}
+        {tafel.points.map((pt, idx) => {
+          const cx = toX(pt.log10CathodeCurrentDensity);
+          const cy = toY(pt.cathodeActivationLossV * 1000);
+          const isSelected = selectedIdx === idx;
+          return (
+            <g
+              key={`${pt.externalResistanceOhm}-${idx}`}
+              ref={(el) => {
+                pointRefs.current[idx] = el;
+              }}
+              role="button"
+              tabIndex={idx === rovingIdx ? 0 : -1}
+              aria-pressed={isSelected}
+              aria-label={`${ac.tafelPointAriaPrefix}: R=${formatResistanceCompact(pt.externalResistanceOhm, t.units.ohms, locale)}, log10(j_c)=${formatFixedLocale(pt.log10CathodeCurrentDensity, 2, locale)}, j_c=${formatFixedLocale(pt.cathodeCurrentDensityApm2, 2, locale)} ${t.units.amperesPerM2}, eta_act=${formatFixedLocale(pt.cathodeActivationLossV * 1000, 1, locale)} ${t.units.millivolts}`}
+              style={{ cursor: 'pointer' }}
+              onPointerDown={() => setSelectedIdx(idx)}
+              onClick={() => setSelectedIdx(idx)}
+              onFocus={() => setSelectedIdx(idx)}
+              onKeyDown={(ev) => handlePointKeyDown(idx, ev)}
+            >
+              <circle cx={cx} cy={cy} r={10} fill="transparent" />
+              {isSelected && (
+                <>
+                  <line
+                    x1={cx}
+                    y1={padTop}
+                    x2={cx}
+                    y2={padTop + plotH}
+                    stroke="var(--accent)"
+                    strokeWidth="1.1"
+                    strokeDasharray="2 2"
+                    pointerEvents="none"
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r="4.2"
+                    fill="var(--chart-orange)"
+                    stroke="var(--surface)"
+                    strokeWidth="1.5"
+                    pointerEvents="none"
+                  />
+                </>
+              )}
+            </g>
+          );
+        })}
+
         {/* X ticks (log10 j_c) */}
         <text x={padLeft} y={height - 6} textAnchor="start" fill="var(--muted)" fontSize="9">
-          {xMin.toFixed(1)}
+          {formatFixedLocale(xMin, 1, locale)}
         </text>
         <text x={padLeft + plotW * 0.5} y={height - 6} textAnchor="middle" fill="var(--muted)" fontSize="9">
           {t.research.diagnostics.tafelXAxisLabel}
         </text>
         <text x={width - padRight} y={height - 6} textAnchor="end" fill="var(--muted)" fontSize="9">
-          {xMax.toFixed(1)}
+          {formatFixedLocale(xMax, 1, locale)}
         </text>
       </svg>
+
+      {selectedPoint ? (
+        <div
+          className="chart-interactive-readout"
+          data-testid="cathode-tafel-point-readout"
+          aria-live="polite"
+        >
+          <span>
+            R<sub>ext</sub>:{' '}
+            <strong>
+              {formatResistanceCompact(selectedPoint.externalResistanceOhm, t.units.ohms, locale)}
+            </strong>
+          </span>
+          <span>
+            log<sub>10</sub>(j<sub>c</sub>):{' '}
+            <strong>{formatFixedLocale(selectedPoint.log10CathodeCurrentDensity, 2, locale)}</strong>
+          </span>
+          <span>
+            j<sub>c</sub>:{' '}
+            <strong>{formatFixedLocale(selectedPoint.cathodeCurrentDensityApm2, 2, locale)}</strong>{' '}
+            {t.units.amperesPerM2}
+          </span>
+          <span>
+            η<sub>act,c</sub>:{' '}
+            <strong>{formatFixedLocale(selectedPoint.cathodeActivationLossV * 1000, 1, locale)}</strong>{' '}
+            {t.units.millivolts}
+          </span>
+          <button
+            type="button"
+            className="btn-snap"
+            aria-label={ac.closeReadout}
+            onClick={() => setSelectedIdx(null)}
+          >
+            ×
+          </button>
+        </div>
+      ) : (
+        <div className="chart-inspect-bar">
+          <span className="chart-inspect-hint">{ac.tapHint}</span>
+        </div>
+      )}
 
       <div className="chart-caption-strip">
         {tafel.limitingCurrentDensityApm2 !== null && (
@@ -1135,6 +1503,39 @@ export const CathodeTafelChart = /*#__PURE__*/ memo(function CathodeTafelChart({
           </span>
         )}
       </div>
+
+      <details className="chart-data-table-details" data-testid="cathode-tafel-data-table">
+        <summary className="chart-data-table-summary">
+          {ac.tableSummary} ({tafel.points.length})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ac.colResistance}</th>
+                <th scope="col">{ac.colLog10CurrentDensity}</th>
+                <th scope="col">{ac.colCathodeCurrentDensity}</th>
+                <th scope="col">{ac.colCathodeActivationMv}</th>
+                <th scope="col">{ac.colConcentrationLossMv}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sampleEvenIndices(tafel.points.length, 14).map((idx) => {
+                const pt = tafel.points[idx];
+                return (
+                  <tr key={`${pt.externalResistanceOhm}-${idx}`}>
+                    <td>{formatResistanceCompact(pt.externalResistanceOhm, t.units.ohms, locale)}</td>
+                    <td>{formatFixedLocale(pt.log10CathodeCurrentDensity, 2, locale)}</td>
+                    <td>{formatFixedLocale(pt.cathodeCurrentDensityApm2, 2, locale)}</td>
+                    <td>{formatFixedLocale(pt.cathodeActivationLossV * 1000, 1, locale)}</td>
+                    <td>{formatFixedLocale(pt.concentrationLossV * 1000, 1, locale)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 });
@@ -1155,6 +1556,7 @@ export const LossBreakdownChart = /*#__PURE__*/ memo(function LossBreakdownChart
   locale = 'en',
 }: LossBreakdownChartProps) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const ac = ANALYSIS_CHART_I18N[locale];
   const total = Math.max(1e-6, lossBreakdown.reversibleVoltageV);
   const hasVisibleResidual = Math.abs(lossBreakdown.voltageBalanceResidualV) > 1e-4;
   const segments = [
@@ -1331,6 +1733,32 @@ export const LossBreakdownChart = /*#__PURE__*/ memo(function LossBreakdownChart
           {formatFixedLocale(ohmicBreakdown.contactsOhm, 1, locale)} {t.units.ohms}
         </span>
       </div>
+
+      <details className="chart-data-table-details" data-testid="loss-breakdown-data-table">
+        <summary className="chart-data-table-summary">
+          {ac.tableSummary} ({segments.length})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ac.colComponent}</th>
+                <th scope="col">{ac.colVoltageMv}</th>
+                <th scope="col">{ac.colSharePct}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {segments.map((seg) => (
+                <tr key={seg.key}>
+                  <td>{seg.label}</td>
+                  <td>{formatFixedLocale(seg.valueV * 1000, 1, locale)}</td>
+                  <td>{formatFixedLocale((seg.valueV / total) * 100, 1, locale)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 });
@@ -1415,6 +1843,7 @@ export const L2PorousAnodeProfileChart = /*#__PURE__*/ memo(function L2PorousAno
   locale = 'en',
 }: L2PorousAnodeProfileChartProps) {
   const lp = t.research.diagnostics.l2Profile;
+  const ac = ANALYSIS_CHART_I18N[locale];
   const [selectedNode, setSelectedNode] = useState<number | null>(null);
   const sliceRefs = useRef<Array<SVGRectElement | null>>([]);
 
@@ -1749,6 +2178,34 @@ export const L2PorousAnodeProfileChart = /*#__PURE__*/ memo(function L2PorousAno
         {provStatuses[profile.porousPropertyProvenance.effectiveConductivityStatus]}) · D_S,eff ={' '}
         {formatExponentialLocale(profile.effectiveSubstrateDiffusivityM2PerS, 2, locale)} m²/s
       </p>
+
+      <details className="chart-data-table-details" data-testid="l2-profile-data-table">
+        <summary className="chart-data-table-summary">
+          {ac.tableSummary} ({N})
+        </summary>
+        <div className="val-table-wrap">
+          <table className="compare-table chart-data-table">
+            <thead>
+              <tr>
+                <th scope="col">{ac.colDepthMm}</th>
+                <th scope="col">{ac.colSubstrateMgL}</th>
+                <th scope="col">{ac.colOxygenMgL}</th>
+                <th scope="col">{ac.colVolumetricCurrent}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sampleEvenIndices(N, 12).map((nodeIdx) => (
+                <tr key={nodeIdx}>
+                  <td>{formatFixedLocale(profile.xM[nodeIdx] * 1000, 2, locale)}</td>
+                  <td>{formatFixedLocale(sMgL[nodeIdx], 0, locale)}</td>
+                  <td>{formatFixedLocale(o2MgL[nodeIdx], 2, locale)}</td>
+                  <td>{formatFixedLocale(iv[nodeIdx], iv[nodeIdx] >= 100 ? 0 : 1, locale)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 });

@@ -1,7 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
 /**
- * Issue #25 Full-Fledged Mobile & Tablet Emulation E2E Verification.
+ * Issues #25, #29, #33 — Full-Fledged Mobile & Tablet Emulation E2E Verification.
  *
  * Scope disclosure (AGENTS.md §5 & §6.3):
  * Runs on Playwright Chromium viewport + touch emulation projects:
@@ -9,9 +11,43 @@ import { expect, test, type Page } from '@playwright/test';
  *   - `tablet-portrait`  (768×1024, hasTouch: true)
  *   - `mobile-portrait`  (390×844, isMobile: true, hasTouch: true)
  *   - `mobile-compact`   (360×740, isMobile: true, hasTouch: true)
+ * Plus explicit portrait phone width matrix (320, 360, 390, 412, 430 CSS px) & landscape phone.
  * Emulation verifies layout, touch targets, scroll safety, and functional parity,
  * and NEVER substitutes for physical iOS Safari / Android Chrome hardware sign-off.
  */
+
+const SCREENSHOT_DIR = process.env.MFC_SCREENSHOT_DIR || '';
+
+async function maybeShot(page: Page, filename: string, fullPage = false): Promise<void> {
+  if (!SCREENSHOT_DIR) return;
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  try {
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, filename),
+      fullPage,
+      animations: 'disabled',
+      timeout: 15_000,
+    });
+  } catch {
+    // Do not fail functional checks if headless compositor screenshot stalls on low-RAM host
+  }
+}
+
+async function disableWebGL(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const orig = HTMLCanvasElement.prototype.getContext.bind(HTMLCanvasElement.prototype);
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true,
+      writable: true,
+      value(this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+        if (type === 'webgl2' || type === 'webgl' || type === 'experimental-webgl') {
+          return null;
+        }
+        return (orig as unknown as (...a: unknown[]) => unknown).call(this, type, ...rest);
+      },
+    });
+  });
+}
 
 function attachErrorCollector(page: Page): string[] {
   const errors: string[] = [];
@@ -67,8 +103,68 @@ async function assertMinTouchTargets(page: Page, selector: string, label: string
   ).toEqual([]);
 }
 
+async function assertUnclippedVisibleLabels(
+  page: Page,
+  selector: string,
+  label: string
+): Promise<void> {
+  const clipped = await page.locator(selector).evaluateAll((els) => {
+    const issues: Array<{ text: string; scrollW: number; clientW: number }> = [];
+    for (const el of els) {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0.5 || r.height <= 0.5) continue;
+      if (el.scrollWidth > el.clientWidth + 3) {
+        issues.push({
+          text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40),
+          scrollW: Math.round(el.scrollWidth),
+          clientW: Math.round(el.clientWidth),
+        });
+      }
+    }
+    return issues;
+  });
+  expect(clipped, `Clipped labels in ${label}: ${JSON.stringify(clipped)}`).toEqual([]);
+}
+
+async function assertMutuallyExclusiveCompactWorkspaces(
+  page: Page,
+  activeSection: 'reactor' | 'lab' | 'experiment',
+  label: string
+): Promise<void> {
+  const visibility = await page.evaluate(() => {
+    const isShown = (sel: string) => {
+      const el = document.querySelector(sel);
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 1 && r.height > 1;
+    };
+    return {
+      viewportArea: isShown('.viewport-area'),
+      sidePanel: isShown('.side-panel'),
+      experimentBand: isShown('#dynamic-experiment'),
+    };
+  });
+
+  if (activeSection === 'reactor') {
+    expect(visibility.viewportArea, `${label}: reactor viewport must be visible`).toBe(true);
+    expect(visibility.sidePanel, `${label}: side-panel must be hidden in reactor section (no split layout)`).toBe(false);
+    expect(visibility.experimentBand, `${label}: experiment-band must be hidden in reactor section`).toBe(false);
+  } else if (activeSection === 'lab') {
+    expect(visibility.viewportArea, `${label}: viewport-area must be hidden in lab section when 3D peek is off`).toBe(false);
+    expect(visibility.sidePanel, `${label}: side-panel must be visible in lab section`).toBe(true);
+    expect(visibility.experimentBand, `${label}: experiment-band must be hidden in lab section`).toBe(false);
+  } else {
+    expect(visibility.viewportArea, `${label}: viewport-area must be hidden in experiment section`).toBe(false);
+    expect(visibility.sidePanel, `${label}: side-panel must be hidden in experiment section`).toBe(false);
+    expect(visibility.experimentBand, `${label}: experiment-band must be visible in experiment section`).toBe(true);
+  }
+}
+
 test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @responsive)', () => {
-  test('verifies full mobile/tablet layout parity, touch targets >= 44px, sticky KPI feedback, 3D orbit/scroll toggle, Showcase Ch3 zero-overlap, and Band 2 touch charts @mobile @tablet @responsive', async ({
+  test('verifies full mobile/tablet layout parity, compact header, diagnostics chip, touch targets >= 44px, sticky KPI feedback, 3D orbit/scroll toggle, Showcase Ch3 zero-overlap, touch charts & screenshots @mobile @tablet @responsive', async ({
     page,
   }, testInfo) => {
     test.setTimeout(90_000);
@@ -76,6 +172,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     const vp = page.viewportSize() ?? { width: 390, height: 844 };
     const isTabletLandscape = vp.width >= 900;
     const isTabletPortrait = vp.width >= 700 && vp.width < 900;
+    const isPhone = vp.width <= 640;
 
     await page.goto('/', { waitUntil: 'networkidle' });
     await page.waitForSelector('header.top-bar', { timeout: 25_000 });
@@ -83,6 +180,16 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await assertNoHorizontalOverflow(page, `${testInfo.project.name} initial EN`);
+
+    // 0. Build + viewport diagnostics chip (#29)
+    const diag = page.getByTestId('build-diagnostics-id');
+    await expect(diag).toBeVisible();
+    await expect(diag).toContainText('mfc-lab.roleplayingtech.com');
+    await expect(diag).toContainText(`${vp.width}×${vp.height}`);
+    await expect(diag).toHaveAttribute('data-layout-mode', isTabletLandscape ? 'split' : 'compact');
+
+    // Capture initial 3D EN screenshot for every responsive project (#33)
+    await maybeShot(page, '01-initial-3d-en.png');
 
     // 1. Tablet Landscape (1024×768): 2-column split workbench (canvas & side panel side-by-side)
     if (isTabletLandscape) {
@@ -94,11 +201,24 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
       expect(sideBox!.y).toBeLessThan(vp.height * 0.4);
       await expect(page.locator('.badge-illustrative')).toBeVisible();
       await expect(page.getByTestId('jump-to-experiment-pill')).toBeVisible();
+      await expect(page.getByTestId('mobile-header-menu-btn')).toBeHidden();
       await assertMinTouchTargets(
         page,
         '.top-bar button, .workbench-tabs button',
         `${testInfo.project.name} header & tabs`
       );
+
+      // Capture Analyze chart, Band 2 Experiment, and Polish screenshots on tablet-landscape
+      await page.getByRole('tab', { name: 'Analyze' }).click();
+      await expect(page.getByTestId('whole-cell-polarization-chart')).toBeVisible();
+      await maybeShot(page, '03-analysis-charts-en.png');
+      await page.getByTestId('jump-to-experiment-pill').click();
+      await expect(page.locator('#dynamic-experiment')).toBeVisible();
+      await maybeShot(page, '04-experiment-band2-en.png');
+      await page.getByRole('button', { name: 'PL', exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await maybeShot(page, '05-initial-3d-pl.png');
       expect(errors).toEqual([]);
       return;
     }
@@ -107,6 +227,49 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     if (isTabletPortrait) {
       await expect(page.locator('.badge-illustrative')).toBeVisible();
       await expect(page.getByTestId('jump-to-experiment-pill')).toBeVisible();
+      await expect(page.getByTestId('mobile-header-menu-btn')).toBeHidden();
+    }
+
+    // Mutually exclusive compact workspace check on initial Reactor view (NO 2-column split!)
+    await assertMutuallyExclusiveCompactWorkspaces(
+      page,
+      'reactor',
+      `${testInfo.project.name} initial Reactor`
+    );
+
+    if (isPhone) {
+      // #33 Compact single-row mobile <=640px header chrome (fixing 5-row ~276px regression)
+      const topBarBox = await page.locator('header.top-bar').boundingBox();
+      expect(topBarBox, 'header.top-bar bounding box missing').toBeTruthy();
+      expect(
+        topBarBox!.height,
+        `${testInfo.project.name} mobile <=640px top-bar must stay compact single-row`
+      ).toBeLessThanOrEqual(76);
+
+      // Reactor canvas + primary Live KPIs (Voltage & Power) fit above the fold on 390×844 phones
+      if (vp.height >= 800) {
+        const powerKpiBox = await page.getByTestId('prediction-card-power').boundingBox();
+        expect(powerKpiBox, 'prediction-card-power bounding box missing').toBeTruthy();
+        expect(
+          powerKpiBox!.y + powerKpiBox!.height,
+          `Live KPIs pushed below the initial ${vp.height}px fold on ${testInfo.project.name}`
+        ).toBeLessThanOrEqual(vp.height + 2);
+      }
+
+      // Accessible mobile header menu opens/closes cleanly with >= 44px targets & Escape focus return
+      const menuBtn = page.getByTestId('mobile-header-menu-btn');
+      await expect(menuBtn).toBeVisible();
+      await menuBtn.click();
+      await expect(menuBtn).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.getByTestId('topology-air-cathode-mfc')).toBeVisible();
+      await expect(page.getByTestId('mode-showcase-pill')).toBeVisible();
+      await assertMinTouchTargets(
+        page,
+        '.top-bar button',
+        `${testInfo.project.name} expanded mobile header menu`
+      );
+      await page.keyboard.press('Escape');
+      await expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
     }
 
     // Mobile/portrait-tablet sticky workspace switcher is visible & >= 44px touch targets
@@ -137,8 +300,9 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await orbitToggle.click();
     await expect(orbitToggle).toHaveAttribute('aria-pressed', orbitBefore ?? 'false');
 
-    // Switch to Lab section: sticky KPI mini-bar stays visible at top while scrolling & editing sliders
+    // Switch to Lab section: mutually exclusive workspace + sticky KPI bar stays visible while editing
     await page.getByTestId('mobile-nav-lab').click();
+    await assertMutuallyExclusiveCompactWorkspaces(page, 'lab', `${testInfo.project.name} Lab`);
     const stickyKpi = page.getByTestId('mobile-sticky-kpi-bar');
     await expect(stickyKpi).toBeVisible();
     await assertNoHorizontalOverflow(page, `${testInfo.project.name} Lab section`);
@@ -147,6 +311,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
       '.workbench-tabs button, [data-testid="mobile-peek-3d-btn"]',
       `${testInfo.project.name} Lab tabs & 3D peek`
     );
+    await maybeShot(page, '02-controls-lab-en.png');
 
     const kpiPowerBefore = (await page.getByTestId('mobile-kpi-power').innerText()).trim();
     const rExtSlider = page.getByTestId('r-ext-slider');
@@ -172,8 +337,18 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await peekBtn.click();
     await expect(peekBtn).toHaveAttribute('aria-pressed', 'false');
 
-    // Full-fledged lab tabs (Analyze / Validate / Runs & A/B) accessible with zero overflow
-    for (const tabName of ['Analyze', 'Validate', 'Runs & A/B'] as const) {
+    // Full-fledged lab tabs (Analyze / Validate / Runs & A/B) accessible with zero overflow + touch tables
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await assertNoHorizontalOverflow(page, `${testInfo.project.name} Lab tab Analyze`);
+    await expect(page.getByTestId('whole-cell-polarization-chart')).toBeVisible();
+    const polTable = page.getByTestId('polarization-data-table');
+    await polTable.scrollIntoViewIfNeeded();
+    await polTable.locator('summary').click();
+    await expect(polTable).toHaveAttribute('open', '');
+    await expect(polTable.locator('tbody tr').first()).toBeVisible();
+    await maybeShot(page, '03-analysis-charts-en.png');
+
+    for (const tabName of ['Validate', 'Runs & A/B'] as const) {
       await page.getByRole('tab', { name: tabName }).click();
       await assertNoHorizontalOverflow(page, `${testInfo.project.name} Lab tab ${tabName}`);
     }
@@ -181,6 +356,11 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
 
     // Switch to Band 2 Experiment section: run seek, touch-select chart & open tabular fallback
     await page.getByTestId('mobile-nav-experiment').click();
+    await assertMutuallyExclusiveCompactWorkspaces(
+      page,
+      'experiment',
+      `${testInfo.project.name} Experiment`
+    );
     await expect(page.locator('#dynamic-experiment')).toBeVisible();
     await assertNoHorizontalOverflow(page, `${testInfo.project.name} Experiment section`);
     await page.locator('#dynamic-experiment button[data-exp-milestone="end"]').click();
@@ -198,9 +378,17 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await tableDetails.locator('summary').click();
     await expect(tableDetails).toHaveAttribute('open', '');
     await expect(tableDetails.locator('tbody tr').first()).toBeVisible();
+    await maybeShot(page, '04-experiment-band2-en.png');
+
+    // State continuity check: R_ext edited to 600 Ω persists across Reactor/Experiment/Lab switches
+    await page.getByTestId('mobile-nav-lab').click();
+    await expect(page.getByTestId('r-ext-slider')).toHaveValue('600');
 
     // Showcase Ch 3 (Micro-EET) on mobile/portrait: ZERO collision between .sc-topbar & .sc-honesty-slot
     await page.getByTestId('mobile-nav-reactor').click();
+    if (isPhone) {
+      await page.getByTestId('mobile-header-menu-btn').click();
+    }
     await page.getByTestId('mode-showcase-pill').click();
     await expect(page.getByTestId('showcase-hud')).toBeVisible({ timeout: 15_000 });
     await page.getByTestId('showcase-step-micro-eet').click();
@@ -222,13 +410,133 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     ).toBeLessThanOrEqual(1);
     await assertNoHorizontalOverflow(page, `${testInfo.project.name} Showcase Ch3`);
 
-    // Exit Showcase cleanly & verify Polish locale zero-overflow
+    // Exit Showcase cleanly & verify Polish locale zero-overflow, unclipped labels & screenshots
     await page.getByTestId('showcase-exit-btn').click();
     await expect(page.locator('header.top-bar')).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: 'PL', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
     await assertNoHorizontalOverflow(page, `${testInfo.project.name} PL Reactor`);
+    await assertUnclippedVisibleLabels(
+      page,
+      '.mobile-workspace-nav button, .top-bar button',
+      `${testInfo.project.name} PL Reactor nav`
+    );
+    await maybeShot(page, '05-initial-3d-pl.png');
+
+    await page.getByTestId('mobile-nav-lab').click();
+    await assertNoHorizontalOverflow(page, `${testInfo.project.name} PL Lab`);
+    await assertUnclippedVisibleLabels(
+      page,
+      '.workbench-tabs button',
+      `${testInfo.project.name} PL Lab tabs`
+    );
+    await maybeShot(page, '06-controls-lab-pl.png');
+
+    // Landscape orientation check & screenshot (#29, #33)
+    const landscapeVp = { width: vp.height, height: vp.width };
+    await page.getByTestId('mobile-nav-reactor').click();
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.setViewportSize(landscapeVp);
+    await page.waitForTimeout(200);
+    await assertNoHorizontalOverflow(
+      page,
+      `${testInfo.project.name} landscape ${landscapeVp.width}×${landscapeVp.height}`
+    );
+    await maybeShot(page, '07-landscape-3d-en.png');
+    await page.setViewportSize(vp);
 
     expect(errors, `Errors in ${testInfo.project.name}: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('verifies Issue #29 portrait phone width matrix (320, 360, 390, 412, 430 CSS px + landscape 844×390) with 2D fallback, mutually exclusive workspaces, zero overflow, unclipped PL labels & state continuity @mobile @responsive', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const errors = attachErrorCollector(page);
+    await disableWebGL(page);
+
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.waitForSelector('header.top-bar', { timeout: 25_000 });
+    await expect(page.locator('.fallback-2d-svg')).toBeVisible();
+
+    // Edit R_ext once so we verify state continuity across every viewport resize and tab switch
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId('mobile-nav-lab')).toBeVisible();
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.getByTestId('mobile-nav-lab').click();
+    await page.getByTestId('r-ext-slider').fill('520');
+    await page.getByTestId('mobile-nav-reactor').click();
+
+    const viewports: ReadonlyArray<{
+      readonly label: string;
+      readonly width: number;
+      readonly height: number;
+      readonly isPhonePortrait: boolean;
+      readonly shotName?: string;
+    }> = [
+      { label: 'portrait-320x568', width: 320, height: 568, isPhonePortrait: true, shotName: '08-matrix-320x568-2d-pl.png' },
+      { label: 'portrait-360x740', width: 360, height: 740, isPhonePortrait: true },
+      { label: 'portrait-390x844', width: 390, height: 844, isPhonePortrait: true },
+      { label: 'portrait-412x915', width: 412, height: 915, isPhonePortrait: true },
+      { label: 'portrait-430x932', width: 430, height: 932, isPhonePortrait: true, shotName: '09-matrix-430x932-2d-pl.png' },
+      { label: 'landscape-844x390', width: 844, height: 390, isPhonePortrait: false, shotName: '10-matrix-844x390-2d-pl.png' },
+    ];
+
+    for (const vpSpec of viewports) {
+      await page.setViewportSize({ width: vpSpec.width, height: vpSpec.height });
+      await page.waitForTimeout(100);
+
+      // Diagnostics chip updates live with exact W×H and compact mode
+      const diag = page.getByTestId('build-diagnostics-id');
+      await expect(diag).toContainText(`${vpSpec.width}×${vpSpec.height}`);
+      await expect(diag).toHaveAttribute('data-layout-mode', 'compact');
+
+      // Compact header check for <= 640px portrait phones
+      if (vpSpec.isPhonePortrait) {
+        const topBox = await page.locator('header.top-bar').boundingBox();
+        expect(topBox, `${vpSpec.label}: header bounding box missing`).toBeTruthy();
+        expect(topBox!.height, `${vpSpec.label}: compact header exceeded 76px`).toBeLessThanOrEqual(76);
+      }
+
+      // Mutually exclusive visible workspaces (NEVER crushed 2-col split on portrait phone!)
+      await page.getByTestId('mobile-nav-reactor').click();
+      await assertMutuallyExclusiveCompactWorkspaces(page, 'reactor', `${testInfo.project.name} ${vpSpec.label}`);
+      await assertNoHorizontalOverflow(page, `${testInfo.project.name} ${vpSpec.label} Reactor`);
+      await assertMinTouchTargets(
+        page,
+        '.mobile-workspace-nav button, .top-bar button',
+        `${testInfo.project.name} ${vpSpec.label} header/nav`
+      );
+
+      // Verify Polish locale labels remain unclipped & overflow-free
+      await page.getByRole('button', { name: 'PL', exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+      await assertNoHorizontalOverflow(page, `${testInfo.project.name} ${vpSpec.label} PL Reactor`);
+      await assertUnclippedVisibleLabels(
+        page,
+        '.mobile-workspace-nav button, .top-bar button',
+        `${testInfo.project.name} ${vpSpec.label} PL nav`
+      );
+      if (vpSpec.shotName) {
+        await maybeShot(page, vpSpec.shotName);
+      }
+
+      await page.getByTestId('mobile-nav-lab').click();
+      await assertMutuallyExclusiveCompactWorkspaces(page, 'lab', `${testInfo.project.name} ${vpSpec.label}`);
+      await assertNoHorizontalOverflow(page, `${testInfo.project.name} ${vpSpec.label} PL Lab`);
+      await assertUnclippedVisibleLabels(
+        page,
+        '.workbench-tabs button',
+        `${testInfo.project.name} ${vpSpec.label} PL Lab tabs`
+      );
+      await expect(page.getByTestId('r-ext-slider')).toHaveValue('520');
+
+      await page.getByTestId('mobile-nav-experiment').click();
+      await assertMutuallyExclusiveCompactWorkspaces(page, 'experiment', `${testInfo.project.name} ${vpSpec.label}`);
+      await assertNoHorizontalOverflow(page, `${testInfo.project.name} ${vpSpec.label} PL Experiment`);
+      await page.getByTestId('mobile-nav-reactor').click();
+    }
+
+    expect(errors, `Errors in width matrix (${testInfo.project.name}): ${errors.join(' | ')}`).toEqual([]);
   });
 });

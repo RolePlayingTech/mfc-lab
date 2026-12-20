@@ -46,7 +46,7 @@ export const LivePredictionBar = memo(function LivePredictionBar({
 }: LivePredictionBarProps) {
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const effectiveLocale: Locale =
-    locale ?? (t.experiment.daysUnit.toLowerCase() === 'days' ? 'en' : 'pl');
+    locale ?? (t.units.codShort === 'ChZT' ? 'pl' : 'en');
   const mc = MOBILE_COPY[effectiveLocale];
   const { outputs } = snapshot;
   const voltageV = outputs.voltageV;
@@ -142,8 +142,8 @@ export const LivePredictionBar = memo(function LivePredictionBar({
             {config.fidelity === 'L0'
               ? t.reference.stateDisclosureL0
               : config.fidelity === 'L2'
-                ? `${t.reference.stateDisclosureL2} (S = ${feedCodMgL.toFixed(0)} ${t.units.mgPerL})`
-                : `${t.reference.stateDisclosureL1} (S = ${feedCodMgL.toFixed(0)} ${t.units.mgPerL})`}
+                ? `${t.reference.stateDisclosureL2} (S = ${formatFixedLocale(feedCodMgL, 0, effectiveLocale)} ${t.units.mgPerL})`
+                : `${t.reference.stateDisclosureL1} (S = ${formatFixedLocale(feedCodMgL, 0, effectiveLocale)} ${t.units.mgPerL})`}
           </span>
           <button
             type="button"
@@ -160,9 +160,10 @@ export const LivePredictionBar = memo(function LivePredictionBar({
         <div className="reference-context-meta">
           <span className="meta-chip meta-chip-norm" data-testid="normalization-pill">
             <span>
-              {t.reference.normalizationPrefix} A<sub>a</sub>={anodeAreaCm2.toFixed(0)}{' '}
-              {t.units.squareCm} ({t.reference.projectedAnodeSuffix}) · A<sub>c</sub>=
-              {cathodeAreaCm2.toFixed(0)} {t.units.squareCm}
+              {t.reference.normalizationPrefix} A<sub>a</sub>=
+              {formatFixedLocale(anodeAreaCm2, 0, effectiveLocale)} {t.units.squareCm} (
+              {t.reference.projectedAnodeSuffix}) · A<sub>c</sub>=
+              {formatFixedLocale(cathodeAreaCm2, 0, effectiveLocale)} {t.units.squareCm}
             </span>
             <span className="norm-divider" aria-hidden="true">
               |

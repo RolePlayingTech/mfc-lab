@@ -7,6 +7,7 @@ import {
   type PointerEvent,
 } from 'react';
 import { MOBILE_COPY } from '../../app/mobileCopy.ts';
+import { formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import type { ExperimentEvent, HistoryPoint } from '../../simulation/types.ts';
@@ -49,11 +50,19 @@ function niceAxisMax(rawMax: number, minFloor: number): number {
   return 10 * magnitude;
 }
 
-function formatNiceTick(val: number): string {
-  if (val >= 100) return Math.round(val).toString();
-  if (val >= 10) return Math.abs(val - Math.round(val)) < 1e-6 ? Math.round(val).toString() : val.toFixed(1);
-  if (val >= 1) return Math.abs(val - Math.round(val)) < 1e-6 ? Math.round(val).toString() : val.toFixed(1);
-  return val.toFixed(2);
+function formatNiceTick(val: number, locale: Locale): string {
+  if (val >= 100) return formatFixedLocale(val, 0, locale);
+  if (val >= 10) {
+    return Math.abs(val - Math.round(val)) < 1e-6
+      ? formatFixedLocale(val, 0, locale)
+      : formatFixedLocale(val, 1, locale);
+  }
+  if (val >= 1) {
+    return Math.abs(val - Math.round(val)) < 1e-6
+      ? formatFixedLocale(val, 0, locale)
+      : formatFixedLocale(val, 1, locale);
+  }
+  return formatFixedLocale(val, 2, locale);
 }
 
 function buildPath(
@@ -75,18 +84,18 @@ function getAxisMaxTimeS(history: HistoryPoint[], compareHistory?: HistoryPoint[
   return Math.max(3600, mainMax, cmpMax);
 }
 
-function formatDayTick(seconds: number, unit: string): string {
+function formatDayTick(seconds: number, unit: string, locale: Locale): string {
   const days = seconds / 86400;
-  if (days < 1) return `${(seconds / 3600).toFixed(0)}h`;
-  return `${days >= 10 ? days.toFixed(0) : days.toFixed(1)}${unit}`;
+  if (days < 1) return `${formatFixedLocale(seconds / 3600, 0, locale)}h`;
+  return `${formatFixedLocale(days, days >= 10 ? 0 : 1, locale)}${unit}`;
 }
 
-function formatInspectTime(seconds: number, dayShort: string): string {
+function formatInspectTime(seconds: number, dayShort: string, locale: Locale): string {
   const days = seconds / 86400;
   if (seconds < 86400) {
-    return `${(seconds / 3600).toFixed(1)} h`;
+    return `${formatFixedLocale(seconds / 3600, 1, locale)} h`;
   }
-  return `${days.toFixed(2)} ${dayShort}`;
+  return `${formatFixedLocale(days, 2, locale)} ${dayShort}`;
 }
 
 function findNearestIndexByTime(history: HistoryPoint[], targetTimeS: number): number {
@@ -123,7 +132,7 @@ function sampleTablePoints(history: HistoryPoint[], maxRows = 12): HistoryPoint[
 }
 
 function resolveChartLocale(t: TranslationDictionary, locale?: Locale): Locale {
-  return locale ?? (t.experiment.daysUnit.toLowerCase() === 'days' ? 'en' : 'pl');
+  return locale ?? (t.units.codShort === 'ChZT' ? 'pl' : 'en');
 }
 
 function useTrajectoryInspector(history: HistoryPoint[], maxTimeS: number) {
@@ -288,6 +297,7 @@ function GridAndAxes({
   rightUnit,
   rightColor,
   dayUnit,
+  locale,
 }: {
   maxTimeS: number;
   leftTop: string;
@@ -299,6 +309,7 @@ function GridAndAxes({
   rightUnit: string;
   rightColor: string;
   dayUnit: string;
+  locale: Locale;
 }) {
   return (
     <>
@@ -387,10 +398,10 @@ function GridAndAxes({
         fill="var(--muted)"
         fontSize="9"
       >
-        {formatDayTick(maxTimeS * 0.5, dayUnit)}
+        {formatDayTick(maxTimeS * 0.5, dayUnit, locale)}
       </text>
       <text x={WIDTH - PAD_R} y={HEIGHT - 7} textAnchor="end" fill="var(--muted)" fontSize="9">
-        {formatDayTick(maxTimeS, dayUnit)}
+        {formatDayTick(maxTimeS, dayUnit, locale)}
       </text>
     </>
   );
@@ -443,14 +454,17 @@ export const ElectricalTrajectoryChart = memo(function ElectricalTrajectoryChart
       <h4>{t.experiment.charts.electricalTitle}</h4>
       <div className="chart-legend">
         <span className="legend-item">
-          <i className="dot dot-blue" /> V: {(activePt.voltageV * 1000).toFixed(0)} {t.units.millivolts}
+          <i className="dot dot-blue" /> V:{' '}
+          {formatFixedLocale(activePt.voltageV * 1000, 0, effectiveLocale)} {t.units.millivolts}
         </span>
         <span className="legend-item">
-          <i className="dot dot-amber" /> j: {activePt.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2} (0–
-          {formatNiceTick(maxJ)})
+          <i className="dot dot-amber" /> j:{' '}
+          {formatFixedLocale(activePt.currentDensityApm2, 2, effectiveLocale)}{' '}
+          {t.units.amperesPerM2} (0–{formatNiceTick(maxJ, effectiveLocale)})
         </span>
         <span className="legend-item">
-          <i className="dot dot-teal" /> P: {(activePt.powerDensityWpm2 * 1000).toFixed(1)}{' '}
+          <i className="dot dot-teal" /> P:{' '}
+          {formatFixedLocale(activePt.powerDensityWpm2 * 1000, 1, effectiveLocale)}{' '}
           {t.units.milliwattsPerM2}
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
@@ -473,15 +487,16 @@ export const ElectricalTrajectoryChart = memo(function ElectricalTrajectoryChart
       >
         <GridAndAxes
           maxTimeS={maxTimeS}
-          leftTop={formatNiceTick(maxV)}
-          leftMid={formatNiceTick(maxV * 0.5)}
+          leftTop={formatNiceTick(maxV, effectiveLocale)}
+          leftMid={formatNiceTick(maxV * 0.5, effectiveLocale)}
           leftUnit={t.units.millivolts}
           leftColor="var(--chart-blue)"
-          rightTop={formatNiceTick(maxP)}
-          rightMid={formatNiceTick(maxP * 0.5)}
+          rightTop={formatNiceTick(maxP, effectiveLocale)}
+          rightMid={formatNiceTick(maxP * 0.5, effectiveLocale)}
           rightUnit={t.units.milliwattsPerM2}
           rightColor="var(--chart-teal)"
           dayUnit={t.experiment.controls.dayShort}
+          locale={effectiveLocale}
         />
 
         {/* Explicit j scale annotation so normalized current-density trace is directly readable */}
@@ -493,7 +508,7 @@ export const ElectricalTrajectoryChart = memo(function ElectricalTrajectoryChart
           fontSize="8.8"
           fontWeight="600"
         >
-          j: 0–{formatNiceTick(maxJ)} {t.units.amperesPerM2}
+          j: 0–{formatNiceTick(maxJ, effectiveLocale)} {t.units.amperesPerM2}
         </text>
 
         {/* Saved trajectory overlay: same semantic series colors, dashed */}
@@ -590,10 +605,15 @@ export const ElectricalTrajectoryChart = memo(function ElectricalTrajectoryChart
         {inspector.isInspecting ? (
           <>
             <span className="chart-inspect-values">
-              <strong>t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort)}</strong> · V{' '}
-              {(activePt.voltageV * 1000).toFixed(1)} {t.units.millivolts} · j{' '}
-              {activePt.currentDensityApm2.toFixed(2)} {t.units.amperesPerM2} · P{' '}
-              {(activePt.powerDensityWpm2 * 1000).toFixed(1)} {t.units.milliwattsPerM2}
+              <strong>
+                t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort, effectiveLocale)}
+              </strong>{' '}
+              · V {formatFixedLocale(activePt.voltageV * 1000, 1, effectiveLocale)}{' '}
+              {t.units.millivolts} · j{' '}
+              {formatFixedLocale(activePt.currentDensityApm2, 2, effectiveLocale)}{' '}
+              {t.units.amperesPerM2} · P{' '}
+              {formatFixedLocale(activePt.powerDensityWpm2 * 1000, 1, effectiveLocale)}{' '}
+              {t.units.milliwattsPerM2}
             </span>
             {inspector.pinned && (
               <button type="button" className="btn-small chart-inspect-reset" onClick={inspector.resetSelection}>
@@ -623,10 +643,10 @@ export const ElectricalTrajectoryChart = memo(function ElectricalTrajectoryChart
             <tbody>
               {tableRows.map((pt) => (
                 <tr key={pt.timeS}>
-                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort)}</td>
-                  <td>{(pt.voltageV * 1000).toFixed(1)}</td>
-                  <td>{pt.currentDensityApm2.toFixed(2)}</td>
-                  <td>{(pt.powerDensityWpm2 * 1000).toFixed(1)}</td>
+                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort, effectiveLocale)}</td>
+                  <td>{formatFixedLocale(pt.voltageV * 1000, 1, effectiveLocale)}</td>
+                  <td>{formatFixedLocale(pt.currentDensityApm2, 2, effectiveLocale)}</td>
+                  <td>{formatFixedLocale(pt.powerDensityWpm2 * 1000, 1, effectiveLocale)}</td>
                 </tr>
               ))}
             </tbody>
@@ -688,15 +708,15 @@ export const SubstrateBiologyTrajectoryChart = memo(function SubstrateBiologyTra
       <h4>{t.experiment.charts.substrateBiologyTitle}</h4>
       <div className="chart-legend">
         <span className="legend-item">
-          <i className="dot dot-orange" /> {t.units.codShort}: {(activePt.codKgPerM3 * 1000).toFixed(0)}{' '}
-          {t.units.mgPerL}
+          <i className="dot dot-orange" /> {t.units.codShort}:{' '}
+          {formatFixedLocale(activePt.codKgPerM3 * 1000, 0, effectiveLocale)} {t.units.mgPerL}
         </span>
         <span className="legend-item">
           <i className="dot dot-emerald" />{' '}
           <span>
-            δ<sub>b</sub>: {activeUm.toFixed(1)} {t.units.micrometers} (
-            {activePt.attachedActiveBiofilmGPerM2.toFixed(2)} {t.units.gPerM2} ·{' '}
-            {activeAcclimPct.toFixed(0)}%)
+            δ<sub>b</sub>: {formatFixedLocale(activeUm, 1, effectiveLocale)} {t.units.micrometers} (
+            {formatFixedLocale(activePt.attachedActiveBiofilmGPerM2, 2, effectiveLocale)}{' '}
+            {t.units.gPerM2} · {formatFixedLocale(activeAcclimPct, 0, effectiveLocale)}%)
           </span>
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
@@ -719,15 +739,16 @@ export const SubstrateBiologyTrajectoryChart = memo(function SubstrateBiologyTra
       >
         <GridAndAxes
           maxTimeS={maxTimeS}
-          leftTop={formatNiceTick(maxCod)}
-          leftMid={formatNiceTick(maxCod * 0.5)}
+          leftTop={formatNiceTick(maxCod, effectiveLocale)}
+          leftMid={formatNiceTick(maxCod * 0.5, effectiveLocale)}
           leftUnit={t.units.mgPerL}
           leftColor="var(--chart-orange)"
-          rightTop={formatNiceTick(maxThicknessUm)}
-          rightMid={formatNiceTick(maxThicknessUm * 0.5)}
+          rightTop={formatNiceTick(maxThicknessUm, effectiveLocale)}
+          rightMid={formatNiceTick(maxThicknessUm * 0.5, effectiveLocale)}
           rightUnit={t.units.micrometers}
           rightColor="var(--chart-emerald)"
           dayUnit={t.experiment.controls.dayShort}
+          locale={effectiveLocale}
         />
 
         {/* Saved trajectory overlay: same semantic series colors, dashed */}
@@ -806,9 +827,13 @@ export const SubstrateBiologyTrajectoryChart = memo(function SubstrateBiologyTra
         {inspector.isInspecting ? (
           <>
             <span className="chart-inspect-values">
-              <strong>t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort)}</strong> ·{' '}
-              {t.units.codShort} {(activePt.codKgPerM3 * 1000).toFixed(0)} {t.units.mgPerL} · δ
-              <sub>b</sub> {activeUm.toFixed(1)} {t.units.micrometers} · {activeAcclimPct.toFixed(0)}%
+              <strong>
+                t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort, effectiveLocale)}
+              </strong>{' '}
+              · {t.units.codShort}{' '}
+              {formatFixedLocale(activePt.codKgPerM3 * 1000, 0, effectiveLocale)} {t.units.mgPerL} ·
+              δ<sub>b</sub> {formatFixedLocale(activeUm, 1, effectiveLocale)} {t.units.micrometers}{' '}
+              · {formatFixedLocale(activeAcclimPct, 0, effectiveLocale)}%
             </span>
             {inspector.pinned && (
               <button type="button" className="btn-small chart-inspect-reset" onClick={inspector.resetSelection}>
@@ -838,10 +863,16 @@ export const SubstrateBiologyTrajectoryChart = memo(function SubstrateBiologyTra
             <tbody>
               {tableRows.map((pt) => (
                 <tr key={pt.timeS}>
-                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort)}</td>
-                  <td>{(pt.codKgPerM3 * 1000).toFixed(0)}</td>
-                  <td>{(pt.biofilmThicknessUm ?? pt.biofilmCoverage * 100).toFixed(1)}</td>
-                  <td>{((pt.acclimationFraction ?? 1) * 100).toFixed(0)}</td>
+                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort, effectiveLocale)}</td>
+                  <td>{formatFixedLocale(pt.codKgPerM3 * 1000, 0, effectiveLocale)}</td>
+                  <td>
+                    {formatFixedLocale(
+                      pt.biofilmThicknessUm ?? pt.biofilmCoverage * 100,
+                      1,
+                      effectiveLocale
+                    )}
+                  </td>
+                  <td>{formatFixedLocale((pt.acclimationFraction ?? 1) * 100, 0, effectiveLocale)}</td>
                 </tr>
               ))}
             </tbody>
@@ -900,10 +931,12 @@ export const EfficiencyEnergyTrajectoryChart = memo(function EfficiencyEnergyTra
       <div className="chart-legend">
         <span className="legend-item">
           <i className="dot dot-violet" /> {t.metrics.cumulativeCe}:{' '}
-          {(activePt.coulombicEfficiency * 100).toFixed(1)} {t.units.percent}
+          {formatFixedLocale(activePt.coulombicEfficiency * 100, 1, effectiveLocale)}{' '}
+          {t.units.percent}
         </span>
         <span className="legend-item">
-          <i className="dot dot-sky" /> E: {activeEnergyMwh.toFixed(2)} {t.units.milliwattHours}
+          <i className="dot dot-sky" /> E: {formatFixedLocale(activeEnergyMwh, 2, effectiveLocale)}{' '}
+          {t.units.milliwattHours}
         </span>
         {compareHistory && compareHistory.length > 1 && compareName && (
           <span className="legend-item">
@@ -929,11 +962,12 @@ export const EfficiencyEnergyTrajectoryChart = memo(function EfficiencyEnergyTra
           leftMid="50"
           leftUnit="%"
           leftColor="var(--chart-violet)"
-          rightTop={formatNiceTick(maxEnergyMwh)}
-          rightMid={formatNiceTick(maxEnergyMwh * 0.5)}
+          rightTop={formatNiceTick(maxEnergyMwh, effectiveLocale)}
+          rightMid={formatNiceTick(maxEnergyMwh * 0.5, effectiveLocale)}
           rightUnit={t.units.milliwattHours}
           rightColor="var(--chart-sky)"
           dayUnit={t.experiment.controls.dayShort}
+          locale={effectiveLocale}
         />
 
         {/* Saved trajectory overlay: same semantic series colors, dashed */}
@@ -1008,9 +1042,11 @@ export const EfficiencyEnergyTrajectoryChart = memo(function EfficiencyEnergyTra
         {inspector.isInspecting ? (
           <>
             <span className="chart-inspect-values">
-              <strong>t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort)}</strong> · CE{' '}
-              {(activePt.coulombicEfficiency * 100).toFixed(1)}% · E {activeEnergyMwh.toFixed(2)}{' '}
-              {t.units.milliwattHours}
+              <strong>
+                t = {formatInspectTime(activePt.timeS, t.experiment.controls.dayShort, effectiveLocale)}
+              </strong>{' '}
+              · CE {formatFixedLocale(activePt.coulombicEfficiency * 100, 1, effectiveLocale)}% · E{' '}
+              {formatFixedLocale(activeEnergyMwh, 2, effectiveLocale)} {t.units.milliwattHours}
             </span>
             {inspector.pinned && (
               <button type="button" className="btn-small chart-inspect-reset" onClick={inspector.resetSelection}>
@@ -1039,9 +1075,9 @@ export const EfficiencyEnergyTrajectoryChart = memo(function EfficiencyEnergyTra
             <tbody>
               {tableRows.map((pt) => (
                 <tr key={pt.timeS}>
-                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort)}</td>
-                  <td>{(pt.coulombicEfficiency * 100).toFixed(1)}</td>
-                  <td>{toMwh(pt.cumulativeEnergyJ).toFixed(2)}</td>
+                  <td>{formatInspectTime(pt.timeS, t.experiment.controls.dayShort, effectiveLocale)}</td>
+                  <td>{formatFixedLocale(pt.coulombicEfficiency * 100, 1, effectiveLocale)}</td>
+                  <td>{formatFixedLocale(toMwh(pt.cumulativeEnergyJ), 2, effectiveLocale)}</td>
                 </tr>
               ))}
             </tbody>

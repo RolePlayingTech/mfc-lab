@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,7 @@ import * as THREE from 'three';
 import { getAnodeMaterial } from '../data/catalogs/materials.ts';
 import { getDictionary } from '../i18n/index.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
+import type { ReferenceStatus } from '../worker/protocol.ts';
 import { exportObjectToOBJ, exportObjectToSTL } from './exporters.ts';
 import { ProceduralTexturePool } from './materials/proceduralTextures.ts';
 import {
@@ -72,6 +74,139 @@ export interface StudioSceneProps {
   locale?: 'en' | 'pl';
   /** Optional Wave 2 Showcase Mode director choreography hook (shares exact same <Canvas>) */
   showcaseDirector?: ShowcaseDirectorState | null;
+  /** Explicit atomic scene sync status (Issue #37) */
+  syncStatus?: ReferenceStatus;
+  /** Optional error detail when syncStatus === 'error' */
+  syncError?: string | null;
+  /** True when recovery requires restarting a crashed/degraded worker */
+  needsWorkerRestart?: boolean;
+  /** Retry solve or restart worker action */
+  onRetrySync?: () => void;
+}
+
+/**
+ * Determines whether the live viewport scene diverges from canonical assembled hardware
+ * (cutaway hidden front walls, exploded axial offsets, active tween, or micro-EET override)
+ * and therefore requires a transient layer-2 canonical assembled mount for STL/OBJ export (#42).
+ */
+export function needsCanonicalExportRemount(params: {
+  readonly hideFrontWall: boolean;
+  readonly targetExplodeFactor: number;
+  readonly currentExplodeFactor: number;
+  readonly overrideMicroEet: boolean;
+}): boolean {
+  return (
+    params.overrideMicroEet ||
+    params.hideFrontWall ||
+    params.targetExplodeFactor > 1e-4 ||
+    params.currentExplodeFactor > 1e-4
+  );
+}
+
+const NOOP_SELECT_PART = () => {};
+const EXPORT_HIDDEN_LAYER = 2;
+
+/**
+ * Transient, camera-invisible (Three.js layer 2) canonical assembled reactor mount used ONLY
+ * during STL/OBJ export when the live viewport is in Cutaway, Exploded, Microscope, or Micro-EET
+ * mode so exported hardware NEVER drops front walls or bakes visual exploded offsets (#42).
+ * Unmounts immediately after serialization, releasing all temporary GPU objects cleanly.
+ */
+function CanonicalExportMount({
+  exportId,
+  config,
+  snapshot,
+  studioTheme,
+  texturePool,
+  quality,
+  locale,
+  format,
+  onComplete,
+}: {
+  exportId: number;
+  config: SimulationConfig;
+  snapshot: SimulationSnapshot;
+  studioTheme: StudioTheme;
+  texturePool: ProceduralTexturePool;
+  quality: GraphicsQuality;
+  locale: 'en' | 'pl';
+  format: 'stl' | 'obj';
+  onComplete: (id: number) => void;
+}) {
+  const canonicalGroupRef = useRef<THREE.Group>(null);
+
+  useLayoutEffect(() => {
+    const group = canonicalGroupRef.current;
+    if (!group) return;
+    group.traverse((obj) => {
+      obj.layers.set(EXPORT_HIDDEN_LAYER);
+    });
+  }, [config.topology, config.anodeMaterialId, quality]);
+
+  useEffect(() => {
+    const group = canonicalGroupRef.current;
+    let active = true;
+    const run = async () => {
+      if (group) {
+        const filename = `mfc-lab-${config.topology}.${format}`;
+        if (format === 'stl') {
+          await exportObjectToSTL(group, filename, { units: 'mm' });
+        } else {
+          await exportObjectToOBJ(group, filename, { units: 'mm' });
+        }
+      }
+    };
+    void run().finally(() => {
+      if (active) {
+        onComplete(exportId);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [config.topology, exportId, format, onComplete]);
+
+  return (
+    <group ref={canonicalGroupRef} name="canonical_hardware_export_mount">
+      {config.topology === 'air-cathode-mfc' ? (
+        <AirCathodeAssembly
+          config={config}
+          snapshot={snapshot}
+          cameraPreset="overview"
+          visualMode="static"
+          studioTheme={studioTheme}
+          selectedPart={null}
+          hoveredPart={null}
+          onSelectPart={NOOP_SELECT_PART}
+          texturePool={texturePool}
+          quality={quality}
+          activeL2Field="off"
+          explodeOverride={0}
+          cutawayOverride={false}
+          reducedMotion
+          locale={locale}
+        />
+      ) : (
+        <DualChamberAssembly
+          config={config}
+          snapshot={snapshot}
+          cameraPreset="overview"
+          visualMode="static"
+          studioTheme={studioTheme}
+          selectedPart={null}
+          hoveredPart={null}
+          onSelectPart={NOOP_SELECT_PART}
+          texturePool={texturePool}
+          quality={quality}
+          activeL2Field="off"
+          explodeOverride={0}
+          cutawayOverride={false}
+          reducedMotion
+          locale={locale}
+        />
+      )}
+    </group>
+  );
 }
 
 interface CameraPose {
@@ -548,6 +683,10 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     onGraphicsQualityChange,
     locale,
     showcaseDirector,
+    syncStatus = 'ready',
+    syncError = null,
+    needsWorkerRestart = false,
+    onRetrySync,
   },
   ref
 ) {
@@ -556,6 +695,11 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   const contextCleanupRef = useRef<(() => void) | null>(null);
 
   const [internalResetCount, setInternalResetCount] = useState(0);
+  const [pendingCanonicalExport, setPendingCanonicalExport] = useState<{
+    readonly id: number;
+    readonly format: 'stl' | 'obj';
+  } | null>(null);
+  const nextExportIdRef = useRef(1);
   const [hoveredPart, setHoveredPart] = useState<ReactorPartId | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [canvasRemountKey, setCanvasRemountKey] = useState(0);
@@ -697,24 +841,6 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     isMicro: false,
   });
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      exportSTL: () => {
-        if (!exportGroupRef.current) return;
-        void exportObjectToSTL(exportGroupRef.current, `mfc-lab-${config.topology}.stl`);
-      },
-      exportOBJ: () => {
-        if (!exportGroupRef.current) return;
-        void exportObjectToOBJ(exportGroupRef.current, `mfc-lab-${config.topology}.obj`);
-      },
-      resetCamera: () => {
-        setInternalResetCount((c) => c + 1);
-      },
-    }),
-    [config.topology]
-  );
-
   const isLight = studioTheme === 'light';
   const bgColor = isLight ? '#e8eff7' : '#0c1424';
   const gridCellColor = isLight ? '#cad8e8' : '#1e2c42';
@@ -738,6 +864,54 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     current: targetExplodeFactor,
     target: targetExplodeFactor,
   });
+
+  const hideFrontWall =
+    cutawayOverride !== undefined
+      ? cutawayOverride
+      : cameraPreset === 'cutaway' || cameraPreset === 'microscope';
+
+  const triggerCanonicalHardwareExport = useCallback(
+    (format: 'stl' | 'obj') => {
+      const remountRequired = needsCanonicalExportRemount({
+        hideFrontWall,
+        targetExplodeFactor,
+        currentExplodeFactor: explodeAnimRef.current.current,
+        overrideMicroEet,
+      });
+      if (!remountRequired && exportGroupRef.current) {
+        const filename = `mfc-lab-${config.topology}.${format}`;
+        if (format === 'stl') {
+          void exportObjectToSTL(exportGroupRef.current, filename, { units: 'mm' });
+        } else {
+          void exportObjectToOBJ(exportGroupRef.current, filename, { units: 'mm' });
+        }
+        return;
+      }
+      const id = nextExportIdRef.current++;
+      setPendingCanonicalExport({ id, format });
+    },
+    [config.topology, hideFrontWall, overrideMicroEet, targetExplodeFactor]
+  );
+
+  const handleCanonicalExportComplete = useCallback((exportId: number) => {
+    setPendingCanonicalExport((prev) => (prev?.id === exportId ? null : prev));
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      exportSTL: () => {
+        triggerCanonicalHardwareExport('stl');
+      },
+      exportOBJ: () => {
+        triggerCanonicalHardwareExport('obj');
+      },
+      resetCamera: () => {
+        setInternalResetCount((c) => c + 1);
+      },
+    }),
+    [triggerCanonicalHardwareExport]
+  );
 
   const { floorY, reactorScale } = useMemo(() => {
     const layout =
@@ -858,7 +1032,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
 
     if (snapshot.snapshotKind === 'experiment') {
       const days = snapshot.state.timeS / 86400;
-      return `${copy.experimentDayPrefix} ${formatLocaleFixed(days, 1, activeLocale)} · ${fidLabel} (${(snapshot.biofilmCoverage * 100).toFixed(0)}%)`;
+      return `${copy.experimentDayPrefix} ${formatLocaleFixed(days, 1, activeLocale)} · ${fidLabel} (${formatLocaleFixed(snapshot.biofilmCoverage * 100, 0, activeLocale)}%)`;
     }
 
     if (config.fidelity === 'L0') {
@@ -906,6 +1080,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   return (
     <div
       ref={rootContainerRef}
+      data-sync-status={syncStatus}
       className={[
         'studio-scene-root',
         isLight ? 'theme-light' : 'theme-dark',
@@ -923,6 +1098,38 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
             <span className={`studio-fidelity-dot fidelity-${config.fidelity}`} aria-hidden="true" />
             <span className="studio-top-badge-text">{fidelityBadgeText}</span>
           </div>
+
+          {syncStatus === 'updating' && (
+            <span
+              className="scene-sync-pill is-updating"
+              role="status"
+              aria-live="polite"
+              data-testid="scene-sync-status"
+              title={copy.syncUpdatingDetail}
+            >
+              {copy.syncUpdatingBadge}
+            </span>
+          )}
+          {syncStatus === 'error' && (
+            <div
+              className="scene-sync-pill is-error"
+              role="alert"
+              data-testid="scene-sync-error"
+              title={syncError ?? copy.syncErrorBadge}
+            >
+              <span>{copy.syncErrorBadge}</span>
+              {onRetrySync && (
+                <button
+                  type="button"
+                  className="scene-sync-retry-btn"
+                  data-testid="scene-sync-retry-btn"
+                  onClick={onRetrySync}
+                >
+                  {needsWorkerRestart ? copy.syncRestartBtn : copy.syncRetryBtn}
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="studio-topright-hud">
             {!hasL2Profile && (
@@ -1085,7 +1292,9 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                           {formatLocaleFixed(activeZoneMetrics.activeDepthMm, 2, activeLocale)} mm
                         </strong>{' '}
                         · {copy.l2AnoxicLabel}{' '}
-                        <strong>{(activeZoneMetrics.anoxicFraction * 100).toFixed(0)}%</strong>
+                        <strong>
+                          {formatLocaleFixed(activeZoneMetrics.anoxicFraction * 100, 0, activeLocale)}%
+                        </strong>
                       </span>
                     </div>
                   )}
@@ -1130,6 +1339,11 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
             onSelectPart={onSelectPart}
             t={dict}
             visualMode={visualMode}
+            syncStatus={syncStatus}
+            syncError={syncError}
+            needsWorkerRestart={needsWorkerRestart}
+            onRetrySync={onRetrySync}
+            hideSyncBadge={hideDefaultHud}
           />
         </div>
       ) : (
@@ -1229,6 +1443,22 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
             )}
           </group>
 
+          {/* Transient layer-2 canonical assembled hardware mount for cutaway/exploded STL/OBJ export (#42) */}
+          {pendingCanonicalExport && (
+            <CanonicalExportMount
+              key={pendingCanonicalExport.id}
+              exportId={pendingCanonicalExport.id}
+              config={config}
+              snapshot={snapshot}
+              studioTheme={studioTheme}
+              texturePool={texturePool}
+              quality={effectiveQuality}
+              locale={activeLocale}
+              format={pendingCanonicalExport.format}
+              onComplete={handleCanonicalExportComplete}
+            />
+          )}
+
           {/* Optional Wave 2 Showcase Mode 3D annotations/callouts rendered in the exact same <Canvas> */}
           {showcaseDirector?.extraSceneChildren ?? null}
 
@@ -1268,6 +1498,8 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
             cameraPreset={cameraPreset}
             biofilmThicknessUm={snapshot.biofilmThicknessUm}
             onScaleChange={setScaleMetrics}
+            locale={activeLocale}
+            isSchematicMicroEet={overrideMicroEet}
           />
 
           <CameraRig

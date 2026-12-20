@@ -457,14 +457,14 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await expect(page.getByTestId('live-reference-strip')).toContainText('Referencja na żywo');
     await expect(page.locator('#dynamic-experiment')).toContainText('Eksperyment w czasie');
 
-    // Run one playback/reset cycle in Polish
+    // Run one playback/reset cycle in Polish (Wave 1 localized PL comma decimal clock: 0d 0,0h)
     await page.getByTestId('exp-play-pause').click();
     await expect(page.getByTestId('exp-run-state')).toContainText('Trwa');
-    await expect(page.getByTestId('exp-clock')).not.toContainText('0d 0.0h');
+    await expect(page.getByTestId('exp-clock')).not.toContainText('0d 0,0h');
     await page.getByTestId('exp-play-pause').click();
     await expect(page.getByTestId('exp-run-state')).toContainText('Wstrzymany');
     await page.getByTestId('exp-reset').click();
-    await expect(page.getByTestId('exp-clock')).toContainText('0d 0.0h');
+    await expect(page.getByTestId('exp-clock')).toContainText('0d 0,0h');
     await expect(page.getByTestId('exp-run-state')).toContainText('Gotowy');
 
     // Switch back to EN and run 3 full Air-Cathode <-> H-Cell + Experiment run/seek/reset cycles
@@ -532,7 +532,18 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
 
     await assertNoHorizontalOverflow('mobile EN Band 1 (Research 2D)');
 
-    // Check accessible icon buttons and segmented aria-pressed state
+    // Verify compact single-row mobile header (#33) and build/viewport diagnostics (#29)
+    const topBarBox = await page.locator('header.top-bar').boundingBox();
+    expect(topBarBox, 'header.top-bar bounding box missing').toBeTruthy();
+    expect(topBarBox!.height, 'Compact mobile <=640px header should stay single-row').toBeLessThanOrEqual(76);
+    await expect(page.getByTestId('build-diagnostics-id')).toContainText('390×844');
+    await expect(page.getByTestId('build-diagnostics-id')).toHaveAttribute('data-layout-mode', 'compact');
+
+    // Open mobile header menu to verify accessible icon buttons and segmented aria-pressed state
+    const menuBtn = page.getByTestId('mobile-header-menu-btn');
+    await expect(menuBtn).toBeVisible();
+    await menuBtn.click();
+    await expect(menuBtn).toHaveAttribute('aria-expanded', 'true');
     for (const label of ['Light Studio', 'Dark Graphite', 'Switch to 3D reactor view']) {
       await expect(page.getByRole('button', { name: label })).toHaveAttribute('aria-label', label);
     }
@@ -551,15 +562,21 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
       ).toBe(true);
     }
 
+    // Escape closes mobile header menu cleanly and restores focus to menu button
+    await page.keyboard.press('Escape');
+    await expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
+
     // Check Band 2 on mobile EN via mobile workspace switcher
     await page.getByTestId('mobile-nav-experiment').click();
     await expect(page.locator('#dynamic-experiment')).toBeVisible();
     await assertNoHorizontalOverflow('mobile EN Band 2');
 
-    // Check Explore mode on mobile EN
+    // Check Explore mode on mobile EN via compact mobile header menu
     await page.getByTestId('mobile-nav-lab').click();
+    await menuBtn.click();
     await page.getByRole('button', { name: 'Explore', exact: true }).click();
     await assertNoHorizontalOverflow('mobile EN Explore mode');
+    await menuBtn.click();
     await page.getByRole('button', { name: 'Research', exact: true }).click();
 
     // Check Polish locale on mobile Reactor view

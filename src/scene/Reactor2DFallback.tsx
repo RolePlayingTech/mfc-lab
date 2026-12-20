@@ -3,6 +3,7 @@ import { getAnodeMaterial, getGdl, getMembraneMaterial } from '../data/catalogs/
 import type { TranslationDictionary } from '../i18n/types.ts';
 import { resolveElectrodeAreas, resolveMembraneSeparator } from '../simulation/engine.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
+import type { ReferenceStatus } from '../worker/protocol.ts';
 import {
   type ActiveL2FieldKey,
   buildColormapCssGradient,
@@ -24,6 +25,16 @@ export interface Reactor2DFallbackProps {
   t: TranslationDictionary;
   /** Optional scene visual mode (defaults to 'flow' for schematic transport cues) */
   visualMode?: SceneVisualMode;
+  /** Explicit atomic scene sync status (Issue #37) */
+  syncStatus?: ReferenceStatus;
+  /** Optional error detail when syncStatus === 'error' */
+  syncError?: string | null;
+  /** True when recovery requires restarting a crashed/degraded worker */
+  needsWorkerRestart?: boolean;
+  /** Retry solve or restart worker action */
+  onRetrySync?: () => void;
+  /** Hide built-in sync status badge when ShowcaseHud renders its own status banner */
+  hideSyncBadge?: boolean;
 }
 
 const L2_2D_FIELDS: readonly { key: ActiveL2FieldKey; label: string }[] = [
@@ -52,23 +63,28 @@ export function Reactor2DFallback({
   onSelectPart,
   t,
   visualMode = 'flow',
+  syncStatus = 'ready',
+  syncError = null,
+  needsWorkerRestart = false,
+  onRetrySync,
+  hideSyncBadge = false,
 }: Reactor2DFallbackProps) {
   const [activeL2Field, setActiveL2Field] = useState<ActiveL2FieldKey>('substrate');
 
   const locale: 'en' | 'pl' =
-    typeof document !== 'undefined' && document.documentElement.lang?.toLowerCase().startsWith('pl')
+    t.units.codShort === 'ChZT'
       ? 'pl'
-      : t.units.codShort === 'ChZT'
+      : typeof document !== 'undefined' && document.documentElement.lang?.toLowerCase().startsWith('pl')
         ? 'pl'
         : 'en';
   const copy = SCENE_COPY[locale];
 
   const isLight = studioTheme === 'light';
+  const voltageMv = formatLocaleFixed(snapshot.outputs.voltageV * 1000, 1, locale);
+  const currentMa = formatLocaleFixed(snapshot.outputs.currentA * 1000, 2, locale);
+  const powerDensityMw = formatLocaleFixed(snapshot.outputs.powerDensityWpm2 * 1000, 1, locale);
+  const codMgL = formatLocaleFixed(snapshot.state.codKgPerM3 * 1000, 0, locale);
   const isAirCathode = config.topology === 'air-cathode-mfc';
-  const voltageMv = (snapshot.outputs.voltageV * 1000).toFixed(1);
-  const currentMa = (snapshot.outputs.currentA * 1000).toFixed(2);
-  const powerDensityMw = (snapshot.outputs.powerDensityWpm2 * 1000).toFixed(1);
-  const codMgL = (snapshot.state.codKgPerM3 * 1000).toFixed(0);
   const hasFlow = visualMode === 'flow' && snapshot.outputs.currentA > 1e-6;
 
   const biofilmWidth =
@@ -156,7 +172,7 @@ export function Reactor2DFallback({
           : copy.fidelityL1;
     if (snapshot.snapshotKind === 'experiment') {
       const days = snapshot.state.timeS / 86400;
-      return `${copy.experimentDayPrefix} ${formatLocaleFixed(days, 1, locale)} · ${fidLabel} (${(snapshot.biofilmCoverage * 100).toFixed(0)}%)`;
+      return `${copy.experimentDayPrefix} ${formatLocaleFixed(days, 1, locale)} · ${fidLabel} (${formatLocaleFixed(snapshot.biofilmCoverage * 100, 0, locale)}%)`;
     }
     if (config.fidelity === 'L0') {
       return `${copy.liveReference} · ${fidLabel}`;
@@ -204,13 +220,45 @@ export function Reactor2DFallback({
       className={`fallback-2d-container ${isLight ? 'theme-light' : 'theme-dark'}`}
       role="region"
       aria-label={t.research.twoDFallback}
+      data-sync-status={syncStatus}
     >
-      {/* Live Fidelity, Material & State Badge (replaces stale hardcoded 65% X_max badge) */}
+      {/* Live Fidelity, Material & Atomic Sync Status Bar */}
       <div className="fallback-2d-topbar">
         <div className="fallback-2d-badge" data-testid="fallback-2d-fidelity-badge">
           <span className={`studio-fidelity-dot fidelity-${config.fidelity}`} aria-hidden="true" />
           <span>{liveBadgeText}</span>
         </div>
+        {!hideSyncBadge && syncStatus === 'updating' && (
+          <span
+            className="scene-sync-pill is-updating"
+            role="status"
+            aria-live="polite"
+            data-testid="scene-sync-status"
+            title={copy.syncUpdatingDetail}
+          >
+            {copy.syncUpdatingBadge}
+          </span>
+        )}
+        {!hideSyncBadge && syncStatus === 'error' && (
+          <div
+            className="scene-sync-pill is-error"
+            role="alert"
+            data-testid="scene-sync-error"
+            title={syncError ?? copy.syncErrorBadge}
+          >
+            <span>{copy.syncErrorBadge}</span>
+            {onRetrySync && (
+              <button
+                type="button"
+                className="scene-sync-retry-btn"
+                data-testid="scene-sync-retry-btn"
+                onClick={onRetrySync}
+              >
+                {needsWorkerRestart ? copy.syncRestartBtn : copy.syncRetryBtn}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <svg viewBox="0 0 660 356" className="fallback-2d-svg">
@@ -688,7 +736,8 @@ export function Reactor2DFallback({
           </div>
           {activeZone && (
             <span>
-              {copy.l2AnoxicLabel}: <strong>{(activeZone.anoxicFraction * 100).toFixed(0)}%</strong>
+              {copy.l2AnoxicLabel}:{' '}
+              <strong>{formatLocaleFixed(activeZone.anoxicFraction * 100, 0, locale)}%</strong>
             </span>
           )}
         </div>

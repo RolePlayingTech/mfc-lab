@@ -1,4 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { DEFAULT_MFC_CONFIG, getPresetForTopology } from '../data/presets.ts';
 import { ExplorePanel } from '../features/explore/ExplorePanel.tsx';
 import { LivePredictionBar } from '../features/lab/LivePredictionBar.tsx';
@@ -9,6 +18,7 @@ import { formatFixedLocale } from '../i18n/format.ts';
 import { detectInitialLocale, getDictionary } from '../i18n/index.ts';
 import type { AppMode, Locale, TranslationDictionary } from '../i18n/types.ts';
 import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
+import { resolveAtomicScenePair, SCENE_COPY } from '../scene/sceneCopy.ts';
 import { WebGLErrorBoundary } from '../scene/WebGLErrorBoundary.tsx';
 import type {
   CameraPreset,
@@ -28,6 +38,18 @@ import {
 import type { ReactorTopology, SavedRun, SimulationConfig } from '../simulation/types.ts';
 import { useSimulationWorker } from '../worker/useSimulationWorker.ts';
 import { MOBILE_COPY } from './mobileCopy.ts';
+
+declare const __MFC_LAB_BUILD_SHA__: string | undefined;
+declare const __MFC_LAB_BUILD_TIME__: string | undefined;
+
+const BUILD_SHA =
+  typeof __MFC_LAB_BUILD_SHA__ === 'string' && __MFC_LAB_BUILD_SHA__.length > 0
+    ? __MFC_LAB_BUILD_SHA__
+    : 'local';
+const BUILD_TIME =
+  typeof __MFC_LAB_BUILD_TIME__ === 'string' && __MFC_LAB_BUILD_TIME__.length > 0
+    ? __MFC_LAB_BUILD_TIME__
+    : '';
 
 type WorkspaceMode = AppMode | 'showcase';
 type MobileSection = 'reactor' | 'lab' | 'experiment';
@@ -226,6 +248,39 @@ function useIsCompactViewport(): boolean {
   );
 }
 
+interface ViewportSizeSnapshot {
+  readonly width: number;
+  readonly height: number;
+}
+
+function readViewportSize(): ViewportSizeSnapshot {
+  if (typeof window === 'undefined') return { width: 1440, height: 900 };
+  return {
+    width: Math.round(window.innerWidth || document.documentElement.clientWidth || 1440),
+    height: Math.round(window.innerHeight || document.documentElement.clientHeight || 900),
+  };
+}
+
+function useViewportSize(): ViewportSizeSnapshot {
+  const [size, setSize] = useState<ViewportSizeSnapshot>(() => readViewportSize());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      const next = readViewportSize();
+      setSize((prev) => (prev.width === next.width && prev.height === next.height ? prev : next));
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    window.visualViewport?.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+    };
+  }, []);
+
+  return size;
+}
+
 export function App() {
   const [locale, setLocale] = useState<Locale>(() =>
     detectInitialLocale(typeof navigator !== 'undefined' ? navigator.language : 'pl')
@@ -233,6 +288,7 @@ export function App() {
   const [mode, setMode] = useState<WorkspaceMode>(() => detectInitialMode());
   const lastLabModeRef = useRef<AppMode>('research');
   const [showcaseDirector, setShowcaseDirector] = useState<ShowcaseDirectorState | null>(null);
+  const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [mobileSection, setMobileSection] = useState<MobileSection>('reactor');
   const [mobilePeek3D, setMobilePeek3D] = useState(false);
@@ -248,10 +304,14 @@ export function App() {
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
 
   const isCompactViewport = useIsCompactViewport();
+  const viewportSize = useViewportSize();
   const isShowcase = mode === 'showcase';
+  const topBarRef = useRef<HTMLElement>(null);
+  const mobileHeaderMenuBtnRef = useRef<HTMLButtonElement>(null);
 
   const handleSelectMode = useCallback(
     (nextMode: WorkspaceMode) => {
+      setMobileHeaderMenuOpen(false);
       if (nextMode !== 'showcase') {
         lastLabModeRef.current = nextMode;
         setShowcaseDirector(null);
@@ -272,6 +332,30 @@ export function App() {
     },
     [isCompactViewport, mode]
   );
+
+  // Close compact mobile header menu cleanly on Escape (restoring focus) or outside pointer tap
+  useEffect(() => {
+    if (!mobileHeaderMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMobileHeaderMenuOpen(false);
+        mobileHeaderMenuBtnRef.current?.focus();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && topBarRef.current && !topBarRef.current.contains(target)) {
+        setMobileHeaderMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [mobileHeaderMenuOpen]);
 
   const handleExitShowcase = useCallback(() => {
     handleSelectMode(lastLabModeRef.current);
@@ -302,16 +386,69 @@ export function App() {
 
   const t = getDictionary(locale);
   const mc = MOBILE_COPY[locale];
+  const sc = SCENE_COPY[locale];
   const sim = useSimulationWorker(DEFAULT_MFC_CONFIG);
 
   const liveCfg = sim.liveConfig;
+  const resolvedRefCfg = sim.resolvedLiveConfig;
   const refSnap = sim.reference.snapshot;
   const expState = sim.experiment;
   const expDays = expState.snapshot.state.timeS / 86400;
 
-  // Authoritative scene state depends strictly on explicit Scene Source toggle
-  const sceneConfig = sceneSource === 'experiment' ? expState.config : liveCfg;
-  const sceneSnapshot = sceneSource === 'experiment' ? expState.snapshot : refSnap;
+  // Authoritative ATOMIC `{config, snapshot}` scene pairing (Issue #37):
+  // NEVER renders stale L2 profiles or prior reference snapshots on mismatched ahead `liveConfig`.
+  const atomicScene = useMemo(
+    () =>
+      resolveAtomicScenePair({
+        sceneSource,
+        liveConfig: sim.liveConfig,
+        liveConfigRevision: sim.liveConfigRevision,
+        resolvedLiveConfig: sim.resolvedLiveConfig,
+        referenceConfig: sim.reference.config,
+        referenceSnapshot: sim.reference.snapshot,
+        referenceLiveConfigRevision: sim.reference.liveConfigRevision,
+        referenceStatus: sim.referenceStatus,
+        referenceError: sim.referenceError,
+        isLiveUpdating: sim.isLiveUpdating,
+        workerHealth: sim.workerHealth,
+        workerError: sim.error,
+        experimentConfig: sim.experiment.config,
+        experimentSnapshot: sim.experiment.snapshot,
+      }),
+    [
+      sceneSource,
+      sim.liveConfig,
+      sim.liveConfigRevision,
+      sim.resolvedLiveConfig,
+      sim.reference.config,
+      sim.reference.snapshot,
+      sim.reference.liveConfigRevision,
+      sim.referenceStatus,
+      sim.referenceError,
+      sim.isLiveUpdating,
+      sim.workerHealth,
+      sim.error,
+      sim.experiment.config,
+      sim.experiment.snapshot,
+    ]
+  );
+
+  const sceneConfig = atomicScene.config;
+  const sceneSnapshot = atomicScene.snapshot;
+
+  const handleRetryOrRestartSync = useCallback(() => {
+    if (atomicScene.needsWorkerRestart) {
+      sim.restartWorker();
+    } else {
+      sim.refreshReferenceAnalytics();
+    }
+  }, [atomicScene.needsWorkerRestart, sim]);
+
+  const exportBlocked =
+    sim.workerHealth === 'fatal' || (sceneSource === 'reference' && !sim.canSaveReference);
+  const exportDisclaimerTitle = exportBlocked
+    ? `${mc.workerRecovery.exportBlockedTitle} — ${sc.exportSchematicDisclaimer}`
+    : `${sc.exportHardwareTitle} — ${sc.exportSchematicDisclaimer}`;
 
   const scrollToExperiment = useCallback(() => {
     if (isCompactViewport) {
@@ -347,11 +484,11 @@ export function App() {
     setSelectedPart(null);
   };
 
-  // Pair reference.config (not ahead liveConfig) with reference snapshot & polarization;
-  // guard against saving while a newer live edit is still solving in the worker.
+  // Pair resolvedLiveConfig (strictly atomic with reference.snapshot & polarization) and gate on
+  // `sim.canSaveReference` (Issue #32 & #37 — never save stale updating or post-fatal references).
   const handleSaveReferenceRun = useCallback(() => {
-    if (sim.isLiveUpdating) return;
-    const refCfg = sim.reference.config;
+    if (!sim.canSaveReference) return;
+    const refCfg = sim.resolvedLiveConfig;
     const id = `ref-${Date.now()}`;
     const name = `${t.topologies[refCfg.topology].shortName} (${t.research.runs.kindReference})`;
     const saved: SavedRun = {
@@ -366,12 +503,12 @@ export function App() {
     setRuns((prev) => [saved, ...prev].slice(0, MAX_STORED_RUNS));
     if (!slotAId) setSlotAId(id);
     else if (!slotBId) setSlotBId(id);
-  }, [sim.isLiveUpdating, sim.reference, slotAId, slotBId, t]);
+  }, [sim.canSaveReference, sim.resolvedLiveConfig, sim.reference, slotAId, slotBId, t]);
 
   const handleSaveExperimentTrajectory = useCallback(() => {
     const id = `exp-${Date.now()}`;
     const condLabel = t.experiment.inoculum[expState.initialCondition];
-    const name = `${t.topologies[expState.config.topology].shortName} · ${condLabel} (${expDays.toFixed(1)}${t.experiment.controls.dayShort})`;
+    const name = `${t.topologies[expState.config.topology].shortName} · ${condLabel} (${formatFixedLocale(expDays, 1, locale)}${t.experiment.controls.dayShort})`;
     const saved: SavedRun = {
       id,
       name,
@@ -389,9 +526,10 @@ export function App() {
     setRuns((prev) => [saved, ...prev].slice(0, MAX_STORED_RUNS));
     if (!slotAId) setSlotAId(id);
     else if (!slotBId) setSlotBId(id);
-  }, [expDays, expState, slotAId, slotBId, t]);
+  }, [expDays, expState, locale, slotAId, slotBId, t]);
 
   const handleQuickPairCompare = () => {
+    if (!sim.canSaveReference || sim.workerHealth === 'fatal') return;
     sim.runQuickPairCompare(
       (res) => {
         const now = Date.now();
@@ -442,7 +580,7 @@ export function App() {
   const expPillStatusText =
     expState.runState === 'ready'
       ? t.experiment.runState.ready
-      : `${t.experiment.runState[expState.runState]} · ${expDays.toFixed(1)}${t.experiment.controls.dayShort}`;
+      : `${t.experiment.runState[expState.runState]} · ${formatFixedLocale(expDays, 1, locale)}${t.experiment.controls.dayShort}`;
 
   // On mobile Reactor view, render Part Inspector right beneath the reactor viewport
   // so 3D/2D part taps give immediate feedback without duplicating data-testid="part-inspector-card".
@@ -462,15 +600,27 @@ export function App() {
 
   return (
     <div className={shellClasses} data-mobile-section={mobileSection}>
-      {/* Primary Top Bar */}
-      <header className="top-bar">
+      {/* Primary Top Bar (Desktop >= 900px full single-row; Mobile <= 640px compact 1-row + accessible Menu drawer) */}
+      <header
+        ref={topBarRef}
+        className={`top-bar${mobileHeaderMenuOpen ? ' mobile-menu-open' : ''}`}
+        data-mobile-menu-open={mobileHeaderMenuOpen ? 'true' : 'false'}
+      >
         <div className="brand-group">
           <div className="brand">
             <strong>{t.app.title}</strong>
             <span className="subtitle">{t.topologies[liveCfg.topology].name}</span>
+            <span className="mobile-brand-summary" aria-hidden="true">
+              {mc.topologyCompact[liveCfg.topology]} · {liveCfg.fidelity}
+            </span>
           </div>
 
-          <div className="segmented top-topo-seg" role="group" aria-label={t.app.topologyLabel}>
+          <div
+            id="mobile-menu-topology"
+            className="segmented top-topo-seg mobile-menu-item"
+            role="group"
+            aria-label={t.app.topologyLabel}
+          >
             {(['air-cathode-mfc', 'dual-chamber-hcell'] as const).map((topo) => (
               <button
                 key={topo}
@@ -491,7 +641,12 @@ export function App() {
         </div>
 
         <div className="top-controls">
-          <div className="segmented top-mode-seg" role="group" aria-label={t.app.modeSwitchLabel}>
+          <div
+            id="mobile-menu-mode"
+            className="segmented top-mode-seg mobile-menu-item"
+            role="group"
+            aria-label={t.app.modeSwitchLabel}
+          >
             <button
               type="button"
               className={mode === 'explore' ? 'active' : ''}
@@ -520,7 +675,12 @@ export function App() {
           </div>
 
           <div className="top-utility-cluster">
-            <div className="segmented" role="group" aria-label={t.app.themeLabel}>
+            <div
+              id="mobile-menu-theme"
+              className="segmented top-theme-seg mobile-menu-item"
+              role="group"
+              aria-label={t.app.themeLabel}
+            >
               <button
                 type="button"
                 className={studioTheme === 'light' ? 'active' : ''}
@@ -543,7 +703,7 @@ export function App() {
               </button>
             </div>
 
-            <div className="segmented" role="group" aria-label={t.app.languageLabel}>
+            <div className="segmented top-lang-seg" role="group" aria-label={t.app.languageLabel}>
               <button
                 type="button"
                 className={locale === 'pl' ? 'active' : ''}
@@ -563,8 +723,9 @@ export function App() {
             </div>
 
             <button
+              id="mobile-menu-2d"
               type="button"
-              className={use2D && !webglSupported ? 'btn-ghost control-disabled' : 'btn-ghost'}
+              className={`top-2d-toggle mobile-menu-item ${use2D && !webglSupported ? 'btn-ghost control-disabled' : 'btn-ghost'}`}
               disabled={use2D && !webglSupported}
               aria-disabled={use2D && !webglSupported ? true : undefined}
               aria-pressed={use2D}
@@ -582,6 +743,20 @@ export function App() {
               }}
             >
               {use2D ? '3D' : '2D'}
+            </button>
+
+            <button
+              ref={mobileHeaderMenuBtnRef}
+              type="button"
+              className={`btn-ghost mobile-header-menu-btn${mobileHeaderMenuOpen ? ' active' : ''}`}
+              data-testid="mobile-header-menu-btn"
+              aria-expanded={mobileHeaderMenuOpen}
+              aria-controls="mobile-menu-topology mobile-menu-mode mobile-menu-theme mobile-menu-2d"
+              aria-label={mobileHeaderMenuOpen ? mc.headerMenu.closeAria : mc.headerMenu.openAria}
+              onClick={() => setMobileHeaderMenuOpen((prev) => !prev)}
+            >
+              <span aria-hidden="true">{mobileHeaderMenuOpen ? '✕' : '☰'}</span>
+              <span>{mc.headerMenu.buttonLabel}</span>
             </button>
           </div>
 
@@ -643,7 +818,7 @@ export function App() {
               <span>{mc.mobileTabs.experiment}</span>
               {expState.runState !== 'ready' && (
                 <span className="mobile-nav-badge">
-                  {expDays.toFixed(0)}
+                  {formatFixedLocale(expDays, 0, locale)}
                   {t.experiment.controls.dayShort}
                 </span>
               )}
@@ -707,6 +882,38 @@ export function App() {
             </div>
           )}
         </nav>
+      )}
+
+      {/* Global Fatal / Degraded Worker Recovery Banner (Issue #32 — visible across all mobile tabs & desktop) */}
+      {!isShowcase && sim.workerHealth !== 'healthy' && (
+        <div
+          className={`worker-recovery-banner health-${sim.workerHealth}`}
+          role="alert"
+          data-testid="worker-recovery-banner"
+          data-worker-health={sim.workerHealth}
+        >
+          <div className="worker-recovery-copy">
+            <strong>
+              {sim.workerHealth === 'fatal'
+                ? mc.workerRecovery.fatalTitle
+                : mc.workerRecovery.degradedTitle}
+            </strong>
+            <span>
+              {sim.workerHealth === 'fatal'
+                ? mc.workerRecovery.fatalHint
+                : mc.workerRecovery.degradedHint}
+            </span>
+            {sim.error && <code className="worker-recovery-detail">{sim.error}</code>}
+          </div>
+          <button
+            type="button"
+            className="btn-primary worker-recovery-btn"
+            data-testid="restart-worker-btn"
+            onClick={() => sim.restartWorker()}
+          >
+            {mc.workerRecovery.restartBtn}
+          </button>
+        </div>
       )}
 
       {/* Band 1: Primary Live-Reference Laboratory */}
@@ -802,6 +1009,9 @@ export function App() {
                     <button
                       type="button"
                       className="btn-small"
+                      data-testid="export-stl-btn"
+                      disabled={exportBlocked}
+                      title={exportDisclaimerTitle}
                       onClick={() => sceneRef.current?.exportSTL()}
                     >
                       {t.visualModes.exportStl}
@@ -809,13 +1019,26 @@ export function App() {
                     <button
                       type="button"
                       className="btn-small"
+                      data-testid="export-obj-btn"
+                      disabled={exportBlocked}
+                      title={exportDisclaimerTitle}
                       onClick={() => sceneRef.current?.exportOBJ()}
                     >
                       {t.visualModes.exportObj}
                     </button>
                   </>
                 )}
-                <button type="button" className="btn-small" onClick={handleQuickPairCompare}>
+                <button
+                  type="button"
+                  className="btn-small"
+                  disabled={!sim.canSaveReference || sim.workerHealth === 'fatal'}
+                  title={
+                    !sim.canSaveReference || sim.workerHealth === 'fatal'
+                      ? mc.workerRecovery.saveBlockedTitle
+                      : undefined
+                  }
+                  onClick={handleQuickPairCompare}
+                >
                   A/B
                 </button>
               </div>
@@ -826,7 +1049,7 @@ export function App() {
           <div className="canvas-frame">
             <div className="scene-source-overlay" data-testid="scene-source-overlay">
               {sceneSource === 'experiment'
-                ? `${t.visualModes.sceneExperiment} · ${sceneConfig.fidelity} · ${t.experiment.events.appliedAtDay} ${expDays.toFixed(1)} (${(sceneSnapshot.biofilmCoverage * 100).toFixed(0)}% ${t.metrics.biofilmProxy})`
+                ? `${t.visualModes.sceneExperiment} · ${sceneConfig.fidelity} · ${t.experiment.events.appliedAtDay} ${formatFixedLocale(expDays, 1, locale)} (${formatFixedLocale(sceneSnapshot.biofilmCoverage * 100, 0, locale)}% ${t.metrics.biofilmProxy})`
                 : `${t.visualModes.sceneLiveReference} · ${sceneConfig.fidelity}${sceneConfig.fidelity === 'L0' ? '' : ' · 65% X_max'}`}
             </div>
 
@@ -838,6 +1061,11 @@ export function App() {
                 selectedPart={selectedPart}
                 onSelectPart={setSelectedPart}
                 t={t}
+                syncStatus={atomicScene.status}
+                syncError={atomicScene.errorMessage}
+                needsWorkerRestart={atomicScene.needsWorkerRestart}
+                onRetrySync={handleRetryOrRestartSync}
+                hideSyncBadge={isShowcase}
               />
             ) : (
               <WebGLErrorBoundary
@@ -849,6 +1077,11 @@ export function App() {
                     selectedPart={selectedPart}
                     onSelectPart={setSelectedPart}
                     t={t}
+                    syncStatus={atomicScene.status}
+                    syncError={atomicScene.errorMessage}
+                    needsWorkerRestart={atomicScene.needsWorkerRestart}
+                    onRetrySync={handleRetryOrRestartSync}
+                    hideSyncBadge={isShowcase}
                   />
                 }
                 onError={() => {
@@ -877,6 +1110,10 @@ export function App() {
                     onGraphicsQualityChange={setGraphicsQuality}
                     locale={locale}
                     showcaseDirector={isShowcase ? showcaseDirector : null}
+                    syncStatus={atomicScene.status}
+                    syncError={atomicScene.errorMessage}
+                    needsWorkerRestart={atomicScene.needsWorkerRestart}
+                    onRetrySync={handleRetryOrRestartSync}
                   />
                 </Suspense>
                 {!isShowcase && (
@@ -938,7 +1175,7 @@ export function App() {
 
           {!isShowcase && (
             <>
-              {sim.error && (
+              {sim.error && sim.workerHealth === 'healthy' && (
                 <div className="banner-error" role="alert">
                   {sim.error}
                 </div>
@@ -964,11 +1201,11 @@ export function App() {
 
               {/* Live Developed-Biofilm Reference KPI Strip with Literature p10-p90 Overlays */}
               <LivePredictionBar
-                config={sim.reference.config}
+                config={resolvedRefCfg}
                 snapshot={refSnap}
                 dominantLoss={sim.reference.dominantLoss}
                 limitingDiagnosis={sim.reference.limitingDiagnosis}
-                isLiveUpdating={sim.isLiveUpdating}
+                isLiveUpdating={sim.isLiveUpdating || sim.referenceStatus === 'updating'}
                 t={t}
                 locale={locale}
               />
@@ -1038,6 +1275,29 @@ export function App() {
             onSaveExperimentTrajectory={handleSaveExperimentTrajectory}
           />
         </Suspense>
+      )}
+
+      {/* Non-invasive Build & Viewport Diagnostics Strip (Issue #29 — strict CSP safe, zero inline scripts) */}
+      {!isShowcase && (
+        <footer
+          className="build-diagnostics-bar"
+          data-testid="build-diagnostics-id"
+          data-build-sha={BUILD_SHA}
+          data-layout-mode={isCompactViewport ? 'compact' : 'split'}
+          aria-label={mc.diagnostics.regionAria}
+          title={BUILD_TIME ? `${BUILD_SHA} · ${BUILD_TIME}` : BUILD_SHA}
+        >
+          <span>{mc.diagnostics.canonicalHost}</span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {mc.diagnostics.buildPrefix} {BUILD_SHA}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {viewportSize.width}×{viewportSize.height} (
+            {isCompactViewport ? mc.diagnostics.compactMode : mc.diagnostics.splitMode})
+          </span>
+        </footer>
       )}
     </div>
   );

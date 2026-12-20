@@ -49,6 +49,31 @@ export interface MobileCopyDictionary {
     readonly ceColumn: string;
     readonly energyColumn: string;
   };
+  readonly headerMenu: {
+    readonly buttonLabel: string;
+    readonly openAria: string;
+    readonly closeAria: string;
+    readonly popoverAria: string;
+    readonly sectionTopology: string;
+    readonly sectionMode: string;
+    readonly sectionDisplay: string;
+  };
+  readonly workerRecovery: {
+    readonly fatalTitle: string;
+    readonly degradedTitle: string;
+    readonly fatalHint: string;
+    readonly degradedHint: string;
+    readonly restartBtn: string;
+    readonly saveBlockedTitle: string;
+    readonly exportBlockedTitle: string;
+  };
+  readonly diagnostics: {
+    readonly regionAria: string;
+    readonly buildPrefix: string;
+    readonly compactMode: string;
+    readonly splitMode: string;
+    readonly canonicalHost: string;
+  };
 }
 
 export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
@@ -103,6 +128,35 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
       ceColumn: 'Cumulative CE (%)',
       energyColumn: 'Energy (mWh)',
     },
+    headerMenu: {
+      buttonLabel: 'Menu',
+      openAria: 'Open reactor, mode, and display menu',
+      closeAria: 'Close reactor, mode, and display menu',
+      popoverAria: 'Reactor topology, workspace mode, and display settings',
+      sectionTopology: 'Reactor topology',
+      sectionMode: 'Workspace mode',
+      sectionDisplay: 'Display & view',
+    },
+    workerRecovery: {
+      fatalTitle: 'Simulation worker stopped unexpectedly',
+      degradedTitle: 'Simulation worker is degraded',
+      fatalHint:
+        'Live saving and exports are paused so stale values cannot be exported. Restart the worker to restore live calculations while preserving your configuration and experiment history.',
+      degradedHint:
+        'A background simulation request failed. Restart the worker if results stop updating.',
+      restartBtn: 'Restart worker',
+      saveBlockedTitle:
+        'Reference saving is blocked until the worker is healthy and the live calculation finishes.',
+      exportBlockedTitle:
+        'Hardware export is paused until the active scene finishes updating.',
+    },
+    diagnostics: {
+      regionAria: 'Build and viewport diagnostics',
+      buildPrefix: 'build',
+      compactMode: 'compact',
+      splitMode: 'split',
+      canonicalHost: 'mfc-lab.roleplayingtech.com',
+    },
   },
   pl: {
     showcasePill: 'Pokaz',
@@ -154,6 +208,35 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
       acclimationColumn: 'Aklimatyzacja (%)',
       ceColumn: 'Skumulowane CE (%)',
       energyColumn: 'Energia (mWh)',
+    },
+    headerMenu: {
+      buttonLabel: 'Menu',
+      openAria: 'Otwórz menu reaktora, trybu i widoku',
+      closeAria: 'Zamknij menu reaktora, trybu i widoku',
+      popoverAria: 'Topologia reaktora, tryb pracy i ustawienia widoku',
+      sectionTopology: 'Topologia reaktora',
+      sectionMode: 'Tryb pracy',
+      sectionDisplay: 'Motyw i widok',
+    },
+    workerRecovery: {
+      fatalTitle: 'Silnik symulacji zatrzymał się nieoczekiwanie',
+      degradedTitle: 'Silnik symulacji działa w trybie ograniczonym',
+      fatalHint:
+        'Zapisywanie referencji i eksport są wstrzymane, aby zapobiec zapisaniu nieaktualnych danych. Uruchom silnik ponownie — ustawienia i historia eksperymentu zostaną zachowane.',
+      degradedHint:
+        'Błąd obliczeń w tle. Jeśli wyniki przestaną się odświeżać, uruchom silnik ponownie.',
+      restartBtn: 'Restartuj silnik',
+      saveBlockedTitle:
+        'Zapis referencji jest zablokowany do czasu przywrócenia silnika i zakończenia bieżących obliczeń.',
+      exportBlockedTitle:
+        'Eksport geometrii jest wstrzymany do czasu zakończenia aktualizacji sceny.',
+    },
+    diagnostics: {
+      regionAria: 'Diagnostyka kompilacji i widoku',
+      buildPrefix: 'kompilacja',
+      compactMode: 'kompaktowy',
+      splitMode: 'dzielony',
+      canonicalHost: 'mfc-lab.roleplayingtech.com',
     },
   },
 };

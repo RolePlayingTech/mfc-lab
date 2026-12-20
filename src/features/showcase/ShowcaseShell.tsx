@@ -1,17 +1,66 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPresetForTopology } from '../../data/presets.ts';
 import type { Locale } from '../../i18n/types.ts';
+import { resolveAtomicScenePair } from '../../scene/sceneCopy.ts';
 import type { L2FieldKey, ShowcaseDirectorState, StudioTheme } from '../../scene/types.ts';
 import { detectDeviceCapabilities } from '../../scene/deviceCapabilities.ts';
 import {
   buildProtocolManifest,
   type ExperimentProtocolManifest,
 } from '../../simulation/protocolManifest.ts';
-import type { ModelFidelity, ReactorTopology, SubstrateType } from '../../simulation/types.ts';
+import type {
+  AnodeThicknessState,
+  ModelFidelity,
+  ReactorTopology,
+  SimulationConfig,
+  SubstrateType,
+} from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { getShowcaseCameraPose, SHOWCASE_CHAPTERS } from './ShowcaseChapters.ts';
 import { ShowcaseHud } from './ShowcaseHud.tsx';
 import './showcase.css';
+
+export const SHOWCASE_CARBON_CLOTH_THICKNESS_M = 0.00035;
+export const SHOWCASE_ADJUSTABLE_POROUS_ANODES: ReadonlySet<string> = new Set([
+  'carbon-felt',
+  'graphite-brush',
+]);
+
+/**
+ * Resolves the canonical anode material + thickness patch for Showcase Chapter 5
+ * matching Wave 2B's fixed-thickness single-resolver contract (Cross-Seam Contract #1):
+ * - `carbon-cloth` -> fixed 0.35 mm (`0.00035 m`, `wet_uncompressed`)
+ * - `carbon-felt` -> adjustable porous felt within `[2, 20] mm` (default `10 mm`)
+ * - `graphite-brush` -> adjustable porous brush within `[5, 25] mm` (default `10 mm`)
+ */
+export function resolveShowcaseAnodeMaterialPatch(
+  materialId: 'carbon-felt' | 'graphite-brush' | 'carbon-cloth',
+  currentThicknessM: number,
+  lastPorousThicknessM = 0.01
+): Partial<SimulationConfig> {
+  if (materialId === 'carbon-cloth') {
+    return {
+      anodeMaterialId: 'carbon-cloth',
+      anodeThicknessM: SHOWCASE_CARBON_CLOTH_THICKNESS_M,
+      anodeThicknessState: 'wet_uncompressed',
+    };
+  }
+  const base = Number.isFinite(lastPorousThicknessM) ? lastPorousThicknessM : 0.01;
+  const candidate =
+    Number.isFinite(currentThicknessM) && currentThicknessM >= 0.002 ? currentThicknessM : base;
+  if (materialId === 'graphite-brush') {
+    return {
+      anodeMaterialId: 'graphite-brush',
+      anodeThicknessM: Math.min(0.025, Math.max(0.005, candidate)),
+      anodeThicknessState: 'wet_uncompressed',
+    };
+  }
+  return {
+    anodeMaterialId: 'carbon-felt',
+    anodeThicknessM: Math.min(0.02, Math.max(0.002, candidate)),
+    anodeThicknessState: 'wet_uncompressed',
+  };
+}
 
 // Strictly lazy-loaded so No-WebGL sessions entering ?mode=showcase NEVER download Three.js / R3F!
 const LazyMicroEetScene3D = lazy(() =>
@@ -116,7 +165,13 @@ export function ShowcaseShell({
     fidelity: ModelFidelity;
     anodeMaterialId: string;
     anodeThicknessM: number;
+    anodeThicknessState: AnodeThicknessState;
   } | null>(null);
+  const lastPorousThicknessRef = useRef<number>(
+    SHOWCASE_ADJUSTABLE_POROUS_ANODES.has(sim.liveConfig.anodeMaterialId)
+      ? Math.min(0.02, Math.max(0.002, sim.liveConfig.anodeThicknessM))
+      : 0.01
+  );
   const preservedBand2Ref = useRef<PreservedBand2Backup | null>(null);
   const startedCleanDemoRef = useRef(false);
   const lastNonOcvResistanceRef = useRef<number>(
@@ -128,6 +183,8 @@ export function ShowcaseShell({
   const {
     updateLiveConfig,
     setLiveConfig,
+    refreshReferenceAnalytics,
+    restartWorker,
     expReset,
     expPlay,
     expPause,
@@ -211,11 +268,15 @@ export function ShowcaseShell({
           fidelity: cfg.fidelity,
           anodeMaterialId: cfg.anodeMaterialId,
           anodeThicknessM: cfg.anodeThicknessM,
+          anodeThicknessState: cfg.anodeThicknessState,
         };
+        const targetThicknessM = Math.min(0.02, Math.max(cfg.anodeThicknessM, 0.01));
+        lastPorousThicknessRef.current = targetThicknessM;
         updateLiveConfig({
           fidelity: 'L2',
           anodeMaterialId: 'carbon-felt',
-          anodeThicknessM: Math.max(cfg.anodeThicknessM, 0.01),
+          anodeThicknessM: targetThicknessM,
+          anodeThicknessState: 'wet_uncompressed',
         });
       }
     } else if (preL2StateRef.current) {
@@ -225,6 +286,7 @@ export function ShowcaseShell({
         fidelity: restore.fidelity,
         anodeMaterialId: restore.anodeMaterialId,
         anodeThicknessM: restore.anodeThicknessM,
+        anodeThicknessState: restore.anodeThicknessState,
       });
     }
   }, [chapterId, updateLiveConfig]);
@@ -291,6 +353,7 @@ export function ShowcaseShell({
           fidelity: restore.fidelity,
           anodeMaterialId: restore.anodeMaterialId,
           anodeThicknessM: restore.anodeThicknessM,
+          anodeThicknessState: restore.anodeThicknessState,
         });
       }
     };
@@ -510,7 +573,15 @@ export function ShowcaseShell({
   const handleAnodeThicknessMmChange = useCallback(
     (mm: number) => {
       cancelAutoLoop();
-      updateLiveConfig({ anodeThicknessM: mm / 1000 });
+      const matId = liveConfigRef.current.anodeMaterialId;
+      if (!SHOWCASE_ADJUSTABLE_POROUS_ANODES.has(matId)) {
+        return;
+      }
+      const minMm = matId === 'graphite-brush' ? 5 : 2;
+      const maxMm = matId === 'graphite-brush' ? 25 : 20;
+      const clampedM = Math.min(maxMm, Math.max(minMm, mm)) / 1000;
+      lastPorousThicknessRef.current = clampedM;
+      updateLiveConfig({ anodeThicknessM: clampedM });
     },
     [cancelAutoLoop, updateLiveConfig]
   );
@@ -518,7 +589,19 @@ export function ShowcaseShell({
   const handleSelectAnodeMaterial = useCallback(
     (materialId: 'carbon-felt' | 'graphite-brush' | 'carbon-cloth') => {
       cancelAutoLoop();
-      updateLiveConfig({ anodeMaterialId: materialId });
+      const patch = resolveShowcaseAnodeMaterialPatch(
+        materialId,
+        liveConfigRef.current.anodeThicknessM,
+        lastPorousThicknessRef.current
+      );
+      if (
+        materialId !== 'carbon-cloth' &&
+        typeof patch.anodeThicknessM === 'number' &&
+        Number.isFinite(patch.anodeThicknessM)
+      ) {
+        lastPorousThicknessRef.current = patch.anodeThicknessM;
+      }
+      updateLiveConfig(patch);
     },
     [cancelAutoLoop, updateLiveConfig]
   );
@@ -578,10 +661,57 @@ export function ShowcaseShell({
     [cancelAutoLoop, ensureBand2ProtectedBeforeMutation, expSetSpeed]
   );
 
-  // Build authoritative ShowcaseDirectorState consumed by the single shared StudioScene <Canvas>
-  const activeConfig = chapterId === 'timelapse' ? sim.experiment.config : sim.liveConfig;
-  const activeSnapshot =
-    chapterId === 'timelapse' ? sim.experiment.snapshot : sim.reference.snapshot;
+  // Build authoritative ATOMIC `{config, snapshot}` Showcase state (Issue #37):
+  // Scenes, callouts, L2 fields, and displayed metrics strictly pair `resolvedLiveConfig` with
+  // `reference.snapshot`, never rendering stale spatial results on ahead `liveConfig` edits.
+  const atomicShowcase = useMemo(
+    () =>
+      resolveAtomicScenePair({
+        sceneSource: chapterId === 'timelapse' ? 'experiment' : 'reference',
+        liveConfig: sim.liveConfig,
+        liveConfigRevision: sim.liveConfigRevision,
+        resolvedLiveConfig: sim.resolvedLiveConfig,
+        referenceConfig: sim.reference.config,
+        referenceSnapshot: sim.reference.snapshot,
+        referenceLiveConfigRevision: sim.reference.liveConfigRevision,
+        referenceStatus: sim.referenceStatus,
+        referenceError: sim.referenceError,
+        isLiveUpdating: sim.isLiveUpdating,
+        workerHealth: sim.workerHealth,
+        workerError: sim.error,
+        experimentConfig: sim.experiment.config,
+        experimentSnapshot: sim.experiment.snapshot,
+      }),
+    [
+      chapterId,
+      sim.liveConfig,
+      sim.liveConfigRevision,
+      sim.resolvedLiveConfig,
+      sim.reference.config,
+      sim.reference.snapshot,
+      sim.reference.liveConfigRevision,
+      sim.referenceStatus,
+      sim.referenceError,
+      sim.isLiveUpdating,
+      sim.workerHealth,
+      sim.error,
+      sim.experiment.config,
+      sim.experiment.snapshot,
+    ]
+  );
+
+  const handleRetryOrRestartSync = useCallback(() => {
+    if (atomicShowcase.needsWorkerRestart) {
+      restartWorker();
+    } else {
+      refreshReferenceAnalytics();
+    }
+  }, [atomicShowcase.needsWorkerRestart, restartWorker, refreshReferenceAnalytics]);
+
+  const activeConfig = atomicShowcase.config;
+  const activeSnapshot = atomicShowcase.snapshot;
+  const requestedConfig = chapterId === 'timelapse' ? sim.experiment.config : sim.liveConfig;
+  const resolvedRefConfig = sim.resolvedLiveConfig;
 
   const extraSceneChildren = useMemo(() => {
     if (use2D) return null;
@@ -589,7 +719,7 @@ export function ShowcaseShell({
       return (
         <Suspense fallback={null}>
           <LazyMicroEetScene3D
-            config={sim.liveConfig}
+            config={resolvedRefConfig}
             snapshot={sim.reference.snapshot}
             studioTheme={studioTheme}
             locale={locale}
@@ -603,7 +733,7 @@ export function ShowcaseShell({
       return (
         <Suspense fallback={null}>
           <LazySpatialLossCallouts3D
-            config={sim.liveConfig}
+            config={resolvedRefConfig}
             snapshot={sim.reference.snapshot}
             limitingDiagnosis={sim.reference.limitingDiagnosis}
             studioTheme={studioTheme}
@@ -617,7 +747,7 @@ export function ShowcaseShell({
   }, [
     use2D,
     chapterId,
-    sim.liveConfig,
+    resolvedRefConfig,
     sim.reference.snapshot,
     sim.reference.limitingDiagnosis,
     studioTheme,
@@ -682,10 +812,15 @@ export function ShowcaseShell({
       anatomyView={anatomyView}
       activeL2Field={activeL2Field}
       config={activeConfig}
+      requestedConfig={requestedConfig}
       snapshot={activeSnapshot}
       limitingDiagnosis={sim.reference.limitingDiagnosis}
       optimalResistanceOhm={sim.reference.polarizationAnalysis.optimalResistanceOhm}
       experiment={sim.experiment}
+      syncStatus={atomicShowcase.status}
+      syncError={atomicShowcase.errorMessage}
+      needsWorkerRestart={atomicShowcase.needsWorkerRestart}
+      onRetrySync={handleRetryOrRestartSync}
       band2PreservedNotice={band2PreservedNotice}
       band2DemoRestorePending={band2DemoRestorePending}
       onSelectChapter={handleSelectChapter}
