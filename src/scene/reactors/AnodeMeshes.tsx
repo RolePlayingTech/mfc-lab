@@ -51,6 +51,67 @@ function selectionTint(
   };
 }
 
+export interface BrushBristleSpec {
+  readonly y: number;
+  readonly theta: number;
+  readonly pitch: number;
+  readonly length: number;
+  readonly thickness: number;
+  readonly tone: number;
+}
+
+/**
+ * Pure deterministic radial bristle layout for the graphite bottle-brush anode
+ * (shared between RealisticGraphiteBrushAnode and CAD export fixture tests).
+ */
+export function computeBrushBristleSpecs(
+  seed: number,
+  brushHeight: number,
+  brushRadius: number,
+  bristleCount: number
+): BrushBristleSpec[] {
+  const rng = seededRng(seed + 5151);
+  return Array.from({ length: bristleCount }, (_, idx) => {
+    const frac = idx / Math.max(1, bristleCount - 1);
+    // Taper slightly at top & bottom ends like a real bottle brush
+    const endTaper = Math.sin(Math.PI * (0.08 + frac * 0.84));
+    const y = (frac - 0.5) * brushHeight * 0.96 + (rng() - 0.5) * 0.014;
+    const theta = idx * 2.39996323 + (rng() - 0.5) * 0.2;
+    const pitch = (rng() - 0.5) * 0.34;
+    const length = brushRadius * (0.76 + rng() * 0.28) * (0.72 + 0.28 * endTaper);
+    const thickness = 0.0038 + rng() * 0.0026;
+    const tone = 0.78 + rng() * 0.44;
+    return { y, theta, pitch, length, thickness, tone };
+  });
+}
+
+/**
+ * Pure local instance matrices for radial carbon-fiber brush bristles.
+ */
+export function computeBrushBristleMatrices(
+  bristles: readonly BrushBristleSpec[]
+): THREE.Matrix4[] {
+  const scratch = new THREE.Object3D();
+  const upAxis = new THREE.Vector3(0, 1, 0);
+  const dirVec = new THREE.Vector3();
+
+  return bristles.map((b) => {
+    const cosP = Math.cos(b.pitch);
+    dirVec
+      .set(Math.cos(b.theta) * cosP, Math.sin(b.pitch), Math.sin(b.theta) * cosP)
+      .normalize();
+    scratch.position.set(
+      dirVec.x * (b.length * 0.5 + 0.018),
+      b.y + dirVec.y * (b.length * 0.5),
+      dirVec.z * (b.length * 0.5 + 0.018)
+    );
+    scratch.quaternion.setFromUnitVectors(upAxis, dirVec);
+    scratch.scale.set(b.thickness, b.length, b.thickness);
+    scratch.updateMatrix();
+    return scratch.matrix.clone();
+  });
+}
+
 /**
  * Upgraded Laboratory Carbon-Fiber Bottle-Brush Anode (Logan et al., ES&T 2007):
  * - Helically twisted twin-strand titanium core wire + machined crimp collar
@@ -78,9 +139,6 @@ export function RealisticGraphiteBrushAnode({
 }) {
   const bristleCount = quality === 'high' ? 360 : quality === 'balanced' ? 240 : 140;
   const bristleRef = useRef<THREE.InstancedMesh>(null);
-  const scratch = useMemo(() => new THREE.Object3D(), []);
-  const upAxis = useMemo(() => new THREE.Vector3(0, 1, 0), []);
-  const dirVec = useMemo(() => new THREE.Vector3(), []);
 
   const brushHeight = electrodeSide * 0.94;
   const coreSpan = brushHeight + 0.22;
@@ -111,21 +169,12 @@ export function RealisticGraphiteBrushAnode({
     };
   }, [strandGeoA, strandGeoB]);
 
-  const bristles = useMemo(() => {
-    const rng = seededRng(seed + 5151);
-    return Array.from({ length: bristleCount }, (_, idx) => {
-      const frac = idx / Math.max(1, bristleCount - 1);
-      // Taper slightly at top & bottom ends like a real bottle brush
-      const endTaper = Math.sin(Math.PI * (0.08 + frac * 0.84));
-      const y = (frac - 0.5) * brushHeight * 0.96 + (rng() - 0.5) * 0.014;
-      const theta = idx * 2.39996323 + (rng() - 0.5) * 0.2;
-      const pitch = (rng() - 0.5) * 0.34;
-      const length = brushRadius * (0.76 + rng() * 0.28) * (0.72 + 0.28 * endTaper);
-      const thickness = 0.0038 + rng() * 0.0026;
-      const tone = 0.78 + rng() * 0.44;
-      return { y, theta, pitch, length, thickness, tone };
-    });
-  }, [seed, brushHeight, brushRadius, bristleCount]);
+  const bristles = useMemo(
+    () => computeBrushBristleSpecs(seed, brushHeight, brushRadius, bristleCount),
+    [seed, brushHeight, brushRadius, bristleCount]
+  );
+
+  const bristleMatrices = useMemo(() => computeBrushBristleMatrices(bristles), [bristles]);
 
   useEffect(() => {
     const mesh = bristleRef.current;
@@ -133,45 +182,34 @@ export function RealisticGraphiteBrushAnode({
     const baseC = new THREE.Color(selected ? '#60a5fa' : '#353942');
     const c = new THREE.Color();
     for (let i = 0; i < bristleCount; i++) {
-      const b = bristles[i];
-      const cosP = Math.cos(b.pitch);
-      dirVec.set(Math.cos(b.theta) * cosP, Math.sin(b.pitch), Math.sin(b.theta) * cosP).normalize();
-      scratch.position.set(
-        dirVec.x * (b.length * 0.5 + 0.018),
-        b.y + dirVec.y * (b.length * 0.5),
-        dirVec.z * (b.length * 0.5 + 0.018)
-      );
-      scratch.quaternion.setFromUnitVectors(upAxis, dirVec);
-      scratch.scale.set(b.thickness, b.length, b.thickness);
-      scratch.updateMatrix();
-      mesh.setMatrixAt(i, scratch.matrix);
-      c.copy(baseC).multiplyScalar(b.tone);
+      mesh.setMatrixAt(i, bristleMatrices[i]);
+      c.copy(baseC).multiplyScalar(bristles[i].tone);
       mesh.setColorAt(i, c);
     }
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [bristles, bristleCount, scratch, upAxis, dirVec, selected]);
+  }, [bristles, bristleMatrices, bristleCount, selected]);
 
   const sel = selectionTint(selected, baseColor, hovered);
 
   return (
     <group name="graphite_brush_anode">
       {/* Twisted twin-strand titanium core wire */}
-      <mesh geometry={strandGeoA} castShadow>
+      <mesh name="graphite_brush_core_strand_a" geometry={strandGeoA} castShadow>
         <meshStandardMaterial color="#cbd5e1" metalness={0.88} roughness={0.22} />
       </mesh>
-      <mesh geometry={strandGeoB} castShadow>
+      <mesh name="graphite_brush_core_strand_b" geometry={strandGeoB} castShadow>
         <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.26} />
       </mesh>
 
       {/* Machined top titanium crimp ferrule */}
-      <mesh position={[0, brushHeight * 0.5 + 0.06, 0]} castShadow>
+      <mesh name="graphite_brush_ferrule" position={[0, brushHeight * 0.5 + 0.06, 0]} castShadow>
         <cylinderGeometry args={[0.032, 0.028, 0.075, 14]} />
         <meshStandardMaterial color="#94a3b8" metalness={0.9} roughness={0.22} />
       </mesh>
 
       {/* Inner carbon core (ensures solid volume + watertight CAD export) */}
-      <mesh castShadow>
+      <mesh name="graphite_brush_inner_core" castShadow>
         <cylinderGeometry args={[brushRadius * 0.34, brushRadius * 0.34, brushHeight * 0.94, 16]} />
         <meshStandardMaterial
           color={selected ? sel.color : '#282d36'}
@@ -202,7 +240,7 @@ export function RealisticGraphiteBrushAnode({
       </instancedMesh>
 
       {/* Titanium current-collector stem rising cleanly through top plate */}
-      <mesh position={[0, halfH * 0.5 + 0.14, 0]} castShadow>
+      <mesh name="graphite_brush_collector_stem" position={[0, halfH * 0.5 + 0.14, 0]} castShadow>
         <cylinderGeometry args={[0.02, 0.02, halfH + 0.16, 12]} />
         <meshStandardMaterial color="#94a3b8" metalness={0.9} roughness={0.2} />
       </mesh>
@@ -417,7 +455,7 @@ export function AnodeElectrodeMesh({
 
       {/* Subtle machined bevel edge accent on planar graphite plate */}
       {plateEdgesGeo && (
-        <lineSegments geometry={plateEdgesGeo}>
+        <lineSegments geometry={plateEdgesGeo} userData={{ excludeFromCadExport: true }}>
           <lineBasicMaterial color={selected ? '#38bdf8' : '#7b8794'} transparent opacity={0.55} />
         </lineSegments>
       )}

@@ -24,8 +24,14 @@ export interface SceneCopyStrings {
   readonly l2AnoxicLabel: string;
   readonly l2ComputedTag: string;
   readonly scaleAria: string;
+  readonly scaleMicroAria: string;
   readonly microInterfaceTag: string;
+  readonly scaleMicroNotice: string;
+  readonly scaleUnavailable: string;
   readonly macroMagTag: string;
+  readonly exportHardwareTitle: string;
+  readonly exportSchematicDisclaimer: string;
+  readonly exportUnitsLabel: string;
   readonly touchOrbitEnable: string;
   readonly touchScrollEnable: string;
   readonly touchOrbitAria: string;
@@ -66,8 +72,14 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     l2AnoxicLabel: 'Anoxic',
     l2ComputedTag: 'L2 computed',
     scaleAria: 'Physical reactor scale bar',
-    microInterfaceTag: 'Micro-interface',
+    scaleMicroAria: 'Schematic magnified micro-field scale bar (not physical reactor scale)',
+    microInterfaceTag: 'Schematic micro',
+    scaleMicroNotice: 'Schematic magnified micro-field · not physical reactor scale',
+    scaleUnavailable: 'Scale unavailable at this zoom',
     macroMagTag: 'macro mag.',
+    exportHardwareTitle: 'Visual / schematic reactor hardware export',
+    exportSchematicDisclaimer: 'Visual / schematic reactor geometry — not fabrication-grade CAD',
+    exportUnitsLabel: 'Export units',
     touchOrbitEnable: 'Orbit 3D',
     touchScrollEnable: 'Scroll page',
     touchOrbitAria: 'Toggle 3D touch orbit vs page scroll',
@@ -107,8 +119,15 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     l2AnoxicLabel: 'Beztlenowa',
     l2ComputedTag: 'Obliczone L2',
     scaleAria: 'Skala fizyczna reaktora',
-    microInterfaceTag: 'Mikro-interfejs',
+    scaleMicroAria: 'Schematyczna skala powiększonego mikro-pola (nie skala fizyczna reaktora)',
+    microInterfaceTag: 'Schemat mikro',
+    scaleMicroNotice: 'Schematyczne powiększone mikro-pole · nie skala fizyczna reaktora',
+    scaleUnavailable: 'Skala niedostępna przy tym zbliżeniu',
     macroMagTag: 'powiększ. makro',
+    exportHardwareTitle: 'Eksport wizualnej / schematycznej geometrii aparatury reaktora',
+    exportSchematicDisclaimer:
+      'Wizualna / schematyczna geometria reaktora — nie jest to dokumentacja CAD do produkcji',
+    exportUnitsLabel: 'Jednostki eksportu',
     touchOrbitEnable: 'Obracaj 3D',
     touchScrollEnable: 'Przewijaj',
     touchOrbitAria: 'Przełącz obracanie 3D i przewijanie strony',
@@ -126,6 +145,9 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
 };
 
 export function formatLocaleFixed(value: number, digits: number, locale: Locale): string {
-  const s = value.toFixed(digits);
+  const safeDigits = Math.max(0, Math.floor(digits));
+  const normalized =
+    Object.is(value, -0) || Math.abs(value) < 0.5 * Math.pow(10, -safeDigits) ? 0 : value;
+  const s = normalized.toFixed(safeDigits);
   return locale === 'pl' ? s.replace('.', ',') : s;
 }

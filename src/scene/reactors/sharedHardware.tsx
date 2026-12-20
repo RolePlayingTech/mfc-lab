@@ -73,6 +73,10 @@ export interface DualChamberLayout {
   cathodeX: number;
 }
 
+/** Nominal scene-units-per-meter scales shared by layout math, scale HUD, and hardware CAD export. */
+export const AIR_CATHODE_SCENE_SCALE_UNITS_PER_M = 20;
+export const DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M = 18;
+
 /**
  * Single source of truth for Air-Cathode parametric 3D layout (consumed by both
  * AirCathodeAssembly and StudioScene camera targeting so Microscope framing never drifts).
@@ -82,7 +86,7 @@ export function computeAirCathodeLayout(
   cameraPreset: CameraPreset,
   explodeOverride?: number
 ): AirCathodeLayout {
-  const scale = 20;
+  const scale = AIR_CATHODE_SCENE_SCALE_UNITS_PER_M;
   const explodeFactor =
     explodeOverride !== undefined ? THREE.MathUtils.clamp(explodeOverride, 0, 1.5) : cameraPreset === 'exploded' ? 1 : 0;
   // 1.25x wider clean axial separation for museum-grade Exploded View legibility
@@ -176,7 +180,7 @@ export function computeDualChamberLayout(
   cameraPreset: CameraPreset,
   explodeOverride?: number
 ): DualChamberLayout {
-  const scale = 18;
+  const scale = DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M;
   const explodeFactor =
     explodeOverride !== undefined ? THREE.MathUtils.clamp(explodeOverride, 0, 1.5) : cameraPreset === 'exploded' ? 1 : 0;
   const explode = explodeFactor * 0.64;
@@ -373,7 +377,11 @@ export function AcrylicPanel({
           />
         )}
       </mesh>
-      <lineSegments geometry={edgesGeo} raycast={NO_RAYCAST_FN}>
+      <lineSegments
+        geometry={edgesGeo}
+        raycast={NO_RAYCAST_FN}
+        userData={{ excludeFromCadExport: true }}
+      >
         <lineBasicMaterial color={edgeColor} transparent opacity={edgeOpacity} />
       </lineSegments>
     </group>
@@ -539,7 +547,11 @@ export function HollowFramePlate({
         )}
       </mesh>
       {edgesGeo && (
-        <lineSegments geometry={edgesGeo} raycast={NO_RAYCAST_FN}>
+        <lineSegments
+          geometry={edgesGeo}
+          raycast={NO_RAYCAST_FN}
+          userData={{ excludeFromCadExport: true }}
+        >
           <lineBasicMaterial
             color={edgeColor}
             transparent
@@ -549,6 +561,71 @@ export function HollowFramePlate({
       )}
     </group>
   );
+}
+
+export interface TieRodInstanceTransforms {
+  readonly rodLength: number;
+  readonly rods: readonly THREE.Matrix4[];
+  readonly epdmWashers: readonly THREE.Matrix4[];
+  readonly steelWashers: readonly THREE.Matrix4[];
+  readonly hexNuts: readonly THREE.Matrix4[];
+}
+
+/**
+ * Pure deterministic per-instance transforms for the 4 corner tie rods, 8 EPDM washers,
+ * 8 steel flat washers, and 8 hex nuts (single source of truth for TieRodFrame and CAD export tests).
+ */
+export function computeTieRodInstanceTransforms(
+  halfX: number,
+  halfY: number,
+  halfZ: number
+): TieRodInstanceTransforms {
+  const rodLength = halfX * 2 + 0.56;
+  const corners: ReadonlyArray<readonly [number, number]> = [
+    [-halfY, -halfZ],
+    [-halfY, halfZ],
+    [halfY, -halfZ],
+    [halfY, halfZ],
+  ];
+  const scratch = new THREE.Object3D();
+
+  const rods: THREE.Matrix4[] = [];
+  for (const [cy, cz] of corners) {
+    scratch.position.set(0, cy, cz);
+    scratch.rotation.set(0, 0, Math.PI / 2);
+    scratch.scale.set(1, rodLength, 1);
+    scratch.updateMatrix();
+    rods.push(scratch.matrix.clone());
+  }
+
+  const epdmWashers: THREE.Matrix4[] = [];
+  const steelWashers: THREE.Matrix4[] = [];
+  const hexNuts: THREE.Matrix4[] = [];
+
+  for (const [cy, cz] of corners) {
+    for (const side of [-1, 1] as const) {
+      const baseX = side * (halfX + 0.135);
+      scratch.position.set(baseX, cy, cz);
+      scratch.rotation.set(0, 0, Math.PI / 2);
+      scratch.scale.set(1, 1, 1);
+      scratch.updateMatrix();
+      epdmWashers.push(scratch.matrix.clone());
+
+      scratch.position.set(baseX + side * 0.02, cy, cz);
+      scratch.rotation.set(0, 0, Math.PI / 2);
+      scratch.scale.set(1, 1, 1);
+      scratch.updateMatrix();
+      steelWashers.push(scratch.matrix.clone());
+
+      scratch.position.set(baseX + side * 0.056, cy, cz);
+      scratch.rotation.set(0, 0, Math.PI / 2);
+      scratch.scale.set(1, 1, 1);
+      scratch.updateMatrix();
+      hexNuts.push(scratch.matrix.clone());
+    }
+  }
+
+  return { rodLength, rods, epdmWashers, steelWashers, hexNuts };
 }
 
 /**
@@ -574,12 +651,10 @@ export function TieRodFrame({
   onHoverChange?: (hovered: boolean) => void;
   texturePool?: ProceduralTexturePool;
 }) {
-  const rodLength = halfX * 2 + 0.56;
   const rodRef = useRef<THREE.InstancedMesh>(null);
   const nutRef = useRef<THREE.InstancedMesh>(null);
   const steelWasherRef = useRef<THREE.InstancedMesh>(null);
   const epdmWasherRef = useRef<THREE.InstancedMesh>(null);
-  const scratch = useMemo(() => new THREE.Object3D(), []);
 
   const threadPbr = useMemo(
     () => (texturePool ? texturePool.get('threaded-steel', '#cbd5e1') : null),
@@ -587,12 +662,7 @@ export function TieRodFrame({
   );
 
   useEffect(() => {
-    const corners: Array<[number, number]> = [
-      [-halfY, -halfZ],
-      [-halfY, halfZ],
-      [halfY, -halfZ],
-      [halfY, halfZ],
-    ];
+    const transforms = computeTieRodInstanceTransforms(halfX, halfY, halfZ);
 
     const rods = rodRef.current;
     const nuts = nutRef.current;
@@ -600,48 +670,22 @@ export function TieRodFrame({
     const eWashers = epdmWasherRef.current;
 
     if (rods) {
-      corners.forEach(([cy, cz], i) => {
-        scratch.position.set(0, cy, cz);
-        scratch.rotation.set(0, 0, Math.PI / 2);
-        scratch.scale.set(1, rodLength, 1);
-        scratch.updateMatrix();
-        rods.setMatrixAt(i, scratch.matrix);
-      });
+      transforms.rods.forEach((m, i) => rods.setMatrixAt(i, m));
       rods.instanceMatrix.needsUpdate = true;
     }
-
-    let idx = 0;
-    for (const [cy, cz] of corners) {
-      for (const side of [-1, 1]) {
-        const baseX = side * (halfX + 0.135);
-        if (eWashers) {
-          scratch.position.set(baseX, cy, cz);
-          scratch.rotation.set(0, 0, Math.PI / 2);
-          scratch.scale.set(1, 1, 1);
-          scratch.updateMatrix();
-          eWashers.setMatrixAt(idx, scratch.matrix);
-        }
-        if (sWashers) {
-          scratch.position.set(baseX + side * 0.02, cy, cz);
-          scratch.rotation.set(0, 0, Math.PI / 2);
-          scratch.scale.set(1, 1, 1);
-          scratch.updateMatrix();
-          sWashers.setMatrixAt(idx, scratch.matrix);
-        }
-        if (nuts) {
-          scratch.position.set(baseX + side * 0.056, cy, cz);
-          scratch.rotation.set(0, 0, Math.PI / 2);
-          scratch.scale.set(1, 1, 1);
-          scratch.updateMatrix();
-          nuts.setMatrixAt(idx, scratch.matrix);
-        }
-        idx++;
-      }
+    if (eWashers) {
+      transforms.epdmWashers.forEach((m, i) => eWashers.setMatrixAt(i, m));
+      eWashers.instanceMatrix.needsUpdate = true;
     }
-    if (eWashers) eWashers.instanceMatrix.needsUpdate = true;
-    if (sWashers) sWashers.instanceMatrix.needsUpdate = true;
-    if (nuts) nuts.instanceMatrix.needsUpdate = true;
-  }, [halfX, halfY, halfZ, rodLength, scratch]);
+    if (sWashers) {
+      transforms.steelWashers.forEach((m, i) => sWashers.setMatrixAt(i, m));
+      sWashers.instanceMatrix.needsUpdate = true;
+    }
+    if (nuts) {
+      transforms.hexNuts.forEach((m, i) => nuts.setMatrixAt(i, m));
+      nuts.instanceMatrix.needsUpdate = true;
+    }
+  }, [halfX, halfY, halfZ]);
 
   const steelStyle = getSelectionMaterialProps(selected, '#cbd5e1', 'solid', hovered);
 
@@ -661,7 +705,13 @@ export function TieRodFrame({
         onHoverChange?.(false);
       }}
     >
-      <instancedMesh ref={rodRef} args={[undefined, undefined, 4]} castShadow frustumCulled={false}>
+      <instancedMesh
+        ref={rodRef}
+        name="tie_rods"
+        args={[undefined, undefined, 4]}
+        castShadow
+        frustumCulled={false}
+      >
         <cylinderGeometry args={[0.025, 0.025, 1, 14]} />
         <meshStandardMaterial
           map={threadPbr?.map}
@@ -677,13 +727,23 @@ export function TieRodFrame({
       </instancedMesh>
 
       {/* Black EPDM compression washers */}
-      <instancedMesh ref={epdmWasherRef} args={[undefined, undefined, 8]} frustumCulled={false}>
+      <instancedMesh
+        ref={epdmWasherRef}
+        name="tie_rod_epdm_washers"
+        args={[undefined, undefined, 8]}
+        frustumCulled={false}
+      >
         <cylinderGeometry args={[0.072, 0.072, 0.02, 16]} />
         <meshStandardMaterial color="#18181b" roughness={0.86} metalness={0.05} />
       </instancedMesh>
 
       {/* Machined stainless steel flat washers */}
-      <instancedMesh ref={steelWasherRef} args={[undefined, undefined, 8]} frustumCulled={false}>
+      <instancedMesh
+        ref={steelWasherRef}
+        name="tie_rod_steel_washers"
+        args={[undefined, undefined, 8]}
+        frustumCulled={false}
+      >
         <cylinderGeometry args={[0.068, 0.068, 0.016, 16]} />
         <meshStandardMaterial
           color={steelStyle.color}
@@ -695,7 +755,13 @@ export function TieRodFrame({
       </instancedMesh>
 
       {/* Stainless steel hex nuts */}
-      <instancedMesh ref={nutRef} args={[undefined, undefined, 8]} castShadow frustumCulled={false}>
+      <instancedMesh
+        ref={nutRef}
+        name="tie_rod_hex_nuts"
+        args={[undefined, undefined, 8]}
+        castShadow
+        frustumCulled={false}
+      >
         <cylinderGeometry args={[0.056, 0.056, 0.052, 6]} />
         <meshStandardMaterial
           color={steelStyle.color}
@@ -1244,6 +1310,7 @@ export function ExternalResistorAssembly({
       {/* Cyan electron flow pulses strictly on external conductor (excluded from CAD export) */}
       <instancedMesh
         ref={pulseMeshRef}
+        name="external_electron_pulses"
         args={[undefined, undefined, pulseCount]}
         frustumCulled={false}
         userData={{ excludeFromCadExport: true }}
@@ -1411,6 +1478,7 @@ export function SiliconeTubingPort({
       </mesh>
       <instancedMesh
         ref={tracerRef}
+        name="liquid_flow_tracers"
         args={[undefined, undefined, tracerCount]}
         frustumCulled={false}
         userData={{ excludeFromCadExport: true }}
@@ -1716,6 +1784,7 @@ export function BiofilmColonies({
     <group
       name="electrogenic_biofilm_layer"
       visible={coverage > 0}
+      userData={{ excludeFromCadExport: true }}
       onClick={(e) => {
         if (coverage <= 0) return;
         e.stopPropagation();
@@ -1742,6 +1811,7 @@ export function BiofilmColonies({
               brushRadius + epsThicknessScene * 0.55,
             ]}
             name="eps_hydrogel_film"
+            userData={{ excludeFromCadExport: true }}
           >
             <cylinderGeometry args={[1, 1, 1, 20, 1, true]} />
             {quality === 'eco' ? (
@@ -1775,6 +1845,7 @@ export function BiofilmColonies({
             position={[centerX + epsThicknessScene * 0.5, 0, 0]}
             scale={[epsThicknessScene, widthY * 0.94, widthZ * 0.94]}
             name="eps_hydrogel_film"
+            userData={{ excludeFromCadExport: true }}
           >
             <boxGeometry args={[1, 1, 1]} />
             {quality === 'eco' ? (
@@ -1811,6 +1882,7 @@ export function BiofilmColonies({
           name="microscope_carbon_fiber_matrix"
           args={[undefined, undefined, fiberCount]}
           frustumCulled={false}
+          userData={{ excludeFromCadExport: true }}
         >
           <cylinderGeometry args={[1, 1, 1, 6]} />
           <meshStandardMaterial color="#ffffff" roughness={0.58} metalness={0.34} />
@@ -1824,6 +1896,7 @@ export function BiofilmColonies({
         name="electrogenic_biofilm"
         args={[undefined, undefined, colonyCount]}
         frustumCulled={false}
+        userData={{ excludeFromCadExport: true }}
       >
         <capsuleGeometry args={[0.45, 0.95, 5, 8]} />
         <meshStandardMaterial
