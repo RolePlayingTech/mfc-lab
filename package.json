@@ -20,8 +20,9 @@
     "test:e2e:xbrowser": "playwright test --project=firefox --project=webkit",
     "smoke:static": "node scripts/smoke-static.mjs",
     "perf:baseline": "node scripts/perf-baseline.mjs",
+    "perf:baseline:sw": "node scripts/perf-baseline.mjs --renderer swiftshader",
     "verify": "npm run typecheck && npm run lint && npm run test:ci && npm run test:harness && npm run build",
-    "test:harness": "node --test tests/harness/run-gates.test.mjs"
+    "test:harness": "node --test \"tests/harness/*.test.mjs\""
   },
   "dependencies": {
     "@react-three/drei": "^9.114.3",
