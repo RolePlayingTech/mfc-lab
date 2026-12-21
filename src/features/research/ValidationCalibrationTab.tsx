@@ -4,6 +4,10 @@ import {
   getSyntheticVerificationFixtures,
   PUBLISHED_LITERATURE_BENCHMARKS,
 } from '../../data/benchmarks/publishedBenchmarks.ts';
+import {
+  type CustomAnodeProfileRevision,
+  loadCustomAnodeLibrary,
+} from '../../data/catalogs/customMaterials.ts';
 import { formatExponentialLocale, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
@@ -54,12 +58,18 @@ import {
 
 import {
   buildValidationPreviewIdentityKey,
+  checkCalibrationMaterialApplicability,
+  checkDatasetMaterialApplicability,
   createCalibrationJobCoordinator,
+  createDatasetMaterialBindingFromProfile,
   createValidationPreviewController,
   INITIAL_VALIDATION_PREVIEW_STATE,
   INITIAL_VALIDATION_SESSION_STATE,
+  isCalibrationStaleForMaterialBinding,
   selectValidationPreviewView,
+  VALIDATION_LOCAL_I18N,
   type CalibrationJobCoordinator,
+  type DatasetCustomMaterialBinding,
   type ValidationPreviewController,
   type ValidationPreviewState,
   type ValidationSessionState,
@@ -819,6 +829,7 @@ export function ValidationCalibrationTab({
 }: ValidationCalibrationTabProps) {
   const tv = t.research.validation;
   const tx = VALIDATION_EXTRA_I18N[locale];
+  const vl = VALIDATION_LOCAL_I18N[locale];
   const { liveConfig: config, runExperimentalCalibration, cancelExperimentalCalibration } = sim;
   const isL0 = config.fidelity === 'L0';
 
@@ -829,6 +840,7 @@ export function ValidationCalibrationTab({
     rawCsvText,
     csvMapping,
     csvMetadata,
+    datasetMaterialBinding,
     selectedBenchmark,
     tier,
     splitStrategy,
@@ -936,7 +948,48 @@ export function ValidationCalibrationTab({
   const effectiveTier: CalibrationTier =
     tier === 'tier_1b_half_cell' && hasHalfCellData ? 'tier_1b_half_cell' : 'tier_1a_whole_cell';
 
-  // Immutable full-input staleness check across config (allowing exact overlay), dataset/mapping, split, tier & versions (#36)
+  // Local custom anode revisions available for explicit dataset binding (#45)
+  const customMaterialRevisions = useMemo(() => {
+    const store = loadCustomAnodeLibrary();
+    const byKey = new Map<string, { revision: CustomAnodeProfileRevision; archived: boolean }>();
+    for (const hist of Object.values(store.profiles)) {
+      for (const rev of hist.revisions) {
+        const key = `${rev.profileId}@${rev.revisionId}`;
+        byKey.set(key, { revision: rev, archived: hist.archived || rev.archived });
+      }
+    }
+    if (config.customAnodeProfile) {
+      const activeKey = `${config.customAnodeProfile.profileId}@${config.customAnodeProfile.revisionId}`;
+      if (!byKey.has(activeKey)) {
+        byKey.set(activeKey, {
+          revision: config.customAnodeProfile,
+          archived: config.customAnodeProfile.archived,
+        });
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) => {
+      const byName = a.revision.name.localeCompare(b.revision.name);
+      return byName !== 0 ? byName : b.revision.revisionNumber - a.revision.revisionNumber;
+    });
+  }, [config.customAnodeProfile]);
+
+  const datasetMaterialCheck = useMemo(
+    () => checkDatasetMaterialApplicability(config, datasetMaterialBinding),
+    [config, datasetMaterialBinding]
+  );
+
+  const calibrationMaterialCheck = useMemo(
+    () =>
+      checkCalibrationMaterialApplicability(
+        config,
+        calibrationSourceSnapshot,
+        datasetMaterialBinding
+      ),
+    [config, calibrationSourceSnapshot, datasetMaterialBinding]
+  );
+
+  // Immutable full-input staleness check across config (incl. customAnodeProfile revision/hash),
+  // dataset/mapping, dataset material binding, split, tier & versions (#36, #45)
   const isReportStale = useMemo(
     () =>
       isCalibrationReportStaleForInputs(calibrationReport, {
@@ -946,11 +999,22 @@ export function ValidationCalibrationTab({
         splitStrategy: effectiveSplitStrategy,
         splitGroups,
         tier: effectiveTier,
-      }),
-    [calibrationReport, config, activeDataset, csvMapping, effectiveSplitStrategy, splitGroups, effectiveTier]
+      }) ||
+      isCalibrationStaleForMaterialBinding(calibrationSourceSnapshot, datasetMaterialBinding),
+    [
+      calibrationReport,
+      config,
+      activeDataset,
+      csvMapping,
+      effectiveSplitStrategy,
+      splitGroups,
+      effectiveTier,
+      calibrationSourceSnapshot,
+      datasetMaterialBinding,
+    ]
   );
 
-  // Immutable current calibration input identity key for active-job invalidation (#36)
+  // Immutable current calibration input identity key for active-job invalidation (#36, #45)
   const currentCalibrationInputKey = useMemo(() => {
     if (!activeDataset || !activeDataset.accepted) return null;
     return buildCalibrationInputIdentity({
@@ -964,10 +1028,14 @@ export function ValidationCalibrationTab({
     });
   }, [config, activeDataset, csvMapping, effectiveSplitStrategy, splitGroups, effectiveTier]);
 
-  // Immediately cancel in-flight calibration if any effective input (config, dataset, mapping, split, tier) changed
+  // Immediately cancel in-flight calibration if any effective input (config, custom profile revision,
+  // dataset, mapping, binding, split, tier) changed
   useEffect(() => {
-    calibrationCoordinatorRef.current?.invalidateIfInputChanged(currentCalibrationInputKey);
-  }, [currentCalibrationInputKey]);
+    calibrationCoordinatorRef.current?.invalidateIfInputChanged(
+      currentCalibrationInputKey,
+      datasetMaterialBinding
+    );
+  }, [currentCalibrationInputKey, datasetMaterialBinding]);
 
   // Only pass a non-stale calibration report into the validation preview worker so mismatched overrides never leak
   const effectiveCalibrationReportForPreview =
@@ -1131,6 +1199,7 @@ export function ValidationCalibrationTab({
         rawCsvText: null,
         csvMapping: null,
         csvMetadata: null,
+        datasetMaterialBinding: null,
         calibrationReport: null,
         calibrationSourceSnapshot: null,
         calibrationError: null,
@@ -1146,6 +1215,7 @@ export function ValidationCalibrationTab({
         rawCsvText: null,
         csvMapping: null,
         csvMetadata: null,
+        datasetMaterialBinding: null,
         calibrationReport: null,
         calibrationSourceSnapshot: null,
         calibrationError: null,
@@ -1161,6 +1231,7 @@ export function ValidationCalibrationTab({
         rawCsvText: syn.csvText,
         csvMapping: syn.mapping,
         csvMetadata: syn.metadata,
+        datasetMaterialBinding: null,
         tier: syn.metadata.referenceElectrode !== 'none' ? 'tier_1b_half_cell' : 'tier_1a_whole_cell',
         splitStrategy:
           syn.id === 'synthetic_tier1a_multicond' ? 'holdout_condition' : 'alternating_loads',
@@ -1240,6 +1311,10 @@ export function ValidationCalibrationTab({
         rawCsvText: text,
         csvMapping: inferred,
         csvMetadata: meta,
+        // Pre-bind imported local dataset to active custom anode revision/sample/batch when selected (#45)
+        datasetMaterialBinding: config.customAnodeProfile
+          ? createDatasetMaterialBindingFromProfile(config.customAnodeProfile)
+          : null,
         tier:
           hasHalfCellHeaders && inferredRef !== 'none'
             ? 'tier_1b_half_cell'
@@ -1278,6 +1353,7 @@ export function ValidationCalibrationTab({
         splitGroups,
         tier: effectiveTier,
         autoDropJLimO2: true,
+        datasetMaterialBinding,
       },
       {
         onComplete: (report, snapshot) => {
@@ -1286,21 +1362,36 @@ export function ValidationCalibrationTab({
           patchSession({
             calibrationReport: report,
             calibrationSourceSnapshot: snapshot,
-            calibrationError: !report.ok && report.errorMessage ? report.errorMessage : null,
+            calibrationError:
+              !report.ok && report.errorMessage
+                ? report.errorCode === 'CANCELLED'
+                  ? vl.unexpectedWorkerCancelError
+                  : report.errorMessage
+                : null,
           });
         },
         onError: (errMsg) => {
           setCalibrating(false);
           setProgress(null);
-          patchSession({ calibrationError: errMsg });
+          const localizedErr = /cancelled/i.test(errMsg)
+            ? vl.unexpectedWorkerCancelError
+            : errMsg;
+          patchSession({ calibrationError: localizedErr });
         },
         onProgress: (prog) => {
           setProgress(prog);
         },
-        onInvalidated: () => {
+        onInvalidated: (reason) => {
+          if (reason === 'superseded') return;
           setCalibrating(false);
           setProgress(null);
-          setCalCancelNotice(tx.calibrationCancelledByEditNote);
+          if (reason === 'inputs_changed') {
+            setCalCancelNotice(tx.calibrationCancelledByEditNote);
+          } else if (reason === 'identity_mismatch') {
+            patchSession({ calibrationError: vl.identityMismatchError });
+          } else if (reason === 'missing_identity_key') {
+            patchSession({ calibrationError: vl.missingIdentityKeyError });
+          }
         },
       }
     );
@@ -1349,9 +1440,12 @@ export function ValidationCalibrationTab({
         staleRelativeToCurrentSession: false,
       }
     );
+    const exportBinding =
+      calibrationSourceSnapshot?.datasetMaterialBinding ?? datasetMaterialBinding ?? undefined;
+    const payload = exportBinding ? { ...manifest, datasetMaterialBinding: exportBinding } : manifest;
     downloadBlobSafe(
       `mfc-lab-calibration-${exportDataset.metadata.datasetId}.json`,
-      serializeSimulationJson(manifest, 2),
+      serializeSimulationJson(payload, 2),
       'application/json'
     );
   };
@@ -1368,11 +1462,20 @@ export function ValidationCalibrationTab({
         staleRelativeToCurrentSession: true,
       }
     );
+    const exportBinding = calibrationSourceSnapshot.datasetMaterialBinding ?? undefined;
+    const payload = exportBinding ? { ...manifest, datasetMaterialBinding: exportBinding } : manifest;
     downloadBlobSafe(
       `mfc-lab-calibration-historical-${calibrationSourceSnapshot.dataset.metadata.datasetId}.json`,
-      serializeSimulationJson(manifest, 2),
+      serializeSimulationJson(payload, 2),
       'application/json'
     );
+  };
+
+  const updateMaterialBinding = (nextBinding: DatasetCustomMaterialBinding | null) => {
+    if (cancelInFlightCalibration()) {
+      setCalCancelNotice(tx.calibrationCancelledByEditNote);
+    }
+    patchSession({ datasetMaterialBinding: nextBinding });
   };
 
   const updateMapping = (patch: Partial<CsvColumnMapping>) => {
@@ -1756,6 +1859,261 @@ export function ValidationCalibrationTab({
                 )}
               </ul>
             )}
+
+            {/* Dataset-to-Custom-Material Revision & Sample/Batch Binding (#45) */}
+            <div
+              className="electrochem-scope-box"
+              style={{ marginTop: 8 }}
+              data-testid="dataset-material-binding-panel"
+            >
+              <div className="row-between" style={{ marginBottom: 4, gap: 6, flexWrap: 'wrap' }}>
+                <strong>{vl.bindingSectionTitle}</strong>
+                {datasetMaterialBinding && (
+                  <span
+                    className={`prov-status-badge ${
+                      datasetMaterialCheck.matchesActiveConfig
+                        ? 'prov-status-measured'
+                        : 'prov-status-illustrative'
+                    }`}
+                    data-testid="dataset-material-match-badge"
+                    data-match-status={datasetMaterialCheck.status}
+                  >
+                    {datasetMaterialCheck.status === 'exact_match'
+                      ? vl.matchExactBadge
+                      : datasetMaterialCheck.status === 'revision_mismatch'
+                        ? vl.matchRevisionMismatchBadge
+                        : datasetMaterialCheck.status === 'profile_mismatch'
+                          ? vl.matchProfileMismatchBadge
+                          : vl.matchBuiltinMismatchBadge}
+                  </span>
+                )}
+              </div>
+
+              {datasetMaterialBinding && (
+                <div
+                  className="val-provenance-strip"
+                  style={{ marginTop: 2, marginBottom: 6 }}
+                  data-testid="dataset-material-binding-badge"
+                >
+                  <span className="prov-chip">
+                    {datasetMaterialBinding.profileName} · rev #{datasetMaterialBinding.revisionNumber} ·{' '}
+                    {datasetMaterialBinding.contentHash.slice(0, 8)}
+                    {datasetMaterialBinding.sampleCode
+                      ? ` · ${datasetMaterialBinding.sampleCode}`
+                      : ''}
+                    {datasetMaterialBinding.batchId
+                      ? ` · ${datasetMaterialBinding.batchId}`
+                      : ''}
+                  </span>
+                </div>
+              )}
+
+              {customMaterialRevisions.length === 0 && !datasetMaterialBinding ? (
+                <p className="catalog-note" style={{ margin: 0 }}>
+                  {vl.noCustomLibraryHint}
+                </p>
+              ) : (
+                <div className="val-mapper-grid" style={{ gap: 6 }}>
+                  <label className="select-field" style={{ marginTop: 0 }}>
+                    <span>{vl.bindingRevisionLabel}</span>
+                    <select
+                      data-testid="dataset-material-revision-select"
+                      value={
+                        datasetMaterialBinding
+                          ? `${datasetMaterialBinding.profileId}@${datasetMaterialBinding.revisionId}`
+                          : ''
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          updateMaterialBinding(null);
+                          return;
+                        }
+                        const found = customMaterialRevisions.find(
+                          (item) => `${item.revision.profileId}@${item.revision.revisionId}` === val
+                        );
+                        if (found) {
+                          updateMaterialBinding(
+                            createDatasetMaterialBindingFromProfile(found.revision)
+                          );
+                        }
+                      }}
+                    >
+                      <option value="">{vl.bindingUnboundOption}</option>
+                      {datasetMaterialBinding &&
+                        !customMaterialRevisions.some(
+                          (item) =>
+                            item.revision.profileId === datasetMaterialBinding.profileId &&
+                            item.revision.revisionId === datasetMaterialBinding.revisionId
+                        ) && (
+                          <option
+                            value={`${datasetMaterialBinding.profileId}@${datasetMaterialBinding.revisionId}`}
+                          >
+                            {datasetMaterialBinding.profileName} (rev #
+                            {datasetMaterialBinding.revisionNumber} ·{' '}
+                            {datasetMaterialBinding.contentHash.slice(0, 8)}
+                            {datasetMaterialBinding.sampleCode
+                              ? ` · ${datasetMaterialBinding.sampleCode}`
+                              : ''}
+                            {datasetMaterialBinding.batchId
+                              ? ` · ${datasetMaterialBinding.batchId}`
+                              : ''}
+                            )
+                          </option>
+                        )}
+                      {customMaterialRevisions.map(({ revision, archived }) => {
+                        const key = `${revision.profileId}@${revision.revisionId}`;
+                        const isActiveRev =
+                          config.customAnodeProfile?.profileId === revision.profileId &&
+                          config.customAnodeProfile?.revisionId === revision.revisionId &&
+                          config.customAnodeProfile?.contentHash === revision.contentHash;
+                        const tags: string[] = [];
+                        if (isActiveRev) tags.push(vl.bindingActiveTag);
+                        if (archived) tags.push(vl.bindingArchivedTag);
+                        const samplePart = revision.sampleCode ? ` · ${revision.sampleCode}` : '';
+                        const batchPart = revision.characterization.batchId
+                          ? ` · ${revision.characterization.batchId}`
+                          : '';
+                        return (
+                          <option key={key} value={key}>
+                            {revision.name} (rev #{revision.revisionNumber} ·{' '}
+                            {revision.contentHash.slice(0, 8)}
+                            {samplePart}
+                            {batchPart}
+                            {tags.length > 0 ? ` · ${tags.join(', ')}` : ''})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+
+                  <div className="val-action-row">
+                    {config.customAnodeProfile &&
+                      (!datasetMaterialBinding || !datasetMaterialCheck.matchesActiveConfig) && (
+                        <button
+                          type="button"
+                          className="btn-small"
+                          data-testid="bind-active-custom-anode-btn"
+                          onClick={() => {
+                            if (config.customAnodeProfile) {
+                              updateMaterialBinding(
+                                createDatasetMaterialBindingFromProfile(config.customAnodeProfile)
+                              );
+                            }
+                          }}
+                        >
+                          {vl.bindActiveCustomBtn} ({config.customAnodeProfile.name} · rev #
+                          {config.customAnodeProfile.revisionNumber})
+                        </button>
+                      )}
+                    {datasetMaterialBinding && (
+                      <button
+                        type="button"
+                        className="btn-small"
+                        data-testid="clear-material-binding-btn"
+                        onClick={() => updateMaterialBinding(null)}
+                      >
+                        {vl.clearBindingBtn}
+                      </button>
+                    )}
+                  </div>
+
+                  {datasetMaterialBinding && (
+                    <div className="val-mapper-row-2">
+                      <label className="val-num-field">
+                        <span>{vl.sampleCodeLabel}</span>
+                        <input
+                          type="text"
+                          data-testid="dataset-sample-code-input"
+                          placeholder={vl.sampleCodePlaceholder}
+                          value={datasetMaterialBinding.sampleCode ?? ''}
+                          onChange={(e) => {
+                            const rawSample = e.target.value;
+                            const next: {
+                              profileId: string;
+                              revisionId: string;
+                              revisionNumber: number;
+                              contentHash: string;
+                              profileName: string;
+                              sampleCode?: string;
+                              batchId?: string;
+                              variantLabel?: string;
+                              boundAtUtc: string;
+                            } = { ...datasetMaterialBinding };
+                            if (rawSample.trim().length > 0) {
+                              next.sampleCode = rawSample;
+                            } else {
+                              delete next.sampleCode;
+                            }
+                            updateMaterialBinding(Object.freeze(next));
+                          }}
+                        />
+                      </label>
+                      <label className="val-num-field">
+                        <span>{vl.batchIdLabel}</span>
+                        <input
+                          type="text"
+                          data-testid="dataset-batch-id-input"
+                          placeholder={vl.batchIdPlaceholder}
+                          value={datasetMaterialBinding.batchId ?? ''}
+                          onChange={(e) => {
+                            const rawBatch = e.target.value;
+                            const next: {
+                              profileId: string;
+                              revisionId: string;
+                              revisionNumber: number;
+                              contentHash: string;
+                              profileName: string;
+                              sampleCode?: string;
+                              batchId?: string;
+                              variantLabel?: string;
+                              boundAtUtc: string;
+                            } = { ...datasetMaterialBinding };
+                            if (rawBatch.trim().length > 0) {
+                              next.batchId = rawBatch;
+                            } else {
+                              delete next.batchId;
+                            }
+                            updateMaterialBinding(Object.freeze(next));
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {datasetMaterialBinding && !datasetMaterialCheck.matchesActiveConfig && (
+                <div
+                  className="inline-warn"
+                  style={{ marginTop: 6 }}
+                  role="alert"
+                  data-testid="dataset-material-mismatch-warning"
+                >
+                  <div>
+                    {datasetMaterialCheck.status === 'revision_mismatch'
+                      ? vl.mismatchRevisionDetailPrefix
+                      : datasetMaterialCheck.status === 'profile_mismatch'
+                        ? vl.mismatchProfileDetailPrefix
+                        : vl.mismatchBuiltinDetailPrefix}{' '}
+                    <strong>
+                      {datasetMaterialBinding.profileName} (rev #
+                      {datasetMaterialBinding.revisionNumber},{' '}
+                      {datasetMaterialBinding.contentHash.slice(0, 8)})
+                    </strong>{' '}
+                    {vl.mismatchActiveSuffix}{' '}
+                    <strong>
+                      {datasetMaterialCheck.activeProfileName
+                        ? `${datasetMaterialCheck.activeProfileName} (rev #${datasetMaterialCheck.activeRevisionNumber}, ${datasetMaterialCheck.activeContentHash?.slice(0, 8) ?? ''})`
+                        : (t.research.materialLabels.anodes[datasetMaterialCheck.activeAnodeMaterialId]?.name ??
+                          datasetMaterialCheck.activeAnodeMaterialId)}
+                    </strong>
+                    .
+                  </div>
+                  <div style={{ marginTop: 3 }}>{vl.mismatchApplicabilityHint}</div>
+                </div>
+              )}
+            </div>
 
             {/* Progressive-disclosure unit & area-basis mapper */}
             <details
@@ -2403,8 +2761,25 @@ export function ValidationCalibrationTab({
             )}
 
             {calibrationError && (
-              <div className="inline-warn" style={{ marginTop: 8 }} role="alert">
-                {calibrationError}
+              <div
+                className="inline-warn"
+                style={{ marginTop: 8 }}
+                role="alert"
+                data-testid="calibration-error-banner"
+              >
+                <div>{calibrationError}</div>
+                {!calibrating && activeDataset.accepted && !isL0 && (
+                  <div style={{ marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="btn-small"
+                      data-testid="retry-calibration-btn"
+                      onClick={handleRunCalibration}
+                    >
+                      {vl.retryCalibrationBtn}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2428,6 +2803,63 @@ export function ValidationCalibrationTab({
                       : calibrationReport.splitStrategyUsed === 'holdout_condition'
                         ? tv.splitHoldoutCondLabel
                         : tv.splitAlternatingLabel}
+                    {(() => {
+                      const snapCustom =
+                        calibrationSourceSnapshot?.baseConfig.customAnodeProfile ?? null;
+                      const snapBinding =
+                        calibrationSourceSnapshot?.datasetMaterialBinding ?? null;
+                      const snapAnodeId =
+                        calibrationSourceSnapshot?.baseConfig.anodeMaterialId ?? null;
+                      if (!snapCustom && !snapBinding) return null;
+
+                      const bindingMatchesCalibrated = Boolean(
+                        snapCustom &&
+                          snapBinding &&
+                          snapCustom.profileId === snapBinding.profileId &&
+                          snapCustom.revisionId === snapBinding.revisionId &&
+                          snapCustom.contentHash === snapBinding.contentHash
+                      );
+
+                      if (snapCustom && bindingMatchesCalibrated && snapBinding) {
+                        return (
+                          <>
+                            {' · '}
+                            {vl.reportCustomMaterialLabel}: {snapCustom.name} (rev #
+                            {snapCustom.revisionNumber})
+                            {snapBinding.sampleCode ? ` [${snapBinding.sampleCode}]` : ''}
+                            {snapBinding.batchId ? ` (${snapBinding.batchId})` : ''}
+                          </>
+                        );
+                      }
+
+                      const calibratedAnodeDisplay = snapCustom
+                        ? `${snapCustom.name} (rev #${snapCustom.revisionNumber})${
+                            snapCustom.sampleCode ? ` [${snapCustom.sampleCode}]` : ''
+                          }`
+                        : snapAnodeId
+                          ? (t.research.materialLabels.anodes[snapAnodeId]?.name ?? snapAnodeId)
+                          : null;
+
+                      return (
+                        <>
+                          {calibratedAnodeDisplay && (
+                            <>
+                              {' · '}
+                              {vl.reportActiveAnodeLabel}: {calibratedAnodeDisplay}
+                            </>
+                          )}
+                          {snapBinding && (
+                            <>
+                              {' · '}
+                              {vl.reportDatasetBoundMaterialLabel}: {snapBinding.profileName} (rev #
+                              {snapBinding.revisionNumber})
+                              {snapBinding.sampleCode ? ` [${snapBinding.sampleCode}]` : ''}
+                              {snapBinding.batchId ? ` (${snapBinding.batchId})` : ''}
+                            </>
+                          )}
+                        </>
+                      );
+                    })()}
                   </small>
                 </div>
                 {/* Fisher Identifiability Gate Badge */}
@@ -2595,11 +3027,13 @@ export function ValidationCalibrationTab({
                       {domainCheck && (
                         <span
                           className={`prov-status-badge ${
-                            domainCheck.inside ? 'prov-status-measured' : 'prov-status-illustrative'
+                            domainCheck.inside && calibrationMaterialCheck.matches
+                              ? 'prov-status-measured'
+                              : 'prov-status-illustrative'
                           }`}
                           data-testid="applicability-domain-badge"
                         >
-                          {domainCheck.inside
+                          {domainCheck.inside && calibrationMaterialCheck.matches
                             ? tv.domainInsideBadge
                             : tv.domainExtrapolatingBadge}
                         </span>
@@ -2649,7 +3083,8 @@ export function ValidationCalibrationTab({
                         {t.units.centimeters}
                       </span>
                     </div>
-                    {domainCheck && !domainCheck.inside && domainCheck.violationDetails.length > 0 && (
+                    {((domainCheck && !domainCheck.inside && domainCheck.violationDetails.length > 0) ||
+                      !calibrationMaterialCheck.matches) && (
                       <div style={{ marginTop: 6 }}>
                         <small>
                           <strong>{tx.domainViolationsTitle}:</strong>
@@ -2659,11 +3094,31 @@ export function ValidationCalibrationTab({
                           style={{ marginTop: 3 }}
                           data-testid="applicability-violations-list"
                         >
-                          {domainCheck.violationDetails.map((vd, idx) => (
+                          {domainCheck?.violationDetails.map((vd, idx) => (
                             <li key={`${vd.kind}-${idx}`} className="val-issue-warn">
                               {localizeApplicabilityViolation(vd, locale)}
                             </li>
                           ))}
+                          {!calibrationMaterialCheck.matches && (
+                            <li
+                              key="custom-material-mismatch"
+                              className="val-issue-warn"
+                              data-testid="applicability-material-violation"
+                            >
+                              {vl.domainMaterialViolationPrefix}{' '}
+                              {calibrationMaterialCheck.calibratedLabel
+                                ? (t.research.materialLabels.anodes[
+                                    calibrationMaterialCheck.calibratedLabel
+                                  ]?.name ?? calibrationMaterialCheck.calibratedLabel)
+                                : ''}{' '}
+                              {vl.domainMaterialViolationVs}{' '}
+                              {calibrationMaterialCheck.activeLabel
+                                ? (t.research.materialLabels.anodes[
+                                    calibrationMaterialCheck.activeLabel
+                                  ]?.name ?? calibrationMaterialCheck.activeLabel)
+                                : ''}
+                            </li>
+                          )}
                         </ul>
                       </div>
                     )}

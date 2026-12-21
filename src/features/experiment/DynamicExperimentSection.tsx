@@ -19,13 +19,19 @@ import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import { buildManifestCatalogProvenance } from '../../simulation/engine.ts';
 import {
+  assessDurationShorteningImpact,
   buildProtocolManifest,
   EVENT_TIME_EPS_S,
   type ExperimentProtocolManifest,
   validateAndMigrateProtocolManifest,
 } from '../../simulation/protocolManifest.ts';
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
-import type { ConfigDiffField, ExperimentManifest, SavedRun } from '../../simulation/types.ts';
+import type {
+  ConfigDiffField,
+  ExperimentDurationDays,
+  ExperimentManifest,
+  SavedRun,
+} from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { triggerFileDownload } from '../shared/exportUtils.ts';
 import {
@@ -275,7 +281,14 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
   } | null>(null);
   const [protocolImportErrors, setProtocolImportErrors] = useState<readonly string[]>([]);
   const [protocolStatusNotice, setProtocolStatusNotice] = useState<string | null>(null);
+  const [pendingShortenDays, setPendingShortenDays] = useState<ExperimentDurationDays | null>(null);
   const protocolFileRef = useRef<HTMLInputElement>(null);
+
+  const pendingShortenImpact = useMemo(() => {
+    if (pendingShortenDays === null || pendingShortenDays === durationDays) return null;
+    const impact = assessDurationShorteningImpact(events, pendingShortenDays, EVENT_TIME_EPS_S);
+    return impact.requiresConfirmation ? impact : null;
+  }, [pendingShortenDays, durationDays, events]);
 
   const trajectoryRuns = useMemo(
     () => savedRuns.filter((r) => Array.isArray(r.history) && r.history.length >= 2),
@@ -301,6 +314,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
   const showDismissedDriftPill = configDiff.hasDiff && dismissedDriftSig === driftSignature;
   const canApplyInterventionNow = isExperimentActive && configDiff.canApplyAsIntervention;
   const isWorkerFatal = sim.workerHealth === 'fatal';
+  const isExperimentUnavailable = sim.workerHealth !== 'healthy';
 
   const anodeName =
     t.research.materialLabels.anodes[expCfg.anodeMaterialId]?.name ??
@@ -635,18 +649,38 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
         <div className="exp-control-group">
           <span className="exp-group-label">{t.experiment.durationLabel}</span>
           <div className="segmented" role="group" aria-label={t.experiment.durationLabel}>
-            {EXPERIMENT_DURATIONS.map((days) => (
-              <button
-                key={days}
-                type="button"
-                className={durationDays === days ? 'active' : ''}
-                aria-pressed={durationDays === days}
-                data-duration={days}
-                onClick={() => sim.expSetDuration(days)}
-              >
-                {days} {t.experiment.daysUnit}
-              </button>
-            ))}
+            {EXPERIMENT_DURATIONS.map((days) => {
+              const shortenImpact = assessDurationShorteningImpact(events, days, EVENT_TIME_EPS_S);
+              return (
+                <button
+                  key={days}
+                  type="button"
+                  className={durationDays === days ? 'active' : ''}
+                  aria-pressed={durationDays === days}
+                  disabled={isExperimentUnavailable}
+                  data-duration={days}
+                  data-requires-prune-confirm={shortenImpact.requiresConfirmation ? 'true' : undefined}
+                  title={
+                    shortenImpact.requiresConfirmation ? pt.durationShortenTooltipHint : undefined
+                  }
+                  onClick={() => {
+                    if (isExperimentUnavailable) return;
+                    if (days === durationDays) {
+                      setPendingShortenDays(null);
+                      return;
+                    }
+                    if (shortenImpact.requiresConfirmation) {
+                      setPendingShortenDays(days);
+                      return;
+                    }
+                    setPendingShortenDays(null);
+                    sim.expSetDuration(days);
+                  }}
+                >
+                  {days} {t.experiment.daysUnit}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -671,6 +705,67 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
           </span>
         </div>
       </div>
+
+      {/* Explicit Confirmation Banner When Shortening Duration Below Logged Interventions (#54) */}
+      {pendingShortenImpact && (
+        <div
+          className="drift-banner"
+          role="alert"
+          data-testid="exp-duration-shorten-confirm"
+        >
+          <div className="drift-banner-body">
+            <strong>
+              {pt.durationShortenConfirmTitle} ({pendingShortenImpact.targetDurationDays}{' '}
+              {t.experiment.daysUnit})
+            </strong>
+            <p>{pt.durationShortenConfirmLead}</p>
+            <ul className="drift-diff-list">
+              {pendingShortenImpact.affectedInterventions.map((ev) => {
+                const evIdx = events.findIndex((item) => item.id === ev.id);
+                return (
+                  <li key={ev.id} data-affected-intervention={ev.id}>
+                    {t.experiment.charts.eventMarkerPrefix}
+                    {evIdx >= 0 ? evIdx + 1 : '?'} · {t.experiment.events.appliedAtDay}{' '}
+                    {formatFixedLocale(ev.timeS / 86400, 1, effectiveLocale)} —{' '}
+                    {ev.changes.map((c) => formatDiffItem(c, t, effectiveLocale)).join(' · ')}
+                  </li>
+                );
+              })}
+            </ul>
+            <p style={{ marginTop: 4 }}>{pt.durationShortenConfirmReproNote}</p>
+          </div>
+          <div className="drift-banner-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={isExperimentUnavailable}
+              data-testid="exp-duration-confirm-prune"
+              onClick={() => {
+                if (isExperimentUnavailable) return;
+                const targetDays = pendingShortenImpact.targetDurationDays;
+                const prunedCount = pendingShortenImpact.affectedInterventions.length;
+                setPendingShortenDays(null);
+                sim.expSetDuration(targetDays, {
+                  futureInterventionsPolicy: 'prune_future_interventions',
+                });
+                setProtocolStatusNotice(
+                  `${pt.durationShortenPrunedPrefix} ${prunedCount} ${pt.durationShortenPrunedSuffix}`
+                );
+              }}
+            >
+              {pt.durationShortenConfirmBtn} ({pendingShortenImpact.targetDurationDays}{' '}
+              {t.experiment.daysUnit})
+            </button>
+            <button
+              type="button"
+              data-testid="exp-duration-cancel-prune"
+              onClick={() => setPendingShortenDays(null)}
+            >
+              {pt.durationShortenCancelBtn} ({durationDays} {t.experiment.daysUnit})
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Config Drift Banner (Anti-silent-rewrite guard) */}
       {showDriftBanner && (

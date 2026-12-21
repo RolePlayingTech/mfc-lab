@@ -35,6 +35,7 @@ import {
   validateConfig,
 } from '../simulation/engine.ts';
 import {
+  assessDurationShorteningImpact,
   boundProtocolHistory,
   cloneInterventions,
   cloneSimulationState,
@@ -42,6 +43,7 @@ import {
   MODEL_VERSION,
   PROTOCOL_MANIFEST_SCHEMA_VERSION,
   type ProtocolIntervention,
+  pruneInterventionsForDuration,
   replayProtocolDeterministic,
   SOLVER_VERSION,
   stepSimulationWithInterventions,
@@ -661,10 +663,37 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           emitError(`invalid durationDays: ${String(cmd.durationDays)}`, reqId);
           return;
         }
+        const policy = cmd.futureInterventionsPolicy ?? 'reject';
+        const impact = assessDurationShorteningImpact(
+          experimentEvents,
+          cmd.durationDays,
+          EVENT_TIME_EPS_S
+        );
+        if (impact.requiresConfirmation && policy !== 'prune_future_interventions') {
+          const latestDay =
+            impact.latestAffectedTimeS !== null
+              ? (impact.latestAffectedTimeS / 86400).toFixed(1)
+              : String(cmd.durationDays);
+          emitError(
+            `Cannot shorten experiment duration to ${cmd.durationDays}d: ${impact.affectedInterventions.length} logged intervention(s) occur after ${cmd.durationDays}d (latest at day ${latestDay}). Confirm pruning future interventions or keep a longer duration.`,
+            reqId
+          );
+          return;
+        }
+        if (impact.requiresConfirmation && policy === 'prune_future_interventions') {
+          experimentEvents = pruneInterventionsForDuration(
+            experimentEvents,
+            cmd.durationDays,
+            EVENT_TIME_EPS_S
+          );
+        }
         experimentDurationDays = cmd.durationDays;
         const maxT = maxExperimentTimeS();
         let snap: SimulationSnapshot;
-        if (experimentState.timeS > maxT) {
+        if (
+          experimentState.timeS > maxT + EVENT_TIME_EPS_S ||
+          experimentHistory.some((pt) => pt.timeS > maxT + EVENT_TIME_EPS_S)
+        ) {
           snap = seekExperimentDeterministic(maxT);
         } else {
           if (experimentState.timeS >= maxT - EVENT_TIME_EPS_S) {

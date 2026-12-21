@@ -1,5 +1,10 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import { DynamicExperimentSection } from '../../src/features/experiment/DynamicExperimentSection.tsx';
+import { PROTOCOL_I18N } from '../../src/features/experiment/protocolI18n.ts';
+import { dictionaries } from '../../src/i18n/index.ts';
 import {
   buildSnapshot,
   cloneConfig,
@@ -7,10 +12,12 @@ import {
   snapshotToHistoryPoint,
 } from '../../src/simulation/engine.ts';
 import {
+  assessDurationShorteningImpact,
   buildProtocolManifest,
   MODEL_VERSION,
   PROTOCOL_MANIFEST_SCHEMA_VERSION,
   type ProtocolIntervention,
+  pruneInterventionsForDuration,
   replayProtocolDeterministic,
   SOLVER_VERSION,
   stepSimulationWithInterventions,
@@ -21,6 +28,7 @@ import {
   serializeSimulationJson,
 } from '../../src/simulation/serialization.ts';
 import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
+import type { SimulationController } from '../../src/worker/useSimulationWorker.ts';
 
 describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary Invariance & ARCH-02/ARCH-04', () => {
   it('round-trips v0.8.0 ExperimentProtocolManifest including Infinity OCV in initialConfig and interventions', () => {
@@ -814,5 +822,336 @@ describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary I
       expect(afterStep.experiment.config.topology).toBe('air-cathode-mfc');
       expect(afterStep.experiment.snapshot.state.timeS).toBeCloseTo(4 * 86400 + 3600, 6);
     }
+  });
+
+  it('Issue #54: shortening 30d -> 7d after Day 8 intervention obeys explicit policy and ALWAYS emits a validatable manifest', async () => {
+    vi.resetModules();
+    const posted: WorkerMessage[] = [];
+    const mockSelf: {
+      onmessage: ((ev: MessageEvent<WorkerCommand>) => void) | null;
+      postMessage: (msg: WorkerMessage) => void;
+    } = {
+      onmessage: null,
+      postMessage: (msg) => posted.push(msg),
+    };
+    vi.stubGlobal('self', mockSelf);
+    await import('../../src/worker/simulation.worker.ts');
+
+    const dispatch = (cmd: WorkerCommand) => {
+      mockSelf.onmessage?.({ data: cmd } as MessageEvent<WorkerCommand>);
+    };
+    const lastExp = () => {
+      for (let i = posted.length - 1; i >= 0; i--) {
+        const m = posted[i];
+        if (m.type === 'experimentSnapshot') return m.experiment;
+      }
+      return undefined;
+    };
+    const lastErr = () => {
+      for (let i = posted.length - 1; i >= 0; i--) {
+        const m = posted[i];
+        if (m.type === 'error') return m.message;
+      }
+      return undefined;
+    };
+
+    // Exact Issue #54 repro: start 30d experiment (initial R=150 Ω), seek Day 8, change R to 360 Ω, apply intervention
+    dispatch({
+      type: 'init',
+      config: AIR_CATHODE_MFC_PRESET,
+      initialCondition: 'fresh',
+      durationDays: 30,
+      requestId: 1,
+    });
+    dispatch({ type: 'expSeek', targetTimeS: 8 * 86400, requestId: 2 });
+    dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 360 }, requestId: 3 });
+    dispatch({ type: 'expApplyIntervention', label: 'Day 8 step to 360', requestId: 4 });
+    const atDay8 = lastExp()!;
+    expect(atDay8.durationDays).toBe(30);
+    expect(atDay8.events.length).toBe(1);
+    expect(atDay8.events[0].timeS).toBeCloseTo(8 * 86400, 6);
+    expect(atDay8.config.externalResistanceOhm).toBe(360);
+    expect(atDay8.initialConfig.externalResistanceOhm).toBe(150);
+
+    // Pure helper verifies impact assessment before worker action
+    const impact7 = assessDurationShorteningImpact(atDay8.events, 7);
+    expect(impact7.requiresConfirmation).toBe(true);
+    expect(impact7.affectedInterventions.length).toBe(1);
+    expect(impact7.retainedInterventions.length).toBe(0);
+    expect(impact7.latestAffectedTimeS).toBeCloseTo(8 * 86400, 6);
+    expect(pruneInterventionsForDuration(atDay8.events, 7)).toEqual([]);
+
+    // 1. Default unconfirmed expSetDuration(7d) MUST reject without creating invalid {t:7, events:[8]} state
+    posted.length = 0;
+    dispatch({ type: 'expSetDuration', durationDays: 7, requestId: 5 });
+    expect(lastExp()).toBeUndefined();
+    expect(lastErr()).toContain('Cannot shorten experiment duration to 7d');
+    expect(lastErr()).toContain('1 logged intervention');
+
+    // Confirm worker state remained completely untouched (30d, Day 8, 360 Ω)
+    posted.length = 0;
+    dispatch({ type: 'expPause', requestId: 6 });
+    const unchanged = lastExp()!;
+    expect(unchanged.durationDays).toBe(30);
+    expect(unchanged.events.length).toBe(1);
+    expect(unchanged.config.externalResistanceOhm).toBe(360);
+
+    // 2. Explicitly confirmed prune policy shortens to 7d, prunes Day 8 event, replays deterministically to Day 7 at 150 Ω
+    posted.length = 0;
+    dispatch({
+      type: 'expSetDuration',
+      durationDays: 7,
+      futureInterventionsPolicy: 'prune_future_interventions',
+      requestId: 7,
+    });
+    expect(lastErr()).toBeUndefined();
+    const shortened = lastExp()!;
+    expect(shortened.durationDays).toBe(7);
+    expect(shortened.snapshot.state.timeS).toBeCloseTo(7 * 86400, 6);
+    expect(shortened.events.length).toBe(0);
+    expect(shortened.initialConfig.externalResistanceOhm).toBe(150);
+    expect(shortened.config.externalResistanceOhm).toBe(150);
+    expect(shortened.runState).toBe('completed');
+
+    // Exported own manifest MUST pass validateAndMigrateProtocolManifest cleanly!
+    const shortenedManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: shortened.initialConfig,
+      finalConfig: shortened.config,
+      initialCondition: shortened.initialCondition,
+      initialState: shortened.initialState,
+      durationDays: shortened.durationDays,
+      interventions: shortened.events,
+      latestSnapshot: shortened.snapshot,
+      stabilization: shortened.stabilization,
+      history: shortened.history,
+    });
+    const validatedShort = validateAndMigrateProtocolManifest(
+      serializeSimulationJson(shortenedManifest, 2),
+      AIR_CATHODE_MFC_PRESET
+    );
+    expect(validatedShort.ok).toBe(true);
+    expect(validatedShort.errors).toEqual([]);
+    expect(validatedShort.manifest!.durationDays).toBe(7);
+    expect(validatedShort.manifest!.interventions).toEqual([]);
+
+    // 3. Mixed case: Day 3 intervention (150 -> 280 Ω) + Day 8 intervention (280 -> 360 Ω) -> confirm shorten to 7d
+    dispatch({
+      type: 'init',
+      config: AIR_CATHODE_MFC_PRESET,
+      initialCondition: 'fresh',
+      durationDays: 30,
+      requestId: 10,
+    });
+    dispatch({ type: 'expSeek', targetTimeS: 3 * 86400, requestId: 11 });
+    dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 280 }, requestId: 12 });
+    dispatch({ type: 'expApplyIntervention', label: 'Day 3 step', requestId: 13 });
+    dispatch({ type: 'expSeek', targetTimeS: 8 * 86400, requestId: 14 });
+    dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 360 }, requestId: 15 });
+    dispatch({ type: 'expApplyIntervention', label: 'Day 8 step', requestId: 16 });
+    dispatch({ type: 'expSeek', targetTimeS: 10 * 86400, requestId: 17 });
+
+    posted.length = 0;
+    dispatch({
+      type: 'expSetDuration',
+      durationDays: 7,
+      futureInterventionsPolicy: 'prune_future_interventions',
+      requestId: 18,
+    });
+    const mixedShort = lastExp()!;
+    expect(mixedShort.durationDays).toBe(7);
+    expect(mixedShort.snapshot.state.timeS).toBeCloseTo(7 * 86400, 6);
+    expect(mixedShort.events.length).toBe(1);
+    expect(mixedShort.events[0].timeS).toBeCloseTo(3 * 86400, 6);
+    expect(mixedShort.config.externalResistanceOhm).toBe(280);
+    expect(mixedShort.initialConfig.externalResistanceOhm).toBe(150);
+
+    const mixedManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: mixedShort.initialConfig,
+      finalConfig: mixedShort.config,
+      initialCondition: mixedShort.initialCondition,
+      initialState: mixedShort.initialState,
+      durationDays: mixedShort.durationDays,
+      interventions: mixedShort.events,
+      latestSnapshot: mixedShort.snapshot,
+      stabilization: mixedShort.stabilization,
+      history: mixedShort.history,
+    });
+    const validatedMixed = validateAndMigrateProtocolManifest(
+      serializeSimulationJson(mixedManifest, 2),
+      AIR_CATHODE_MFC_PRESET
+    );
+    expect(validatedMixed.ok).toBe(true);
+    expect(validatedMixed.manifest!.interventions.length).toBe(1);
+    expect(validatedMixed.manifest!.finalConfig.externalResistanceOhm).toBe(280);
+
+    // 4. Scrubbed backward (at Day 5) with future Day 8 event -> confirm shorten to 7d keeps t=5d and prunes Day 8
+    dispatch({
+      type: 'init',
+      config: AIR_CATHODE_MFC_PRESET,
+      initialCondition: 'fresh',
+      durationDays: 30,
+      requestId: 20,
+    });
+    dispatch({ type: 'expSeek', targetTimeS: 8 * 86400, requestId: 21 });
+    dispatch({ type: 'updateLiveConfig', patch: { externalResistanceOhm: 360 }, requestId: 22 });
+    dispatch({ type: 'expApplyIntervention', requestId: 23 });
+    dispatch({ type: 'expSeek', targetTimeS: 5 * 86400, requestId: 24 });
+
+    posted.length = 0;
+    dispatch({
+      type: 'expSetDuration',
+      durationDays: 7,
+      futureInterventionsPolicy: 'prune_future_interventions',
+      requestId: 25,
+    });
+    const scrubbedShort = lastExp()!;
+    expect(scrubbedShort.durationDays).toBe(7);
+    expect(scrubbedShort.snapshot.state.timeS).toBeCloseTo(5 * 86400, 6);
+    expect(scrubbedShort.events.length).toBe(0);
+    expect(scrubbedShort.config.externalResistanceOhm).toBe(150);
+
+    const scrubbedManifest = buildProtocolManifest({
+      kind: 'experiment_protocol',
+      initialConfig: scrubbedShort.initialConfig,
+      finalConfig: scrubbedShort.config,
+      initialCondition: scrubbedShort.initialCondition,
+      initialState: scrubbedShort.initialState,
+      durationDays: scrubbedShort.durationDays,
+      interventions: scrubbedShort.events,
+      latestSnapshot: scrubbedShort.snapshot,
+      stabilization: scrubbedShort.stabilization,
+      history: scrubbedShort.history,
+    });
+    expect(
+      validateAndMigrateProtocolManifest(
+        serializeSimulationJson(scrubbedManifest, 2),
+        AIR_CATHODE_MFC_PRESET
+      ).ok
+    ).toBe(true);
+  });
+
+  it('Issue #54 UI/i18n: PROTOCOL_I18N maintains 100% EN/PL parity and DynamicExperimentSection flags duration buttons requiring prune confirmation', () => {
+    const enKeys = Object.keys(PROTOCOL_I18N.en).sort();
+    const plKeys = Object.keys(PROTOCOL_I18N.pl).sort();
+    expect(plKeys).toEqual(enKeys);
+
+    for (const [k, v] of Object.entries(PROTOCOL_I18N.pl)) {
+      expect(v.length, `PROTOCOL_I18N.pl.${k}`).toBeGreaterThan(0);
+      expect(v, `PROTOCOL_I18N.pl.${k} must not use banned terms`).not.toMatch(
+        /wiernoś|Spadek stały|nanoprzewod|elektrogeniczn/i
+      );
+    }
+
+    const initCfg = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const activeCfg = { ...cloneConfig(AIR_CATHODE_MFC_PRESET), externalResistanceOhm: 360 };
+    const initState = createExperimentInitialState(initCfg, 'fresh');
+    const day8Replayed = replayProtocolDeterministic({
+      initialConfig: initCfg,
+      initialCondition: 'fresh',
+      initialState: initState,
+      interventions: [
+        {
+          id: 'evt-1',
+          timeS: 8 * 86400,
+          changes: [
+            {
+              key: 'externalResistanceOhm',
+              category: 'operating',
+              previousValue: 150,
+              currentValue: 360,
+            },
+          ],
+        },
+      ],
+      targetTimeS: 8 * 86400,
+      maxTimeS: 30 * 86400,
+    });
+
+    const fakeSim = {
+      liveConfig: activeCfg,
+      workerHealth: 'healthy',
+      configDiff: { hasDiff: false, canApplyAsIntervention: false, fields: [] },
+      experiment: {
+        config: activeCfg,
+        initialConfig: initCfg,
+        initialCondition: 'fresh',
+        initialState: initState,
+        durationDays: 30,
+        snapshot: day8Replayed.snapshot,
+        history: day8Replayed.history,
+        events: [
+          {
+            id: 'evt-1',
+            timeS: 8 * 86400,
+            changes: [
+              {
+                key: 'externalResistanceOhm',
+                category: 'operating',
+                previousValue: 150,
+                currentValue: 360,
+              },
+            ],
+          },
+        ],
+        appliedEventCount: 1,
+        stabilization: {
+          status: 'evolving',
+          windowHours: 24,
+          stabilizedAtTimeS: null,
+          voltageDriftPct: 2.5,
+          powerDriftPct: 3.1,
+          biomassDriftPct: 4.0,
+          codDriftPct: 2.0,
+          maxRelativeDriftPct: 4.0,
+          criteria: {
+            minHours: 48,
+            windowHours: 24,
+            maxVoltageDriftPct: 1,
+            maxBiomassDriftPct: 1,
+            maxPowerDriftPct: 1,
+            maxCodDriftPct: 1,
+            depletedCodFraction: 0.02,
+          },
+        },
+        sanityChecks: [],
+        runState: 'paused',
+        running: false,
+        speedMultiplier: 43200,
+        generation: 5,
+      },
+      expSetDuration: () => {},
+    } as unknown as SimulationController;
+
+    const htmlPl = renderToStaticMarkup(
+      createElement(DynamicExperimentSection, {
+        sim: fakeSim,
+        t: dictionaries.pl,
+        locale: 'pl',
+        sceneSource: 'reference',
+        onSceneSourceChange: () => {},
+        savedRuns: [],
+        onSaveExperimentTrajectory: () => {},
+      })
+    );
+    // 7d button MUST be flagged as requiring prune confirmation while 14d/30d/60d are not
+    expect(htmlPl).toContain('data-duration="7" data-requires-prune-confirm="true"');
+    expect(htmlPl).toContain('Dzień 8,0');
+    expect(htmlPl).not.toContain('data-duration="14" data-requires-prune-confirm="true"');
+
+    // When workerHealth is 'degraded', duration buttons MUST be disabled so blocked clicks never emit a false shortened notice
+    const degradedHtml = renderToStaticMarkup(
+      createElement(DynamicExperimentSection, {
+        sim: { ...fakeSim, workerHealth: 'degraded' } as unknown as SimulationController,
+        t: dictionaries.en,
+        locale: 'en',
+        sceneSource: 'reference',
+        onSceneSourceChange: () => {},
+        savedRuns: [],
+        onSaveExperimentTrajectory: () => {},
+      })
+    );
+    expect(degradedHtml).toMatch(/disabled=""[^>]*data-duration="7"/);
   });
 });

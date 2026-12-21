@@ -168,6 +168,70 @@ export function cloneInterventions(
   }));
 }
 
+export interface DurationShorteningImpact {
+  readonly targetDurationDays: ExperimentDurationDays;
+  readonly maxTimeS: number;
+  readonly affectedInterventions: readonly ProtocolIntervention[];
+  readonly retainedInterventions: readonly ProtocolIntervention[];
+  readonly requiresConfirmation: boolean;
+  readonly latestAffectedTimeS: number | null;
+}
+
+/**
+ * Evaluates whether shortening experiment duration to `targetDurationDays` would leave
+ * logged interventions scheduled past the new protocol horizon (`ev.timeS > maxTimeS + timeEps`).
+ * Shared single source of truth across worker enforcement and Band 2 UI (Issue #54).
+ */
+export function assessDurationShorteningImpact(
+  interventions: readonly ProtocolIntervention[],
+  targetDurationDays: ExperimentDurationDays,
+  timeEps: number = EVENT_TIME_EPS_S
+): DurationShorteningImpact {
+  const maxTimeS = targetDurationDays * 86400;
+  const affected: ProtocolIntervention[] = [];
+  const retained: ProtocolIntervention[] = [];
+  let latestAffectedTimeS: number | null = null;
+
+  for (const ev of interventions) {
+    if (ev.timeS > maxTimeS + timeEps) {
+      affected.push(ev);
+      if (latestAffectedTimeS === null || ev.timeS > latestAffectedTimeS) {
+        latestAffectedTimeS = ev.timeS;
+      }
+    } else {
+      retained.push(ev);
+    }
+  }
+
+  return {
+    targetDurationDays,
+    maxTimeS,
+    affectedInterventions: cloneInterventions(affected),
+    retainedInterventions: cloneInterventions(retained),
+    requiresConfirmation: affected.length > 0,
+    latestAffectedTimeS,
+  };
+}
+
+/**
+ * Deterministically prunes interventions occurring after `targetDurationDays * 86400 + timeEps`
+ * after explicit user confirmation so emitted/exported protocol manifests always validate (Issue #54).
+ */
+export function pruneInterventionsForDuration(
+  interventions: readonly ProtocolIntervention[],
+  targetDurationDays: ExperimentDurationDays,
+  timeEps: number = EVENT_TIME_EPS_S
+): ProtocolIntervention[] {
+  return assessDurationShorteningImpact(interventions, targetDurationDays, timeEps)
+    .retainedInterventions.map((ev) => ({
+      id: ev.id,
+      timeS: ev.timeS,
+      ...(ev.label !== undefined ? { label: ev.label } : {}),
+      changes: ev.changes.map((ch) => ({ ...ch })),
+    }))
+    .sort((a, b) => a.timeS - b.timeS);
+}
+
 /**
  * Applies strictly operating-category changes from a single intervention onto a config clone.
  */

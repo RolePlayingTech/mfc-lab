@@ -1,5 +1,7 @@
 import type { PublishedLiteratureBenchmark } from '../../data/benchmarks/publishedBenchmarks.ts';
+import type { CustomAnodeProfileRevision } from '../../data/catalogs/customMaterials.ts';
 import type { ExperimentParameterOverride } from '../../data/catalogs/provenance.ts';
+import type { Locale } from '../../i18n/types.ts';
 import {
   buildCalibrationConfigSignature,
   buildCalibrationInputIdentity,
@@ -24,8 +26,336 @@ import type {
   ValidationPreviewResult,
 } from '../../worker/compute.worker.ts';
 
+// ============================================================================
+// Dataset-to-Custom-Material Revision Binding & Applicability Checks (Issue #45)
+// ============================================================================
+
 /**
- * Immutable snapshot of the exact inputs dispatched to a calibration job (Issue #36).
+ * Explicit local-first binding associating an imported experimental dataset with an
+ * immutable custom electrode material revision, sample code, and preparation batch (#45).
+ */
+export interface DatasetCustomMaterialBinding {
+  readonly profileId: string;
+  readonly revisionId: string;
+  readonly revisionNumber: number;
+  readonly contentHash: string;
+  readonly profileName: string;
+  readonly sampleCode?: string;
+  readonly batchId?: string;
+  readonly variantLabel?: string;
+  readonly boundAtUtc: string;
+}
+
+export function createDatasetMaterialBindingFromProfile(
+  profile: CustomAnodeProfileRevision,
+  overrides?: {
+    readonly sampleCode?: string;
+    readonly batchId?: string;
+    readonly variantLabel?: string;
+    readonly boundAtUtc?: string;
+  }
+): DatasetCustomMaterialBinding {
+  const sampleCode =
+    overrides?.sampleCode !== undefined ? overrides.sampleCode : profile.sampleCode;
+  const batchId =
+    overrides?.batchId !== undefined ? overrides.batchId : profile.characterization.batchId;
+  const variantLabel =
+    overrides?.variantLabel !== undefined
+      ? overrides.variantLabel
+      : profile.characterization.variantLabel;
+  return Object.freeze({
+    profileId: profile.profileId,
+    revisionId: profile.revisionId,
+    revisionNumber: profile.revisionNumber,
+    contentHash: profile.contentHash,
+    profileName: profile.name,
+    ...(sampleCode && sampleCode.trim().length > 0 ? { sampleCode: sampleCode.trim() } : {}),
+    ...(batchId && batchId.trim().length > 0 ? { batchId: batchId.trim() } : {}),
+    ...(variantLabel && variantLabel.trim().length > 0 ? { variantLabel: variantLabel.trim() } : {}),
+    boundAtUtc: overrides?.boundAtUtc ?? new Date().toISOString(),
+  });
+}
+
+export function buildDatasetMaterialBindingKey(
+  binding: DatasetCustomMaterialBinding | null | undefined
+): string {
+  if (!binding) return 'unbound';
+  return JSON.stringify({
+    profileId: binding.profileId,
+    revisionId: binding.revisionId,
+    revisionNumber: binding.revisionNumber,
+    contentHash: binding.contentHash,
+    sampleCode: binding.sampleCode ?? null,
+    batchId: binding.batchId ?? null,
+    variantLabel: binding.variantLabel ?? null,
+  });
+}
+
+export type DatasetMaterialMatchStatus =
+  | 'unbound'
+  | 'exact_match'
+  | 'revision_mismatch'
+  | 'profile_mismatch'
+  | 'builtin_active_mismatch';
+
+export interface DatasetMaterialApplicabilityCheck {
+  readonly status: DatasetMaterialMatchStatus;
+  readonly matchesActiveConfig: boolean;
+  readonly bound: DatasetCustomMaterialBinding | null;
+  readonly activeProfileId: string | null;
+  readonly activeRevisionId: string | null;
+  readonly activeRevisionNumber: number | null;
+  readonly activeContentHash: string | null;
+  readonly activeProfileName: string | null;
+  readonly activeAnodeMaterialId: string;
+}
+
+/**
+ * Evaluates whether the active session anode matches the custom material profile/revision
+ * bound to the current experimental dataset (Issue #45).
+ */
+export function checkDatasetMaterialApplicability(
+  config: SimulationConfig,
+  binding: DatasetCustomMaterialBinding | null | undefined
+): DatasetMaterialApplicabilityCheck {
+  const activeCustom = config.customAnodeProfile ?? null;
+  const base = {
+    bound: binding ?? null,
+    activeProfileId: activeCustom?.profileId ?? null,
+    activeRevisionId: activeCustom?.revisionId ?? null,
+    activeRevisionNumber: activeCustom?.revisionNumber ?? null,
+    activeContentHash: activeCustom?.contentHash ?? null,
+    activeProfileName: activeCustom?.name ?? null,
+    activeAnodeMaterialId: config.anodeMaterialId,
+  };
+  if (!binding) {
+    return { ...base, status: 'unbound', matchesActiveConfig: true };
+  }
+  if (!activeCustom || config.anodeMaterialId !== activeCustom.profileId) {
+    return { ...base, status: 'builtin_active_mismatch', matchesActiveConfig: false };
+  }
+  if (activeCustom.profileId !== binding.profileId) {
+    return { ...base, status: 'profile_mismatch', matchesActiveConfig: false };
+  }
+  if (
+    activeCustom.revisionId !== binding.revisionId ||
+    activeCustom.contentHash !== binding.contentHash
+  ) {
+    return { ...base, status: 'revision_mismatch', matchesActiveConfig: false };
+  }
+  return { ...base, status: 'exact_match', matchesActiveConfig: true };
+}
+
+export interface CalibrationMaterialApplicabilityResult {
+  readonly matches: boolean;
+  readonly kind:
+    | 'match'
+    | 'calibrated_custom_revision_changed'
+    | 'calibrated_custom_profile_changed'
+    | 'calibrated_anode_material_changed'
+    | 'dataset_binding_mismatch';
+  readonly calibratedLabel?: string;
+  readonly activeLabel?: string;
+}
+
+/**
+ * Checks whether the current active config's anode material/revision matches both the
+ * calibrated source snapshot's anode and any dataset-bound custom anode revision (#45).
+ */
+export function checkCalibrationMaterialApplicability(
+  config: SimulationConfig,
+  snapshot: CalibrationSourceSnapshot | null,
+  datasetBinding: DatasetCustomMaterialBinding | null
+): CalibrationMaterialApplicabilityResult {
+  const activeCustom = config.customAnodeProfile ?? null;
+  const activeLabel = activeCustom
+    ? `${activeCustom.name} (rev #${activeCustom.revisionNumber}, ${activeCustom.contentHash.slice(0, 8)})`
+    : config.anodeMaterialId;
+
+  if (snapshot) {
+    const snapCustom = snapshot.baseConfig.customAnodeProfile ?? null;
+    if (snapCustom) {
+      const snapLabel = `${snapCustom.name} (rev #${snapCustom.revisionNumber}, ${snapCustom.contentHash.slice(0, 8)})`;
+      if (!activeCustom || config.anodeMaterialId !== activeCustom.profileId) {
+        return {
+          matches: false,
+          kind: 'calibrated_anode_material_changed',
+          calibratedLabel: snapLabel,
+          activeLabel,
+        };
+      }
+      if (activeCustom.profileId !== snapCustom.profileId) {
+        return {
+          matches: false,
+          kind: 'calibrated_custom_profile_changed',
+          calibratedLabel: snapLabel,
+          activeLabel,
+        };
+      }
+      if (
+        activeCustom.revisionId !== snapCustom.revisionId ||
+        activeCustom.contentHash !== snapCustom.contentHash
+      ) {
+        return {
+          matches: false,
+          kind: 'calibrated_custom_revision_changed',
+          calibratedLabel: snapLabel,
+          activeLabel,
+        };
+      }
+    } else if (snapshot.baseConfig.anodeMaterialId !== config.anodeMaterialId) {
+      return {
+        matches: false,
+        kind: 'calibrated_anode_material_changed',
+        calibratedLabel: snapshot.baseConfig.anodeMaterialId,
+        activeLabel,
+      };
+    }
+  }
+
+  const effectiveBinding = snapshot?.datasetMaterialBinding ?? datasetBinding;
+  if (effectiveBinding) {
+    const dsCheck = checkDatasetMaterialApplicability(config, effectiveBinding);
+    if (!dsCheck.matchesActiveConfig) {
+      return {
+        matches: false,
+        kind: 'dataset_binding_mismatch',
+        calibratedLabel: `${effectiveBinding.profileName} (rev #${effectiveBinding.revisionNumber}, ${effectiveBinding.contentHash.slice(0, 8)})`,
+        activeLabel,
+      };
+    }
+  }
+
+  return { matches: true, kind: 'match' };
+}
+
+export function isCalibrationStaleForMaterialBinding(
+  snapshot: CalibrationSourceSnapshot | null,
+  currentBinding: DatasetCustomMaterialBinding | null
+): boolean {
+  if (!snapshot) return false;
+  return (
+    buildDatasetMaterialBindingKey(snapshot.datasetMaterialBinding ?? null) !==
+    buildDatasetMaterialBindingKey(currentBinding)
+  );
+}
+
+// ============================================================================
+// Feature-Local Bilingual Copy for #52 & #45 (Keeps shared src/i18n/* untouched)
+// ============================================================================
+
+export interface ValidationLocalDictionary {
+  readonly identityMismatchError: string;
+  readonly missingIdentityKeyError: string;
+  readonly unexpectedWorkerCancelError: string;
+  readonly retryCalibrationBtn: string;
+  readonly bindingSectionTitle: string;
+  readonly bindingRevisionLabel: string;
+  readonly bindingUnboundOption: string;
+  readonly bindingActiveTag: string;
+  readonly bindingArchivedTag: string;
+  readonly bindActiveCustomBtn: string;
+  readonly clearBindingBtn: string;
+  readonly sampleCodeLabel: string;
+  readonly sampleCodePlaceholder: string;
+  readonly batchIdLabel: string;
+  readonly batchIdPlaceholder: string;
+  readonly matchExactBadge: string;
+  readonly matchRevisionMismatchBadge: string;
+  readonly matchProfileMismatchBadge: string;
+  readonly matchBuiltinMismatchBadge: string;
+  readonly mismatchRevisionDetailPrefix: string;
+  readonly mismatchProfileDetailPrefix: string;
+  readonly mismatchBuiltinDetailPrefix: string;
+  readonly mismatchActiveSuffix: string;
+  readonly mismatchApplicabilityHint: string;
+  readonly domainMaterialViolationPrefix: string;
+  readonly domainMaterialViolationVs: string;
+  readonly reportCustomMaterialLabel: string;
+  readonly reportActiveAnodeLabel: string;
+  readonly reportDatasetBoundMaterialLabel: string;
+  readonly noCustomLibraryHint: string;
+}
+
+export const VALIDATION_LOCAL_I18N: Readonly<Record<Locale, ValidationLocalDictionary>> = {
+  en: {
+    identityMismatchError:
+      'Calibration result was rejected because its input identity did not match the dispatched configuration/dataset snapshot. Re-run calibration against the current inputs.',
+    missingIdentityKeyError:
+      'Calibration result was rejected because the worker reply omitted a required input identity key. Re-run calibration to obtain a verified report.',
+    unexpectedWorkerCancelError:
+      'Calibration worker cancelled the job unexpectedly before completion. Click Retry Calibration to run again.',
+    retryCalibrationBtn: 'Retry Calibration',
+    bindingSectionTitle: 'Custom electrode material revision & sample binding',
+    bindingRevisionLabel: 'Bound custom anode revision',
+    bindingUnboundOption: 'None (built-in or unbound dataset)',
+    bindingActiveTag: 'active',
+    bindingArchivedTag: 'archived',
+    bindActiveCustomBtn: 'Bind active custom anode',
+    clearBindingBtn: 'Clear binding',
+    sampleCodeLabel: 'Sample code',
+    sampleCodePlaceholder: 'e.g. AP-700-A1',
+    batchIdLabel: 'Batch / lot ID',
+    batchIdPlaceholder: 'e.g. B2026-04',
+    matchExactBadge: 'Exact custom revision match',
+    matchRevisionMismatchBadge: 'Custom revision differs',
+    matchProfileMismatchBadge: 'Different custom profile active',
+    matchBuiltinMismatchBadge: 'Built-in anode active (dataset bound to custom)',
+    mismatchRevisionDetailPrefix: 'Dataset is bound to',
+    mismatchProfileDetailPrefix: 'Dataset is bound to custom profile',
+    mismatchBuiltinDetailPrefix: 'Dataset is bound to custom anode',
+    mismatchActiveSuffix: 'while active reactor uses',
+    mismatchApplicabilityHint:
+      'Calibration or evaluation across different electrode revisions represents extrapolation outside the bound material revision.',
+    domainMaterialViolationPrefix: 'Anode material / revision mismatch:',
+    domainMaterialViolationVs: 'vs active',
+    reportCustomMaterialLabel: 'Custom anode',
+    reportActiveAnodeLabel: 'Calibrated anode',
+    reportDatasetBoundMaterialLabel: 'Dataset-bound custom anode',
+    noCustomLibraryHint:
+      'Create or select a custom anode profile in "My materials" to bind local datasets to an exact material revision, sample code, and batch.',
+  },
+  pl: {
+    identityMismatchError:
+      'Wynik kalibracji został odrzucony, ponieważ jego klucz tożsamości wejść nie zgadzał się z wysłanym zamrożonym zrzutem konfiguracji/zbioru danych. Uruchom kalibrację ponownie dla bieżących wejść.',
+    missingIdentityKeyError:
+      'Wynik kalibracji został odrzucony, ponieważ odpowiedź wątku roboczego nie zawierała wymaganego klucza tożsamości wejść. Uruchom kalibrację ponownie, aby uzyskać zweryfikowany raport.',
+    unexpectedWorkerCancelError:
+      'Wątek roboczy kalibracji nieoczekiwanie anulował zadanie przed zakończeniem. Kliknij „Ponów kalibrację”, aby uruchomić ponownie.',
+    retryCalibrationBtn: 'Ponów kalibrację',
+    bindingSectionTitle: 'Powiązanie z rewizją własnego materiału elektrody i próbką',
+    bindingRevisionLabel: 'Powiązana rewizja własnej anody',
+    bindingUnboundOption: 'Brak (materiał wbudowany lub zbiór niepowiązany)',
+    bindingActiveTag: 'aktywna',
+    bindingArchivedTag: 'zarchiwizowana',
+    bindActiveCustomBtn: 'Powiąż aktywną własną anodę',
+    clearBindingBtn: 'Usuń powiązanie',
+    sampleCodeLabel: 'Kod próbki',
+    sampleCodePlaceholder: 'np. AP-700-A1',
+    batchIdLabel: 'ID partii / serii',
+    batchIdPlaceholder: 'np. B2026-04',
+    matchExactBadge: 'Zgodna rewizja własnego materiału',
+    matchRevisionMismatchBadge: 'Inna rewizja własnego materiału',
+    matchProfileMismatchBadge: 'Aktywny inny profil własny',
+    matchBuiltinMismatchBadge: 'Aktywna anoda wbudowana (zbiór powiązany z własną)',
+    mismatchRevisionDetailPrefix: 'Zbiór danych jest powiązany z',
+    mismatchProfileDetailPrefix: 'Zbiór danych jest powiązany z profilem własnym',
+    mismatchBuiltinDetailPrefix: 'Zbiór danych jest powiązany z własną anodą',
+    mismatchActiveSuffix: 'natomiast aktywny reaktor używa',
+    mismatchApplicabilityHint:
+      'Kalibracja lub ocena dla innej rewizji elektrody stanowi ekstrapolację poza powiązaną rewizję materiału.',
+    domainMaterialViolationPrefix: 'Niezgodność materiału / rewizji anody:',
+    domainMaterialViolationVs: 'wobec aktywnej',
+    reportCustomMaterialLabel: 'Własna anoda',
+    reportActiveAnodeLabel: 'Skalibrowana anoda',
+    reportDatasetBoundMaterialLabel: 'Anoda powiązana ze zbiorem',
+    noCustomLibraryHint:
+      'Utwórz lub wybierz własny profil anody w zakładce „Moje materiały”, aby powiązać lokalny zbiór danych z dokładną rewizją materiału, kodem próbki i partią.',
+  },
+};
+
+/**
+ * Immutable snapshot of the exact inputs dispatched to a calibration job (Issue #36 & #52).
  * Preserves provenance for export and prevents current-session inputs from being paired
  * with a stale report produced under different config, dataset, mapping, split, or tier.
  */
@@ -38,6 +368,7 @@ export interface CalibrationSourceSnapshot {
   readonly mapping: CsvColumnMapping | null;
   readonly splitStrategy: SplitStrategy;
   readonly tier: CalibrationTier;
+  readonly datasetMaterialBinding?: DatasetCustomMaterialBinding | null;
   readonly dispatchedAt: string;
 }
 
@@ -46,6 +377,7 @@ export interface ValidationSessionState {
   rawCsvText: string | null;
   csvMapping: CsvColumnMapping | null;
   csvMetadata: ObservationMetadata | null;
+  datasetMaterialBinding: DatasetCustomMaterialBinding | null;
   selectedBenchmark: PublishedLiteratureBenchmark | null;
   tier: CalibrationTier;
   splitStrategy: SplitStrategy;
@@ -62,6 +394,7 @@ export const INITIAL_VALIDATION_SESSION_STATE: ValidationSessionState = {
   rawCsvText: null,
   csvMapping: null,
   csvMetadata: null,
+  datasetMaterialBinding: null,
   selectedBenchmark: null,
   tier: 'tier_1a_whole_cell',
   splitStrategy: 'alternating_loads',
@@ -468,12 +801,20 @@ export function createValidationPreviewController(
 }
 
 // ============================================================================
-// Scoped Calibration Job Coordinator (Issue #36)
+// Scoped Calibration Job Coordinator (Issues #36 & #52)
 // ============================================================================
+
+export type CalibrationInvalidationReason =
+  | 'inputs_changed'
+  | 'user_cancelled'
+  | 'superseded'
+  | 'identity_mismatch'
+  | 'missing_identity_key';
 
 export type RunCalibrationFn = (
   options: {
     dataset: ObservationDataset;
+    baseConfig: SimulationConfig;
     tier: CalibrationTier;
     splitStrategy: SplitStrategy;
     autoDropJLimO2?: boolean;
@@ -493,13 +834,14 @@ export interface CalibrationDispatchParams {
   readonly splitGroups: readonly ReplicateGroup[];
   readonly tier: CalibrationTier;
   readonly autoDropJLimO2?: boolean;
+  readonly datasetMaterialBinding?: DatasetCustomMaterialBinding | null;
 }
 
 export interface CalibrationJobCoordinatorCallbacks {
   readonly onComplete: (report: CalibrationReport, snapshot: CalibrationSourceSnapshot) => void;
   readonly onError: (message: string) => void;
   readonly onProgress: (progress: CalibrationProgress) => void;
-  readonly onInvalidated?: () => void;
+  readonly onInvalidated?: (reason: CalibrationInvalidationReason, detail?: string) => void;
 }
 
 export interface CalibrationJobCoordinator {
@@ -507,16 +849,23 @@ export interface CalibrationJobCoordinator {
     params: CalibrationDispatchParams,
     callbacks: CalibrationJobCoordinatorCallbacks
   ) => CalibrationSourceSnapshot;
-  readonly invalidateIfInputChanged: (currentInputIdentityKey: string | null) => boolean;
-  readonly cancelActive: () => boolean;
+  readonly invalidateIfInputChanged: (
+    currentInputIdentityKey: string | null,
+    currentBinding?: DatasetCustomMaterialBinding | null
+  ) => boolean;
+  readonly cancelActive: (reason?: CalibrationInvalidationReason) => boolean;
   readonly isActive: () => boolean;
   readonly getActiveSnapshot: () => CalibrationSourceSnapshot | null;
 }
 
 /**
  * Binds every calibration dispatch to an immutable source snapshot + monotonic generation
- * counter so any edit to config, dataset, mapping, metadata, split, or tier cancels the
- * in-flight worker job immediately and drops superseded late replies (Issue #36).
+ * counter so:
+ * - The exact frozen `snapshot.baseConfig` is forwarded to the worker (#52).
+ * - Any edit to config, custom material revision, dataset, mapping, metadata, split, or tier
+ *   cancels the in-flight worker job immediately and drops superseded late replies (#36).
+ * - On `ok: true`, a present matching `report.inputIdentityKey` is REQUIRED; missing or mismatched
+ *   keys ALWAYS settle the caller cleanly via `onInvalidated` (or `onError` fallback) (#52).
  */
 export function createCalibrationJobCoordinator(
   runFn: RunCalibrationFn,
@@ -525,21 +874,26 @@ export function createCalibrationJobCoordinator(
   let generation = 0;
   let activeReqId: number | null = null;
   let activeSnapshot: CalibrationSourceSnapshot | null = null;
-  let activeOnInvalidated: (() => void) | undefined;
+  let activeBindingKey: string = 'unbound';
+  let activeOnInvalidated:
+    | ((reason: CalibrationInvalidationReason, detail?: string) => void)
+    | undefined;
 
-  const cancelActive = (): boolean => {
+  const cancelActive = (reason: CalibrationInvalidationReason = 'user_cancelled'): boolean => {
     const hadActive = activeReqId !== null;
     generation += 1;
     if (activeReqId !== null) {
       const toCancel = activeReqId;
       activeReqId = null;
       activeSnapshot = null;
+      activeBindingKey = 'unbound';
       const notify = activeOnInvalidated;
       activeOnInvalidated = undefined;
       cancelFn(toCancel);
-      notify?.();
+      notify?.(reason);
     } else {
       activeSnapshot = null;
+      activeBindingKey = 'unbound';
       activeOnInvalidated = undefined;
     }
     return hadActive;
@@ -549,9 +903,10 @@ export function createCalibrationJobCoordinator(
     params: CalibrationDispatchParams,
     callbacks: CalibrationJobCoordinatorCallbacks
   ): CalibrationSourceSnapshot => {
-    cancelActive();
+    cancelActive('superseded');
     const dispatchGen = ++generation;
-    const configSignature = buildCalibrationConfigSignature(params.config);
+    const frozenBaseConfig = Object.freeze(cloneConfig(params.config));
+    const configSignature = buildCalibrationConfigSignature(frozenBaseConfig);
     const datasetIdentityKey = buildDatasetInputIdentity(
       params.dataset,
       params.mapping,
@@ -559,7 +914,7 @@ export function createCalibrationJobCoordinator(
       params.splitGroups
     );
     const inputIdentityKey = buildCalibrationInputIdentity({
-      config: params.config,
+      config: frozenBaseConfig,
       dataset: params.dataset,
       mapping: params.mapping,
       splitStrategy: params.splitStrategy,
@@ -567,12 +922,13 @@ export function createCalibrationJobCoordinator(
       tier: params.tier,
       autoDropJLimO2: params.autoDropJLimO2 ?? true,
     });
+    const binding = params.datasetMaterialBinding ? Object.freeze({ ...params.datasetMaterialBinding }) : null;
 
     const snapshot: CalibrationSourceSnapshot = Object.freeze({
       inputIdentityKey,
       configSignature,
       datasetIdentityKey,
-      baseConfig: cloneConfig(params.config),
+      baseConfig: frozenBaseConfig,
       dataset: params.dataset,
       mapping: params.mapping
         ? Object.freeze({
@@ -584,50 +940,88 @@ export function createCalibrationJobCoordinator(
         : null,
       splitStrategy: params.splitStrategy,
       tier: params.tier,
+      datasetMaterialBinding: binding,
       dispatchedAt: new Date().toISOString(),
     });
 
     activeSnapshot = snapshot;
+    activeBindingKey = buildDatasetMaterialBindingKey(binding);
     activeOnInvalidated = callbacks.onInvalidated;
     let settled = false;
+    let reqId: number | null = null;
 
     try {
-      const reqId = runFn(
+      reqId = runFn(
         {
           dataset: params.dataset,
+          baseConfig: cloneConfig(snapshot.baseConfig),
           tier: params.tier,
           splitStrategy: params.splitStrategy,
           autoDropJLimO2: params.autoDropJLimO2 ?? true,
         },
         (report) => {
-          if (generation !== dispatchGen || (activeReqId !== null && activeReqId !== reqId)) return;
-          settled = true;
-          // Reject mismatched late replies whose provenance disagrees with dispatched snapshot
           if (
-            report.ok &&
-            report.inputIdentityKey &&
-            report.inputIdentityKey !== snapshot.inputIdentityKey
+            generation !== dispatchGen ||
+            (activeReqId !== null && reqId !== null && activeReqId !== reqId)
           ) {
-            activeReqId = null;
-            activeSnapshot = null;
-            activeOnInvalidated = undefined;
             return;
           }
+          settled = true;
           activeReqId = null;
           activeSnapshot = null;
+          activeBindingKey = 'unbound';
           activeOnInvalidated = undefined;
+
+          // Require a present, exact-matching inputIdentityKey on every ok:true reply (#52)
+          if (report.ok) {
+            const hasKey =
+              typeof report.inputIdentityKey === 'string' &&
+              report.inputIdentityKey.trim().length > 0;
+            if (!hasKey) {
+              const detail =
+                'Calibration reply omitted required inputIdentityKey and was rejected.';
+              if (callbacks.onInvalidated) {
+                callbacks.onInvalidated('missing_identity_key', detail);
+              } else {
+                callbacks.onError(detail);
+              }
+              return;
+            }
+            if (report.inputIdentityKey !== snapshot.inputIdentityKey) {
+              const detail =
+                'Calibration reply inputIdentityKey did not match dispatched frozen snapshot.';
+              if (callbacks.onInvalidated) {
+                callbacks.onInvalidated('identity_mismatch', detail);
+              } else {
+                callbacks.onError(detail);
+              }
+              return;
+            }
+          }
+
           callbacks.onComplete(report, snapshot);
         },
         (errMsg) => {
-          if (generation !== dispatchGen || (activeReqId !== null && activeReqId !== reqId)) return;
+          if (
+            generation !== dispatchGen ||
+            (activeReqId !== null && reqId !== null && activeReqId !== reqId)
+          ) {
+            return;
+          }
           settled = true;
           activeReqId = null;
           activeSnapshot = null;
+          activeBindingKey = 'unbound';
           activeOnInvalidated = undefined;
           callbacks.onError(errMsg);
         },
         (prog) => {
-          if (generation !== dispatchGen || (activeReqId !== null && activeReqId !== reqId)) return;
+          if (
+            generation !== dispatchGen ||
+            (activeReqId !== null && reqId !== null && activeReqId !== reqId)
+          ) {
+            return;
+          }
           callbacks.onProgress(prog);
         }
       );
@@ -639,6 +1033,7 @@ export function createCalibrationJobCoordinator(
     } catch (err) {
       activeReqId = null;
       activeSnapshot = null;
+      activeBindingKey = 'unbound';
       activeOnInvalidated = undefined;
       callbacks.onError(err instanceof Error ? err.message : String(err));
     }
@@ -646,10 +1041,17 @@ export function createCalibrationJobCoordinator(
     return snapshot;
   };
 
-  const invalidateIfInputChanged = (currentInputIdentityKey: string | null): boolean => {
+  const invalidateIfInputChanged = (
+    currentInputIdentityKey: string | null,
+    currentBinding?: DatasetCustomMaterialBinding | null
+  ): boolean => {
     if (activeReqId === null || activeSnapshot === null) return false;
-    if (activeSnapshot.inputIdentityKey === currentInputIdentityKey) return false;
-    return cancelActive();
+    const identityChanged = activeSnapshot.inputIdentityKey !== currentInputIdentityKey;
+    const bindingChanged =
+      currentBinding !== undefined &&
+      activeBindingKey !== buildDatasetMaterialBindingKey(currentBinding);
+    if (!identityChanged && !bindingChanged) return false;
+    return cancelActive('inputs_changed');
   };
 
   return {

@@ -352,6 +352,28 @@ export function mergeLiveConfigPatch(
   return candidate;
 }
 
+type ExperimentRecoveryState =
+  | {
+      phase: 'awaiting_load_ack';
+      epoch: number;
+      initReqId: number;
+      loadReqId: number;
+      targetSeekTimeS: number | null;
+      referenceReady: boolean;
+    }
+  | {
+      phase: 'awaiting_seek_ack';
+      epoch: number;
+      loadReqId: number;
+      seekReqId: number;
+      referenceReady: boolean;
+    }
+  | {
+      phase: 'failed';
+      epoch: number;
+      message: string;
+    };
+
 const WORKER_UNAVAILABLE_MESSAGE =
   'Simulation worker is unavailable after a fatal error. Restart the worker to recover.';
 
@@ -394,7 +416,10 @@ export interface SimulationController {
   expSeek: (targetTimeS: number) => void;
   expSetSpeed: (multiplier: number) => void;
   expSetInitialCondition: (condition: InoculumConditionId) => void;
-  expSetDuration: (days: ExperimentDurationDays) => void;
+  expSetDuration: (
+    days: ExperimentDurationDays,
+    options?: { futureInterventionsPolicy?: 'reject' | 'prune_future_interventions' }
+  ) => void;
   expReset: (options?: {
     syncFromLive?: boolean;
     initialCondition?: InoculumConditionId;
@@ -427,6 +452,7 @@ export interface SimulationController {
   runExperimentalCalibration: (
     options: {
       dataset: ObservationDataset;
+      baseConfig?: SimulationConfig;
       tier: CalibrationTier;
       splitStrategy: SplitStrategy;
       autoDropJLimO2?: boolean;
@@ -452,7 +478,8 @@ export function useSimulationWorker(
   const liveConfigRef = useRef<SimulationConfig>(cloneConfig(initialConfig));
   const liveConfigRevisionRef = useRef(1);
   const workerAcceptedLiveRevRef = useRef(0);
-  const restoreTargetExpReqIdRef = useRef<number | null>(null);
+  const recoveryStateRef = useRef<ExperimentRecoveryState | null>(null);
+  const referenceReadyForHealthRef = useRef(false);
   const nextRequestIdRef = useRef(1);
   const latestLiveReqIdRef = useRef(0);
   const inFlightLiveReqIdRef = useRef<number | null>(null);
@@ -538,7 +565,8 @@ export function useSimulationWorker(
       inFlightLiveReqIdRef.current = null;
       pendingLiveConfigRef.current = null;
       workerAcceptedLiveRevRef.current = 0;
-      restoreTargetExpReqIdRef.current = null;
+      recoveryStateRef.current = null;
+      referenceReadyForHealthRef.current = false;
       errorReqIdRef.current = nextRequestIdRef.current;
 
       setWorkerHealth('fatal');
@@ -718,6 +746,9 @@ export function useSimulationWorker(
       onPostFailure: (message: string, deadWorker: Worker, ep: number) => void
     ) => {
       const clearErrorIfScoped = (requestId: number) => {
+        if (recoveryStateRef.current?.phase === 'failed') {
+          return;
+        }
         if (
           errorReqIdRef.current !== null &&
           requestId > 0 &&
@@ -810,30 +841,110 @@ export function useSimulationWorker(
             setIsLiveUpdating(false);
             setReferenceStatus('ready');
             setReferenceError(null);
-            setWorkerHealth('healthy');
-            clearErrorIfScoped(msg.requestId);
+            referenceReadyForHealthRef.current = true;
+
+            const rec = recoveryStateRef.current;
+            if (rec && rec.epoch === epoch) {
+              if (rec.phase === 'awaiting_load_ack' || rec.phase === 'awaiting_seek_ack') {
+                rec.referenceReady = true;
+                // Do NOT mark workerHealth = 'healthy' until experiment restore ACK completes (#54)
+              } else {
+                setWorkerHealth('degraded');
+              }
+            } else {
+              setWorkerHealth('healthy');
+              clearErrorIfScoped(msg.requestId);
+            }
           }
         } else if (msg.type === 'experimentSnapshot') {
-          // Suppress intermediate blank t=0 init/pre-seek snapshots during worker recovery so
-          // experimentRef.current and UI never lose preserved history mid-recovery (Issue #32).
-          if (
-            restoreTargetExpReqIdRef.current !== null &&
-            msg.requestId > 0 &&
-            msg.requestId < restoreTargetExpReqIdRef.current
-          ) {
-            return;
+          const rec = recoveryStateRef.current;
+          if (rec && rec.epoch === epoch) {
+            if (rec.phase === 'failed') {
+              // Never overwrite preserved experimentRef after a failed recovery (#54)
+              return;
+            }
+            if (rec.phase === 'awaiting_load_ack') {
+              if (msg.requestId !== rec.loadReqId) {
+                // Suppress intermediate blank t=0 init snapshot mid-recovery
+                return;
+              }
+              if (rec.targetSeekTimeS !== null) {
+                // Stage 2: dispatch expSeek strictly AFTER expLoadProtocolManifest ACK (#54)
+                const seekReqId = nextRequestIdRef.current++;
+                recoveryStateRef.current = {
+                  phase: 'awaiting_seek_ack',
+                  epoch,
+                  loadReqId: rec.loadReqId,
+                  seekReqId,
+                  referenceReady: rec.referenceReady,
+                };
+                safePostToWorker(
+                  {
+                    type: 'expSeek',
+                    targetTimeS: rec.targetSeekTimeS,
+                    requestId: seekReqId,
+                  },
+                  worker,
+                  epoch
+                );
+                // Keep preserved experimentRef intact while awaiting seek ACK
+                return;
+              }
+              // No seek required (t=0 preserved experiment): validated recovery complete
+              recoveryStateRef.current = null;
+              if (msg.experiment.generation >= latestExpGenRef.current) {
+                latestExpGenRef.current = msg.experiment.generation;
+                experimentRef.current = msg.experiment;
+                setExperiment(msg.experiment);
+              }
+              if (
+                (rec.referenceReady || referenceReadyForHealthRef.current) &&
+                inFlightLiveReqIdRef.current === null &&
+                pendingLiveConfigRef.current === null
+              ) {
+                setWorkerHealth('healthy');
+              }
+              errorReqIdRef.current = null;
+              setError(null);
+              return;
+            }
+            if (rec.phase === 'awaiting_seek_ack') {
+              if (msg.requestId !== rec.seekReqId) {
+                return;
+              }
+              // Stage 2 seek ACK received: validated recovery complete
+              recoveryStateRef.current = null;
+              if (msg.experiment.generation >= latestExpGenRef.current) {
+                latestExpGenRef.current = msg.experiment.generation;
+                experimentRef.current = msg.experiment;
+                setExperiment(msg.experiment);
+              }
+              if (
+                (rec.referenceReady || referenceReadyForHealthRef.current) &&
+                inFlightLiveReqIdRef.current === null &&
+                pendingLiveConfigRef.current === null
+              ) {
+                setWorkerHealth('healthy');
+              }
+              errorReqIdRef.current = null;
+              setError(null);
+              return;
+            }
           }
-          if (
-            restoreTargetExpReqIdRef.current !== null &&
-            msg.requestId >= restoreTargetExpReqIdRef.current
-          ) {
-            restoreTargetExpReqIdRef.current = null;
-          }
+
           if (msg.experiment.generation < latestExpGenRef.current) return;
           latestExpGenRef.current = msg.experiment.generation;
           experimentRef.current = msg.experiment;
           setExperiment(msg.experiment);
           clearErrorIfScoped(msg.requestId);
+          if (
+            recoveryStateRef.current === null &&
+            referenceReadyForHealthRef.current &&
+            inFlightLiveReqIdRef.current === null &&
+            pendingLiveConfigRef.current === null
+          ) {
+            setWorkerHealth('healthy');
+          }
         } else if (msg.type === 'quickPairResult') {
           const entry = quickPairCallbacksRef.current.get(msg.requestId);
           if (entry) {
@@ -859,12 +970,28 @@ export function useSimulationWorker(
           const wasLiveReq = liveReqIdsRef.current.has(msg.requestId);
           liveReqIdsRef.current.delete(msg.requestId);
 
-          if (
-            restoreTargetExpReqIdRef.current !== null &&
-            msg.requestId > 0 &&
-            msg.requestId <= restoreTargetExpReqIdRef.current
-          ) {
-            restoreTargetExpReqIdRef.current = null;
+          let recoveryFailureMsg: string | null = null;
+          const rec = recoveryStateRef.current;
+          if (rec && rec.epoch === epoch) {
+            const isRecoveryLoadErr =
+              rec.phase === 'awaiting_load_ack' && msg.requestId === rec.loadReqId;
+            const isRecoverySeekErr =
+              rec.phase === 'awaiting_seek_ack' && msg.requestId === rec.seekReqId;
+            const isRecoveryInitErr =
+              rec.phase === 'awaiting_load_ack' && msg.requestId === rec.initReqId;
+            if (isRecoveryLoadErr || isRecoverySeekErr || isRecoveryInitErr) {
+              recoveryFailureMsg = isRecoveryLoadErr
+                ? `Experiment recovery failed (expLoadProtocolManifest rejected: ${msg.message}). Preserved experiment data was kept intact.`
+                : isRecoverySeekErr
+                  ? `Experiment recovery failed (expSeek failed: ${msg.message}). Preserved experiment data was kept intact.`
+                  : `Worker recovery initialization failed (${msg.message}). Preserved experiment data was kept intact.`;
+              recoveryStateRef.current = {
+                phase: 'failed',
+                epoch,
+                message: recoveryFailureMsg,
+              };
+              setWorkerHealth('degraded');
+            }
           }
 
           // Gate clearing inFlightLiveReqIdRef strictly on live requests so non-live errors
@@ -876,12 +1003,14 @@ export function useSimulationWorker(
           ) {
             inFlightLiveReqIdRef.current = null;
             if (!flushPendingLiveConfigIfReady()) {
+              referenceReadyForHealthRef.current = false;
               setIsLiveUpdating(false);
               setReferenceStatus('error');
               setReferenceError(msg.message);
               setWorkerHealth('degraded');
             }
           } else if (wasLiveReq && msg.requestId >= latestLiveReqIdRef.current) {
+            referenceReadyForHealthRef.current = false;
             setIsLiveUpdating(false);
             setReferenceStatus('error');
             setReferenceError(msg.message);
@@ -903,8 +1032,13 @@ export function useSimulationWorker(
             calibrationCallbacksRef.current.delete(msg.requestId);
             calEntry.onError?.(msg.message);
           }
-          errorReqIdRef.current = msg.requestId > 0 ? msg.requestId : nextRequestIdRef.current;
-          setError(msg.message);
+          if (recoveryFailureMsg !== null) {
+            errorReqIdRef.current = Number.POSITIVE_INFINITY;
+            setError(recoveryFailureMsg);
+          } else if (recoveryStateRef.current?.phase !== 'failed') {
+            errorReqIdRef.current = msg.requestId > 0 ? msg.requestId : nextRequestIdRef.current;
+            setError(msg.message);
+          }
         }
       };
 
@@ -933,11 +1067,20 @@ export function useSimulationWorker(
 
       const initReqId = nextRequestIdRef.current++;
       const loadReqId = hasPreservedExperiment ? nextRequestIdRef.current++ : null;
-      const seekReqId = needsSeek ? nextRequestIdRef.current++ : null;
 
-      // Arm recovery barrier BEFORE posting `init` so intermediate t=0 init/pre-seek snapshots
-      // never overwrite `experimentRef.current` or flash reset state mid-recovery!
-      restoreTargetExpReqIdRef.current = seekReqId ?? loadReqId;
+      // Stage recovery explicitly: await `expLoadProtocolManifest` ACK BEFORE sending `expSeek`,
+      // and keep `workerHealth !== 'healthy'` until validated restore finishes (#54).
+      recoveryStateRef.current =
+        hasPreservedExperiment && loadReqId !== null
+          ? {
+              phase: 'awaiting_load_ack',
+              epoch,
+              initReqId,
+              loadReqId,
+              targetSeekTimeS: needsSeek ? activeExp.snapshot.state.timeS : null,
+              referenceReady: false,
+            }
+          : null;
       latestLiveReqIdRef.current = initReqId;
       inFlightLiveReqIdRef.current = initReqId;
       liveReqIdsRef.current.add(initReqId);
@@ -955,7 +1098,7 @@ export function useSimulationWorker(
       if (!postedInit) return;
 
       // On recovery restart, deterministically restore any non-idle or diverged Band 2 run
-      // instead of silently discarding experiment history or interventions!
+      // by sending `expLoadProtocolManifest` FIRST; `expSeek` is dispatched ONLY upon ACK!
       if (hasPreservedExperiment && loadReqId !== null) {
         const backupManifest = buildProtocolManifest({
           kind: 'experiment_protocol',
@@ -969,20 +1112,13 @@ export function useSimulationWorker(
           stabilization: activeExp.stabilization,
           history: activeExp.history,
         });
-        const okLoad = postInitOrFlush({
+        postInitOrFlush({
           type: 'expLoadProtocolManifest',
           manifest: backupManifest,
           replayToEnd: false,
           autoPlay: false,
           requestId: loadReqId,
         });
-        if (okLoad && seekReqId !== null) {
-          postInitOrFlush({
-            type: 'expSeek',
-            targetTimeS: activeExp.snapshot.state.timeS,
-            requestId: seekReqId,
-          });
-        }
       }
     },
     [handleFatalWorkerError, safePostToWorker]
@@ -1014,7 +1150,8 @@ export function useSimulationWorker(
     inFlightLiveReqIdRef.current = null;
     pendingLiveConfigRef.current = null;
     workerAcceptedLiveRevRef.current = 0;
-    restoreTargetExpReqIdRef.current = null;
+    recoveryStateRef.current = null;
+    referenceReadyForHealthRef.current = false;
     errorReqIdRef.current = null;
     lastFatalErrorRef.current = null;
     liveConfigRef.current = cloneConfig(initialConfig);
@@ -1093,7 +1230,8 @@ export function useSimulationWorker(
     inFlightLiveReqIdRef.current = null;
     pendingLiveConfigRef.current = null;
     workerAcceptedLiveRevRef.current = 0;
-    restoreTargetExpReqIdRef.current = null;
+    recoveryStateRef.current = null;
+    referenceReadyForHealthRef.current = false;
     errorReqIdRef.current = null;
     lastFatalErrorRef.current = null;
 
@@ -1112,7 +1250,8 @@ export function useSimulationWorker(
     }
 
     workerRef.current = worker;
-    setWorkerHealth('healthy');
+    // Stay degraded until init (and any staged Band 2 restore ACK) completes cleanly (#54)
+    setWorkerHealth('degraded');
     setIsLiveUpdating(true);
     setReferenceStatus('updating');
     setReferenceError(null);
@@ -1150,7 +1289,11 @@ export function useSimulationWorker(
         setError(check.errors.join('; '));
         return;
       }
-      if (errorReqIdRef.current !== null && workerRef.current !== null) {
+      if (
+        errorReqIdRef.current !== null &&
+        workerRef.current !== null &&
+        recoveryStateRef.current?.phase !== 'failed'
+      ) {
         errorReqIdRef.current = null;
         setError(null);
       }
@@ -1178,7 +1321,11 @@ export function useSimulationWorker(
         setError(check.errors.join('; '));
         return;
       }
-      if (errorReqIdRef.current !== null && workerRef.current !== null) {
+      if (
+        errorReqIdRef.current !== null &&
+        workerRef.current !== null &&
+        recoveryStateRef.current?.phase !== 'failed'
+      ) {
         errorReqIdRef.current = null;
         setError(null);
       }
@@ -1230,37 +1377,56 @@ export function useSimulationWorker(
     );
   }, [flushPendingLiveConfigNow, safePostToWorker]);
 
+  const ensureExperimentReady = useCallback((): boolean => {
+    const rec = recoveryStateRef.current;
+    if (!rec) return true;
+    if (rec.phase === 'failed') {
+      setError(rec.message);
+      return false;
+    }
+    setError(
+      'Experiment recovery is still in progress; wait for restore completion before modifying the run.'
+    );
+    return false;
+  }, []);
+
   const expPlay = useCallback(() => {
+    if (!ensureExperimentReady()) return;
     post({ type: 'expPlay' });
-  }, [post]);
+  }, [ensureExperimentReady, post]);
 
   const expPause = useCallback(() => {
+    if (!ensureExperimentReady()) return;
     post({ type: 'expPause' });
-  }, [post]);
+  }, [ensureExperimentReady, post]);
 
   const expStep = useCallback(
     (dtSeconds: number) => {
+      if (!ensureExperimentReady()) return;
       post({ type: 'expStep', dtSeconds });
     },
-    [post]
+    [ensureExperimentReady, post]
   );
 
   const expSeek = useCallback(
     (targetTimeS: number) => {
+      if (!ensureExperimentReady()) return;
       post({ type: 'expSeek', targetTimeS });
     },
-    [post]
+    [ensureExperimentReady, post]
   );
 
   const expSetSpeed = useCallback(
     (multiplier: number) => {
+      if (!ensureExperimentReady()) return;
       post({ type: 'expSetSpeed', speedMultiplier: multiplier });
     },
-    [post]
+    [ensureExperimentReady, post]
   );
 
   const expSetInitialCondition = useCallback(
     (condition: InoculumConditionId) => {
+      if (!ensureExperimentReady()) return;
       if (!flushPendingLiveConfigNow()) return;
       post({
         type: 'expSetInitialCondition',
@@ -1268,14 +1434,24 @@ export function useSimulationWorker(
         expectedLiveConfigRevision: liveConfigRevisionRef.current,
       });
     },
-    [flushPendingLiveConfigNow, post]
+    [ensureExperimentReady, flushPendingLiveConfigNow, post]
   );
 
   const expSetDuration = useCallback(
-    (days: ExperimentDurationDays) => {
-      post({ type: 'expSetDuration', durationDays: days });
+    (
+      days: ExperimentDurationDays,
+      options?: { futureInterventionsPolicy?: 'reject' | 'prune_future_interventions' }
+    ) => {
+      if (!ensureExperimentReady()) return;
+      post({
+        type: 'expSetDuration',
+        durationDays: days,
+        ...(options?.futureInterventionsPolicy !== undefined
+          ? { futureInterventionsPolicy: options.futureInterventionsPolicy }
+          : {}),
+      });
     },
-    [post]
+    [ensureExperimentReady, post]
   );
 
   const expReset = useCallback(
@@ -1286,6 +1462,19 @@ export function useSimulationWorker(
       speedMultiplier?: number;
       autoPlay?: boolean;
     }) => {
+      const rec = recoveryStateRef.current;
+      // Block mid-recovery races while staged load/seek ACK is in flight (#54)
+      if (rec && rec.phase !== 'failed') {
+        ensureExperimentReady();
+        return;
+      }
+      // Explicit user reset intentionally starts a new Band 2 run and exits recovery-failed state
+      if (rec?.phase === 'failed') {
+        recoveryStateRef.current = null;
+        if (errorReqIdRef.current === Number.POSITIVE_INFINITY) {
+          errorReqIdRef.current = nextRequestIdRef.current;
+        }
+      }
       if (options?.syncFromLive) {
         if (!flushPendingLiveConfigNow()) return;
         post({
@@ -1297,14 +1486,15 @@ export function useSimulationWorker(
       }
       post({ type: 'expReset', ...options });
     },
-    [flushPendingLiveConfigNow, post]
+    [ensureExperimentReady, flushPendingLiveConfigNow, post]
   );
 
   const expReplayProtocol = useCallback(
     (options?: { autoPlay?: boolean }) => {
+      if (!ensureExperimentReady()) return;
       post({ type: 'expReplayProtocol', autoPlay: options?.autoPlay });
     },
-    [post]
+    [ensureExperimentReady, post]
   );
 
   const expLoadProtocolManifest = useCallback(
@@ -1312,6 +1502,19 @@ export function useSimulationWorker(
       manifest: ExperimentProtocolManifest,
       options?: { replayToEnd?: boolean; autoPlay?: boolean }
     ) => {
+      const rec = recoveryStateRef.current;
+      // Block mid-recovery races while staged load/seek ACK is in flight (#54)
+      if (rec && rec.phase !== 'failed') {
+        ensureExperimentReady();
+        return;
+      }
+      // Explicit user manifest load intentionally replaces Band 2 and exits recovery-failed state
+      if (rec?.phase === 'failed') {
+        recoveryStateRef.current = null;
+        if (errorReqIdRef.current === Number.POSITIVE_INFINITY) {
+          errorReqIdRef.current = nextRequestIdRef.current;
+        }
+      }
       post({
         type: 'expLoadProtocolManifest',
         manifest,
@@ -1319,11 +1522,12 @@ export function useSimulationWorker(
         autoPlay: options?.autoPlay,
       });
     },
-    [post]
+    [ensureExperimentReady, post]
   );
 
   const expApplyIntervention = useCallback(
     (label?: string) => {
+      if (!ensureExperimentReady()) return;
       if (!flushPendingLiveConfigNow()) return;
       post({
         type: 'expApplyIntervention',
@@ -1331,7 +1535,7 @@ export function useSimulationWorker(
         expectedLiveConfigRevision: liveConfigRevisionRef.current,
       });
     },
-    [flushPendingLiveConfigNow, post]
+    [ensureExperimentReady, flushPendingLiveConfigNow, post]
   );
 
   const runQuickPairCompare = useCallback(
@@ -1430,6 +1634,7 @@ export function useSimulationWorker(
     (
       options: {
         dataset: ObservationDataset;
+        baseConfig?: SimulationConfig;
         tier: CalibrationTier;
         splitStrategy: SplitStrategy;
         autoDropJLimO2?: boolean;
@@ -1494,9 +1699,8 @@ export function useSimulationWorker(
         } else if (msg.type === 'error') {
           failOnce(msg.message);
         } else if (msg.type === 'cancelled') {
-          settled = true;
-          calibrationCallbacksRef.current.delete(reqId);
-          terminateCalibrationWorker();
+          // Unexpected worker-side cancellation of the active job MUST settle caller UI cleanly (#52)
+          failOnce('Calibration job was cancelled unexpectedly by the compute worker.');
         }
       };
 
@@ -1514,7 +1718,8 @@ export function useSimulationWorker(
         type: 'runExperimentalCalibration',
         jobId: reqId,
         dataset: options.dataset,
-        baseConfig: cloneConfig(liveConfigRef.current),
+        // Dispatch the exact frozen snapshot baseConfig when supplied (prevents config-drift races, #52)
+        baseConfig: cloneConfig(options.baseConfig ?? liveConfigRef.current),
         tier: options.tier,
         splitStrategy: options.splitStrategy,
         autoDropJLimO2: options.autoDropJLimO2,

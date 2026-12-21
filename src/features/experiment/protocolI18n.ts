@@ -29,6 +29,14 @@ export interface ProtocolI18nDictionary {
   readonly scopeToggleHide: string;
   readonly loadedBand2Notice: string;
   readonly appliedLiveNotice: string;
+  readonly durationShortenConfirmTitle: string;
+  readonly durationShortenConfirmLead: string;
+  readonly durationShortenConfirmReproNote: string;
+  readonly durationShortenConfirmBtn: string;
+  readonly durationShortenCancelBtn: string;
+  readonly durationShortenPrunedPrefix: string;
+  readonly durationShortenPrunedSuffix: string;
+  readonly durationShortenTooltipHint: string;
 }
 
 export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
@@ -66,6 +74,17 @@ export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
     loadedBand2Notice:
       'Protocol loaded into Band 2 at t = 0 (Band 1 Live Lab settings left untouched).',
     appliedLiveNotice: 'Initial protocol settings applied to Band 1 Live Lab.',
+    durationShortenConfirmTitle: 'Shortening duration will prune later interventions',
+    durationShortenConfirmLead:
+      'The following logged operating interventions occur after the selected horizon and cannot remain in a valid protocol manifest:',
+    durationShortenConfirmReproNote:
+      'Confirming will remove these later interventions and deterministically replay the experiment to the shortened end so exported and backup manifests stay valid.',
+    durationShortenConfirmBtn: 'Prune later interventions & shorten',
+    durationShortenCancelBtn: 'Keep current duration',
+    durationShortenPrunedPrefix: 'Duration shortened with explicit pruning of',
+    durationShortenPrunedSuffix: 'later intervention(s); protocol manifest remains valid.',
+    durationShortenTooltipHint:
+      'Requires confirming pruning of logged interventions scheduled past this duration.',
   },
   pl: {
     replayProtocol: 'Odtwórz protokół',
@@ -101,5 +120,16 @@ export const PROTOCOL_I18N: Readonly<Record<Locale, ProtocolI18nDictionary>> = {
     loadedBand2Notice:
       'Protokół załadowany do Pasma 2 w t = 0 (ustawienia Live Lab w Paśmie 1 bez zmian).',
     appliedLiveNotice: 'Początkowe ustawienia protokołu zastosowane w Paśmie 1 (Live Lab).',
+    durationShortenConfirmTitle: 'Skrócenie czasu trwania usunie późniejsze interwencje',
+    durationShortenConfirmLead:
+      'Następujące zapisane interwencje operacyjne występują po wybranym horyzoncie i nie mogą pozostać w poprawnym manifeście protokołu:',
+    durationShortenConfirmReproNote:
+      'Potwierdzenie usunie te późniejsze interwencje i deterministycznie odtworzy eksperyment do skróconego końca, aby eksportowane i zapasowe manifesty pozostały poprawne.',
+    durationShortenConfirmBtn: 'Usuń późniejsze interwencje i skróć',
+    durationShortenCancelBtn: 'Zachowaj obecny czas trwania',
+    durationShortenPrunedPrefix: 'Skrócono czas trwania z jawnym usunięciem',
+    durationShortenPrunedSuffix: 'późniejszych interwencji; manifest protokołu pozostaje poprawny.',
+    durationShortenTooltipHint:
+      'Wymaga potwierdzenia usunięcia zapisanych interwencji zaplanowanych po tym czasie trwania.',
   },
 };
