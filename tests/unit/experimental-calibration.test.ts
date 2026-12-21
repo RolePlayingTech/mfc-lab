@@ -1760,4 +1760,58 @@ describe('Wave 1 Science Hardening (#6 SI prefixes, #36, #39, #40, published ben
       }
     }
   });
+
+  it('#9 P2: flags bare CE column as UNIT_AMBIGUOUS while accepting explicit percent and fraction CE columns cleanly', () => {
+    const bareInferred = inferCsvColumnMapping(['R_ohm', 'V_mV', 'CE']);
+    expect(bareInferred.ceColumn).toBe('CE');
+    expect(bareInferred.ceUnit).toBeUndefined();
+    expect(bareInferred.ambiguousUnitColumns).toContain('CE');
+
+    const bareMeta: ObservationMetadata = {
+      datasetId: 'bare-ce-test',
+      schemaVersion: 1,
+      title: 'Bare CE Ambiguity Test',
+      kind: 'polarization',
+      provenance: 'user_local_experimental',
+      privacyScope: 'local_only',
+      topology: 'air-cathode-mfc',
+      areaBasis: 'anode_projected',
+      anodeAreaM2: 0.0025,
+      cathodeAreaM2: 0.0025,
+      volumeM3: 0.0005,
+      referenceElectrode: 'none',
+    };
+    const bareCsv = ['R_ohm,V_mV,CE', '1000,450,35', '500,380,32'].join('\n');
+    const bareParsed = parseObservationCsv(bareCsv, bareInferred, bareMeta);
+    expect(bareParsed.accepted).toBe(false);
+    expect(bareParsed.issues.some((i) => i.code === 'UNIT_AMBIGUOUS' && i.column === 'CE')).toBe(
+      true
+    );
+
+    // Explicit percent column infers & parses cleanly
+    const pctInferred = inferCsvColumnMapping(['R_ohm', 'V_mV', 'CE (%)']);
+    expect(pctInferred.ceColumn).toBe('CE (%)');
+    expect(pctInferred.ceUnit).toBe('percent');
+    expect(pctInferred.ambiguousUnitColumns ?? []).not.toContain('CE (%)');
+    const pctParsed = parseObservationCsv(
+      ['R_ohm,V_mV,CE (%)', '1000,450,35', '500,380,32'].join('\n'),
+      pctInferred,
+      bareMeta
+    );
+    expect(pctParsed.accepted).toBe(true);
+    expect(pctParsed.canonicalPoints[0].coulombicEfficiencyFrac).toBeCloseTo(0.35, 9);
+
+    // Explicit fraction column infers & parses cleanly
+    const fracInferred = inferCsvColumnMapping(['R_ohm', 'V_mV', 'CE_fraction']);
+    expect(fracInferred.ceColumn).toBe('CE_fraction');
+    expect(fracInferred.ceUnit).toBe('fraction');
+    expect(fracInferred.ambiguousUnitColumns ?? []).not.toContain('CE_fraction');
+    const fracParsed = parseObservationCsv(
+      ['R_ohm,V_mV,CE_fraction', '1000,450,0.35', '500,380,0.32'].join('\n'),
+      fracInferred,
+      bareMeta
+    );
+    expect(fracParsed.accepted).toBe(true);
+    expect(fracParsed.canonicalPoints[0].coulombicEfficiencyFrac).toBeCloseTo(0.35, 9);
+  });
 });

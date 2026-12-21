@@ -325,7 +325,23 @@ export interface DerivedOhmicBreakdown {
 export interface LossBreakdown {
   reversibleVoltageV: number;
   terminalVoltageV: number;
+  /**
+   * Total anode polarization drop [V] (equals pure `anodeBvActivationLossV` in L1,
+   * and composite `anodeTotalOverpotentialV` in L2 for 4-term Kirchhoff ledger compatibility;
+   * inspect `anodeBvActivationLossV`, `anodePorousMatrixOhmicLossV`, `anodePorousIonicLossV`,
+   * and `anodePoreConcentrationLossV` for the explicit L2 porous-anode decomposition).
+   */
   anodeActivationLossV: number;
+  /** Total anode overpotential E_an,op - E_an,eq [V] (equals anodeBvActivationLossV in L1; sum of 4 porous sub-losses in L2). */
+  anodeTotalOverpotentialV: number;
+  /** Pure Butler-Volmer kinetic activation overpotential evaluated at bulk substrate [V]. */
+  anodeBvActivationLossV: number;
+  /** L2 porous solid-matrix Joule ohmic loss P_Joule,s / I [V] (0 in L0/L1). */
+  anodePorousMatrixOhmicLossV: number;
+  /** L2 porous electrolyte ionic Joule loss P_Joule,l / I [V] (0 in L0/L1). */
+  anodePorousIonicLossV: number;
+  /** L2 pore substrate depletion concentration loss (Nernst shift + local Monod penalty vs S_bulk) [V] (0 in L0/L1). */
+  anodePoreConcentrationLossV: number;
   cathodeActivationLossV: number;
   ohmicLossV: number;
   concentrationLossV: number;
@@ -420,8 +436,20 @@ export interface CircuitOutputs {
   volumetricPowerDensityWPerM3: number;
   codUptakeRateKgPerM3S: number;
   electronSupplyBoundA: number;
+  /** Pure combined Butler-Volmer kinetic activation loss (`anodeBvActivationLossV + cathodeActivationLossV`) [V], distinct from legacy 4-term `anodeActivationLossV` (= `anodeTotalOverpotentialV` in L2). */
   activationLossV: number;
+  /** Total anode polarization drop [V] (pure BV in L1; composite `anodeTotalOverpotentialV` in L2 for backward compatibility). */
   anodeActivationLossV: number;
+  /** Total anode overpotential E_an,op - E_an,eq [V] (equals `anodeBvActivationLossV` in L1; sum of the 4 L2 sub-losses in L2). */
+  anodeTotalOverpotentialV: number;
+  /** Pure Butler-Volmer kinetic activation overpotential at bulk substrate [V]. */
+  anodeBvActivationLossV: number;
+  /** L2 porous solid-matrix Joule ohmic loss P_Joule,s / I [V] (0 in L0/L1). */
+  anodePorousMatrixOhmicLossV: number;
+  /** L2 porous electrolyte ionic Joule loss P_Joule,l / I [V] (0 in L0/L1). */
+  anodePorousIonicLossV: number;
+  /** L2 pore substrate depletion concentration loss (Nernst shift + local Monod penalty vs S_bulk) [V] (0 in L0/L1). */
+  anodePoreConcentrationLossV: number;
   cathodeActivationLossV: number;
   ohmicLossV: number;
   concentrationLossV: number;

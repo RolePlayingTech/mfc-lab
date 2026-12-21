@@ -75,6 +75,13 @@ export const PHYSICAL_CONSTANTS = {
   BIOFILM_MULTILAYER_I0_FACTOR: 18.0,
 } as const;
 
+/**
+ * L2 porous-anode projected-area maximum aerobic heterotrophic O2 scavenging capacity
+ * [mol O₂/(m²·s)] (illustrative; distributed conservatively across anode thickness via w(x)
+ * with ∫ w(x) dx = 1, and scaled by organism aerobicHeterotrophFraction and substrate compatibility).
+ */
+export const L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S = 1.6e-7;
+
 export interface SubstrateThermodynamicsEntry {
   readonly id: SubstrateType;
   readonly reaction: string;
@@ -260,6 +267,11 @@ export const ELECTROCHEMISTRY_PROVENANCE = {
     rangeKgPerM3: [30, 50] as const,
     status: 'literature_range' as const,
     source: 'Marcus et al., Biotechnol Bioeng 2007, 98:1171-1182 (anodic electrogenic biofilm density)',
+  },
+  l2PorousO2Scavenging: {
+    valueMolPerM2S: L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S,
+    status: 'illustrative' as const,
+    source: 'MFC Lab L2 porous-anode outer-pore aerobic O2 scavenging scale (illustrative, pending calibration)',
   },
 } as const;
 

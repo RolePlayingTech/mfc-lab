@@ -25,11 +25,13 @@
  */
 
 import {
+  CUSTOM_ANODE_SOLVER_PARAM_KEYS,
   CUSTOM_ANODE_THICKNESS_MAX_M,
   CUSTOM_ANODE_THICKNESS_MIN_M,
   type CustomAnodeProfileDraft,
   type CustomAnodeProfileRevision,
   type CustomAnodeQuantity,
+  type CustomAnodeSolverParamKey,
   type CustomAnodeThicknessBasis,
   type CustomInheritedParameterDisclosure,
   isCustomAnodeId,
@@ -89,7 +91,7 @@ export interface AnodeMaterialRecord {
   readonly areaSpecificResistanceOhmM2: ProvenancedQuantity<'Ω·m²'>;
   /** Apparent projected-area anodic exchange current density i_0,a [A/m²] at 25 °C, pH 7. */
   readonly exchangeCurrentDensityApm2: ProvenancedQuantity<'A/m²'>;
-  /** Apparent anodic transfer coefficient α_a [1] (n_rds = 1 convention; metadata in current L1). */
+  /** Apparent anodic transfer coefficient α_a [1] (active asymmetric n_rds = 1 Butler-Volmer in L1 & L2). */
   readonly transferCoefficientAlpha: ProvenancedQuantity<'1'>;
   /** Reference material cost estimate [USD/m²]. */
   readonly costPerSquareMeterUsd: ProvenancedQuantity<'USD/m²'>;
@@ -324,8 +326,8 @@ function makeAnodeRecord(r: RawAnodeInput): AnodeMaterialRecord {
   const impliedTafel = deriveTafelSlopeMvPerDecade(r.alpha, 298.15);
   const tafelNote =
     Math.abs(impliedTafel - r.rawTafelMvDec) > 3
-      ? `Upstream MESS-Materials stored α=${r.alpha} (n_rds=1 implies ${impliedTafel.toFixed(1)} mV/dec at 25 °C) alongside inconsistent Tafel slope ${r.rawTafelMvDec} mV/dec. Only α is kept as metadata; current L1 uses symmetric BV.`
-      : `n_rds=1 implies ${impliedTafel.toFixed(1)} mV/dec at 25 °C; metadata in current symmetric L1 BV.`;
+      ? `Upstream MESS-Materials stored α=${r.alpha} (n_rds=1 implies ${impliedTafel.toFixed(1)} mV/dec at 25 °C) alongside inconsistent Tafel slope ${r.rawTafelMvDec} mV/dec. Only α is retained and actively evaluated by asymmetric n_rds=1 Butler-Volmer in L1 and L2 (reducing to symmetric sinh only when α = 0.5).`
+      : `Active asymmetric n_rds=1 Butler-Volmer parameter in L1 and L2 (implies ${impliedTafel.toFixed(1)} mV/dec at 25 °C; reduces to symmetric sinh when α = 0.5).`;
 
   return {
     id: r.id,
@@ -870,7 +872,7 @@ export const ANODE_MATERIALS: readonly AnodeMaterialRecord[] = [
     color: '#221a14',
     notes:
       'Pyrolised biomass — carbon-negative anode option. Lower conductivity than synthetic carbons but cheap and locally producible; ideal for distributed wastewater applications.',
-    reference: 'Huggins et al., Bioresour Technol 2014 (10.1016/j.biortech.2013.12.058)',
+    reference: 'Huggins et al., Bioresour Technol 2014, 157:114-119 (10.1016/j.biortech.2014.01.058)',
   }),
   makeAnodeRecord({
     id: 'pedot-pss',
@@ -891,9 +893,13 @@ export const ANODE_MATERIALS: readonly AnodeMaterialRecord[] = [
     peakPowerMWm2: 178,
     color: '#0a1a2e',
     notes:
-      'Conductive polymer (PEDOT:PSS) film coated on a carbon-cloth current collector. Soft, biocompatible, tunable redox window; lower BET than carbon scaffolds — pair with a porous substrate.',
-    reference: 'Zhao et al., RSC Adv 2017 (10.1039/C7RA12005B)',
-    warnings: ['Hydrolysis above 60 °C — stay below for long-term stability.'],
+      'Conductive polymer (PEDOT:PSS) film coated on a carbon-cloth current collector. Soft, biocompatible, tunable redox window; lower BET than carbon scaffolds — pair with a porous substrate. Primary RSC citation unverified (upstream messai.io mirror only).',
+    reference:
+      'Zhao et al., RSC Adv 2017 (10.1039/C7RA12005B — unverified in primary RSC indexing; upstream messai.io mirror only)',
+    warnings: [
+      'Hydrolysis above 60 °C — stay below for long-term stability.',
+      'Primary citation (10.1039/C7RA12005B) unverified in primary RSC indexing (upstream messai.io mirror only).',
+    ],
   }),
   makeAnodeRecord({
     id: 'pani-cnt-sponge',
@@ -914,8 +920,9 @@ export const ANODE_MATERIALS: readonly AnodeMaterialRecord[] = [
     peakPowerMWm2: 7549,
     color: '#1c2030',
     notes:
-      'Polyaniline shell on a CNT-sponge core via pore-matching core-shell assembly. High reported lab-scale peak power with pure Geobacter; upstream DOI pending verification.',
-    reference: 'PANI@CNT sponge (Geobacter), 7549 mW/m² — DOI pending',
+      'Polyaniline shell on a CNT-sponge core via pore-matching core-shell assembly (Small 2023, 7549.4 ± 27.6 mW/m², CE 91.7% in pure Geobacter lab cell). Catalog kinetic and BET parameters remain explicitly illustrative.',
+    reference:
+      'Small 2023 — Pore-Matched Sponge for Microorganisms Pushes Electron Extraction Limit in Microbial Fuel Cells (10.1002/smll.202304754)',
   }),
   makeAnodeRecord({
     id: 'pda-fe3o4-cf',
@@ -1335,12 +1342,14 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     orrElectronPathway: 'mixed_2_4',
     referenceLoadingMgPerCm2: 3.0,
     loadingStatus: 'illustrative',
-    loadingSource: 'Roche et al., Bioelectrochemistry 2010 (illustrative coated MnO₂ loading)',
+    loadingSource:
+      'Roche, Katuri & Scott, J Appl Electrochem 2010, 40:13-21 (10.1007/s10800-009-9957-4; illustrative coated MnO₂ loading)',
     validLoadingRangeMgPerCm2: [0.5, 10.0],
     utilizationHalfLoadingMgPerCm2: {
       value: 1.0,
       range: [0.4, 2.0],
-      source: 'MFC Lab P1 blueprint §2.2 (Roche et al., Bioelectrochemistry 2010 context)',
+      source:
+        'MFC Lab P1 blueprint §2.2 (Roche, Katuri & Scott, J Appl Electrochem 2010, 40:13-21, 10.1007/s10800-009-9957-4 context)',
       note: 'Illustrative non-PGM utilization curve; formulation-specific loading data pending Issue #9.',
     },
     rawBetM2PerG: 80,
@@ -1356,7 +1365,7 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     color: '#4a2e0c',
     notes:
       'Earth-abundant manganese-oxide ORR catalyst. Activity depends strongly on crystallographic phase (α/β/γ-MnO₂) and conductive carbon additive.',
-    reference: 'Roche et al., Bioelectrochemistry 2010',
+    reference: 'Roche, Katuri & Scott, J Appl Electrochem 2010, 40:13-21 (10.1007/s10800-009-9957-4)',
   }),
   makeCathodeRecord({
     id: 'activated-carbon',
@@ -1937,9 +1946,9 @@ export const ANODE_SURFACE_TREATMENTS: readonly AnodeSurfaceTreatmentRecord[] = 
 ] as const;
 
 /**
- * Cathode-scoped binder/GDL treatments preserved as separate catalogue metadata so
- * `validateConfig` rejects accidental anode application (Issue #1 D2) and Issue #5
- * consumes them solely on the cathode catalyst/GDL layer.
+ * Cathode-scoped binder/GDL treatments preserved as separate informational catalogue metadata so
+ * `validateConfig` rejects accidental anode application (Issue #1 D2). These records are not
+ * coupled directly into L1/L2 solver equations; quantitative GDL physics lives in `GDL_CATALOG`.
  */
 export const CATHODE_LAYER_TREATMENTS: readonly CathodeLayerTreatmentRecord[] = [
   {
@@ -1973,7 +1982,8 @@ export const CATHODE_LAYER_TREATMENTS: readonly CathodeLayerTreatmentRecord[] = 
     ),
     reference: 'MESS-Materials (CC BY 4.0)',
     license: MESS_MATERIALS_LIC,
-    deferredNote: 'Cathode layer metadata only in current L1; wired into cathode formulation in Issue #5.',
+    deferredNote:
+      'Informational cathode-layer binder metadata only (not wired into L1/L2 solver equations; cathode binder resistance is represented via cathode/GDL catalog ASR).',
   },
   {
     id: 'nafion-binder',
@@ -2006,7 +2016,8 @@ export const CATHODE_LAYER_TREATMENTS: readonly CathodeLayerTreatmentRecord[] = 
     ),
     reference: 'MESS-Materials (CC BY 4.0)',
     license: MESS_MATERIALS_LIC,
-    deferredNote: 'Cathode layer metadata only in current L1; wired into cathode formulation in Issue #5.',
+    deferredNote:
+      'Informational cathode-layer ionomer binder metadata only (not wired into L1/L2 solver equations; ionomer/catalyst resistance is represented via cathode/GDL catalog ASR).',
   },
   {
     id: 'gdl',
@@ -2033,13 +2044,14 @@ export const CATHODE_LAYER_TREATMENTS: readonly CathodeLayerTreatmentRecord[] = 
       1.0,
       [0.9, 1.0],
       'bio_interface',
-      'Air-side GDL component (modeled in GDL_CATALOG for Issue #5)',
+      'Air-side GDL component (represented quantitatively in GDL_CATALOG)',
       MESS_MATERIALS_SRC,
       MESS_MATERIALS_LIC
     ),
     reference: 'MESS-Materials (CC BY 4.0)',
     license: MESS_MATERIALS_LIC,
-    deferredNote: 'Superseded by typed GDL_CATALOG records for two-film GDL transport in Issue #5.',
+    deferredNote:
+      'Informational cathode-layer metadata only (unwired; superseded quantitatively by typed GDL_CATALOG records in two-film GDL transport).',
   },
   {
     id: 'waterproofing',
@@ -2072,7 +2084,8 @@ export const CATHODE_LAYER_TREATMENTS: readonly CathodeLayerTreatmentRecord[] = 
     ),
     reference: 'Cheng et al., Electrochem Commun 2006',
     license: MESS_MATERIALS_LIC,
-    deferredNote: 'Represented quantitatively by ptfe-4dl in GDL_CATALOG for Issue #5.',
+    deferredNote:
+      'Informational cathode-layer metadata only (unwired; represented quantitatively by ptfe-4dl in GDL_CATALOG).',
   },
 ] as const;
 
@@ -2463,7 +2476,7 @@ export const CATHODE_ASSEMBLY_PRESETS: readonly CathodeAssemblyPreset[] = [
     catalystLoadingMgPerCm2: 3.0,
     gdlId: 'ptfe-4dl',
     status: 'illustrative',
-    source: `Roche et al., Bioelectrochemistry 2010; ${CHENG_LOGAN_2006_GDL_SRC}`,
+    source: `Roche, Katuri & Scott, J Appl Electrochem 2010, 40:13-21 (10.1007/s10800-009-9957-4); ${CHENG_LOGAN_2006_GDL_SRC}`,
     license: 'CC-BY-4.0',
     notes: 'Earth-abundant MnO₂ catalyst paired with 4-layer PTFE carbon cloth GDL.',
   },
@@ -2567,13 +2580,13 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
           range: [0.93, 0.99],
           basis: 'membrane_ionic',
           conditions:
-            'Neutral-pH MFC electrolyte; bulk Na⁺-form Nafion conductivity 1.1 S/m (20 °C, λ ≈ 10) gives ≈1.7 Ω·cm² over 183 µm of the 45 Ω·cm² illustrative reference ASR',
+            'Neutral-pH MFC electrolyte; Na⁺-form Nafion 117 impedance spectroscopy at 98% RH (20 °C, λ ≈ 10) gives σ_bulk = 1.1 × 10⁻² S/cm = 1.1 S/m (≈1.7 Ω·cm² over 183 µm of the 45 Ω·cm² illustrative reference ASR; PFG-NMR Nernst–Einstein estimate is 2.0 S/m)',
           method: 'Derived: φ = 1 − (L_ref / σ_bulk,Na⁺) / ASR_ref (bulk path ∝ L, remainder held fixed)',
           status: 'illustrative',
           source:
-            'σ_bulk: Volkov, Chernyak, Gnezdilov & Skirda, Solid State Ionics 2021, 364:115627 (10.1016/j.ssi.2021.115627); ASR_ref: this catalogue (illustrative)',
+            'σ_bulk: Volkov, Chernyak, Gnezdilov & Skirda, Solid State Ionics 2021, 364:115627 (10.1016/j.ssi.2021.115627; Na⁺-form Nafion 117 impedance spectroscopy at 98% RH: 1.1 × 10⁻² S/cm = 1.1 S/m; PFG-NMR Nernst–Einstein: 2.0 S/m); ASR_ref: this catalogue (illustrative)',
           license: 'literature',
-          note: 'Bulk cation conduction through Nafion is only a few percent of the neutral-pH reference ASR, so thinning the membrane mainly increases O₂ crossover and barely lowers ionic resistance. Immersed membranes conduct better than at λ ≈ 10, so φ is a lower bound. Slade et al. (2002) acid-form data (φ ≈ 0.22) describe H⁺-form Nafion in 1 M H₂SO₄ and are not transferable.',
+          note: 'Bulk cation conduction through Nafion is only a few percent of the neutral-pH reference ASR, so thinning the membrane mainly increases O₂ crossover and barely lowers ionic resistance. Immersed membranes conduct better than at 98% RH (λ ≈ 10), so φ is a lower bound. Slade et al. (2002) acid-form data (φ ≈ 0.22) describe H⁺-form Nafion in 1 M H₂SO₄ and are not transferable.',
         },
       },
     },
@@ -2609,15 +2622,18 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
       license: 'CC-BY-4.0',
     },
     oxygenPermeabilityMPerS: {
-      value: 1.2e-6,
+      value: 0.94e-6,
       unit: 'm/s',
-      range: [6.0e-7, 2.5e-6],
+      range: [0.5e-6, 2.0e-6],
       basis: 'membrane_ionic',
-      conditions: 'Hydrated Ultrex CMI-7000 (~450 µm) dissolved-O₂ mass-transfer coefficient at 25 °C',
-      method: 'Two-chamber dissolved-oxygen permeability measurement',
-      status: 'literature_range',
-      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m)',
+      conditions:
+        'Hydrated Ultrex CMI-7000 (measured thickness 0.046 cm) dissolved-O₂ mass-transfer coefficient between deoxygenated and air-saturated chambers',
+      method:
+        'Two-chamber dissolved-oxygen permeation (DO probe); Kim et al. (2007) Table 1: k_O = 0.94 × 10⁻⁴ cm/s, D_O = 4.3 × 10⁻⁶ cm²/s, L = 0.046 cm',
+      status: 'measured',
+      source: 'Kim et al., ES&T 2007, 41(3):1004-1009 (10.1021/es062202m), Table 1',
       license: 'literature',
+      note: 'Corrected from previous 1.2 × 10⁻⁶ m/s (+27.7% inflation) to Kim et al. (2007) Table 1 measured k_O = 0.94 × 10⁻⁴ cm/s = 0.94 × 10⁻⁶ m/s (D_O = 4.3 × 10⁻⁶ cm²/s, L = 0.046 cm). Range is illustrative across MFC studies.',
     },
     costPerSquareMeterUsd: {
       value: 80,
@@ -3001,6 +3017,209 @@ function getBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): AnodeThi
 }
 
 /**
+ * Returns the canonical reference thickness L_ref [m] for a built-in catalog anode ID,
+ * or `null` if the ID is not a built-in anode. Single source of truth for custom-anode
+ * fallback thickness validation (#50).
+ */
+export function getBuiltInAnodeReferenceThicknessM(builtInId: string): number | null {
+  const rec = ANODE_BY_ID.get(builtInId);
+  if (!rec) return null;
+  return getBuiltInAnodeThicknessDomain(rec).referenceThicknessM;
+}
+
+export type CustomAnodeBasisParamKey = CustomAnodeSolverParamKey | 'betSpecificAreaM2PerG';
+
+/**
+ * Canonical allowed physical normalization / measurement bases per custom anode parameter (#50).
+ * Rejects incompatible bases (e.g. `BET_N2` or `ECSA` on `exchangeCurrentDensityApm2`, or
+ * `bulk_solid` on `effectiveSolidConductivitySPerM`) instead of silently overwriting `basis`.
+ */
+export const CANONICAL_CUSTOM_ANODE_ALLOWED_BASES: Readonly<
+  Record<CustomAnodeBasisParamKey, readonly string[]>
+> = Object.freeze({
+  exchangeCurrentDensityApm2: Object.freeze(['projected_area']),
+  transferCoefficientAlpha: Object.freeze(['kinetic_apparent']),
+  bioAccessibleAreaFactor: Object.freeze(['bio_accessible_ratio']),
+  areaSpecificResistanceOhmM2: Object.freeze(['projected_area']),
+  contactResistanceOhmM2: Object.freeze(['projected_area']),
+  porosity: Object.freeze(['porous_void_fraction']),
+  tortuosity: Object.freeze(['porous_void_fraction']),
+  volumetricSurfaceAreaM2PerM3: Object.freeze(['volumetric_electrode']),
+  effectiveSolidConductivitySPerM: Object.freeze(['effective_porous_wet']),
+  referenceThicknessM: Object.freeze([
+    'dry_nominal',
+    'wet_uncompressed',
+    'compressed_in_cell',
+  ]),
+  betSpecificAreaM2PerG: Object.freeze(['BET_N2']),
+});
+
+/**
+ * Returns true strictly when `basis` matches a canonical physical basis allowed for `key`.
+ */
+export function isAllowedCustomAnodeBasis(
+  key: CustomAnodeBasisParamKey,
+  basis: string
+): boolean {
+  if (typeof basis !== 'string') return false;
+  return CANONICAL_CUSTOM_ANODE_ALLOWED_BASES[key].includes(basis.trim());
+}
+
+export interface CustomAnodeResolverValidationResult {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+}
+
+const DEFAULT_CUSTOM_ANODE_REFERENCE_THICKNESS_M = 0.005;
+
+interface CustomAnodeThicknessResolution {
+  readonly refIsExplicit: boolean;
+  readonly refVal: number;
+  readonly fallbackRec: AnodeMaterialRecord | null;
+  readonly adjustableRangeM: readonly [number, number] | null;
+  readonly rangeError: string | null;
+}
+
+/**
+ * Single internal helper shared by `validateCustomAnodeResolverContract` and
+ * `resolveAnodeThicknessDomain` so validation and resolution can never diverge.
+ */
+function resolveCustomAnodeThicknessParams(
+  profile: CustomAnodeProfileRevision
+): CustomAnodeThicknessResolution {
+  const sp = profile.solverParameters;
+  const fallbackRec =
+    typeof profile.fallbackReferenceAnodeId === 'string' &&
+    ANODE_BY_ID.has(profile.fallbackReferenceAnodeId)
+      ? ANODE_BY_ID.get(profile.fallbackReferenceAnodeId)!
+      : null;
+  const fallbackDomain = fallbackRec ? getBuiltInAnodeThicknessDomain(fallbackRec) : null;
+  const refIsExplicit =
+    Boolean(sp.referenceThicknessM) &&
+    sp.referenceThicknessM.status !== 'unknown' &&
+    typeof sp.referenceThicknessM.value === 'number' &&
+    Number.isFinite(sp.referenceThicknessM.value);
+  const refVal = refIsExplicit
+    ? sp.referenceThicknessM.value!
+    : (fallbackDomain?.referenceThicknessM ?? DEFAULT_CUSTOM_ANODE_REFERENCE_THICKNESS_M);
+
+  if (sp.thicknessMode !== 'adjustable') {
+    return {
+      refIsExplicit,
+      refVal,
+      fallbackRec,
+      adjustableRangeM: null,
+      rangeError: null,
+    };
+  }
+
+  let range: readonly [number, number];
+  if (Array.isArray(sp.adjustableThicknessRangeM) && sp.adjustableThicknessRangeM.length === 2) {
+    const [rawLo, rawHi] = sp.adjustableThicknessRangeM;
+    if (
+      typeof rawLo !== 'number' ||
+      typeof rawHi !== 'number' ||
+      !Number.isFinite(rawLo) ||
+      !Number.isFinite(rawHi) ||
+      rawLo >= rawHi
+    ) {
+      return {
+        refIsExplicit,
+        refVal,
+        fallbackRec,
+        adjustableRangeM: null,
+        rangeError: `solverParameters.adjustableThicknessRangeM [${String(rawLo)}, ${String(rawHi)}] m must be a finite [min, max] range with min < max`,
+      };
+    }
+    range = [
+      Math.max(CUSTOM_ANODE_THICKNESS_MIN_M, rawLo),
+      Math.min(CUSTOM_ANODE_THICKNESS_MAX_M, rawHi),
+    ];
+    if (range[0] >= range[1]) {
+      return {
+        refIsExplicit,
+        refVal,
+        fallbackRec,
+        adjustableRangeM: range,
+        rangeError: `solverParameters.adjustableThicknessRangeM [${rawLo}, ${rawHi}] m does not overlap supported thickness bounds [${CUSTOM_ANODE_THICKNESS_MIN_M}, ${CUSTOM_ANODE_THICKNESS_MAX_M}] m`,
+      };
+    }
+  } else {
+    range = [CUSTOM_ANODE_THICKNESS_MIN_M, CUSTOM_ANODE_THICKNESS_MAX_M];
+  }
+
+  if (refVal < range[0] - 1e-12 || refVal > range[1] + 1e-12) {
+    const rangeError = refIsExplicit
+      ? `solverParameters.referenceThicknessM (${refVal} m, ${(refVal * 1000).toFixed(2)} mm) lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`
+      : fallbackRec
+        ? `solverParameters.referenceThicknessM is unknown and inherits ${refVal} m (${(refVal * 1000).toFixed(2)} mm) from fallback "${fallbackRec.id}", which lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`
+        : `solverParameters.referenceThicknessM is unknown and falls back to default ${refVal} m (${(refVal * 1000).toFixed(2)} mm) with no fallback reference anode, which lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`;
+    return {
+      refIsExplicit,
+      refVal,
+      fallbackRec,
+      adjustableRangeM: range,
+      rangeError,
+    };
+  }
+
+  return {
+    refIsExplicit,
+    refVal,
+    fallbackRec,
+    adjustableRangeM: range,
+    rangeError: null,
+  };
+}
+
+/**
+ * Validates resolver-level scientific integrity invariants on a CustomAnodeProfileRevision (#50):
+ * 1. Every solver quantity (and informational BET when present) must carry a canonical allowed
+ *    physical basis from `CANONICAL_CUSTOM_ANODE_ALLOWED_BASES` (never silently substituted).
+ * 2. When `thicknessMode === 'adjustable'`, the resolved reference thickness (explicit value,
+ *    inherited fallback reference thickness, or 5 mm default when no fallback anode is selected)
+ *    must lie inside the effective `adjustableThicknessRangeM` (never silently clamped to a value
+ *    contradicting the explicit or inherited reference).
+ */
+export function validateCustomAnodeResolverContract(
+  profile: CustomAnodeProfileRevision
+): CustomAnodeResolverValidationResult {
+  const errors: string[] = [];
+  if (!profile || typeof profile !== 'object' || !profile.solverParameters) {
+    return { valid: false, errors: ['customAnodeProfile.solverParameters is missing'] };
+  }
+  const sp = profile.solverParameters;
+  for (const key of CUSTOM_ANODE_SOLVER_PARAM_KEYS) {
+    const qty = sp[key];
+    if (!qty || typeof qty !== 'object') continue;
+    const basis = typeof qty.basis === 'string' ? qty.basis.trim() : '';
+    if (!isAllowedCustomAnodeBasis(key, basis)) {
+      const allowed = CANONICAL_CUSTOM_ANODE_ALLOWED_BASES[key].join(', ');
+      errors.push(
+        `solverParameters.${key}.basis "${String(qty.basis)}" is incompatible with canonical solver basis [${allowed}] (incompatible physical bases are rejected rather than silently reinterpreted)`
+      );
+    }
+  }
+
+  const betQty = profile.characterization?.betSpecificAreaM2PerG;
+  if (betQty && typeof betQty === 'object') {
+    const betBasis = typeof betQty.basis === 'string' ? betQty.basis.trim() : '';
+    if (!isAllowedCustomAnodeBasis('betSpecificAreaM2PerG', betBasis)) {
+      errors.push(
+        `characterization.betSpecificAreaM2PerG.basis "${String(betQty.basis)}" must be "BET_N2"`
+      );
+    }
+  }
+
+  const thicknessResolution = resolveCustomAnodeThicknessParams(profile);
+  if (thicknessResolution.rangeError) {
+    errors.push(thicknessResolution.rangeError);
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+/**
  * Single canonical resolver for anode material thickness domain (built-in or custom).
  * Used across `validateConfig`, `computePorousElectrodeGeometry`, `sweeps.ts`,
  * `analytics.ts`, `uncertainty.ts`, and UI controls (`AGENTS.md` §3).
@@ -3012,37 +3231,29 @@ export function resolveAnodeThicknessDomain(
   const id = typeof materialOrId === 'string' ? materialOrId : materialOrId.id;
   if (customProfile && customProfile.profileId === id) {
     const sp = customProfile.solverParameters;
-    const fallbackRec =
-      customProfile.fallbackReferenceAnodeId && ANODE_BY_ID.has(customProfile.fallbackReferenceAnodeId)
-        ? ANODE_BY_ID.get(customProfile.fallbackReferenceAnodeId)!
-        : null;
-    const fallbackDomain = fallbackRec ? getBuiltInAnodeThicknessDomain(fallbackRec) : null;
-    const refVal =
-      sp.referenceThicknessM.status !== 'unknown' && sp.referenceThicknessM.value !== null
-        ? sp.referenceThicknessM.value
-        : (fallbackDomain?.referenceThicknessM ?? 0.005);
+    const resolved = resolveCustomAnodeThicknessParams(customProfile);
     const basis = sp.thicknessBasis;
 
     if (sp.thicknessMode === 'fixed') {
       return {
-        referenceThicknessM: refVal,
+        referenceThicknessM: resolved.refVal,
         adjustable: false,
         adjustableRangeM: null,
         fixedState: basis,
         defaultState: basis,
-        basisNote: `Custom fixed thickness (${(refVal * 1000).toFixed(2)} mm, ${basis}).`,
+        basisNote: `Custom fixed thickness (${(resolved.refVal * 1000).toFixed(2)} mm, ${basis}).`,
       };
     }
 
-    const range: readonly [number, number] = sp.adjustableThicknessRangeM
-      ? [
-          Math.max(CUSTOM_ANODE_THICKNESS_MIN_M, sp.adjustableThicknessRangeM[0]),
-          Math.min(CUSTOM_ANODE_THICKNESS_MAX_M, sp.adjustableThicknessRangeM[1]),
-        ]
-      : [CUSTOM_ANODE_THICKNESS_MIN_M, CUSTOM_ANODE_THICKNESS_MAX_M];
+    if (resolved.rangeError || !resolved.adjustableRangeM) {
+      throw new Error(
+        `Custom anode "${customProfile.profileId}": ${resolved.rangeError ?? 'invalid adjustableThicknessRangeM'}`
+      );
+    }
 
+    const range = resolved.adjustableRangeM;
     return {
-      referenceThicknessM: Math.min(range[1], Math.max(range[0], refVal)),
+      referenceThicknessM: resolved.refVal,
       adjustable: true,
       adjustableRangeM: range,
       fixedState: null,
@@ -3059,6 +3270,7 @@ export function resolveAnodeThicknessDomain(
 }
 
 function projectCustomQuantityToCatalog<TUnit extends string>(
+  paramKey: CustomAnodeSolverParamKey,
   qty: CustomAnodeQuantity<TUnit>,
   fallback: ProvenancedQuantity<TUnit>,
   physicalBasis: QuantityPhysicalBasis,
@@ -3069,6 +3281,13 @@ function projectCustomQuantityToCatalog<TUnit extends string>(
   readonly inherited: boolean;
   readonly inheritedValue: number | null;
 } {
+  if (!isAllowedCustomAnodeBasis(paramKey, qty.basis)) {
+    const allowed = CANONICAL_CUSTOM_ANODE_ALLOWED_BASES[paramKey].join(', ');
+    throw new Error(
+      `Incompatible physical basis "${String(qty.basis)}" for custom anode parameter "${paramKey}" (expected [${allowed}]; never silently reinterpreted)`
+    );
+  }
+
   if (qty.status !== 'unknown' && qty.value !== null && Number.isFinite(qty.value)) {
     const status = mapCustomStatusToCatalogStatus(qty.status);
     const methodPrefix = qty.status === 'assumed' ? '[Assumed] ' : '';
@@ -3138,6 +3357,12 @@ export interface ResolvedAnodeMaterial {
 }
 
 function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): ResolvedAnodeMaterial {
+  const resolverCheck = validateCustomAnodeResolverContract(profile);
+  if (!resolverCheck.valid) {
+    throw new Error(
+      `Invalid custom anode resolver contract for "${profile.profileId}": ${resolverCheck.errors.join('; ')}`
+    );
+  }
   const sp = profile.solverParameters;
   const ch = profile.characterization;
   const fallbackRec =
@@ -3173,6 +3398,7 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
   const fallbackOrDefaultRec = fallbackRec ?? ANODE_MATERIALS[0];
 
   const i0Res = projectCustomQuantityToCatalog(
+    'exchangeCurrentDensityApm2',
     sp.exchangeCurrentDensityApm2,
     fallbackOrDefaultRec.exchangeCurrentDensityApm2,
     'projected_area',
@@ -3183,6 +3409,7 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
   }
 
   const alphaRes = projectCustomQuantityToCatalog(
+    'transferCoefficientAlpha',
     sp.transferCoefficientAlpha,
     fallbackOrDefaultRec.transferCoefficientAlpha,
     'kinetic_apparent',
@@ -3193,6 +3420,7 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
   }
 
   const bioRes = projectCustomQuantityToCatalog(
+    'bioAccessibleAreaFactor',
     sp.bioAccessibleAreaFactor,
     fallbackOrDefaultRec.bioAccessibleAreaFactor,
     'bio_accessible_ratio',
@@ -3203,6 +3431,7 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
   }
 
   const asrRes = projectCustomQuantityToCatalog(
+    'areaSpecificResistanceOhmM2',
     sp.areaSpecificResistanceOhmM2,
     fallbackOrDefaultRec.areaSpecificResistanceOhmM2,
     'projected_area',
@@ -3221,6 +3450,7 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
   }
 
   const porRes = projectCustomQuantityToCatalog(
+    'porosity',
     sp.porosity,
     fallbackOrDefaultRec.porosity,
     'porous_void_fraction',
@@ -3243,6 +3473,7 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
   }
 
   const volRes = projectCustomQuantityToCatalog(
+    'volumetricSurfaceAreaM2PerM3',
     sp.volumetricSurfaceAreaM2PerM3,
     fallbackOrDefaultRec.volumetricSurfaceAreaM2PerM3,
     'volumetric_electrode',
@@ -3256,6 +3487,7 @@ function buildResolvedCustomAnode(profile: CustomAnodeProfileRevision): Resolved
   }
 
   const sigmaRes = projectCustomQuantityToCatalog(
+    'effectiveSolidConductivitySPerM',
     sp.effectiveSolidConductivitySPerM,
     fallbackOrDefaultRec.effectivePorousConductivitySPerM,
     'effective_porous_wet',
@@ -3470,7 +3702,10 @@ export function hasAnodeMaterial(
 ): boolean {
   if (ANODE_BY_ID.has(id)) return true;
   if (customProfile && customProfile.profileId === id && isCustomAnodeId(id)) {
-    return validateCustomAnodeProfile(customProfile, { fidelity: 'L0', verifyContentHash: true }).valid;
+    return (
+      validateCustomAnodeProfile(customProfile, { fidelity: 'L0', verifyContentHash: true }).valid &&
+      validateCustomAnodeResolverContract(customProfile).valid
+    );
   }
   return false;
 }

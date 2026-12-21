@@ -1,23 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BUILT_IN_ANODE_MATERIAL_IDS } from '../../src/data/catalogs/customMaterials.ts';
+import {
+  BUILT_IN_ANODE_MATERIAL_IDS,
+  createCustomAnodeProfile,
+  makeCustomQuantity,
+  makeCustomUnknownQuantity,
+} from '../../src/data/catalogs/customMaterials.ts';
 import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
+  CANONICAL_CUSTOM_ANODE_ALLOWED_BASES,
   CATALOG_SCHEMA_VERSION,
   CATHODE_ASSEMBLY_PRESETS,
   CATHODE_CATALYST_FORMULATIONS,
   CATHODE_LAYER_TREATMENTS,
   GDL_CATALOG,
   getAnodeMaterial,
+  getBuiltInAnodeReferenceThicknessM,
+  getCathodeAssemblyPreset,
   getCathodeCatalyst,
   getGdl,
+  getMembraneMaterial,
+  hasAnodeMaterial,
   hasCathodeCatalyst,
   hasGdl,
+  isAllowedCustomAnodeBasis,
   MEMBRANE_MATERIALS,
+  resolveAnodeMaterial,
   resolveAnodeThicknessDomain,
   SURFACE_TREATMENTS,
+  validateCustomAnodeResolverContract,
 } from '../../src/data/catalogs/materials.ts';
-import { MICROBE_CATALOG } from '../../src/data/catalogs/microbes.ts';
+import { getMicrobe, MICROBE_CATALOG } from '../../src/data/catalogs/microbes.ts';
 import {
   deriveTafelSlopeMvPerDecade,
   type ExperimentParameterOverride,
@@ -39,6 +52,7 @@ import {
   createInitialState,
   evaluateCircuit,
   stepSimulation,
+  validateConfig,
 } from '../../src/simulation/engine.ts';
 import {
   parseImportedManifestConfig,
@@ -537,5 +551,332 @@ describe('Issue #3 — Manifest catalogSchemaVersion provenance & legacy backwar
     const resBad = parseImportedManifestConfig(badOverrideManifest, AIR_CATHODE_MFC_PRESET);
     expect(resBad.ok).toBe(false);
     expect(resBad.errors.some((e) => e.includes('outside validRange'))).toBe(true);
+  });
+});
+
+describe('Issues #56, #57 & #50 — Catalog citations, metadata honesty & custom anode resolver contract', () => {
+  it('#56: verifies corrected primary citations, DOIs, taxonomy, and physical values across materials & microbes', () => {
+    // 1. biochar DOI fixed to Huggins et al. (2014) 10.1016/j.biortech.2014.01.058 (not Arends 2013.12.058)
+    const biochar = getAnodeMaterial('biochar');
+    expect(biochar.reference).toContain('10.1016/j.biortech.2014.01.058');
+    expect(biochar.reference).not.toContain('10.1016/j.biortech.2013.12.058');
+
+    // 2. mno2 & air-mno2-4dl cite Roche, Katuri & Scott (2010) J. Appl. Electrochem. (10.1007/s10800-009-9957-4), never Bioelectrochemistry
+    const mno2 = getCathodeCatalyst('mno2');
+    const mno2Preset = getCathodeAssemblyPreset('air-mno2-4dl');
+    expect(mno2.reference).toContain('J Appl Electrochem 2010');
+    expect(mno2.reference).toContain('10.1007/s10800-009-9957-4');
+    expect(mno2.reference).not.toMatch(/Bioelectrochemistry/i);
+    expect(mno2.referenceLoadingMgPerCm2.source).toContain('10.1007/s10800-009-9957-4');
+    expect(mno2.referenceLoadingMgPerCm2.source).not.toMatch(/Bioelectrochemistry/i);
+    expect(mno2.utilizationHalfLoadingMgPerCm2.source).toContain('10.1007/s10800-009-9957-4');
+    expect(mno2.utilizationHalfLoadingMgPerCm2.source).not.toMatch(/Bioelectrochemistry/i);
+    expect(mno2Preset.source).toContain('J Appl Electrochem 2010');
+    expect(mno2Preset.source).toContain('10.1007/s10800-009-9957-4');
+    expect(mno2Preset.source).not.toMatch(/Bioelectrochemistry/i);
+
+    // 3. ultrex-cmi7000 oxygenPermeabilityMPerS === 0.94e-6 m/s (Kim et al. 2007 Table 1)
+    const ultrex = getMembraneMaterial('ultrex-cmi7000');
+    const nafion = getMembraneMaterial('nafion-117');
+    const ceramic = getMembraneMaterial('ceramic-terracotta');
+    expect(ultrex.oxygenPermeabilityMPerS.value).toBeCloseTo(0.94e-6, 12);
+    expect(ultrex.oxygenPermeabilityMPerS.status).toBe('measured');
+    expect(ultrex.oxygenPermeabilityMPerS.value!).toBeLessThan(nafion.oxygenPermeabilityMPerS.value!);
+    expect(nafion.oxygenPermeabilityMPerS.value!).toBeLessThan(ceramic.oxygenPermeabilityMPerS.value!);
+
+    // 4. shewanella_oneidensis_mr4 keeps stable ID, fixes taxonomy to Shewanella sp. MR-4 & cites Dollhopf 2000 / Tebo 1991
+    const mr4 = getMicrobe('shewanella_oneidensis_mr4');
+    expect(mr4.id).toBe('shewanella_oneidensis_mr4');
+    expect(mr4.scientificName).toBe('Shewanella sp. MR-4');
+    expect(mr4.strainIdentifier).toBe('MR-4');
+    expect(mr4.reference).toContain('10.1016/S0304-4203(00)00030-9');
+    expect(mr4.reference).toContain('Tebo');
+    expect(mr4.reference).not.toMatch(/Bretschger|MR-1/i);
+    expect(mr4.activityMultiplier.status).toBe('illustrative');
+    expect(mr4.maxSpecificGrowthRatePerS.status).toBe('unknown');
+
+    // 5. pani-cnt-sponge verified Small 2023 DOI (kinetics stay illustrative), nafion-117 Volkov 2021 locator, pedot-pss flagged unverified
+    const pani = getAnodeMaterial('pani-cnt-sponge');
+    expect(pani.reference).toContain('10.1002/smll.202304754');
+    expect(pani.reference).not.toMatch(/DOI pending/i);
+    expect(pani.exchangeCurrentDensityApm2.status).toBe('illustrative');
+    expect(pani.betSpecificAreaM2PerG.status).toBe('illustrative');
+
+    const phiSpec = nafion.thickness.scaling!.thicknessIndependentAsrFraction;
+    expect(phiSpec.source).toContain('10.1016/j.ssi.2021.115627');
+    expect(phiSpec.source).toContain('98% RH');
+    expect(phiSpec.source).toContain('1.1 S/m');
+
+    const pedot = getAnodeMaterial('pedot-pss');
+    expect(pedot.reference).toMatch(/unverified/i);
+    expect(pedot.reference).toMatch(/messai\.io/i);
+    expect(pedot.warnings.some((w) => /unverified/i.test(w))).toBe(true);
+  });
+
+  it('#57: removes stale symmetric-BV & Issue #5 metadata notes and quarantines dead microbe.ceBonus from manifest provenance', () => {
+    for (const anode of ANODE_MATERIALS) {
+      expect(anode.transferCoefficientAlpha.note ?? '').not.toMatch(/symmetric L1 BV|uses symmetric BV/i);
+      expect(anode.transferCoefficientAlpha.note ?? '').toMatch(/asymmetric n_rds=1/i);
+    }
+
+    for (const tr of CATHODE_LAYER_TREATMENTS) {
+      expect(tr.deferredNote).not.toMatch(/Issue #5/i);
+    }
+
+    for (const m of MICROBE_CATALOG) {
+      expect(m.ceBonus.contextOnly).toBe(true);
+      expect(m.ceBonus.note ?? '').toMatch(/deprecated|unwired|never read/i);
+    }
+
+    const prov = buildManifestCatalogProvenance(AIR_CATHODE_MFC_PRESET);
+    expect('ceBonus' in prov.microbe.keyStatuses).toBe(false);
+  });
+
+  it('#50: enforces canonical per-parameter allowed physical bases and rejects incompatible fallback thickness domains in materials.ts', () => {
+    expect(CANONICAL_CUSTOM_ANODE_ALLOWED_BASES.exchangeCurrentDensityApm2).toEqual(['projected_area']);
+    expect(isAllowedCustomAnodeBasis('exchangeCurrentDensityApm2', 'projected_area')).toBe(true);
+    expect(isAllowedCustomAnodeBasis('exchangeCurrentDensityApm2', 'BET_N2')).toBe(false);
+    expect(isAllowedCustomAnodeBasis('exchangeCurrentDensityApm2', 'ECSA')).toBe(false);
+    expect(isAllowedCustomAnodeBasis('effectiveSolidConductivitySPerM', 'effective_porous_wet')).toBe(true);
+    expect(isAllowedCustomAnodeBasis('effectiveSolidConductivitySPerM', 'bulk_solid')).toBe(false);
+    expect(getBuiltInAnodeReferenceThicknessM('carbon-cloth')).toBeCloseTo(0.00035, 9);
+    expect(getBuiltInAnodeReferenceThicknessM('carbon-paper')).toBeCloseTo(0.00019, 9);
+    expect(getBuiltInAnodeReferenceThicknessM('carbon-felt')).toBeCloseTo(0.0064, 9);
+
+    const makeCustomBase = () => ({
+      name: 'Resolver Contract Test Anode',
+      structureClass: 'felt' as const,
+      color: '#222222',
+      fallbackReferenceAnodeId: 'carbon-felt' as string | null,
+      solverParameters: {
+        exchangeCurrentDensityApm2: makeCustomQuantity({
+          value: 0.001,
+          unit: 'A/m²',
+          status: 'measured',
+          basis: 'projected_area',
+          source: 'lab log',
+        }),
+        transferCoefficientAlpha: makeCustomQuantity({
+          value: 0.5,
+          unit: '1',
+          status: 'assumed',
+          basis: 'kinetic_apparent',
+          source: 'assumed',
+        }),
+        bioAccessibleAreaFactor: makeCustomQuantity({
+          value: 2.5,
+          unit: '1',
+          status: 'assumed',
+          basis: 'bio_accessible_ratio',
+          source: 'assumed',
+        }),
+        areaSpecificResistanceOhmM2: makeCustomQuantity({
+          value: 0.0005,
+          unit: 'Ω·m²',
+          status: 'measured',
+          basis: 'projected_area',
+          source: 'EIS',
+        }),
+        contactResistanceOhmM2: makeCustomQuantity({
+          value: 0,
+          unit: 'Ω·m²',
+          status: 'assumed',
+          basis: 'projected_area',
+          source: 'lumped',
+        }),
+        porosity: makeCustomQuantity({
+          value: 0.85,
+          unit: '1',
+          status: 'measured',
+          basis: 'porous_void_fraction',
+          source: 'gravimetric',
+        }),
+        tortuosity: makeCustomQuantity({
+          value: 1.8,
+          unit: '1',
+          status: 'assumed',
+          basis: 'porous_void_fraction',
+          source: 'Bruggeman',
+        }),
+        volumetricSurfaceAreaM2PerM3: makeCustomQuantity({
+          value: 5000,
+          unit: 'm²/m³',
+          status: 'assumed',
+          basis: 'volumetric_electrode',
+          source: 'fiber geom',
+        }),
+        effectiveSolidConductivitySPerM: makeCustomQuantity({
+          value: 12,
+          unit: 'S/m',
+          status: 'measured',
+          basis: 'effective_porous_wet',
+          source: '4-point probe',
+        }),
+        referenceThicknessM: makeCustomQuantity({
+          value: 0.006,
+          unit: 'm',
+          status: 'measured',
+          basis: 'wet_uncompressed',
+          source: 'micrometer',
+        }),
+        thicknessMode: 'adjustable' as const,
+        thicknessBasis: 'wet_uncompressed' as const,
+        adjustableThicknessRangeM: [0.001, 0.02] as readonly [number, number],
+      },
+      characterization: {
+        betSpecificAreaM2PerG: makeCustomUnknownQuantity('m²/g', 'BET_N2'),
+      },
+    });
+
+    // Fixture A: incompatible physical basis ('BET_N2' and 'ECSA') on exchangeCurrentDensityApm2 is REJECTED
+    for (const badBasis of ['BET_N2', 'ECSA']) {
+      const baseDraft = makeCustomBase();
+      const badRev = createCustomAnodeProfile({
+        ...baseDraft,
+        solverParameters: {
+          ...baseDraft.solverParameters,
+          exchangeCurrentDensityApm2: makeCustomQuantity({
+            value: 0.002,
+            unit: 'A/m²',
+            status: 'measured',
+            basis: badBasis,
+            source: 'bad basis fixture',
+          }),
+        },
+      });
+      const contract = validateCustomAnodeResolverContract(badRev);
+      expect(contract.valid).toBe(false);
+      expect(contract.errors.join(' ')).toContain(badBasis);
+      expect(hasAnodeMaterial(badRev.profileId, badRev)).toBe(false);
+
+      const cfg: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        fidelity: 'L2',
+        anodeMaterialId: badRev.profileId,
+        customAnodeProfile: badRev,
+        anodeThicknessM: 0.006,
+      };
+      expect(validateConfig(cfg).valid).toBe(false);
+      expect(() => resolveAnodeMaterial(cfg)).toThrow(/incompatible/i);
+    }
+
+    // Fixture B: unknown referenceThicknessM + carbon-cloth fallback (0.35 mm) outside adjustableThicknessRangeM [5, 20] mm is REJECTED
+    const baseDraft = makeCustomBase();
+    const badFallbackThickRev = createCustomAnodeProfile({
+      ...baseDraft,
+      fallbackReferenceAnodeId: 'carbon-cloth',
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        referenceThicknessM: makeCustomUnknownQuantity('m', 'wet_uncompressed'),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.005, 0.02],
+      },
+    });
+    const thickContract = validateCustomAnodeResolverContract(badFallbackThickRev);
+    expect(thickContract.valid).toBe(false);
+    expect(thickContract.errors.join(' ')).toMatch(/0\.00035|carbon-cloth|adjustableThicknessRangeM/i);
+    expect(hasAnodeMaterial(badFallbackThickRev.profileId, badFallbackThickRev)).toBe(false);
+    expect(() =>
+      resolveAnodeThicknessDomain(badFallbackThickRev.profileId, badFallbackThickRev)
+    ).toThrow(/adjustableThicknessRangeM/i);
+    const badThickCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L2',
+      anodeMaterialId: badFallbackThickRev.profileId,
+      customAnodeProfile: badFallbackThickRev,
+      anodeThicknessM: 0.006,
+    };
+    expect(validateConfig(badThickCfg).valid).toBe(false);
+    expect(() => resolveAnodeMaterial(badThickCfg)).toThrow(/adjustableThicknessRangeM/i);
+
+    // Fixture C: unknown referenceThicknessM + carbon-felt fallback (6.4 mm) INSIDE [0.5, 20] mm succeeds cleanly without clamping contradiction
+    const okFallbackThickRev = createCustomAnodeProfile({
+      ...baseDraft,
+      fallbackReferenceAnodeId: 'carbon-felt',
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        referenceThicknessM: makeCustomUnknownQuantity('m', 'wet_uncompressed'),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.0005, 0.02],
+      },
+    });
+    expect(validateCustomAnodeResolverContract(okFallbackThickRev).valid).toBe(true);
+    const okCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L2',
+      anodeMaterialId: okFallbackThickRev.profileId,
+      customAnodeProfile: okFallbackThickRev,
+      anodeThicknessM: 0.0064,
+    };
+    expect(validateConfig(okCfg).valid).toBe(true);
+    const resolvedOk = resolveAnodeMaterial(okCfg);
+    const inheritedThick = resolvedOk.inheritedParameters.find((p) => p.key === 'referenceThicknessM');
+    expect(inheritedThick?.inheritedValue).toBeCloseTo(0.0064, 9);
+    expect(resolvedOk.thicknessDomain.referenceThicknessM).toBeCloseTo(0.0064, 9);
+
+    // Fixture D: L1 custom anode with fallbackReferenceAnodeId: null + referenceThicknessM: unknown +
+    // adjustableThicknessRangeM [0.2, 1.0] mm (default 5 mm fallback lies outside range) must return
+    // valid: false cleanly in both validateCustomAnodeResolverContract and validateConfig (never throw!)
+    const noFallbackBadRangeRev = createCustomAnodeProfile({
+      ...baseDraft,
+      fallbackReferenceAnodeId: null,
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        referenceThicknessM: makeCustomUnknownQuantity('m', 'wet_uncompressed'),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.0002, 0.001],
+      },
+    });
+    const noFbContract = validateCustomAnodeResolverContract(noFallbackBadRangeRev);
+    expect(noFbContract.valid).toBe(false);
+    expect(noFbContract.errors.join(' ')).toMatch(/0\.005|adjustableThicknessRangeM/i);
+    expect(hasAnodeMaterial(noFallbackBadRangeRev.profileId, noFallbackBadRangeRev)).toBe(false);
+    const noFbL1Cfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      anodeMaterialId: noFallbackBadRangeRev.profileId,
+      customAnodeProfile: noFallbackBadRangeRev,
+      anodeThicknessM: 0.0005,
+    };
+    let noFbValidation: ReturnType<typeof validateConfig> | null = null;
+    expect(() => {
+      noFbValidation = validateConfig(noFbL1Cfg);
+    }).not.toThrow();
+    expect(noFbValidation!.valid).toBe(false);
+    expect(noFbValidation!.errors.join(' ')).toMatch(/0\.005|adjustableThicknessRangeM/i);
+
+    // Fixture E: explicit referenceThicknessM.value (10 mm) outside adjustableThicknessRangeM [0.2, 1.0] mm
+    // is caught by validateCustomAnodeResolverContract standalone and validateConfig without throwing
+    const explicitBadRangeRev = createCustomAnodeProfile({
+      ...baseDraft,
+      fallbackReferenceAnodeId: null,
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        referenceThicknessM: makeCustomQuantity({
+          value: 0.01,
+          unit: 'm',
+          status: 'measured',
+          basis: 'wet_uncompressed',
+          source: 'micrometer',
+        }),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.0002, 0.001],
+      },
+    });
+    const explicitContract = validateCustomAnodeResolverContract(explicitBadRangeRev);
+    expect(explicitContract.valid).toBe(false);
+    expect(explicitContract.errors.join(' ')).toMatch(/0\.01|adjustableThicknessRangeM/i);
+    const explicitBadCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      anodeMaterialId: explicitBadRangeRev.profileId,
+      customAnodeProfile: explicitBadRangeRev,
+      anodeThicknessM: 0.0005,
+    };
+    let explicitValidation: ReturnType<typeof validateConfig> | null = null;
+    expect(() => {
+      explicitValidation = validateConfig(explicitBadCfg);
+    }).not.toThrow();
+    expect(explicitValidation!.valid).toBe(false);
   });
 });

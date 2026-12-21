@@ -75,7 +75,6 @@ const LOGAN_28ML_BASE_PATCH: Partial<SimulationConfig> = {
   anodeAreaM2: 7.0e-4, // 7 cm² projected area
   cathodeAreaM2: 7.0e-4, // 7 cm² projected area
   electrodeSpacingM: 0.04, // 4 cm spacing
-  anodeThicknessM: 0.0012,
   anodeThicknessState: 'wet_uncompressed',
   anodeActiveFaces: 1,
   anodeCollectorGeometry: 'back_plate',
@@ -162,6 +161,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
           anodeMaterialId: 'carbon-cloth',
+          anodeThicknessM: 0.00035,
           substrateType: 'glucose',
           gdlId: 'ptfe-0dl',
           cathodeAssemblyPresetId: null,
@@ -178,6 +178,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
           anodeMaterialId: 'carbon-cloth',
+          anodeThicknessM: 0.00035,
           substrateType: 'glucose',
           gdlId: 'ptfe-2dl',
           cathodeAssemblyPresetId: null,
@@ -194,6 +195,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
           anodeMaterialId: 'carbon-cloth',
+          anodeThicknessM: 0.00035,
           substrateType: 'glucose',
           gdlId: 'ptfe-4dl',
           cathodeAssemblyPresetId: null,
@@ -210,6 +212,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
           anodeMaterialId: 'carbon-cloth',
+          anodeThicknessM: 0.00035,
           substrateType: 'glucose',
           gdlId: 'ptfe-6dl',
           cathodeAssemblyPresetId: null,
@@ -226,6 +229,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         configPatch: {
           ...LOGAN_28ML_BASE_PATCH,
           anodeMaterialId: 'carbon-cloth',
+          anodeThicknessM: 0.00035,
           substrateType: 'glucose',
           gdlId: 'ptfe-8dl',
           cathodeAssemblyPresetId: null,
@@ -267,6 +271,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
           ...LOGAN_28ML_BASE_PATCH,
           topology: 'air-cathode-mfc',
           anodeMaterialId: 'carbon-paper',
+          anodeThicknessM: 0.00019,
           membraneMaterialId: 'membraneless',
           gdlId: 'ptfe-0dl',
           substrateType: 'glucose',
@@ -287,6 +292,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
           ...LOGAN_28ML_BASE_PATCH,
           topology: 'air-cathode-mfc',
           anodeMaterialId: 'carbon-paper',
+          anodeThicknessM: 0.00019,
           membraneMaterialId: 'nafion-117',
           gdlId: 'ptfe-0dl',
           substrateType: 'glucose',
@@ -307,6 +313,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
           ...LOGAN_28ML_BASE_PATCH,
           topology: 'air-cathode-mfc',
           anodeMaterialId: 'carbon-paper',
+          anodeThicknessM: 0.00019,
           membraneMaterialId: 'membraneless',
           gdlId: 'ptfe-0dl',
           substrateType: 'wastewater',
@@ -328,6 +335,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
           ...LOGAN_28ML_BASE_PATCH,
           topology: 'air-cathode-mfc',
           anodeMaterialId: 'carbon-paper',
+          anodeThicknessM: 0.00019,
           membraneMaterialId: 'nafion-117',
           gdlId: 'ptfe-0dl',
           substrateType: 'wastewater',

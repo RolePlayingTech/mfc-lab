@@ -1,3 +1,4 @@
+import { mapCustomStatusToCatalogStatus } from '../data/catalogs/customMaterials.ts';
 import {
   getCathodeMaterial,
   getDefaultGdlForTopology,
@@ -47,7 +48,10 @@ export type SourcedUncertaintyParamId =
   | 'membrane.areaSpecificResistanceOhmM2'
   | 'electrolyte.conductivityEaJPerMol'
   | 'anode.porosity'
+  | 'anode.tortuosity'
   | 'anode.volumetricSurfaceAreaM2PerM3'
+  | 'anode.effectivePorousConductivitySPerM'
+  | 'anode.exchangeCurrentDensityApm2'
   | 'microbe.activityMultiplier';
 
 export interface SourcedUncertaintyParameter {
@@ -344,7 +348,8 @@ export function extractSourcedUncertaintyParameters(
     return { sampled, excluded };
   }
 
-  const anode = resolveAnodeMaterial(config).record;
+  const resolvedAnode = resolveAnodeMaterial(config);
+  const anode = resolvedAnode.record;
   const cathode = getCathodeMaterial(config.cathodeMaterialId);
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
   const membrane = getMembraneMaterial(config.membraneMaterialId);
@@ -522,88 +527,144 @@ export function extractSourcedUncertaintyParameters(
     });
   }
 
-  // 6. L2 porous anode catalog properties (porosity, volumetric surface area)
-  if (anode.porosity.value !== null && anode.porosity.range && anode.porosity.range[1] > anode.porosity.range[0] + 1e-12) {
-    if (isL2) {
-      const clamped = clampRangeToSpec(anode.porosity.range, 'anode.porosity');
-      if (clamped) {
-        sampled.push({
-          id: 'anode.porosity',
-          label: `Anode Porosity ε_a (${anode.name})`,
-          unit: anode.porosity.unit,
-          nominal: anode.porosity.value,
-          range: clamped,
-          status: anode.porosity.status,
-          source: anode.porosity.source,
-          basis: anode.porosity.basis,
-        });
-      }
-    } else {
+  // 6. Anode catalog / custom-profile ranged properties (L2 porous + L1/L2 kinetic i_0,a)
+  const auditAnodeRangedQty = (params: {
+    id:
+      | 'anode.porosity'
+      | 'anode.tortuosity'
+      | 'anode.volumetricSurfaceAreaM2PerM3'
+      | 'anode.effectivePorousConductivitySPerM'
+      | 'anode.exchangeCurrentDensityApm2';
+    overridePath: CathodeResearchOverridePath;
+    label: string;
+    activeAtFidelity: boolean;
+    qty: {
+      readonly value: number | null;
+      readonly unit: string;
+      readonly range?: readonly [number, number];
+      readonly status: ValueProvenanceStatus;
+      readonly source: string;
+      readonly basis: string;
+    };
+  }) => {
+    const { id, overridePath, label, activeAtFidelity, qty } = params;
+    if (qty.value === null || qty.status === 'unknown') {
       excluded.push({
-        id: 'anode.porosity',
-        label: `Anode Porosity ε_a (${anode.name})`,
-        unit: anode.porosity.unit,
-        status: anode.porosity.status,
-        reason: 'inactive_at_current_fidelity',
-        source: anode.porosity.source,
+        id,
+        label,
+        unit: qty.unit,
+        status: qty.status,
+        reason: 'unknown_value',
+        source: qty.source,
       });
+      return;
     }
-  } else {
-    excluded.push({
-      id: 'anode.porosity',
-      label: `Anode Porosity ε_a (${anode.name})`,
-      unit: anode.porosity.unit,
-      status: anode.porosity.status,
-      reason: anode.porosity.value === null ? 'unknown_value' : 'no_catalog_range_reported',
-      source: anode.porosity.source,
+    if (!qty.range) {
+      excluded.push({
+        id,
+        label,
+        unit: qty.unit,
+        status: qty.status,
+        reason: 'no_catalog_range_reported',
+        source: qty.source,
+      });
+      return;
+    }
+    if (qty.range[1] <= qty.range[0] + 1e-12) {
+      excluded.push({
+        id,
+        label,
+        unit: qty.unit,
+        status: qty.status,
+        reason: 'degenerate_zero_width_range',
+        source: qty.source,
+      });
+      return;
+    }
+    if (!activeAtFidelity) {
+      excluded.push({
+        id,
+        label,
+        unit: qty.unit,
+        status: qty.status,
+        reason: 'inactive_at_current_fidelity',
+        source: qty.source,
+      });
+      return;
+    }
+    const clamped = clampRangeToSpec(qty.range, overridePath);
+    if (!clamped) {
+      excluded.push({
+        id,
+        label,
+        unit: qty.unit,
+        status: qty.status,
+        reason: 'degenerate_zero_width_range',
+        source: qty.source,
+      });
+      return;
+    }
+    sampled.push({
+      id,
+      label,
+      unit: qty.unit,
+      nominal: qty.value,
+      range: clamped,
+      status: qty.status,
+      source: qty.source,
+      basis: qty.basis,
+    });
+  };
+
+  auditAnodeRangedQty({
+    id: 'anode.porosity',
+    overridePath: 'anode.porosity',
+    label: `Anode Porosity ε_a (${anode.name})`,
+    activeAtFidelity: isL2,
+    qty: anode.porosity,
+  });
+
+  auditAnodeRangedQty({
+    id: 'anode.volumetricSurfaceAreaM2PerM3',
+    overridePath: 'anode.volumetricAreaM2PerM3',
+    label: `Anode Volumetric Area a_s (${anode.name})`,
+    activeAtFidelity: isL2,
+    qty: anode.volumetricSurfaceAreaM2PerM3,
+  });
+
+  auditAnodeRangedQty({
+    id: 'anode.effectivePorousConductivitySPerM',
+    overridePath: 'anode.effectiveConductivitySPerM',
+    label: `Anode Effective Porous Conductivity σ_eff (${anode.name})`,
+    activeAtFidelity: isL2,
+    qty: anode.effectivePorousConductivitySPerM,
+  });
+
+  if (resolvedAnode.isCustom && resolvedAnode.customProfile) {
+    const tortRaw = resolvedAnode.customProfile.solverParameters.tortuosity;
+    auditAnodeRangedQty({
+      id: 'anode.tortuosity',
+      overridePath: 'anode.tortuosity',
+      label: `Anode Pore Tortuosity τ_a (${anode.name})`,
+      activeAtFidelity: isL2,
+      qty: {
+        value: tortRaw.value,
+        unit: tortRaw.unit,
+        ...(tortRaw.range ? { range: tortRaw.range } : {}),
+        status: mapCustomStatusToCatalogStatus(tortRaw.status),
+        source: tortRaw.source || anode.reference,
+        basis: tortRaw.basis,
+      },
     });
   }
 
-  if (
-    anode.volumetricSurfaceAreaM2PerM3.value !== null &&
-    anode.volumetricSurfaceAreaM2PerM3.range &&
-    anode.volumetricSurfaceAreaM2PerM3.range[1] > anode.volumetricSurfaceAreaM2PerM3.range[0] + 1e-12
-  ) {
-    if (isL2) {
-      const clamped = clampRangeToSpec(
-        anode.volumetricSurfaceAreaM2PerM3.range,
-        'anode.volumetricAreaM2PerM3'
-      );
-      if (clamped) {
-        sampled.push({
-          id: 'anode.volumetricSurfaceAreaM2PerM3',
-          label: `Anode Volumetric Area a_s (${anode.name})`,
-          unit: anode.volumetricSurfaceAreaM2PerM3.unit,
-          nominal: anode.volumetricSurfaceAreaM2PerM3.value,
-          range: clamped,
-          status: anode.volumetricSurfaceAreaM2PerM3.status,
-          source: anode.volumetricSurfaceAreaM2PerM3.source,
-          basis: anode.volumetricSurfaceAreaM2PerM3.basis,
-        });
-      }
-    } else {
-      excluded.push({
-        id: 'anode.volumetricSurfaceAreaM2PerM3',
-        label: `Anode Volumetric Area a_s (${anode.name})`,
-        unit: anode.volumetricSurfaceAreaM2PerM3.unit,
-        status: anode.volumetricSurfaceAreaM2PerM3.status,
-        reason: 'inactive_at_current_fidelity',
-        source: anode.volumetricSurfaceAreaM2PerM3.source,
-      });
-    }
-  } else {
-    excluded.push({
-      id: 'anode.volumetricSurfaceAreaM2PerM3',
-      label: `Anode Volumetric Area a_s (${anode.name})`,
-      unit: anode.volumetricSurfaceAreaM2PerM3.unit,
-      status: anode.volumetricSurfaceAreaM2PerM3.status,
-      reason:
-        anode.volumetricSurfaceAreaM2PerM3.value === null
-          ? 'unknown_value'
-          : 'no_catalog_range_reported',
-      source: anode.volumetricSurfaceAreaM2PerM3.source,
-    });
-  }
+  auditAnodeRangedQty({
+    id: 'anode.exchangeCurrentDensityApm2',
+    overridePath: 'anode.exchangeCurrentDensityApm2',
+    label: `Anode Exchange Current i_0,a (${anode.name})`,
+    activeAtFidelity: true,
+    qty: anode.exchangeCurrentDensityApm2,
+  });
 
   // 7. Microbe electrogenic activity multiplier range (strictly from MICROBE_CATALOG)
   if (
@@ -644,6 +705,15 @@ export function extractSourcedUncertaintyParameters(
         status: cathode.transferCoefficientAlpha.status,
         source: cathode.transferCoefficientAlpha.source,
         basis: cathode.transferCoefficientAlpha.basis,
+      });
+    } else {
+      excluded.push({
+        id: 'cathode.transferCoefficientAlpha',
+        label: `Cathode ORR Transfer Coeff α_c / Tafel (${cathode.name})`,
+        unit: cathode.transferCoefficientAlpha.unit,
+        status: cathode.transferCoefficientAlpha.status,
+        reason: 'degenerate_zero_width_range',
+        source: cathode.transferCoefficientAlpha.source,
       });
     }
   } else {
@@ -687,22 +757,21 @@ export function extractSourcedUncertaintyParameters(
         label,
         unit: qty.unit,
         status: qty.status,
+        reason: qty.range ? 'degenerate_zero_width_range' : 'no_catalog_range_reported',
+        source: qty.source,
+      });
+    } else {
+      excluded.push({
+        id,
+        label,
+        unit: qty.unit,
+        status: qty.status,
         reason: 'no_catalog_range_reported',
         source: qty.source,
       });
     }
   };
 
-  auditUnranged(
-    'anode.exchangeCurrentDensityApm2',
-    `Anode Exchange Current i_0,a (${anode.name})`,
-    anode.exchangeCurrentDensityApm2
-  );
-  auditUnranged(
-    'anode.effectivePorousConductivitySPerM',
-    `Anode Effective Porous Conductivity σ_eff (${anode.name})`,
-    anode.effectivePorousConductivitySPerM
-  );
   auditUnranged(
     'cathode.exchangeCurrentDensityApm2',
     `Cathode ORR Exchange Current i_0,c (${cathode.name})`,
@@ -722,10 +791,25 @@ export function extractSourcedUncertaintyParameters(
   return { sampled, excluded };
 }
 
+function toOverrideStatus(
+  status: ValueProvenanceStatus | undefined
+): Exclude<ValueProvenanceStatus, 'unknown'> {
+  if (
+    status === 'measured' ||
+    status === 'literature_range' ||
+    status === 'fitted' ||
+    status === 'illustrative'
+  ) {
+    return status;
+  }
+  return 'illustrative';
+}
+
 function upsertOverrideInList(
   list: ExperimentParameterOverride[],
   path: CathodeResearchOverridePath,
   value: number,
+  status: Exclude<ValueProvenanceStatus, 'unknown'>,
   source: string
 ): void {
   const spec = CATHODE_RESEARCH_OVERRIDE_SPECS[path];
@@ -736,7 +820,7 @@ function upsertOverrideInList(
     overrideValue: clamped,
     unit: spec.unit,
     validRange: spec.validRange,
-    status: 'literature_range',
+    status,
     source,
   };
   if (idx >= 0) {
@@ -748,7 +832,8 @@ function upsertOverrideInList(
 
 /**
  * Builds a sample-specific SimulationConfig from a single Latin Hypercube draw,
- * keeping all sampled parameters physically self-consistent with `evaluateCircuit`.
+ * keeping all sampled parameters physically self-consistent with `evaluateCircuit`
+ * and preserving each parameter's exact catalog/custom provenance status.
  */
 export function buildUncertaintySampleConfig(
   baseConfig: SimulationConfig,
@@ -761,67 +846,60 @@ export function buildUncertaintySampleConfig(
     : [];
 
   const valMap = new Map<SourcedUncertaintyParamId, number>();
+  const paramMap = new Map<SourcedUncertaintyParamId, SourcedUncertaintyParameter>();
   for (let i = 0; i < params.length; i++) {
     valMap.set(params[i].id, sampleValues[i]);
+    paramMap.set(params[i].id, params[i]);
   }
 
-  // Apply direct single-resolver overrides (zero duplicated O2 transport or ASR math, zero silent 50 A/m² or 200 Ω clipping!)
-  const sampledCatAlpha = valMap.get('cathode.transferCoefficientAlpha');
-  if (sampledCatAlpha !== undefined) {
+  const applySampledOverride = (
+    paramId: SourcedUncertaintyParamId,
+    overridePath: CathodeResearchOverridePath,
+    fallbackLabel: string
+  ) => {
+    const val = valMap.get(paramId);
+    if (val === undefined) return;
+    const p = paramMap.get(paramId);
     upsertOverrideInList(
       overrides,
-      'cathode.transferCoefficientAlpha',
-      sampledCatAlpha,
-      'LHS sourced cathode ORR transfer coefficient range'
+      overridePath,
+      val,
+      toOverrideStatus(p?.status),
+      p?.source ? `LHS sample (${p.source})` : fallbackLabel
     );
-  }
+  };
 
-  const sampledPorosity = valMap.get('gdl.porosity');
-  const sampledTortuosity = valMap.get('gdl.tortuosity');
-  const sampledThickness = valMap.get('gdl.thicknessM');
-  const sampledSw = valMap.get('gdl.waterSaturation');
-  const sampledDeltaCl = valMap.get('gdl.catalystLiquidFilmM');
-
-  if (sampledPorosity !== undefined) {
-    upsertOverrideInList(overrides, 'gdl.porosity', sampledPorosity, 'LHS sourced GDL porosity range');
-  }
-  if (sampledTortuosity !== undefined) {
-    upsertOverrideInList(overrides, 'gdl.tortuosity', sampledTortuosity, 'LHS sourced GDL tortuosity range');
-  }
-  if (sampledThickness !== undefined) {
-    upsertOverrideInList(overrides, 'gdl.thicknessM', sampledThickness, 'LHS sourced GDL thickness range');
-  }
-  if (sampledSw !== undefined) {
-    upsertOverrideInList(overrides, 'gdl.waterSaturation', sampledSw, 'LHS sourced GDL water saturation range');
-  }
-  if (sampledDeltaCl !== undefined) {
-    upsertOverrideInList(
-      overrides,
-      'gdl.catalystLiquidFilmM',
-      sampledDeltaCl,
-      'LHS sourced catalyst liquid film range'
-    );
-  }
+  // Apply direct single-resolver overrides (zero duplicated O2 transport or ASR math, preserving provenance status)
+  applySampledOverride(
+    'cathode.transferCoefficientAlpha',
+    'cathode.transferCoefficientAlpha',
+    'LHS sourced cathode ORR transfer coefficient range'
+  );
+  applySampledOverride('gdl.porosity', 'gdl.porosity', 'LHS sourced GDL porosity range');
+  applySampledOverride('gdl.tortuosity', 'gdl.tortuosity', 'LHS sourced GDL tortuosity range');
+  applySampledOverride('gdl.thicknessM', 'gdl.thicknessM', 'LHS sourced GDL thickness range');
+  applySampledOverride(
+    'gdl.waterSaturation',
+    'gdl.waterSaturation',
+    'LHS sourced GDL water saturation range'
+  );
+  applySampledOverride(
+    'gdl.catalystLiquidFilmM',
+    'gdl.catalystLiquidFilmM',
+    'LHS sourced catalyst liquid film range'
+  );
 
   // Direct single-resolver ASR overrides routed through computeOhmicBreakdown & resolveMembraneSeparator
-  const sampledContactAsr = valMap.get('gdl.contactAsrOhmM2');
-  if (sampledContactAsr !== undefined) {
-    upsertOverrideInList(
-      overrides,
-      'gdl.contactAsrOhmM2',
-      sampledContactAsr,
-      'LHS sourced GDL contact ASR range'
-    );
-  }
-  const sampledMemAsr = valMap.get('membrane.areaSpecificResistanceOhmM2');
-  if (sampledMemAsr !== undefined) {
-    upsertOverrideInList(
-      overrides,
-      'membrane.areaSpecificResistanceOhmM2',
-      sampledMemAsr,
-      'LHS sourced membrane ASR range'
-    );
-  }
+  applySampledOverride(
+    'gdl.contactAsrOhmM2',
+    'gdl.contactAsrOhmM2',
+    'LHS sourced GDL contact ASR range'
+  );
+  applySampledOverride(
+    'membrane.areaSpecificResistanceOhmM2',
+    'membrane.areaSpecificResistanceOhmM2',
+    'LHS sourced membrane ASR range'
+  );
 
   // Electrolyte Arrhenius Ea shift (exact mathematical equivalent on sigma_25C at operating T)
   const sampledEa = valMap.get('electrolyte.conductivityEaJPerMol');
@@ -834,36 +912,35 @@ export function buildUncertaintySampleConfig(
     cfg.electrolyteConductivitySPerM = Math.max(0.05, cfg.electrolyteConductivitySPerM * factor);
   }
 
-  // L2 porous anode sourced overrides
-  const sampledAnodePorosity = valMap.get('anode.porosity');
-  if (sampledAnodePorosity !== undefined) {
-    upsertOverrideInList(
-      overrides,
-      'anode.porosity',
-      sampledAnodePorosity,
-      'LHS sourced anode porosity range'
-    );
-  }
-  const sampledVolArea = valMap.get('anode.volumetricSurfaceAreaM2PerM3');
-  if (sampledVolArea !== undefined) {
-    upsertOverrideInList(
-      overrides,
-      'anode.volumetricAreaM2PerM3',
-      sampledVolArea,
-      'LHS sourced anode volumetric area range'
-    );
-  }
+  // L2 porous & L1/L2 kinetic anode sourced overrides (built-in and custom anodes)
+  applySampledOverride('anode.porosity', 'anode.porosity', 'LHS sourced anode porosity range');
+  applySampledOverride(
+    'anode.tortuosity',
+    'anode.tortuosity',
+    'LHS sourced anode tortuosity range'
+  );
+  applySampledOverride(
+    'anode.volumetricSurfaceAreaM2PerM3',
+    'anode.volumetricAreaM2PerM3',
+    'LHS sourced anode volumetric area range'
+  );
+  applySampledOverride(
+    'anode.effectivePorousConductivitySPerM',
+    'anode.effectiveConductivitySPerM',
+    'LHS sourced anode effective porous conductivity range'
+  );
+  applySampledOverride(
+    'anode.exchangeCurrentDensityApm2',
+    'anode.exchangeCurrentDensityApm2',
+    'LHS sourced anode exchange current density range'
+  );
 
   // Microbe activity multiplier routed directly through engine resolver so BOTH i0_anode kinetics AND q_max supply scale self-consistently
-  const sampledAct = valMap.get('microbe.activityMultiplier');
-  if (sampledAct !== undefined) {
-    upsertOverrideInList(
-      overrides,
-      'microbe.activityMultiplier',
-      sampledAct,
-      'LHS sourced microbe electrogenic activity range'
-    );
-  }
+  applySampledOverride(
+    'microbe.activityMultiplier',
+    'microbe.activityMultiplier',
+    'LHS sourced microbe electrogenic activity range'
+  );
 
   if (overrides.length > 0) {
     cfg.researchOverrides = overrides;
