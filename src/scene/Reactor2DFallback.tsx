@@ -1,5 +1,10 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import { getAnodeMaterial, getGdl, getMembraneMaterial } from '../data/catalogs/materials.ts';
+import {
+  getGdl,
+  getMembraneMaterial,
+  resolveAnodeMaterial,
+  resolveAnodeThickness,
+} from '../data/catalogs/materials.ts';
 import type { TranslationDictionary } from '../i18n/types.ts';
 import { resolveElectrodeAreas, resolveMembraneSeparator } from '../simulation/engine.ts';
 import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
@@ -95,22 +100,24 @@ export function Reactor2DFallback({
           Math.min(28, 6 + (snapshot.biofilmThicknessUm / 100) * 14 + snapshot.biofilmCoverage * 8)
         );
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
+  const resolvedAnodeMat = resolveAnodeMaterial(config);
+  const resolvedAnodeThickness = resolveAnodeThickness(config, resolvedAnodeMat);
+  const effectiveAnodeThicknessM = resolvedAnodeThickness.effectiveThicknessM;
   const anodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(anodeAreaM2 * 10000) * 14));
   const cathodeHeight = Math.max(66, Math.min(156, 56 + Math.sqrt(cathodeAreaM2 * 10000) * 14));
-  const anodeThicknessMm = (config.anodeThicknessM ?? 0.0064) * 1000;
+  const anodeThicknessMm = effectiveAnodeThicknessM * 1000;
+  const anodeThicknessDigits = anodeThicknessMm < 1 ? 2 : 1;
   const anodeThicknessPx = Math.max(
     14,
-    Math.min(54, 14 + ((config.anodeThicknessM ?? 0.0064) / 0.03) * 40)
+    Math.min(54, 14 + (effectiveAnodeThicknessM / 0.03) * 40)
   );
   const anodeRectX =
     config.gapConvention === 'fixed_chamber_depth' ? 162 : Math.max(138, 204 - anodeThicknessPx);
   const anodeRightX = anodeRectX + anodeThicknessPx;
   const anodeY = 205 - anodeHeight * 0.5;
   const cathodeY = 205 - cathodeHeight * 0.5;
-  const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
-  const isCustomAnode = Boolean(
-    config.customAnodeProfile && config.customAnodeProfile.profileId === config.anodeMaterialId
-  );
+  const anodeMat = resolvedAnodeMat.record;
+  const isCustomAnode = resolvedAnodeMat.isCustom;
   const localizedAnodeName =
     t.research.materialLabels.anodes[config.anodeMaterialId]?.name ?? anodeMat.name;
   const anodeFillPattern = resolve2DAnodePatternId(anodeMat.id, anodeMat.structureClass);
@@ -140,8 +147,8 @@ export function Reactor2DFallback({
   // Computed L2 1D multi-field SVG gradient stops (strictly populated ONLY in L2!)
   const l2Profile = config.fidelity === 'L2' ? snapshot.l2Profile : null;
   const l2Meta = useMemo(
-    () => (l2Profile ? extractL2FieldMeta(l2Profile, activeL2Field) : null),
-    [l2Profile, activeL2Field]
+    () => (l2Profile ? extractL2FieldMeta(l2Profile, activeL2Field, locale) : null),
+    [l2Profile, activeL2Field, locale]
   );
   const activeZone = useMemo(
     () => (l2Profile ? computeL2ActiveZoneMetrics(l2Profile) : null),
@@ -463,7 +470,7 @@ export function Reactor2DFallback({
               fontSize="10"
               fontWeight="600"
             >
-              Lₐ {formatLocaleFixed(anodeThicknessMm, 1, locale)} mm
+              Lₐ {formatLocaleFixed(anodeThicknessMm, anodeThicknessDigits, locale)} mm
               {l2Meta ? ` · L2 ${l2Meta.shortLabel}` : ''}
             </text>
             {/* Optional electrolyte-facing separator (schematic thickness via resolveMembraneSeparator) */}
@@ -641,7 +648,7 @@ export function Reactor2DFallback({
               fontSize="10"
               fontWeight="600"
             >
-              Lₐ {formatLocaleFixed(anodeThicknessMm, 1, locale)} mm
+              Lₐ {formatLocaleFixed(anodeThicknessMm, anodeThicknessDigits, locale)} mm
               {l2Meta ? ` · L2 ${l2Meta.shortLabel}` : ''}
             </text>
             {/* Biofilm */}

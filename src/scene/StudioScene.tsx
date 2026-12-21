@@ -14,11 +14,19 @@ import {
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Lightformer, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
-import { getAnodeMaterial } from '../data/catalogs/materials.ts';
+import {
+  resolveAnodeMaterial,
+  resolveAnodeThickness,
+} from '../data/catalogs/materials.ts';
 import { getDictionary } from '../i18n/index.ts';
-import type { SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
+import { cloneConfig } from '../simulation/engine.ts';
+import type { ReactorTopology, SimulationConfig, SimulationSnapshot } from '../simulation/types.ts';
 import type { ReferenceStatus } from '../worker/protocol.ts';
-import { exportObjectToOBJ, exportObjectToSTL } from './exporters.ts';
+import {
+  createHardwareExportController,
+  type HardwareExportController,
+  type HardwareExportFormat,
+} from './exporters.ts';
 import { ProceduralTexturePool } from './materials/proceduralTextures.ts';
 import {
   CameraScaleProbe,
@@ -35,8 +43,10 @@ import { Reactor2DFallback } from './Reactor2DFallback.tsx';
 import { AirCathodeAssembly, type ExplodeAnimState } from './reactors/AirCathodeAssembly.tsx';
 import { DualChamberAssembly } from './reactors/DualChamberAssembly.tsx';
 import {
+  AIR_CATHODE_SCENE_SCALE_UNITS_PER_M,
   computeAirCathodeLayout,
   computeDualChamberLayout,
+  DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M,
 } from './reactors/sharedHardware.tsx';
 import { formatLocaleFixed, SCENE_COPY } from './sceneCopy.ts';
 import type {
@@ -106,33 +116,97 @@ export function needsCanonicalExportRemount(params: {
 const NOOP_SELECT_PART = () => {};
 const EXPORT_HIDDEN_LAYER = 2;
 
+export interface SceneExportErrorState {
+  readonly format: HardwareExportFormat;
+  readonly reason: 'export_failed' | 'context_lost';
+  readonly detail: string;
+}
+
+/**
+ * Actionable localized EN/PL export failure feedback banner rendered inside `StudioScene` (#51).
+ */
+export function ExportErrorBanner({
+  error,
+  locale,
+  onRetry,
+  onDismiss,
+}: {
+  error: SceneExportErrorState;
+  locale: 'en' | 'pl';
+  onRetry?: () => void;
+  onDismiss: () => void;
+}) {
+  const copy = SCENE_COPY[locale];
+  const message =
+    error.reason === 'context_lost'
+      ? copy.exportErrorContextLost
+      : error.format === 'stl'
+        ? copy.exportErrorStl
+        : copy.exportErrorObj;
+
+  return (
+    <div
+      className="scene-sync-pill is-error"
+      role="alert"
+      data-testid="scene-export-error"
+      data-export-format={error.format}
+      title={error.detail || message}
+    >
+      <span>{message}</span>
+      {error.reason !== 'context_lost' && onRetry && (
+        <button
+          type="button"
+          className="scene-sync-retry-btn"
+          data-testid="scene-export-retry-btn"
+          onClick={onRetry}
+        >
+          {copy.exportRetryBtn}
+        </button>
+      )}
+      <button
+        type="button"
+        className="scene-sync-retry-btn"
+        data-testid="scene-export-dismiss-btn"
+        aria-label={copy.exportDismissBtn}
+        onClick={onDismiss}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
 interface FrozenCanonicalExportRequest {
   readonly id: number;
-  readonly format: 'stl' | 'obj';
+  readonly format: HardwareExportFormat;
+  readonly topology: ReactorTopology;
+  readonly filename: string;
+  readonly sceneUnitsPerMeter: number;
   readonly config: SimulationConfig;
   readonly snapshot: SimulationSnapshot;
+  readonly studioTheme: StudioTheme;
+  readonly quality: GraphicsQuality;
+  readonly locale: 'en' | 'pl';
 }
 
 /**
  * Transient, camera-invisible (Three.js layer 2) canonical assembled reactor mount used ONLY
  * during STL/OBJ export when the live viewport is in Cutaway, Exploded, Microscope, or Micro-EET
- * mode so exported hardware NEVER drops front walls or bakes visual exploded offsets (#42).
- * Driven strictly by a frozen `{ id, format, config, snapshot }` request so live topology/config
- * edits never trigger duplicate downloads or serialize a detached/disposed subtree.
+ * mode so exported hardware NEVER drops front walls or bakes visual exploded offsets (#42, #51).
+ * Driven strictly by a frozen `{ id, format, topology, filename, config, snapshot, ... }` request
+ * and freezes hardware geometry synchronously BEFORE awaiting dynamic exporter chunk import.
  */
 function CanonicalExportMount({
   request,
-  studioTheme,
   texturePool,
-  quality,
-  locale,
+  exportController,
+  onError,
   onComplete,
 }: {
   request: FrozenCanonicalExportRequest;
-  studioTheme: StudioTheme;
   texturePool: ProceduralTexturePool;
-  quality: GraphicsQuality;
-  locale: 'en' | 'pl';
+  exportController: HardwareExportController;
+  onError: (format: HardwareExportFormat, detail: string) => void;
   onComplete: (id: number) => void;
 }) {
   const canonicalGroupRef = useRef<THREE.Group>(null);
@@ -147,57 +221,47 @@ function CanonicalExportMount({
 
   useEffect(() => {
     let active = true;
-    const run = async () => {
-      try {
-        // Pre-warm lazy exporter module BEFORE invoking exportObjectToSTL/OBJ so if this mount
-        // unmounts while the network chunk loads, we abort cleanly without walking a disposed group.
-        if (request.format === 'stl') {
-          await import('three/examples/jsm/exporters/STLExporter.js');
-        } else {
-          await import('three/examples/jsm/exporters/OBJExporter.js');
+    const group = canonicalGroupRef.current;
+    void exportController.runCanonicalRemountExport({
+      exportId: request.id,
+      format: request.format,
+      topology: request.topology,
+      filename: request.filename,
+      sceneUnitsPerMeter: request.sceneUnitsPerMeter,
+      group: group && group.parent !== null ? group : null,
+      units: 'mm',
+      isActive: () => active,
+      onError,
+      onSettled: (id) => {
+        if (active) {
+          onComplete(id);
         }
-        if (!active) return;
-        const group = canonicalGroupRef.current;
-        if (!group || group.parent === null) return;
-        const filename = `mfc-lab-${request.config.topology}.${request.format}`;
-        if (request.format === 'stl') {
-          await exportObjectToSTL(group, filename, { units: 'mm' });
-        } else {
-          await exportObjectToOBJ(group, filename, { units: 'mm' });
-        }
-      } catch {
-        // Never leak unhandled promise rejections (pageerror) on export chunk/serialization failures
-      }
-    };
-    void run().finally(() => {
-      if (active) {
-        onComplete(request.id);
-      }
+      },
     });
     return () => {
       active = false;
     };
-  }, [request, onComplete]);
+  }, [request, exportController, onError, onComplete]);
 
   return (
     <group ref={canonicalGroupRef} name="canonical_hardware_export_mount">
-      {request.config.topology === 'air-cathode-mfc' ? (
+      {request.topology === 'air-cathode-mfc' ? (
         <AirCathodeAssembly
           config={request.config}
           snapshot={request.snapshot}
           cameraPreset="overview"
           visualMode="static"
-          studioTheme={studioTheme}
+          studioTheme={request.studioTheme}
           selectedPart={null}
           hoveredPart={null}
           onSelectPart={NOOP_SELECT_PART}
           texturePool={texturePool}
-          quality={quality}
+          quality={request.quality}
           activeL2Field="off"
           explodeOverride={0}
           cutawayOverride={false}
           reducedMotion
-          locale={locale}
+          locale={request.locale}
         />
       ) : (
         <DualChamberAssembly
@@ -205,17 +269,17 @@ function CanonicalExportMount({
           snapshot={request.snapshot}
           cameraPreset="overview"
           visualMode="static"
-          studioTheme={studioTheme}
+          studioTheme={request.studioTheme}
           selectedPart={null}
           hoveredPart={null}
           onSelectPart={NOOP_SELECT_PART}
           texturePool={texturePool}
-          quality={quality}
+          quality={request.quality}
           activeL2Field="off"
           explodeOverride={0}
           cutawayOverride={false}
           reducedMotion
-          locale={locale}
+          locale={request.locale}
         />
       )}
     </group>
@@ -710,17 +774,19 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   const [internalResetCount, setInternalResetCount] = useState(0);
   const [pendingCanonicalExport, setPendingCanonicalExport] =
     useState<FrozenCanonicalExportRequest | null>(null);
-  const nextExportIdRef = useRef(1);
-  const exportInFlightRef = useRef(false);
+  const [exportError, setExportError] = useState<SceneExportErrorState | null>(null);
+  const [exportController] = useState<HardwareExportController>(() =>
+    createHardwareExportController()
+  );
   const isMountedRef = useRef(true);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      exportInFlightRef.current = false;
+      exportController.cancelAll();
     };
-  }, []);
+  }, [exportController]);
   const [hoveredPart, setHoveredPart] = useState<ReactorPartId | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [canvasRemountKey, setCanvasRemountKey] = useState(0);
@@ -805,7 +871,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         // Release detached canvas listeners immediately before <Canvas> unmounts into 2D fallback
         contextCleanupRef.current?.();
         contextCleanupRef.current = null;
-        exportInFlightRef.current = false;
+        exportController.cancelAll();
         setPendingCanonicalExport(null);
         setContextLost(true);
       };
@@ -834,15 +900,16 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         // Ignore restricted WebGL debug queries
       }
     },
-    []
+    [exportController]
   );
 
   const handleRetryWebGL = useCallback(() => {
-    exportInFlightRef.current = false;
+    exportController.cancelAll();
     setPendingCanonicalExport(null);
+    setExportError(null);
     setContextLost(false);
     setCanvasRemountKey((k) => k + 1);
-  }, []);
+  }, [exportController]);
 
   // Active L2 1D porous-anode cross-section field (defaults to S(x) when L2 is active)
   const [selectedL2Field, setSelectedL2Field] = useState<L2FieldKey>('substrate');
@@ -895,10 +962,31 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
       ? cutawayOverride
       : cameraPreset === 'cutaway' || cameraPreset === 'microscope';
 
+  const handleExportError = useCallback((format: HardwareExportFormat, detail: string) => {
+    if (!isMountedRef.current) return;
+    setExportError({
+      format,
+      reason: 'export_failed',
+      detail,
+    });
+  }, []);
+
+  const handleClearExportError = useCallback(() => {
+    setExportError(null);
+  }, []);
+
   const triggerCanonicalHardwareExport = useCallback(
-    (format: 'stl' | 'obj') => {
-      // Ignore concurrent clicks while an export is already in flight or WebGL context is lost
-      if (contextLost || exportInFlightRef.current) return;
+    (format: HardwareExportFormat) => {
+      if (contextLost) {
+        setExportError({
+          format,
+          reason: 'context_lost',
+          detail: copy.exportErrorContextLost,
+        });
+        return;
+      }
+      // Lock concurrent export clicks while an export is already in flight (#51)
+      if (exportController.isInFlight()) return;
 
       const remountRequired = needsCanonicalExportRemount({
         hideFrontWall,
@@ -907,48 +995,64 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         overrideMicroEet,
       });
 
-      if (!remountRequired && exportGroupRef.current) {
-        const topologyAtClick = config.topology;
-        exportInFlightRef.current = true;
-        void (async () => {
-          try {
-            if (format === 'stl') {
-              await import('three/examples/jsm/exporters/STLExporter.js');
-            } else {
-              await import('three/examples/jsm/exporters/OBJExporter.js');
-            }
-            if (!isMountedRef.current) return;
-            const liveGroup = exportGroupRef.current;
-            if (!liveGroup || liveGroup.parent === null) return;
-            const filename = `mfc-lab-${topologyAtClick}.${format}`;
-            if (format === 'stl') {
-              await exportObjectToSTL(liveGroup, filename, { units: 'mm' });
-            } else {
-              await exportObjectToOBJ(liveGroup, filename, { units: 'mm' });
-            }
-          } catch {
-            // Never leak unhandled promise rejections (pageerror) on export chunk/serialization failures
-          } finally {
-            exportInFlightRef.current = false;
-          }
-        })();
+      const topologyAtClick = config.topology;
+      const filename = `mfc-lab-${topologyAtClick}.${format}`;
+      const sceneUnitsPerMeter =
+        topologyAtClick === 'dual-chamber-hcell'
+          ? DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M
+          : AIR_CATHODE_SCENE_SCALE_UNITS_PER_M;
+
+      const liveGroup = exportGroupRef.current;
+      if (!remountRequired && liveGroup && liveGroup.parent !== null) {
+        // Synchronously freeze hardware geometry + metadata BEFORE awaiting dynamic exporter import (#51)
+        exportController.startAssembledExport({
+          format,
+          topology: topologyAtClick,
+          root: liveGroup,
+          filename,
+          units: 'mm',
+          sceneUnitsPerMeter,
+          isMounted: () => isMountedRef.current,
+          onClearError: handleClearExportError,
+          onError: handleExportError,
+        });
         return;
       }
 
-      exportInFlightRef.current = true;
-      const id = nextExportIdRef.current++;
+      const id = exportController.beginCanonicalRemountExport(handleClearExportError);
+      if (id === null) return;
+
       setPendingCanonicalExport({
         id,
         format,
-        config,
+        topology: topologyAtClick,
+        filename,
+        sceneUnitsPerMeter,
+        config: cloneConfig(config),
         snapshot,
+        studioTheme,
+        quality: effectiveQuality,
+        locale: activeLocale,
       });
     },
-    [config, snapshot, contextLost, hideFrontWall, overrideMicroEet, targetExplodeFactor]
+    [
+      config,
+      snapshot,
+      contextLost,
+      copy.exportErrorContextLost,
+      exportController,
+      hideFrontWall,
+      overrideMicroEet,
+      targetExplodeFactor,
+      studioTheme,
+      effectiveQuality,
+      activeLocale,
+      handleClearExportError,
+      handleExportError,
+    ]
   );
 
   const handleCanonicalExportComplete = useCallback((exportId: number) => {
-    exportInFlightRef.current = false;
     setPendingCanonicalExport((prev) => (prev?.id === exportId ? null : prev));
   }, []);
 
@@ -968,12 +1072,16 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     [triggerCanonicalHardwareExport]
   );
 
-  const { floorY, reactorScale } = useMemo(() => {
+  const { floorY, reactorScale, macroScaleStatus } = useMemo(() => {
     const layout =
       config.topology === 'air-cathode-mfc'
         ? computeAirCathodeLayout(config, cameraPreset, explodeOverride)
         : computeDualChamberLayout(config, cameraPreset, explodeOverride);
-    return { floorY: layout.floorY, reactorScale: layout.scale };
+    return {
+      floorY: layout.floorY,
+      reactorScale: layout.scale,
+      macroScaleStatus: layout.scaleStatus,
+    };
   }, [config, cameraPreset, explodeOverride]);
 
   const cameraPose = useMemo<CameraPose>(() => {
@@ -1064,14 +1172,23 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     activeLocale,
   ].join('|');
 
-  const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
+  const resolvedAnodeMat = resolveAnodeMaterial(config);
+  const anodeMat = resolvedAnodeMat.record;
+  const effectiveAnodeThicknessM = resolveAnodeThickness(
+    config,
+    resolvedAnodeMat
+  ).effectiveThicknessM;
   const localizedAnodeName =
     dict.research.materialLabels.anodes[config.anodeMaterialId]?.name ?? anodeMat.name;
   const hasL2Profile = config.fidelity === 'L2' && snapshot.l2Profile !== null;
   const activeFieldMeta = useMemo(() => {
     if (!hasL2Profile || !snapshot.l2Profile || activeL2Field === 'off') return null;
-    return extractL2FieldMeta(snapshot.l2Profile, activeL2Field as ActiveL2FieldKey);
-  }, [hasL2Profile, snapshot.l2Profile, activeL2Field]);
+    return extractL2FieldMeta(
+      snapshot.l2Profile,
+      activeL2Field as ActiveL2FieldKey,
+      activeLocale
+    );
+  }, [hasL2Profile, snapshot.l2Profile, activeL2Field, activeLocale]);
 
   const activeZoneMetrics = useMemo(
     () => (hasL2Profile ? computeL2ActiveZoneMetrics(snapshot.l2Profile) : null),
@@ -1186,6 +1303,15 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                 </button>
               )}
             </div>
+          )}
+
+          {exportError && (
+            <ExportErrorBanner
+              error={exportError}
+              locale={activeLocale}
+              onRetry={() => triggerCanonicalHardwareExport(exportError.format)}
+              onDismiss={handleClearExportError}
+            />
           )}
 
           <div className="studio-topright-hud">
@@ -1337,7 +1463,13 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                   <div className="studio-l2-axis-hint">
                     <span>x=0 ({copy.l2Collector})</span>
                     <span>
-                      x=L<sub>a</sub> ({formatLocaleFixed(config.anodeThicknessM * 1000, 1, activeLocale)} mm)
+                      x=L<sub>a</sub> (
+                      {formatLocaleFixed(
+                        effectiveAnodeThicknessM * 1000,
+                        effectiveAnodeThicknessM * 1000 < 1 ? 2 : 1,
+                        activeLocale
+                      )}{' '}
+                      mm)
                     </span>
                   </div>
                   {activeZoneMetrics && (
@@ -1362,11 +1494,12 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
 
           <DimensionScaleHud
             metrics={scaleMetrics}
-            anodeThicknessMm={(config.anodeThicknessM ?? 0.0064) * 1000}
+            anodeThicknessMm={effectiveAnodeThicknessM * 1000}
             spacingCm={config.electrodeSpacingM * 100}
             biofilmThicknessUm={snapshot.biofilmThicknessUm}
             biofilmCoverage={snapshot.biofilmCoverage}
             locale={activeLocale}
+            macroScaleStatus={macroScaleStatus}
           />
         </div>
       )}
@@ -1500,15 +1633,14 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
             )}
           </group>
 
-          {/* Transient layer-2 canonical assembled hardware mount for cutaway/exploded STL/OBJ export (#42) */}
+          {/* Transient layer-2 canonical assembled hardware mount for cutaway/exploded STL/OBJ export (#42, #51) */}
           {pendingCanonicalExport && (
             <CanonicalExportMount
               key={pendingCanonicalExport.id}
               request={pendingCanonicalExport}
-              studioTheme={studioTheme}
               texturePool={texturePool}
-              quality={effectiveQuality}
-              locale={activeLocale}
+              exportController={exportController}
+              onError={handleExportError}
               onComplete={handleCanonicalExportComplete}
             />
           )}
@@ -1554,6 +1686,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
             onScaleChange={setScaleMetrics}
             locale={activeLocale}
             isSchematicMicroEet={overrideMicroEet}
+            macroScaleStatus={macroScaleStatus}
           />
 
           <CameraRig

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
+import {
+  resolveAnodeMaterial,
+  resolveAnodeThickness,
+} from '../../data/catalogs/materials.ts';
 import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type { SimulationConfig } from '../../simulation/types.ts';
 import type { ProceduralTexturePool } from '../materials/proceduralTextures.ts';
@@ -22,6 +26,87 @@ export function createSeededRng(seed: number): () => number {
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export type MacroClampedDimensionKey =
+  | 'chamberWidth'
+  | 'chamberHeight'
+  | 'chamberDepth'
+  | 'anodeArea'
+  | 'cathodeArea'
+  | 'anodeThickness'
+  | 'electrodeSpacing';
+
+export interface MacroDimensionScaleDetail {
+  readonly key: MacroClampedDimensionKey;
+  /** True physical extent in meters (square root of area for projected electrode sides). */
+  readonly physicalM: number;
+  /** Rendered macro scene span converted back to meters via `renderedSceneUnits / nominalUnitsPerM`. */
+  readonly renderedM: number;
+  /** `renderedM / physicalM` (1.0 when exact metric; < 1 compressed; > 1 visually floored/magnified). */
+  readonly ratio: number;
+  readonly clamped: boolean;
+  readonly direction: 'exact' | 'compressed' | 'magnified';
+}
+
+export interface MacroGeometryScaleStatus {
+  /** True ONLY when every tracked macro dimension matches `nominalUnitsPerM` within tolerance AND view is not exploded. */
+  readonly isExactMetric: boolean;
+  /** True when at least one macro dimension is clamped, compressed, or visually floored/magnified. */
+  readonly isClamped: boolean;
+  /** True when axial exploded separation shifts hardware along X beyond physical spacing. */
+  readonly isExploded: boolean;
+  /** Nominal scene units per meter used for the macro layout. */
+  readonly nominalUnitsPerM: number;
+  /** Ordered list of active clamped/distorted macro dimension keys (empty when exact 1:1). */
+  readonly clampedDimensions: readonly MacroClampedDimensionKey[];
+  /** Per-dimension physical vs rendered diagnostic breakdown. */
+  readonly dimensions: readonly MacroDimensionScaleDetail[];
+}
+
+const MACRO_SCALE_RATIO_TOLERANCE = 0.015;
+
+function evaluateMacroDimensionScale(
+  key: MacroClampedDimensionKey,
+  physicalM: number,
+  renderedSceneUnits: number,
+  nominalUnitsPerM: number
+): MacroDimensionScaleDetail {
+  const safePhysicalM = Number.isFinite(physicalM) && physicalM > 1e-9 ? physicalM : 1e-9;
+  const renderedM = renderedSceneUnits / nominalUnitsPerM;
+  const ratio = renderedM / safePhysicalM;
+  const clamped = !Number.isFinite(ratio) || Math.abs(ratio - 1) > MACRO_SCALE_RATIO_TOLERANCE;
+  const direction: 'exact' | 'compressed' | 'magnified' = !clamped
+    ? 'exact'
+    : ratio < 1
+      ? 'compressed'
+      : 'magnified';
+  return {
+    key,
+    physicalM: safePhysicalM,
+    renderedM,
+    ratio,
+    clamped,
+    direction,
+  };
+}
+
+function buildMacroGeometryScaleStatus(
+  nominalUnitsPerM: number,
+  explode: number,
+  dimensions: readonly MacroDimensionScaleDetail[]
+): MacroGeometryScaleStatus {
+  const clampedDimensions = dimensions.filter((d) => d.clamped).map((d) => d.key);
+  const isClamped = clampedDimensions.length > 0;
+  const isExploded = explode > 1e-4;
+  return {
+    isExactMetric: !isClamped && !isExploded,
+    isClamped,
+    isExploded,
+    nominalUnitsPerM,
+    clampedDimensions,
+    dimensions,
   };
 }
 
@@ -47,6 +132,8 @@ export interface AirCathodeLayout {
   cathodeX: number;
   baseWidthX: number;
   baseDepthZ: number;
+  /** Explicit per-axis clamp/distortion status for honest nominal vs physical scale bar disclosure (#53). */
+  scaleStatus: MacroGeometryScaleStatus;
 }
 
 export interface DualChamberLayout {
@@ -71,6 +158,8 @@ export interface DualChamberLayout {
   anodeHalfX: number;
   anodeX: number;
   cathodeX: number;
+  /** Explicit per-axis clamp/distortion status for honest nominal vs physical scale bar disclosure (#53). */
+  scaleStatus: MacroGeometryScaleStatus;
 }
 
 /** Nominal scene-units-per-meter scales shared by layout math, scale HUD, and hardware CAD export. */
@@ -80,6 +169,7 @@ export const DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M = 18;
 /**
  * Single source of truth for Air-Cathode parametric 3D layout (consumed by both
  * AirCathodeAssembly and StudioScene camera targeting so Microscope framing never drifts).
+ * Routes anode material class & effective thickness through canonical single resolvers (`AGENTS.md` §3).
  */
 export function computeAirCathodeLayout(
   config: SimulationConfig,
@@ -91,7 +181,9 @@ export function computeAirCathodeLayout(
     explodeOverride !== undefined ? THREE.MathUtils.clamp(explodeOverride, 0, 1.5) : cameraPreset === 'exploded' ? 1 : 0;
   // 1.25x wider clean axial separation for museum-grade Exploded View legibility
   const explode = explodeFactor * 0.74;
-  const isBrush = config.anodeMaterialId === 'graphite-brush';
+  const resolvedAnodeMat = resolveAnodeMaterial(config);
+  const effectiveAnodeThicknessM = resolveAnodeThickness(config, resolvedAnodeMat).effectiveThicknessM;
+  const isBrush = resolvedAnodeMat.record.structureClass === 'brush';
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
 
   const chamberH = THREE.MathUtils.clamp(config.geometry.heightM * scale, 1.0, 2.2);
@@ -100,7 +192,7 @@ export function computeAirCathodeLayout(
   const anodeSide = THREE.MathUtils.clamp(Math.sqrt(anodeAreaM2) * scale, 0.36, maxSide);
   const cathodeSide = THREE.MathUtils.clamp(Math.sqrt(cathodeAreaM2) * scale, 0.36, maxSide);
 
-  const rawThicknessScene = (config.anodeThicknessM ?? 0.0064) * scale;
+  const rawThicknessScene = effectiveAnodeThicknessM * scale;
   const anodeHalfX = isBrush
     ? THREE.MathUtils.clamp(Math.max(anodeSide * 0.14, rawThicknessScene * 0.55), 0.08, 0.28)
     : THREE.MathUtils.clamp(rawThicknessScene * 0.5, 0.018, 0.3);
@@ -111,7 +203,7 @@ export function computeAirCathodeLayout(
   const chamberLenX = THREE.MathUtils.clamp(
     Math.max(
       config.geometry.depthM,
-      isFixedDepth ? config.geometry.depthM : config.electrodeSpacingM + config.anodeThicknessM + 0.022
+      isFixedDepth ? config.geometry.depthM : config.electrodeSpacingM + effectiveAnodeThicknessM + 0.022
     ) * scale,
     Math.max(1.1, minSpacingScene + anodeHalfX + 0.36),
     2.65
@@ -148,6 +240,23 @@ export function computeAirCathodeLayout(
   const baseWidthX = chamberLenX + 1.55 + explode * 2.1;
   const baseDepthZ = chamberZ + 1.65;
 
+  const axialChamberLengthM =
+    config.geometry.shape === 'cylindrical' ? config.geometry.heightM : config.geometry.depthM;
+  const physicalSurfaceGapM = isFixedDepth
+    ? Math.max(0.003, axialChamberLengthM - effectiveAnodeThicknessM)
+    : Math.max(0.001, config.electrodeSpacingM);
+  const renderedSurfaceGapScene = Math.max(0, spacingScene - anodeHalfX);
+
+  const scaleStatus = buildMacroGeometryScaleStatus(scale, explode, [
+    evaluateMacroDimensionScale('chamberWidth', config.geometry.widthM, chamberZ, scale),
+    evaluateMacroDimensionScale('chamberHeight', config.geometry.heightM, chamberH, scale),
+    evaluateMacroDimensionScale('chamberDepth', config.geometry.depthM, chamberLenX, scale),
+    evaluateMacroDimensionScale('anodeArea', Math.sqrt(anodeAreaM2), anodeSide, scale),
+    evaluateMacroDimensionScale('cathodeArea', Math.sqrt(cathodeAreaM2), cathodeSide, scale),
+    evaluateMacroDimensionScale('anodeThickness', effectiveAnodeThicknessM, anodeHalfX * 2, scale),
+    evaluateMacroDimensionScale('electrodeSpacing', physicalSurfaceGapM, renderedSurfaceGapScene, scale),
+  ]);
+
   return {
     scale,
     explode,
@@ -169,11 +278,13 @@ export function computeAirCathodeLayout(
     cathodeX,
     baseWidthX,
     baseDepthZ,
+    scaleStatus,
   };
 }
 
 /**
  * Single source of truth for Dual-Chamber H-Cell parametric 3D layout.
+ * Routes anode material class & effective thickness through canonical single resolvers (`AGENTS.md` §3).
  */
 export function computeDualChamberLayout(
   config: SimulationConfig,
@@ -184,7 +295,9 @@ export function computeDualChamberLayout(
   const explodeFactor =
     explodeOverride !== undefined ? THREE.MathUtils.clamp(explodeOverride, 0, 1.5) : cameraPreset === 'exploded' ? 1 : 0;
   const explode = explodeFactor * 0.64;
-  const isBrush = config.anodeMaterialId === 'graphite-brush';
+  const resolvedAnodeMat = resolveAnodeMaterial(config);
+  const effectiveAnodeThicknessM = resolveAnodeThickness(config, resolvedAnodeMat).effectiveThicknessM;
+  const isBrush = resolvedAnodeMat.record.structureClass === 'brush';
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
 
   const halfCellLenX = THREE.MathUtils.clamp(config.geometry.depthM * scale, 0.95, 1.85);
@@ -197,14 +310,16 @@ export function computeDualChamberLayout(
   const baseY = -halfH - 0.14;
   const floorY = -halfH - 0.245;
 
-  const leftCenterX = -(halfCellLenX * 0.5 + bridgeGap * 0.5 + explode);
-  const rightCenterX = +(halfCellLenX * 0.5 + bridgeGap * 0.5 + explode);
+  const baseLeftCenterX = -(halfCellLenX * 0.5 + bridgeGap * 0.5);
+  const baseRightCenterX = +(halfCellLenX * 0.5 + bridgeGap * 0.5);
+  const leftCenterX = baseLeftCenterX - explode;
+  const rightCenterX = baseRightCenterX + explode;
   const outerHalfX = Math.abs(rightCenterX) + halfCellLenX * 0.5;
 
   const maxSide = Math.min(chamberH, chamberZ) * 0.74;
   const anodeSide = THREE.MathUtils.clamp(Math.sqrt(anodeAreaM2) * scale, 0.36, maxSide);
   const cathodeSide = THREE.MathUtils.clamp(Math.sqrt(cathodeAreaM2) * scale, 0.36, maxSide);
-  const rawThicknessScene = (config.anodeThicknessM ?? 0.0012) * scale;
+  const rawThicknessScene = effectiveAnodeThicknessM * scale;
   const anodeHalfX = isBrush
     ? THREE.MathUtils.clamp(Math.max(anodeSide * 0.135, rawThicknessScene * 0.5), 0.08, 0.22)
     : THREE.MathUtils.clamp(rawThicknessScene * 0.5, 0.018, 0.24);
@@ -217,6 +332,29 @@ export function computeDualChamberLayout(
   const desiredHalfSpacing = config.electrodeSpacingM * scale * 0.5;
   const anodeX = THREE.MathUtils.clamp(-desiredHalfSpacing - explode * 0.78, leftMinX, leftMaxX);
   const cathodeX = THREE.MathUtils.clamp(desiredHalfSpacing + explode * 0.78, rightMinX, rightMaxX);
+
+  const baseLeftMinX = baseLeftCenterX - halfCellLenX * 0.5 + anodeHalfX + 0.13;
+  const baseLeftMaxX = baseLeftCenterX + halfCellLenX * 0.5 - anodeHalfX - 0.13;
+  const baseRightMinX = baseRightCenterX - halfCellLenX * 0.5 + 0.13;
+  const baseRightMaxX = baseRightCenterX + halfCellLenX * 0.5 - 0.13;
+  const baseAnodeX = THREE.MathUtils.clamp(-desiredHalfSpacing, baseLeftMinX, baseLeftMaxX);
+  const baseCathodeX = THREE.MathUtils.clamp(desiredHalfSpacing, baseRightMinX, baseRightMaxX);
+  const renderedSpacingScene = Math.max(0, baseCathodeX - baseAnodeX);
+
+  const scaleStatus = buildMacroGeometryScaleStatus(scale, explode, [
+    evaluateMacroDimensionScale('chamberWidth', config.geometry.widthM, chamberZ, scale),
+    evaluateMacroDimensionScale('chamberHeight', config.geometry.heightM, chamberH, scale),
+    evaluateMacroDimensionScale('chamberDepth', config.geometry.depthM, halfCellLenX, scale),
+    evaluateMacroDimensionScale('anodeArea', Math.sqrt(anodeAreaM2), anodeSide, scale),
+    evaluateMacroDimensionScale('cathodeArea', Math.sqrt(cathodeAreaM2), cathodeSide, scale),
+    evaluateMacroDimensionScale('anodeThickness', effectiveAnodeThicknessM, anodeHalfX * 2, scale),
+    evaluateMacroDimensionScale(
+      'electrodeSpacing',
+      Math.max(0.001, config.electrodeSpacingM),
+      renderedSpacingScene,
+      scale
+    ),
+  ]);
 
   return {
     scale,
@@ -239,6 +377,7 @@ export function computeDualChamberLayout(
     anodeHalfX,
     anodeX,
     cathodeX,
+    scaleStatus,
   };
 }
 

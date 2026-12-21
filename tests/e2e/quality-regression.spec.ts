@@ -670,12 +670,17 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await expect(page.getByTestId('controlled-matrix-table')).toBeVisible({ timeout: 25_000 });
     await expect(page.getByTestId('controlled-matrix-table').locator('tbody tr').first()).toBeVisible();
 
-    // 5. Polish scientific terminology parity (localized material badge, Spadek w matrycy, ChZT)
+    // 5. Polish scientific terminology & decimal formatting parity (localized material badge, Spadek w matrycy, ChZT, L2 colorbar comma decimals)
     await page.getByRole('button', { name: 'PL', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
     await expect(page.getByTestId('fallback-2d-fidelity-badge')).not.toContainText('Graphite brush');
     await page.getByRole('tab', { name: 'Parametry' }).click();
     await page.locator('button[data-fidelity="L2"]').click();
+    await expect(page.getByTestId('fallback-2d-l2-hud')).toBeVisible({ timeout: 15_000 });
+    await page.locator('[data-l2-field-2d="phi_l"]').click();
+    const plColorbarText = (await page.locator('.fallback-2d-colorbar-inline').innerText()).trim();
+    expect(plColorbarText).toMatch(/\d,\d{2}/);
+    expect(plColorbarText).not.toMatch(/\d\.\d/);
     await page.getByRole('tab', { name: 'Analiza' }).click();
     await expect(page.getByTestId('l2-profile-metrics')).toContainText('Spadek w matrycy');
     await expect(page.getByTestId('live-reference-strip')).toContainText('ChZT');

@@ -3,6 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MOBILE_COPY } from '../../src/app/mobileCopy.ts';
 import {
+  createBlankCustomAnodeDraft,
+  createCustomAnodeProfile,
+} from '../../src/data/catalogs/customMaterials.ts';
+import { resolveAnodeThicknessDomain } from '../../src/data/catalogs/materials.ts';
+import {
   AIR_CATHODE_MFC_PRESET,
   DUAL_CHAMBER_HCELL_PRESET,
 } from '../../src/data/presets.ts';
@@ -24,11 +29,16 @@ import { ANALYSIS_CHART_I18N } from '../../src/features/research/analysisChartI1
 import { SHOWCASE_CHAPTERS, SHOWCASE_UI } from '../../src/features/showcase/ShowcaseChapters.ts';
 import { ShowcaseHud, type ShowcaseHudProps } from '../../src/features/showcase/ShowcaseHud.tsx';
 import {
+  clampShowcaseAnodeThicknessMm,
   resolveShowcaseAnodeMaterialPatch,
   SHOWCASE_CARBON_CLOTH_THICKNESS_M,
 } from '../../src/features/showcase/ShowcaseShell.tsx';
 import { dictionaries } from '../../src/i18n/index.ts';
 import { Reactor2DFallback } from '../../src/scene/Reactor2DFallback.tsx';
+import {
+  computeAirCathodeLayout,
+  computeDualChamberLayout,
+} from '../../src/scene/reactors/sharedHardware.tsx';
 import { resolveAtomicScenePair, SCENE_COPY } from '../../src/scene/sceneCopy.ts';
 import { needsCanonicalExportRemount } from '../../src/scene/StudioScene.tsx';
 import {
@@ -428,6 +438,149 @@ describe('Cross-Seam Contract #1 — Showcase Ch5 fixed carbon-cloth thickness &
     expect(htmlClothPl).toContain('data-testid="showcase-thickness-fixed-readout"');
     expect(htmlClothPl).toContain('0,35 mm');
     expect(htmlClothPl).not.toContain('data-testid="showcase-thickness-slider"');
+  });
+
+  it('routes ShowcaseHud, ShowcaseShell, sharedHardware 3D layouts, and Reactor2DFallback through canonical resolveAnodeThicknessDomain / resolveAnodeThickness / resolveAnodeMaterial', () => {
+    // 1. Custom brush anode with adjustable range [3, 18] mm
+    const baseDraft = createBlankCustomAnodeDraft('Lab Recycled Carbon Brush');
+    const customBrush = createCustomAnodeProfile({
+      ...baseDraft,
+      structureClass: 'brush',
+      fallbackReferenceAnodeId: 'graphite-brush',
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.003, 0.018],
+        referenceThicknessM: {
+          value: 0.008,
+          unit: 'm',
+          basis: 'wet_uncompressed',
+          status: 'measured',
+          conditions: '25 °C wet',
+          method: 'caliper',
+          source: 'local lab',
+        },
+      },
+    });
+
+    const customBrushFixture = buildResolvedFixture({
+      fidelity: 'L2',
+      anodeMaterialId: customBrush.profileId,
+      customAnodeProfile: customBrush,
+      anodeThicknessM: 0.012,
+    });
+    // Out-of-domain raw config.anodeThicknessM (25 mm > custom max 18 mm) must resolve through resolveAnodeThickness -> 18 mm
+    const outOfRangeBrushConfig: SimulationConfig = {
+      ...cloneConfig(customBrushFixture.cfg),
+      anodeThicknessM: 0.025,
+    };
+
+    // 3D layouts MUST render custom brush structureClass as brush geometry AND use effective thickness (18 mm, not 25 mm)
+    const airBrushLayout = computeAirCathodeLayout(outOfRangeBrushConfig, 'overview');
+    const hcellBrushLayout = computeDualChamberLayout(outOfRangeBrushConfig, 'overview');
+    expect(airBrushLayout.isBrush).toBe(true);
+    expect(hcellBrushLayout.isBrush).toBe(true);
+    const airThickDetail = airBrushLayout.scaleStatus.dimensions.find(
+      (d) => d.key === 'anodeThickness'
+    );
+    const hcellThickDetail = hcellBrushLayout.scaleStatus.dimensions.find(
+      (d) => d.key === 'anodeThickness'
+    );
+    expect(airThickDetail?.physicalM).toBeCloseTo(0.018, 6);
+    expect(hcellThickDetail?.physicalM).toBeCloseTo(0.018, 6);
+
+    // 2D fallback uses effective resolved thickness (18,0 mm in PL, not raw 25,0 mm)
+    const fb2dPl = renderToStaticMarkup(
+      createElement(Reactor2DFallback, {
+        config: outOfRangeBrushConfig,
+        snapshot: customBrushFixture.snapshot,
+        studioTheme: 'light',
+        selectedPart: null,
+        onSelectPart: NOOP,
+        t: dictionaries.pl,
+      })
+    );
+    expect(fb2dPl).toContain('18,0 mm');
+    expect(fb2dPl).not.toContain('25,0 mm');
+    expect(fb2dPl).toContain('url(#pat-2d-brush)');
+
+    // ShowcaseHud Ch5 renders adjustable slider using canonical custom domain [3, 18] mm (not hardcoded [2, 20]/[5, 25])
+    const showcaseBrushPl = renderToStaticMarkup(
+      createElement(
+        ShowcaseHud,
+        buildShowcaseHudProps(customBrushFixture, {
+          locale: 'pl',
+          config: outOfRangeBrushConfig,
+          requestedConfig: outOfRangeBrushConfig,
+          activeL2Field: 'phi_l',
+        })
+      )
+    );
+    expect(showcaseBrushPl).toContain('data-testid="showcase-thickness-slider"');
+    expect(showcaseBrushPl).toContain('min="3"');
+    expect(showcaseBrushPl).toContain('max="18"');
+    expect(showcaseBrushPl).toContain('18,0 mm');
+    expect(showcaseBrushPl).not.toContain('25,0 mm');
+    // Polish L2 colorbar values use comma decimals (zero dot decimals in sc-l2-scale)
+    const scaleMatch = showcaseBrushPl.match(/<div class="sc-l2-scale">([\s\S]*?)<\/div>/);
+    expect(scaleMatch?.[1]).toBeTruthy();
+    expect(scaleMatch![1]).toMatch(/\d,\d{2}/);
+    expect(scaleMatch![1]).not.toMatch(/\d\.\d/);
+
+    // ShowcaseShell clamping helper routes through canonical resolveAnodeThicknessDomain
+    expect(clampShowcaseAnodeThicknessMm(1, customBrushFixture.cfg)).toBeCloseTo(0.003, 9);
+    expect(clampShowcaseAnodeThicknessMm(25, customBrushFixture.cfg)).toBeCloseTo(0.018, 9);
+    expect(clampShowcaseAnodeThicknessMm(10, customBrushFixture.cfg)).toBeCloseTo(0.01, 9);
+
+    // Built-in carbon-felt slider matches canonical catalog bounds (0.5–30 mm)
+    const feltDomain = resolveAnodeThicknessDomain('carbon-felt');
+    const feltFixture = buildResolvedFixture({
+      fidelity: 'L2',
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.01,
+    });
+    const showcaseFeltEn = renderToStaticMarkup(
+      createElement(ShowcaseHud, buildShowcaseHudProps(feltFixture, { locale: 'en' }))
+    );
+    expect(showcaseFeltEn).toContain(
+      `min="${Number((feltDomain.adjustableRangeM![0] * 1000).toFixed(2))}"`
+    );
+    expect(showcaseFeltEn).toContain(
+      `max="${Number((feltDomain.adjustableRangeM![1] * 1000).toFixed(2))}"`
+    );
+
+    // Fixed carbon-paper (0.19 mm) ignores stale raw 12 mm config.anodeThicknessM everywhere
+    const stalePaperFixture = buildResolvedFixture({
+      fidelity: 'L2',
+      anodeMaterialId: 'carbon-paper',
+      anodeThicknessM: 0.012,
+    });
+    expect(clampShowcaseAnodeThicknessMm(8, stalePaperFixture.cfg)).toBeNull();
+    const paperShowcasePl = renderToStaticMarkup(
+      createElement(
+        ShowcaseHud,
+        buildShowcaseHudProps(stalePaperFixture, {
+          locale: 'pl',
+          activeL2Field: 'oxygen',
+        })
+      )
+    );
+    expect(paperShowcasePl).toContain('data-testid="showcase-thickness-fixed-readout"');
+    expect(paperShowcasePl).toContain('0,19 mm');
+    expect(paperShowcasePl).not.toContain('12,0 mm');
+
+    const paper2dPl = renderToStaticMarkup(
+      createElement(Reactor2DFallback, {
+        config: stalePaperFixture.cfg,
+        snapshot: stalePaperFixture.snapshot,
+        studioTheme: 'light',
+        selectedPart: null,
+        onSelectPart: NOOP,
+        t: dictionaries.pl,
+      })
+    );
+    expect(paper2dPl).toContain('0,19 mm');
+    expect(paper2dPl).not.toContain('12,0 mm');
   });
 });
 

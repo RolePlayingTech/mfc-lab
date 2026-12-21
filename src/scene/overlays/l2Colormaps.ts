@@ -1,4 +1,6 @@
+import type { Locale } from '../../i18n/types.ts';
 import type { L2SpatialProfile } from '../../simulation/types.ts';
+import { formatLocaleFixed } from '../sceneCopy.ts';
 import type { L2FieldKey } from '../types.ts';
 
 /**
@@ -76,6 +78,11 @@ export function buildColormapCssGradient(field: ActiveL2FieldKey): string {
   return `linear-gradient(90deg, ${parts.join(', ')})`;
 }
 
+function formatLocaleExponential(value: number, digits: number, locale: Locale): string {
+  const raw = value.toExponential(digits);
+  return locale === 'pl' ? raw.replace('.', ',') : raw;
+}
+
 export interface L2FieldMeta {
   readonly key: ActiveL2FieldKey;
   readonly shortLabel: string;
@@ -85,19 +92,20 @@ export interface L2FieldMeta {
   readonly min: number;
   readonly max: number;
   readonly values: readonly number[];
-  readonly formatValue: (v: number) => string;
+  readonly formatValue: (v: number, localeOverride?: Locale) => string;
 }
 
 export function extractL2FieldMeta(
   profile: L2SpatialProfile,
-  field: ActiveL2FieldKey
+  field: ActiveL2FieldKey,
+  locale: Locale = 'en'
 ): L2FieldMeta {
   let values: number[];
   let shortLabel: string;
   let titleEn: string;
   let titlePl: string;
   let unit: string;
-  let formatValue: (v: number) => string;
+  let formatValue: (v: number, localeOverride?: Locale) => string;
 
   switch (field) {
     case 'substrate':
@@ -106,7 +114,7 @@ export function extractL2FieldMeta(
       titleEn = 'Pore substrate COD';
       titlePl = 'Substrat ChZT w porach';
       unit = 'mg/L';
-      formatValue = (v) => v.toFixed(0);
+      formatValue = (v, loc = locale) => (Number.isFinite(v) ? formatLocaleFixed(v, 0, loc) : '—');
       break;
     case 'oxygen':
       values = profile.oxygenMolPerM3.map((v) => v * 32);
@@ -114,7 +122,11 @@ export function extractL2FieldMeta(
       titleEn = 'Dissolved O₂';
       titlePl = 'Rozpuszczony O₂';
       unit = 'mg/L';
-      formatValue = (v) => (v < 0.01 && v > 0 ? v.toExponential(1) : v.toFixed(2));
+      formatValue = (v, loc = locale) => {
+        if (!Number.isFinite(v)) return '—';
+        if (v < 0.01 && v > 0) return formatLocaleExponential(v, 1, loc);
+        return formatLocaleFixed(v, 2, loc);
+      };
       break;
     case 'current':
       values = [...profile.localFaradaicCurrentDensityApm3];
@@ -122,7 +134,10 @@ export function extractL2FieldMeta(
       titleEn = 'Volumetric Faradaic current i_v(x)';
       titlePl = 'Objętościowa gęstość prądu i_v(x)';
       unit = 'A/m³';
-      formatValue = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
+      formatValue = (v, loc = locale) => {
+        if (!Number.isFinite(v)) return '—';
+        return Math.abs(v) >= 100 ? formatLocaleFixed(v, 0, loc) : formatLocaleFixed(v, 1, loc);
+      };
       break;
     case 'phi_s':
       values = profile.solidPotentialSheV.map((v) => v * 1000);
@@ -130,7 +145,7 @@ export function extractL2FieldMeta(
       titleEn = 'Solid matrix potential';
       titlePl = 'Potencjał matrycy φ_s';
       unit = 'mV vs SHE';
-      formatValue = (v) => v.toFixed(1);
+      formatValue = (v, loc = locale) => (Number.isFinite(v) ? formatLocaleFixed(v, 1, loc) : '—');
       break;
     case 'phi_l':
       values = profile.electrolytePotentialV.map((v) => v * 1000);
@@ -138,7 +153,7 @@ export function extractL2FieldMeta(
       titleEn = 'Pore electrolyte potential';
       titlePl = 'Potencjał elektrolitu φ_l';
       unit = 'mV';
-      formatValue = (v) => v.toFixed(2);
+      formatValue = (v, loc = locale) => (Number.isFinite(v) ? formatLocaleFixed(v, 2, loc) : '—');
       break;
   }
 

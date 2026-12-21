@@ -3,6 +3,10 @@ import {
   cloneCustomAnodeProfile,
   type CustomAnodeProfileRevision,
 } from '../../data/catalogs/customMaterials.ts';
+import {
+  resolveAnodeThickness,
+  resolveAnodeThicknessDomain,
+} from '../../data/catalogs/materials.ts';
 import { getPresetForTopology } from '../../data/presets.ts';
 import type { Locale } from '../../i18n/types.ts';
 import { resolveAtomicScenePair } from '../../scene/sceneCopy.ts';
@@ -24,7 +28,8 @@ import { getShowcaseCameraPose, SHOWCASE_CHAPTERS } from './ShowcaseChapters.ts'
 import { ShowcaseHud } from './ShowcaseHud.tsx';
 import './showcase.css';
 
-export const SHOWCASE_CARBON_CLOTH_THICKNESS_M = 0.00035;
+export const SHOWCASE_CARBON_CLOTH_THICKNESS_M =
+  resolveAnodeThicknessDomain('carbon-cloth').referenceThicknessM;
 export const SHOWCASE_ADJUSTABLE_POROUS_ANODES: ReadonlySet<string> = new Set([
   'carbon-felt',
   'graphite-brush',
@@ -32,38 +37,56 @@ export const SHOWCASE_ADJUSTABLE_POROUS_ANODES: ReadonlySet<string> = new Set([
 
 /**
  * Resolves the canonical anode material + thickness patch for Showcase Chapter 5
- * matching Wave 2B's fixed-thickness single-resolver contract (Cross-Seam Contract #1):
- * - `carbon-cloth` -> fixed 0.35 mm (`0.00035 m`, `wet_uncompressed`)
- * - `carbon-felt` -> adjustable porous felt within `[2, 20] mm` (default `10 mm`)
- * - `graphite-brush` -> adjustable porous brush within `[5, 25] mm` (default `10 mm`)
+ * strictly through `resolveAnodeThicknessDomain` (single-resolver enforcement, `AGENTS.md` §3):
+ * - `carbon-cloth` -> fixed catalog reference (`0.35 mm`, `wet_uncompressed`)
+ * - `carbon-felt` / `graphite-brush` -> canonical adjustable domain from catalog
  */
 export function resolveShowcaseAnodeMaterialPatch(
   materialId: 'carbon-felt' | 'graphite-brush' | 'carbon-cloth',
   currentThicknessM: number,
   lastPorousThicknessM = 0.01
 ): Partial<SimulationConfig> {
-  if (materialId === 'carbon-cloth') {
+  const domain = resolveAnodeThicknessDomain(materialId);
+  if (!domain.adjustable || !domain.adjustableRangeM) {
     return {
-      anodeMaterialId: 'carbon-cloth',
-      anodeThicknessM: SHOWCASE_CARBON_CLOTH_THICKNESS_M,
-      anodeThicknessState: 'wet_uncompressed',
+      anodeMaterialId: materialId,
+      customAnodeProfile: null,
+      anodeThicknessM: domain.referenceThicknessM,
+      anodeThicknessState: domain.fixedState ?? domain.defaultState,
     };
   }
-  const base = Number.isFinite(lastPorousThicknessM) ? lastPorousThicknessM : 0.01;
+  const [minM, maxM] = domain.adjustableRangeM;
+  const base = Number.isFinite(lastPorousThicknessM)
+    ? lastPorousThicknessM
+    : domain.referenceThicknessM;
   const candidate =
-    Number.isFinite(currentThicknessM) && currentThicknessM >= 0.002 ? currentThicknessM : base;
-  if (materialId === 'graphite-brush') {
-    return {
-      anodeMaterialId: 'graphite-brush',
-      anodeThicknessM: Math.min(0.025, Math.max(0.005, candidate)),
-      anodeThicknessState: 'wet_uncompressed',
-    };
-  }
+    Number.isFinite(currentThicknessM) && currentThicknessM >= minM && currentThicknessM <= maxM
+      ? currentThicknessM
+      : base;
   return {
-    anodeMaterialId: 'carbon-felt',
-    anodeThicknessM: Math.min(0.02, Math.max(0.002, candidate)),
-    anodeThicknessState: 'wet_uncompressed',
+    anodeMaterialId: materialId,
+    customAnodeProfile: null,
+    anodeThicknessM: Math.min(maxM, Math.max(minM, candidate)),
+    anodeThicknessState: domain.defaultState,
   };
+}
+
+/**
+ * Clamps a Showcase Ch5 thickness slider value (mm) against the canonical
+ * `resolveAnodeThicknessDomain` for built-in or custom anodes (`AGENTS.md` §3).
+ * Returns `null` when the active anode material has a fixed thickness domain.
+ */
+export function clampShowcaseAnodeThicknessMm(
+  mm: number,
+  config: Pick<SimulationConfig, 'anodeMaterialId' | 'customAnodeProfile'>
+): number | null {
+  const domain = resolveAnodeThicknessDomain(config.anodeMaterialId, config.customAnodeProfile);
+  if (!domain.adjustable || !domain.adjustableRangeM) {
+    return null;
+  }
+  const [minM, maxM] = domain.adjustableRangeM;
+  const safeM = Number.isFinite(mm) ? mm / 1000 : domain.referenceThicknessM;
+  return Math.min(maxM, Math.max(minM, safeM));
 }
 
 // Strictly lazy-loaded so No-WebGL sessions entering ?mode=showcase NEVER download Three.js / R3F!
@@ -172,9 +195,10 @@ export function ShowcaseShell({
     anodeThicknessM: number;
     anodeThicknessState: AnodeThicknessState;
   } | null>(null);
+  const initialResolvedThickness = resolveAnodeThickness(sim.liveConfig);
   const lastPorousThicknessRef = useRef<number>(
-    SHOWCASE_ADJUSTABLE_POROUS_ANODES.has(sim.liveConfig.anodeMaterialId)
-      ? Math.min(0.02, Math.max(0.002, sim.liveConfig.anodeThicknessM))
+    initialResolvedThickness.adjustable
+      ? initialResolvedThickness.effectiveThicknessM
       : 0.01
   );
   const preservedBand2Ref = useRef<PreservedBand2Backup | null>(null);
@@ -269,23 +293,29 @@ export function ShowcaseShell({
     if (chapterId === 'porous-l2') {
       const cfg = liveConfigRef.current;
       if (cfg.fidelity !== 'L2') {
+        const resolved = resolveAnodeThickness(cfg);
         preL2StateRef.current = {
           fidelity: cfg.fidelity,
           anodeMaterialId: cfg.anodeMaterialId,
           customAnodeProfile: cfg.customAnodeProfile
             ? cloneCustomAnodeProfile(cfg.customAnodeProfile)
             : null,
-          anodeThicknessM: cfg.anodeThicknessM,
-          anodeThicknessState: cfg.anodeThicknessState,
+          anodeThicknessM: resolved.effectiveThicknessM,
+          anodeThicknessState: resolved.effectiveThicknessState,
         };
-        const targetThicknessM = Math.min(0.02, Math.max(cfg.anodeThicknessM, 0.01));
+        const feltDomain = resolveAnodeThicknessDomain('carbon-felt');
+        const [feltMin, feltMax] = feltDomain.adjustableRangeM ?? [0.0005, 0.03];
+        const targetThicknessM = Math.min(
+          feltMax,
+          Math.max(feltMin, Math.max(resolved.effectiveThicknessM, 0.01))
+        );
         lastPorousThicknessRef.current = targetThicknessM;
         updateLiveConfig({
           fidelity: 'L2',
           anodeMaterialId: 'carbon-felt',
           customAnodeProfile: null,
           anodeThicknessM: targetThicknessM,
-          anodeThicknessState: 'wet_uncompressed',
+          anodeThicknessState: feltDomain.defaultState,
         });
       }
     } else if (preL2StateRef.current) {
@@ -588,13 +618,10 @@ export function ShowcaseShell({
   const handleAnodeThicknessMmChange = useCallback(
     (mm: number) => {
       cancelAutoLoop();
-      const matId = liveConfigRef.current.anodeMaterialId;
-      if (!SHOWCASE_ADJUSTABLE_POROUS_ANODES.has(matId)) {
+      const clampedM = clampShowcaseAnodeThicknessMm(mm, liveConfigRef.current);
+      if (clampedM === null) {
         return;
       }
-      const minMm = matId === 'graphite-brush' ? 5 : 2;
-      const maxMm = matId === 'graphite-brush' ? 25 : 20;
-      const clampedM = Math.min(maxMm, Math.max(minMm, mm)) / 1000;
       lastPorousThicknessRef.current = clampedM;
       updateLiveConfig({ anodeThicknessM: clampedM });
     },
@@ -604,9 +631,10 @@ export function ShowcaseShell({
   const handleSelectAnodeMaterial = useCallback(
     (materialId: 'carbon-felt' | 'graphite-brush' | 'carbon-cloth') => {
       cancelAutoLoop();
+      const currentEffectiveM = resolveAnodeThickness(liveConfigRef.current).effectiveThicknessM;
       const patch = resolveShowcaseAnodeMaterialPatch(
         materialId,
-        liveConfigRef.current.anodeThicknessM,
+        currentEffectiveM,
         lastPorousThicknessRef.current
       );
       if (
