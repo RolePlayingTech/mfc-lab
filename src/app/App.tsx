@@ -51,6 +51,8 @@ const BUILD_TIME =
     ? __MFC_LAB_BUILD_TIME__
     : '';
 
+const CANONICAL_SITE_ORIGIN = 'https://mfc-lab.roleplayingtech.com';
+
 type WorkspaceMode = AppMode | 'showcase' | 'docs';
 type MobileSection = 'reactor' | 'lab' | 'experiment';
 
@@ -74,8 +76,14 @@ const LazyDynamicExperimentSection = lazy(() =>
   }))
 );
 
-function detectInitialMode(): WorkspaceMode {
+export function isDocsPathname(pathname: string): boolean {
+  const trimmed = pathname.replace(/\/+$/, '');
+  return trimmed === '/docs';
+}
+
+function detectModeFromLocation(): WorkspaceMode {
   if (typeof window === 'undefined') return 'research';
+  if (isDocsPathname(window.location.pathname)) return 'docs';
   const params = new URLSearchParams(window.location.search);
   const queryMode = params.get('mode')?.toLowerCase();
   if (queryMode === 'docs') return 'docs';
@@ -90,6 +98,80 @@ function detectInitialLocaleWithQuery(): Locale {
     if (queryLang === 'pl' || queryLang === 'en') return queryLang;
   }
   return detectInitialLocale(typeof navigator !== 'undefined' ? navigator.language : 'pl');
+}
+
+function buildRouteRelativeUrl(
+  nextMode: WorkspaceMode,
+  currentHref: string,
+  options: { readonly preserveHash?: boolean } = {}
+): string {
+  const url = new URL(currentHref);
+  const params = new URLSearchParams(url.search);
+  if (nextMode === 'docs') {
+    params.delete('mode');
+    const qs = params.toString();
+    const hash = options.preserveHash === false ? '' : url.hash;
+    return `/docs/${qs ? `?${qs}` : ''}${hash}`;
+  }
+  if (nextMode === 'explore') {
+    params.set('mode', 'explore');
+  } else if (nextMode === 'showcase') {
+    params.set('mode', 'showcase');
+  } else {
+    params.delete('mode');
+  }
+  const qs = params.toString();
+  return `/${qs ? `?${qs}` : ''}`;
+}
+
+function upsertHeadMeta(attr: 'name' | 'property', key: string, content: string): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  let el = document.head.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attr, key);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
+
+function upsertCanonicalLink(href: string): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  let link = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+  if (!link) {
+    link = document.createElement('link');
+    link.setAttribute('rel', 'canonical');
+    document.head.appendChild(link);
+  }
+  link.setAttribute('href', href);
+}
+
+function syncDocumentMetadata(isDocs: boolean, locale: Locale): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = locale;
+  const canonicalUrl = isDocs ? `${CANONICAL_SITE_ORIGIN}/docs/` : `${CANONICAL_SITE_ORIGIN}/`;
+  const title = isDocs
+    ? locale === 'pl'
+      ? 'Dokumentacja Naukowa i Techniczna — MFC Lab'
+      : 'Scientific & Technical Reference — MFC Lab'
+    : locale === 'pl'
+      ? 'MFC Lab — Laboratorium Mikrobiologicznych Ogniw Paliwowych'
+      : 'MFC Lab — Microbial Fuel Cell Laboratory';
+  const description = isDocs
+    ? locale === 'pl'
+      ? 'Audytowalna publiczna dokumentacja naukowa i techniczna MFC Lab: równania L0/L1/L2, stałe fizyczne, katalogi materiałów i mikroorganizmów, metody numeryczne, ograniczenia modelu oraz bibliografia.'
+      : 'Auditable public scientific and technical reference for MFC Lab: governing L0/L1/L2 equations, physical constants, typed electrode, catalyst, GDL, separator and microbe catalogs, numerical solvers, known limitations, and primary literature citations.'
+    : locale === 'pl'
+      ? 'Interaktywne laboratorium 3D mikrobiologicznych ogniw paliwowych (MFC): sprzężona elektrochemia L0/L1/L2, dynamika biofilmu, model 1D FVM porowatej anody, diagnostyka polaryzacji i otwarta dokumentacja naukowa.'
+      : 'Interactive 3D microbial fuel cell (MFC) laboratory with coupled L0/L1/L2 electrochemistry, biofilm dynamics, porous-anode 1D FVM, polarization diagnostics, and auditable public scientific documentation.';
+
+  document.title = title;
+  upsertHeadMeta('name', 'description', description);
+  upsertCanonicalLink(canonicalUrl);
+  upsertHeadMeta('property', 'og:title', title);
+  upsertHeadMeta('property', 'og:description', description);
+  upsertHeadMeta('property', 'og:url', canonicalUrl);
+  upsertHeadMeta('property', 'og:type', isDocs ? 'article' : 'website');
 }
 
 function formatWarningMessage(code: string, t: TranslationDictionary): string {
@@ -244,25 +326,34 @@ function persistStoredRuns(runs: SavedRun[]): void {
 }
 
 const COMPACT_VIEWPORT_QUERY = '(max-width: 899px)';
+const PHONE_HEADER_QUERY = '(max-width: 640px)';
 
-function subscribeCompactViewport(onStoreChange: () => void): () => void {
+function subscribeMediaQuery(query: string, onStoreChange: () => void): () => void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return () => {};
   }
-  const mq = window.matchMedia(COMPACT_VIEWPORT_QUERY);
+  const mq = window.matchMedia(query);
   mq.addEventListener('change', onStoreChange);
   return () => mq.removeEventListener('change', onStoreChange);
 }
 
-function getCompactViewportSnapshot(): boolean {
+function getMediaQuerySnapshot(query: string): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  return window.matchMedia(COMPACT_VIEWPORT_QUERY).matches;
+  return window.matchMedia(query).matches;
 }
 
 function useIsCompactViewport(): boolean {
   return useSyncExternalStore(
-    subscribeCompactViewport,
-    getCompactViewportSnapshot,
+    (cb) => subscribeMediaQuery(COMPACT_VIEWPORT_QUERY, cb),
+    () => getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY),
+    () => false
+  );
+}
+
+function useIsPhoneHeader(): boolean {
+  return useSyncExternalStore(
+    (cb) => subscribeMediaQuery(PHONE_HEADER_QUERY, cb),
+    () => getMediaQuerySnapshot(PHONE_HEADER_QUERY),
     () => false
   );
 }
@@ -300,17 +391,35 @@ function useViewportSize(): ViewportSizeSnapshot {
   return size;
 }
 
-export function App() {
-  const [locale, setLocale] = useState<Locale>(() => detectInitialLocaleWithQuery());
-  const [mode, setMode] = useState<WorkspaceMode>(() => detectInitialMode());
-  const lastLabModeRef = useRef<AppMode>('research');
+interface LabWorkspaceProps {
+  readonly locale: Locale;
+  readonly onChangeLocale: (next: Locale) => void;
+  readonly mode: WorkspaceMode;
+  readonly activeLabMode: AppMode;
+  readonly isDocsOpen: boolean;
+  readonly studioTheme: StudioTheme;
+  readonly onChangeTheme: (next: StudioTheme) => void;
+  readonly onSelectMode: (nextMode: WorkspaceMode) => void;
+  readonly onExitShowcase: () => void;
+}
+
+function LabWorkspace({
+  locale,
+  onChangeLocale,
+  mode,
+  activeLabMode,
+  isDocsOpen,
+  studioTheme,
+  onChangeTheme,
+  onSelectMode,
+  onExitShowcase,
+}: LabWorkspaceProps) {
   const [showcaseDirector, setShowcaseDirector] = useState<ShowcaseDirectorState | null>(null);
   const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [mobileSection, setMobileSection] = useState<MobileSection>('reactor');
   const [mobilePeek3D, setMobilePeek3D] = useState(false);
   const [researchTab, setResearchTab] = useState<ResearchTabId>('parameters');
-  const [studioTheme, setStudioTheme] = useState<StudioTheme>('light');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('overview');
   const [visualMode, setVisualMode] = useState<SceneVisualMode>('flow');
   const [sceneSource, setSceneSource] = useState<'reference' | 'experiment'>('reference');
@@ -321,71 +430,50 @@ export function App() {
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
 
   const isCompactViewport = useIsCompactViewport();
+  const isPhoneHeader = useIsPhoneHeader();
   const viewportSize = useViewportSize();
   const isShowcase = mode === 'showcase';
-  const isDocs = mode === 'docs';
   const topBarRef = useRef<HTMLElement>(null);
   const mobileHeaderMenuBtnRef = useRef<HTMLButtonElement>(null);
 
-  const handleSelectMode = useCallback(
+  const effectiveMobileHeaderMenuOpen = isPhoneHeader && !isDocsOpen && mobileHeaderMenuOpen;
+
+  const handleModeButtonClick = useCallback(
     (nextMode: WorkspaceMode) => {
+      const wasMenuOpen = effectiveMobileHeaderMenuOpen;
       setMobileHeaderMenuOpen(false);
-      if (nextMode === 'docs') {
-        setShowcaseDirector(null);
-        if (typeof window !== 'undefined') {
-          const url = new URL(window.location.href);
-          if (url.searchParams.get('mode') !== 'docs') {
-            url.searchParams.set('mode', 'docs');
-            window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
-          }
-        }
-        setMode('docs');
-        return;
-      }
       if (nextMode !== 'showcase') {
-        lastLabModeRef.current = nextMode;
         setShowcaseDirector(null);
-        if (typeof window !== 'undefined') {
-          const url = new URL(window.location.href);
-          const currentQueryMode = url.searchParams.get('mode')?.toLowerCase();
-          if (currentQueryMode === 'showcase' || currentQueryMode === 'docs') {
-            url.searchParams.delete('mode');
-            const nextHash = currentQueryMode === 'docs' ? '' : url.hash;
-            window.history.pushState(null, '', `${url.pathname}${url.search}${nextHash}`);
-          }
-        }
-        if (isCompactViewport && mode !== 'showcase' && mode !== 'docs' && nextMode !== mode) {
-          setMobileSection('lab');
-          // Keep live reactor preview visible above the switched Explore/Research workbench
-          setMobilePeek3D(true);
-        }
       }
-      setMode(nextMode);
+      if (wasMenuOpen && (nextMode === 'explore' || nextMode === 'research')) {
+        mobileHeaderMenuBtnRef.current?.focus();
+      }
+      if (
+        isCompactViewport &&
+        !isShowcase &&
+        !isDocsOpen &&
+        (nextMode === 'explore' || nextMode === 'research') &&
+        nextMode !== activeLabMode
+      ) {
+        setMobileSection('lab');
+        // Keep live reactor preview visible above the switched Explore/Research workbench
+        setMobilePeek3D(true);
+      }
+      onSelectMode(nextMode);
     },
-    [isCompactViewport, mode]
+    [
+      activeLabMode,
+      effectiveMobileHeaderMenuOpen,
+      isCompactViewport,
+      isDocsOpen,
+      isShowcase,
+      onSelectMode,
+    ]
   );
-
-  // Sync browser Back/Forward navigation cleanly between Docs and active Lab mode without losing state
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onPopState = () => {
-      const next = detectInitialMode();
-      if (next === 'explore' || next === 'research') {
-        lastLabModeRef.current = next;
-      }
-      setMode(next);
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
-  const handleExitDocs = useCallback(() => {
-    handleSelectMode(lastLabModeRef.current);
-  }, [handleSelectMode]);
 
   // Close compact mobile header menu cleanly on Escape (restoring focus) or outside pointer tap
   useEffect(() => {
-    if (!mobileHeaderMenuOpen) return;
+    if (!effectiveMobileHeaderMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -405,11 +493,7 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pointerdown', onPointerDown, true);
     };
-  }, [mobileHeaderMenuOpen]);
-
-  const handleExitShowcase = useCallback(() => {
-    handleSelectMode(lastLabModeRef.current);
-  }, [handleSelectMode]);
+  }, [effectiveMobileHeaderMenuOpen]);
 
   const [runs, setRuns] = useState<SavedRun[]>(() => loadStoredRuns());
   const [slotAId, setSlotAId] = useState<string | null>(null);
@@ -418,17 +502,13 @@ export function App() {
   const sceneRef = useRef<SceneExportHandle>(null);
   const sidePanelRef = useRef<HTMLElement>(null);
 
-  // Sync <html lang> with active locale for screen readers & hyphenation
-  useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
-
-  // Reset side-panel scroll position cleanly whenever workspace mode or research tab switches
+  // Reset side-panel scroll position cleanly when active Lab mode or research tab switches
+  // (NOT when returning from Docs, so Lab scroll position survives Docs -> Back)
   useEffect(() => {
     if (sidePanelRef.current) {
       sidePanelRef.current.scrollTop = 0;
     }
-  }, [mode, researchTab]);
+  }, [activeLabMode, researchTab]);
 
   useEffect(() => {
     persistStoredRuns(runs);
@@ -529,7 +609,11 @@ export function App() {
   }, []);
 
   const handleTopologySwitch = (topology: ReactorTopology) => {
+    const wasMenuOpen = effectiveMobileHeaderMenuOpen;
     setMobileHeaderMenuOpen(false);
+    if (wasMenuOpen) {
+      mobileHeaderMenuBtnRef.current?.focus();
+    }
     if (liveCfg.topology === topology) return;
     sim.setLiveConfig(getPresetForTopology(topology));
     setSelectedPart(null);
@@ -608,7 +692,7 @@ export function App() {
         setRuns((prev) => [runB, runA, ...prev].slice(0, MAX_STORED_RUNS));
         setSlotAId(runA.id);
         setSlotBId(runB.id);
-        setMode('research');
+        onSelectMode('research');
         setResearchTab('runs');
         if (isCompactViewport) {
           setMobileSection('lab');
@@ -649,217 +733,238 @@ export function App() {
     .filter(Boolean)
     .join(' ');
 
-  if (isDocs) {
-    return (
-      <Suspense
-        fallback={
-          <div className={`lab-shell theme-${studioTheme}`}>
-            <div className="card" role="status">
-              <p className="muted">{mc.loading.docsMode}</p>
-            </div>
-          </div>
-        }
+  const brandBlock = (
+    <div className="brand">
+      <strong>{t.app.title}</strong>
+      <span className="subtitle">{t.topologies[liveCfg.topology].name}</span>
+      <span className="mobile-brand-summary" aria-hidden="true">
+        {mc.topologyCompact[liveCfg.topology]} · {liveCfg.fidelity}
+      </span>
+    </div>
+  );
+
+  const topologyControl = (
+    <div
+      id="mobile-menu-topology"
+      className="segmented top-topo-seg mobile-menu-item"
+      role="group"
+      aria-label={t.app.topologyLabel}
+    >
+      {(['air-cathode-mfc', 'dual-chamber-hcell'] as const).map((topo) => (
+        <button
+          key={topo}
+          type="button"
+          className={liveCfg.topology === topo ? 'active' : ''}
+          aria-pressed={liveCfg.topology === topo}
+          aria-label={t.topologies[topo].shortName}
+          data-testid={`topology-${topo}`}
+          onClick={() => handleTopologySwitch(topo)}
+        >
+          <span className="topo-label-full">{t.topologies[topo].shortName}</span>
+          <span className="topo-label-compact" aria-hidden="true">
+            {mc.topologyCompact[topo]}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+
+  const modeControl = (
+    <div
+      id="mobile-menu-mode"
+      className="segmented top-mode-seg mobile-menu-item"
+      role="group"
+      aria-label={t.app.modeSwitchLabel}
+    >
+      <button
+        type="button"
+        className={mode === 'explore' ? 'active' : ''}
+        aria-pressed={mode === 'explore'}
+        data-testid="mode-explore-pill"
+        onClick={() => handleModeButtonClick('explore')}
       >
-        <LazyScientificDocsPage
-          locale={locale}
-          onChangeLocale={setLocale}
-          studioTheme={studioTheme}
-          onChangeTheme={setStudioTheme}
-          onBackToLab={handleExitDocs}
-          buildSha={BUILD_SHA}
-          buildTime={BUILD_TIME}
-        />
-      </Suspense>
-    );
-  }
+        {t.modes.explore.shortLabel}
+      </button>
+      <button
+        type="button"
+        className={mode === 'research' ? 'active' : ''}
+        aria-pressed={mode === 'research'}
+        data-testid="mode-research-pill"
+        onClick={() => handleModeButtonClick('research')}
+      >
+        {t.modes.research.shortLabel}
+      </button>
+      <button
+        type="button"
+        className={mode === 'showcase' ? 'active' : ''}
+        aria-pressed={mode === 'showcase'}
+        data-testid="mode-showcase-pill"
+        onClick={() => handleModeButtonClick('showcase')}
+      >
+        {mc.showcasePill}
+      </button>
+      <button
+        type="button"
+        className={isDocsOpen ? 'active' : ''}
+        aria-pressed={isDocsOpen}
+        aria-label={mc.docsPillAria}
+        data-testid="mode-docs-pill"
+        onClick={() => handleModeButtonClick('docs')}
+      >
+        {mc.docsPill}
+      </button>
+    </div>
+  );
+
+  const themeControl = (
+    <div
+      id="mobile-menu-theme"
+      className="segmented top-theme-seg mobile-menu-item"
+      role="group"
+      aria-label={t.app.themeLabel}
+    >
+      <button
+        type="button"
+        className={studioTheme === 'light' ? 'active' : ''}
+        aria-pressed={studioTheme === 'light'}
+        aria-label={t.app.themeLight}
+        title={t.app.themeLight}
+        onClick={() => onChangeTheme('light')}
+      >
+        ☀
+      </button>
+      <button
+        type="button"
+        className={studioTheme === 'dark' ? 'active' : ''}
+        aria-pressed={studioTheme === 'dark'}
+        aria-label={t.app.themeDark}
+        title={t.app.themeDark}
+        onClick={() => onChangeTheme('dark')}
+      >
+        ☾
+      </button>
+    </div>
+  );
+
+  const langControl = (
+    <div className="segmented top-lang-seg" role="group" aria-label={t.app.languageLabel}>
+      <button
+        type="button"
+        className={locale === 'pl' ? 'active' : ''}
+        aria-pressed={locale === 'pl'}
+        onClick={() => onChangeLocale('pl')}
+      >
+        PL
+      </button>
+      <button
+        type="button"
+        className={locale === 'en' ? 'active' : ''}
+        aria-pressed={locale === 'en'}
+        onClick={() => onChangeLocale('en')}
+      >
+        EN
+      </button>
+    </div>
+  );
+
+  const toggle2DControl = (
+    <button
+      id="mobile-menu-2d"
+      type="button"
+      className={`top-2d-toggle mobile-menu-item ${use2D && !webglSupported ? 'btn-ghost control-disabled' : 'btn-ghost'}`}
+      disabled={use2D && !webglSupported}
+      aria-disabled={use2D && !webglSupported ? true : undefined}
+      aria-pressed={use2D}
+      aria-label={use2D ? t.app.switchTo3D : t.app.switchTo2D}
+      title={
+        use2D && !webglSupported
+          ? t.warnings.webglFallbackActive
+          : use2D
+            ? t.app.switchTo3D
+            : t.app.switchTo2D
+      }
+      onClick={() => {
+        if (use2D && !webglSupported) return;
+        setUse2D((prev) => !prev);
+      }}
+    >
+      {use2D ? '3D' : '2D'}
+    </button>
+  );
+
+  const mobileMenuTrigger = (
+    <button
+      ref={mobileHeaderMenuBtnRef}
+      type="button"
+      className={`btn-ghost mobile-header-menu-btn${effectiveMobileHeaderMenuOpen ? ' active' : ''}`}
+      data-testid="mobile-header-menu-btn"
+      aria-expanded={effectiveMobileHeaderMenuOpen}
+      aria-controls="mobile-menu-topology mobile-menu-mode mobile-menu-theme mobile-menu-2d"
+      aria-label={
+        effectiveMobileHeaderMenuOpen ? mc.headerMenu.closeAria : mc.headerMenu.openAria
+      }
+      onClick={() => setMobileHeaderMenuOpen((prev) => !prev)}
+    >
+      <span aria-hidden="true">{effectiveMobileHeaderMenuOpen ? '✕' : '☰'}</span>
+      <span>{mc.headerMenu.buttonLabel}</span>
+    </button>
+  );
 
   return (
     <div className={shellClasses} data-mobile-section={mobileSection}>
-      {/* Primary Top Bar (Desktop >= 900px full single-row; Mobile <= 640px compact 1-row + accessible Menu drawer) */}
+      {/* Primary Top Bar:
+          - Desktop/Tablet (>= 641px): natural left-to-right DOM & visual order
+          - Compact Phone (<= 640px, #33): Brand -> PL/EN -> Menu trigger -> revealed items
+            so forward Tab after opening Menu traverses topology, mode, theme, and 2D controls in visual order */}
       <header
         ref={topBarRef}
-        className={`top-bar${mobileHeaderMenuOpen ? ' mobile-menu-open' : ''}`}
-        data-mobile-menu-open={mobileHeaderMenuOpen ? 'true' : 'false'}
+        className={`top-bar${effectiveMobileHeaderMenuOpen ? ' mobile-menu-open' : ''}`}
+        data-mobile-menu-open={effectiveMobileHeaderMenuOpen ? 'true' : 'false'}
       >
-        <div className="brand-group">
-          <div className="brand">
-            <strong>{t.app.title}</strong>
-            <span className="subtitle">{t.topologies[liveCfg.topology].name}</span>
-            <span className="mobile-brand-summary" aria-hidden="true">
-              {mc.topologyCompact[liveCfg.topology]} · {liveCfg.fidelity}
-            </span>
-          </div>
-
-          <div
-            id="mobile-menu-topology"
-            className="segmented top-topo-seg mobile-menu-item"
-            role="group"
-            aria-label={t.app.topologyLabel}
-          >
-            {(['air-cathode-mfc', 'dual-chamber-hcell'] as const).map((topo) => (
-              <button
-                key={topo}
-                type="button"
-                className={liveCfg.topology === topo ? 'active' : ''}
-                aria-pressed={liveCfg.topology === topo}
-                aria-label={t.topologies[topo].shortName}
-                data-testid={`topology-${topo}`}
-                onClick={() => handleTopologySwitch(topo)}
-              >
-                <span className="topo-label-full">{t.topologies[topo].shortName}</span>
-                <span className="topo-label-compact" aria-hidden="true">
-                  {mc.topologyCompact[topo]}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="top-controls">
-          <div
-            id="mobile-menu-mode"
-            className="segmented top-mode-seg mobile-menu-item"
-            role="group"
-            aria-label={t.app.modeSwitchLabel}
-          >
-            <button
-              type="button"
-              className={mode === 'explore' ? 'active' : ''}
-              aria-pressed={mode === 'explore'}
-              onClick={() => handleSelectMode('explore')}
-            >
-              {t.modes.explore.shortLabel}
-            </button>
-            <button
-              type="button"
-              className={mode === 'research' ? 'active' : ''}
-              aria-pressed={mode === 'research'}
-              onClick={() => handleSelectMode('research')}
-            >
-              {t.modes.research.shortLabel}
-            </button>
-            <button
-              type="button"
-              className={mode === 'showcase' ? 'active' : ''}
-              aria-pressed={mode === 'showcase'}
-              data-testid="mode-showcase-pill"
-              onClick={() => handleSelectMode('showcase')}
-            >
-              {mc.showcasePill}
-            </button>
-            <button
-              type="button"
-              className={isDocs ? 'active' : ''}
-              aria-pressed={isDocs}
-              aria-label={mc.docsPillAria}
-              data-testid="mode-docs-pill"
-              onClick={() => handleSelectMode('docs')}
-            >
-              {mc.docsPill}
-            </button>
-          </div>
-
-          <div className="top-utility-cluster">
-            <div
-              id="mobile-menu-theme"
-              className="segmented top-theme-seg mobile-menu-item"
-              role="group"
-              aria-label={t.app.themeLabel}
-            >
-              <button
-                type="button"
-                className={studioTheme === 'light' ? 'active' : ''}
-                aria-pressed={studioTheme === 'light'}
-                aria-label={t.app.themeLight}
-                title={t.app.themeLight}
-                onClick={() => setStudioTheme('light')}
-              >
-                ☀
-              </button>
-              <button
-                type="button"
-                className={studioTheme === 'dark' ? 'active' : ''}
-                aria-pressed={studioTheme === 'dark'}
-                aria-label={t.app.themeDark}
-                title={t.app.themeDark}
-                onClick={() => setStudioTheme('dark')}
-              >
-                ☾
-              </button>
+        {isPhoneHeader ? (
+          <>
+            {brandBlock}
+            {langControl}
+            {mobileMenuTrigger}
+            {topologyControl}
+            {modeControl}
+            {themeControl}
+            {toggle2DControl}
+          </>
+        ) : (
+          <>
+            <div className="brand-group">
+              {brandBlock}
+              {topologyControl}
             </div>
 
-            <div className="segmented top-lang-seg" role="group" aria-label={t.app.languageLabel}>
+            <div className="top-controls">
+              {modeControl}
+
+              <div className="top-utility-cluster">
+                {themeControl}
+                {langControl}
+                {toggle2DControl}
+                {mobileMenuTrigger}
+              </div>
+
+              <span className="badge-illustrative">
+                {liveCfg.fidelity} ·{' '}
+                {liveCfg.fidelity === 'L0' ? t.app.l0BenchmarkBadge : t.app.illustrativeBadge}
+              </span>
+
               <button
                 type="button"
-                className={locale === 'pl' ? 'active' : ''}
-                aria-pressed={locale === 'pl'}
-                onClick={() => setLocale('pl')}
+                className={`anchor-exp-pill status-${expState.runState}`}
+                data-testid="jump-to-experiment-pill"
+                onClick={scrollToExperiment}
               >
-                PL
-              </button>
-              <button
-                type="button"
-                className={locale === 'en' ? 'active' : ''}
-                aria-pressed={locale === 'en'}
-                onClick={() => setLocale('en')}
-              >
-                EN
+                <span>↓ {t.app.jumpToExperiment}</span>
+                <span className="anchor-exp-status">{expPillStatusText}</span>
               </button>
             </div>
-
-            <button
-              id="mobile-menu-2d"
-              type="button"
-              className={`top-2d-toggle mobile-menu-item ${use2D && !webglSupported ? 'btn-ghost control-disabled' : 'btn-ghost'}`}
-              disabled={use2D && !webglSupported}
-              aria-disabled={use2D && !webglSupported ? true : undefined}
-              aria-pressed={use2D}
-              aria-label={use2D ? t.app.switchTo3D : t.app.switchTo2D}
-              title={
-                use2D && !webglSupported
-                  ? t.warnings.webglFallbackActive
-                  : use2D
-                    ? t.app.switchTo3D
-                    : t.app.switchTo2D
-              }
-              onClick={() => {
-                if (use2D && !webglSupported) return;
-                setUse2D((prev) => !prev);
-              }}
-            >
-              {use2D ? '3D' : '2D'}
-            </button>
-
-            <button
-              ref={mobileHeaderMenuBtnRef}
-              type="button"
-              className={`btn-ghost mobile-header-menu-btn${mobileHeaderMenuOpen ? ' active' : ''}`}
-              data-testid="mobile-header-menu-btn"
-              aria-expanded={mobileHeaderMenuOpen}
-              aria-controls="mobile-menu-topology mobile-menu-mode mobile-menu-theme mobile-menu-2d"
-              aria-label={mobileHeaderMenuOpen ? mc.headerMenu.closeAria : mc.headerMenu.openAria}
-              onClick={() => setMobileHeaderMenuOpen((prev) => !prev)}
-            >
-              <span aria-hidden="true">{mobileHeaderMenuOpen ? '✕' : '☰'}</span>
-              <span>{mc.headerMenu.buttonLabel}</span>
-            </button>
-          </div>
-
-          <span className="badge-illustrative">
-            {liveCfg.fidelity} ·{' '}
-            {liveCfg.fidelity === 'L0' ? t.app.l0BenchmarkBadge : t.app.illustrativeBadge}
-          </span>
-
-          <button
-            type="button"
-            className={`anchor-exp-pill status-${expState.runState}`}
-            data-testid="jump-to-experiment-pill"
-            onClick={scrollToExperiment}
-          >
-            <span>↓ {t.app.jumpToExperiment}</span>
-            <span className="anchor-exp-status">{expPillStatusText}</span>
-          </button>
-        </div>
+          </>
+        )}
       </header>
 
       {/* Mobile & Portrait-Tablet Sticky Dock: Workspace Switcher + Live-KPI Mini-Bar (hidden on desktop >= 900px) */}
@@ -1229,10 +1334,10 @@ export function App() {
                   use2D={use2D}
                   sceneSource={sceneSource}
                   onSceneSourceChange={setSceneSource}
-                  onChangeLocale={setLocale}
-                  onChangeTheme={setStudioTheme}
+                  onChangeLocale={onChangeLocale}
+                  onChangeTheme={onChangeTheme}
                   onDirectorChange={setShowcaseDirector}
-                  onExit={handleExitShowcase}
+                  onExit={onExitShowcase}
                 />
               </Suspense>
             )}
@@ -1298,10 +1403,12 @@ export function App() {
           )}
         </section>
 
-        {/* Right Workbench Side Panel (unmounted during Showcase to eliminate hidden re-renders) */}
+        {/* Right Workbench Side Panel: keyed on activeLabMode so opening Docs NEVER unmounts
+            ExplorePanel or ResearchPanel (preserving validationSession, uploaded CSV, calibration report,
+            compareAxis, and custom workbench state across Lab -> Docs -> Back!) */}
         {!isShowcase && (
           <aside className="side-panel" ref={sidePanelRef}>
-            {mode === 'explore' ? (
+            {activeLabMode === 'explore' ? (
               <ExplorePanel
                 sim={sim}
                 t={t}
@@ -1385,5 +1492,188 @@ export function App() {
         </footer>
       )}
     </div>
+  );
+}
+
+export function App() {
+  const [locale, setLocale] = useState<Locale>(() => detectInitialLocaleWithQuery());
+  const [mode, setMode] = useState<WorkspaceMode>(() => detectModeFromLocation());
+  const [activeLabMode, setActiveLabMode] = useState<AppMode>(() =>
+    mode === 'explore' ? 'explore' : 'research'
+  );
+  const lastLabModeRef = useRef<AppMode>(mode === 'explore' ? 'explore' : 'research');
+  // Cold direct /docs/ entry does NOT mount Lab, WebGL, or Web Worker until user returns to Lab.
+  // Once mounted, Lab stays mounted (hidden via CSS) during Docs navigation so all state survives intact!
+  const [hasMountedLab, setHasMountedLab] = useState<boolean>(() => mode !== 'docs');
+  const [studioTheme, setStudioTheme] = useState<StudioTheme>('light');
+
+  const isDocs = mode === 'docs';
+  const mc = MOBILE_COPY[locale];
+
+  // Normalize legacy `/?mode=docs` or `/docs` (no trailing slash) cleanly to canonical `/docs/`
+  // while preserving `?lang=` and `#hash` (including arbitrary/malformed hashes untouched).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (mode !== 'docs') return;
+    const url = new URL(window.location.href);
+    const hasLegacyModeParam = url.searchParams.get('mode')?.toLowerCase() === 'docs';
+    if (url.pathname !== '/docs/' || hasLegacyModeParam) {
+      const canonicalRel = buildRouteRelativeUrl('docs', window.location.href, {
+        preserveHash: true,
+      });
+      window.history.replaceState(window.history.state, '', canonicalRel);
+    }
+  }, [mode]);
+
+  // Dynamically sync <html lang>, <title>, <meta name="description">, <link rel="canonical">, and OG tags
+  useEffect(() => {
+    syncDocumentMetadata(isDocs, locale);
+  }, [isDocs, locale]);
+
+  const handleChangeLocale = useCallback((nextLocale: Locale) => {
+    setLocale(nextLocale);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('lang')) {
+        url.searchParams.set('lang', nextLocale);
+        const qs = url.searchParams.toString();
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `${url.pathname}${qs ? `?${qs}` : ''}${url.hash}`
+        );
+      }
+    }
+  }, []);
+
+  const handleSelectMode = useCallback(
+    (nextMode: WorkspaceMode) => {
+      if (nextMode === 'docs') {
+        if (mode === 'explore' || mode === 'research') {
+          lastLabModeRef.current = mode;
+          setActiveLabMode(mode);
+        }
+        if (typeof window !== 'undefined') {
+          const targetRel = buildRouteRelativeUrl('docs', window.location.href, {
+            preserveHash: isDocsPathname(window.location.pathname),
+          });
+          const currentRel = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+          if (currentRel !== targetRel) {
+            window.history.pushState(
+              { mode: 'docs', returnLabMode: lastLabModeRef.current },
+              '',
+              targetRel
+            );
+          }
+        }
+        setMode('docs');
+        return;
+      }
+
+      setHasMountedLab(true);
+
+      if (nextMode === 'explore' || nextMode === 'research') {
+        lastLabModeRef.current = nextMode;
+        setActiveLabMode(nextMode);
+        if (typeof window !== 'undefined') {
+          const targetRel = buildRouteRelativeUrl(nextMode, window.location.href, {
+            preserveHash: false,
+          });
+          const currentRel = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+          if (currentRel !== targetRel) {
+            // Push a new history entry when returning from Docs/Showcase;
+            // replaceState between Explore & Research keeps the current Lab history entry accurate
+            // so Explore -> Docs -> browser Back always lands cleanly back on Explore.
+            if (mode === 'docs' || mode === 'showcase') {
+              window.history.pushState({ mode: nextMode }, '', targetRel);
+            } else {
+              window.history.replaceState({ mode: nextMode }, '', targetRel);
+            }
+          }
+        }
+        setMode(nextMode);
+        return;
+      }
+
+      // Showcase mode
+      setMode('showcase');
+    },
+    [mode]
+  );
+
+  // Sync browser Back/Forward navigation cleanly between Docs and active Lab mode without losing state
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const next = detectModeFromLocation();
+      const langParam = new URLSearchParams(window.location.search).get('lang');
+      if (langParam === 'pl' || langParam === 'en') {
+        setLocale(langParam);
+      }
+      if (next === 'explore' || next === 'research') {
+        lastLabModeRef.current = next;
+        setActiveLabMode(next);
+      }
+      if (next !== 'docs') {
+        setHasMountedLab(true);
+      }
+      setMode(next);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleExitDocs = useCallback(() => {
+    handleSelectMode(lastLabModeRef.current);
+  }, [handleSelectMode]);
+
+  const handleExitShowcase = useCallback(() => {
+    handleSelectMode(lastLabModeRef.current);
+  }, [handleSelectMode]);
+
+  return (
+    <>
+      {hasMountedLab && (
+        <div
+          className={isDocs ? 'lab-workspace-hidden' : 'lab-workspace-host'}
+          hidden={isDocs}
+          aria-hidden={isDocs ? true : undefined}
+        >
+          <LabWorkspace
+            locale={locale}
+            onChangeLocale={handleChangeLocale}
+            mode={mode}
+            activeLabMode={activeLabMode}
+            isDocsOpen={isDocs}
+            studioTheme={studioTheme}
+            onChangeTheme={setStudioTheme}
+            onSelectMode={handleSelectMode}
+            onExitShowcase={handleExitShowcase}
+          />
+        </div>
+      )}
+
+      {isDocs && (
+        <Suspense
+          fallback={
+            <div className={`lab-shell theme-${studioTheme}`}>
+              <div className="card" role="status">
+                <p className="muted">{mc.loading.docsMode}</p>
+              </div>
+            </div>
+          }
+        >
+          <LazyScientificDocsPage
+            locale={locale}
+            onChangeLocale={handleChangeLocale}
+            studioTheme={studioTheme}
+            onChangeTheme={setStudioTheme}
+            onBackToLab={handleExitDocs}
+            buildSha={BUILD_SHA}
+            buildTime={BUILD_TIME}
+          />
+        </Suspense>
+      )}
+    </>
   );
 }

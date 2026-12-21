@@ -67,7 +67,7 @@ async function assertNoHorizontalOverflow(page: Page, label: string): Promise<vo
 }
 
 test.describe('Public Scientific Documentation Page (Issue #55)', () => {
-  test('navigates between Lab and Docs preserving active lab state, supports deep links, filters, PL/EN & themes', async ({
+  test('navigates between Lab (Research & Explore) and canonical /docs/ preserving mounted Lab state, supports filters, hidden-anchor auto-clear, PL/EN & browser history', async ({
     page,
   }) => {
     await disableWebGL(page);
@@ -76,23 +76,32 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     await page.goto('/?lang=en', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('header.top-bar', { timeout: 25_000 });
 
-    // Mutate active lab state: switch topology to Dual-Chamber H-Cell before opening Docs
+    // 1. Mutate active Research Lab + Band 2 Experiment state before opening Docs
     await page.getByTestId('topology-dual-chamber-hcell').click();
     await expect(page.getByTestId('topology-dual-chamber-hcell')).toHaveAttribute(
       'aria-pressed',
       'true'
     );
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('whole-cell-polarization-chart')).toBeVisible();
+    await page.locator('#dynamic-experiment button[data-exp-milestone="end"]').click();
+    await expect(page.getByTestId('exp-clock')).toContainText('30d', { timeout: 15_000 });
 
-    // Open Docs from main navigation
+    // 2. Open Docs -> canonical /docs/ pathname (NOT ?mode=docs)
     await page.getByTestId('mode-docs-pill').click();
     await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
-    expect(page.url()).toContain('mode=docs');
+    expect(new URL(page.url()).pathname).toBe('/docs/');
+    expect(page.url()).not.toContain('mode=docs');
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      'href',
+      'https://mfc-lab.roleplayingtech.com/docs/'
+    );
 
-    // Verify core honesty banner, identity grid, worked examples, and catalogs
+    // Core honesty banner, identity grid, deferred worked examples, L2 decomposition & catalogs
     await expect(page.getByTestId('docs-honesty-banner')).toContainText('not experimental validation');
     await expect(page.getByTestId('docs-identity-grid')).toContainText('mfc-lab-model-0.9.0');
     await expect(page.getByTestId('docs-identity-grid')).toContainText('rk4-l1-fvm40-l2-v0.8.0');
-    await expect(page.getByTestId('docs-worked-air-l1')).toBeVisible();
+    await expect(page.getByTestId('docs-worked-air-l1')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('docs-worked-air-l2')).toBeVisible();
     await expect(page.getByTestId('docs-worked-hcell-l1')).toBeVisible();
     await expect(page.getByTestId('docs-worked-l0-matched')).toContainText('2310.4 mW/m²');
@@ -101,16 +110,21 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     await assertNoHorizontalOverflow(page, 'docs desktop EN light');
     await maybeShot(page, 'docs-desktop-en-light.png', false);
 
-    // Test search & verification filter
-    await page.getByTestId('docs-filter-verification').selectOption('conflicting_evidence');
-    await expect(page.getByTestId('docs-match-count')).toContainText('Showing');
+    // 3. Catalog-only search ("biochar") MUST NOT show a false empty-state banner
+    await page.getByTestId('docs-search-input').fill('biochar');
+    await expect(page.locator('#cat-anode-biochar')).toBeVisible();
+    await expect(page.getByTestId('docs-empty-state')).toHaveCount(0);
     await page.getByTestId('docs-reset-filters').click();
 
-    await page.getByTestId('docs-search-input').fill('Nafion');
-    await expect(page.getByTestId('docs-entry-param-membrane-thickness-m')).toBeVisible();
-    await page.getByTestId('docs-reset-filters').click();
+    // 4. Filter-hidden internal anchor jump auto-clears conflicting filters & reveals target
+    await page.getByTestId('docs-filter-fidelity').selectOption('L0');
+    await expect(page.getByTestId('docs-eq-eq-l2-fvm')).toHaveCount(0);
+    await page.locator('#param-topology-fidelity a[href="#eq-l2-fvm"]').click();
+    await expect(page.getByTestId('docs-filter-cleared-notice')).toBeVisible();
+    await expect(page.getByTestId('docs-eq-eq-l2-fvm')).toBeVisible();
+    await expect(page.getByTestId('docs-eq-eq-l2-fvm')).toHaveClass(/docs-anchor-target/);
 
-    // Switch to Polish & verify Polish scientific nomenclature + comma decimals
+    // 5. Switch to Polish & verify Polish scientific nomenclature + comma decimals
     await page.getByTestId('docs-lang-pl').click();
     await expect(page.getByTestId('scientific-docs-page')).toHaveAttribute('data-locale', 'pl');
     await expect(page.getByTestId('docs-honesty-banner')).toContainText('nie walidacja eksperymentalna');
@@ -124,22 +138,81 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     await expect(page.getByTestId('scientific-docs-page')).toHaveClass(/theme-dark/);
     await maybeShot(page, 'docs-desktop-pl-dark.png', false);
 
-    // Return to Lab and verify active Dual-Chamber H-Cell topology state was NOT reset
+    // 6. Return to Lab and verify mounted ResearchPanel + DynamicExperimentSection state survived intact
     await page.getByTestId('docs-back-to-lab').click();
     await expect(page.locator('header.top-bar')).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/');
     await expect(page.getByTestId('topology-dual-chamber-hcell')).toHaveAttribute(
       'aria-pressed',
       'true'
     );
-    expect(page.url()).not.toContain('mode=docs');
+    await expect(page.getByTestId('whole-cell-polarization-chart')).toBeVisible();
+    await expect(page.getByTestId('exp-clock')).toContainText('30d');
 
-    // Deep-link direct navigation with anchor & language
-    await page.goto('/?mode=docs&lang=en#eq-l2-fvm', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('docs-eq-eq-l2-fvm')).toBeVisible({ timeout: 15_000 });
+    // 7. Explore -> Docs -> Back AND browser Back/Forward return cleanly to Explore (not Research!)
+    await page.getByTestId('mode-explore-pill').click();
+    await expect(page.getByTestId('mode-explore-pill')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('mode-docs-pill').click();
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/docs/');
+
+    await page.getByTestId('docs-back-to-lab').click();
+    await expect(page.locator('header.top-bar')).toBeVisible();
+    await expect(page.getByTestId('mode-explore-pill')).toHaveAttribute('aria-pressed', 'true');
+
+    // Browser Back/Forward transitions
+    await page.getByTestId('mode-docs-pill').click();
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible();
+    await page.goBack();
+    await expect(page.locator('header.top-bar')).toBeVisible();
+    await expect(page.getByTestId('mode-explore-pill')).toHaveAttribute('aria-pressed', 'true');
+    await page.goForward();
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/docs/');
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+    expect(externalRequests).toEqual([]);
+  });
+
+  test('supports direct /docs/ entry + reload, /docs redirect, legacy /?mode=docs normalization & malformed hash resilience', async ({
+    page,
+  }) => {
+    await disableWebGL(page);
+    const { consoleErrors, pageErrors, externalRequests } = attachGuards(page);
+
+    // 1. Direct canonical /docs/ load & reload
+    await page.goto('/docs/?lang=en#eq-l2-fvm', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('docs-eq-eq-l2-fvm')).toHaveClass(/docs-anchor-target/);
     await maybeShot(page, 'docs-desktop-en-eq-l2.png', false);
 
-    // Scroll to live worked examples & catalog table for visual verification
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
+    expect(new URL(page.url()).pathname).toBe('/docs/');
+
+    // 2. Non-trailing-slash /docs loads Docs cleanly
+    await page.goto('/docs', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
+    expect(new URL(page.url()).pathname).toBe('/docs/');
+
+    // 3. Legacy /?mode=docs&lang=pl#eq-l2-fvm normalizes cleanly to /docs/?lang=pl#eq-l2-fvm
+    await page.goto('/?mode=docs&lang=pl#eq-l2-fvm', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('scientific-docs-page')).toHaveAttribute('data-locale', 'pl');
+    const normalizedUrl = new URL(page.url());
+    expect(normalizedUrl.pathname).toBe('/docs/');
+    expect(normalizedUrl.searchParams.get('mode')).toBeNull();
+    expect(normalizedUrl.searchParams.get('lang')).toBe('pl');
+    expect(normalizedUrl.hash).toBe('#eq-l2-fvm');
+    await expect(page.getByTestId('docs-eq-eq-l2-fvm')).toHaveClass(/docs-anchor-target/);
+
+    // 4. Malformed percent-encoded hash (/docs/#%E0%A4%A) NEVER crashes React
+    await page.goto('/docs/#%E0%A4%A', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('docs-honesty-banner')).toBeVisible();
+
+    // Scroll checks for visual artifacts
     await page.locator('#worked-examples').scrollIntoViewIfNeeded();
     await maybeShot(page, 'docs-desktop-en-worked.png', false);
     await page.locator('#cat-group-membranes').scrollIntoViewIfNeeded();
@@ -156,8 +229,8 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     await disableWebGL(page);
     const { consoleErrors, pageErrors, externalRequests } = attachGuards(page);
 
-    // Direct entry in Polish on tablet/mobile emulation viewports
-    await page.goto('/?mode=docs&lang=pl', { waitUntil: 'domcontentloaded' });
+    // Direct entry at canonical /docs/ in Polish on tablet/mobile emulation viewports
+    await page.goto('/docs/?lang=pl', { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
     await assertNoHorizontalOverflow(page, `${testInfo.project.name} PL`);
     await maybeShot(page, `docs-${testInfo.project.name}-pl.png`, false);
@@ -179,6 +252,7 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     // Return to lab cleanly
     await page.getByTestId('docs-back-to-lab').click();
     await expect(page.locator('header.top-bar')).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/');
     await assertNoHorizontalOverflow(page, `${testInfo.project.name} back-to-lab`);
 
     expect(consoleErrors).toEqual([]);

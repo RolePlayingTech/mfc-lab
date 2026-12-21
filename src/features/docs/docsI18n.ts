@@ -21,6 +21,10 @@ export interface DocsUiDictionary {
   readonly loadingDocs: string;
   readonly copyLinkLabel: string;
   readonly copyLinkCopied: string;
+  readonly copyLinkFailed: string;
+  readonly copyLinkManualHint: string;
+  readonly filterClearedForAnchor: string;
+  readonly dismissNotice: string;
   readonly searchPlaceholder: string;
   readonly searchAriaLabel: string;
   readonly clearFilters: string;
@@ -30,6 +34,7 @@ export interface DocsUiDictionary {
   readonly filterTopologyLabel: string;
   readonly filterAllOption: string;
   readonly matchCountLabel: string;
+  readonly matchCountDetailed: string;
   readonly noMatchesText: string;
   readonly honestyBannerTitle: string;
   readonly honestyBannerBody: string;
@@ -84,6 +89,8 @@ export interface DocsUiDictionary {
   readonly workedExamples: {
     readonly heading: string;
     readonly intro: string;
+    readonly loadingLabel: string;
+    readonly benchmarkLoadingLabel: string;
     readonly inputsLabel: string;
     readonly intermediatesLabel: string;
     readonly outputsLabel: string;
@@ -125,6 +132,8 @@ export interface DocsUiDictionary {
   };
   readonly validationDefects: {
     readonly defectsTitle: string;
+    readonly statusOpen: string;
+    readonly statusResolved: string;
     readonly protocolsTitle: string;
     readonly controlledVarsLabel: string;
     readonly observablesLabel: string;
@@ -164,6 +173,10 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     loadingDocs: 'Loading scientific reference documentation…',
     copyLinkLabel: 'Copy anchor link',
     copyLinkCopied: 'Copied',
+    copyLinkFailed: 'Copy URL',
+    copyLinkManualHint: 'Clipboard unavailable — select and copy canonical URL',
+    filterClearedForAnchor: 'Cleared active filters to jump to #{anchor}.',
+    dismissNotice: 'Dismiss',
     searchPlaceholder: 'Search parameters, symbols, equations, materials, DOIs, issues…',
     searchAriaLabel: 'Filter scientific documentation entries',
     clearFilters: 'Reset filters',
@@ -172,9 +185,11 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     filterFidelityLabel: 'Model level',
     filterTopologyLabel: 'Topology',
     filterAllOption: 'All',
-    matchCountLabel: 'Showing {shown} of {total} inventory entries',
+    matchCountLabel: 'Showing {shown} of {total} indexed items',
+    matchCountDetailed:
+      'Showing {shown} of {total} indexed items ({quantities} quantities · {equations} equations · {catalogs} catalog · {other} references)',
     noMatchesText:
-      'No documentation entries match the current search and filters. Reset filters to view the full auditable inventory.',
+      'No documentation entries, equations, catalog records, or references match the current search and filters. Reset filters to view the full auditable inventory.',
     honestyBannerTitle: 'Audit of the deployed implementation — not experimental validation',
     honestyBannerBody:
       'This reference describes exactly what the deployed MFC Lab code computes, including clamps, fallbacks, illustrative assumptions, unverified citations, and known discrepancies against published experiments. A calculated value is not a measurement, a literature number is not proof for this reactor, and a curve fit is not held-out validation. Local user experiments and custom material profiles stay strictly in your browser and are never published here.',
@@ -305,7 +320,9 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     workedExamples: {
       heading: 'Live Reproducible Worked Examples (Computed Directly from Kernel)',
       intro:
-        'Every number below is computed deterministically at render time by calling the exact deployed pure functions (evaluateCircuit, buildSnapshot, resolveMembraneSeparator, computeCathodeO2Transport, evaluatePublishedLiteratureBenchmark) and is verified by automated unit tests.',
+        'Every number below is computed deterministically after first paint by calling the exact deployed pure functions (evaluateCircuit, buildSnapshot, resolveMembraneSeparator, computeCathodeO2Transport, evaluatePublishedLiteratureBenchmark) and is verified by automated unit tests.',
+      loadingLabel: 'Computing live worked examples from simulation kernel…',
+      benchmarkLoadingLabel: 'Evaluating live uncalibrated literature benchmark comparisons…',
       inputsLabel: 'Inputs',
       intermediatesLabel: 'Key intermediate quantities',
       outputsLabel: 'Computed operating point & balances',
@@ -341,7 +358,7 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       customPrivacyBody:
         'Custom anode profiles created in the #45 workbench live strictly in browser localStorage and are embedded as immutable inline snapshots inside saved runs/manifests. They are never uploaded, committed, or published on this public documentation page.',
       unwiredTreatmentsNote:
-        'Important: CATHODE_LAYER_TREATMENTS below exist in src/data/catalogs/materials.ts as metadata records only and are NOT wired into the L1 or L2 cathode solver (tracked in #57).',
+        'Informational metadata only: CATHODE_LAYER_TREATMENTS below are stored in src/data/catalogs/materials.ts for reference and are NOT wired into the L1 or L2 cathode solver (cathode binder resistance is represented via cathode/GDL catalog ASR; updated in #57).',
     },
     visualsExports: {
       solverVsSchematicTitle: 'Distinction Between Solver-Computed Quantities & Schematic Visuals',
@@ -350,7 +367,9 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       excludedTitle: 'Deliberately Excluded Non-Scientific UI Details',
     },
     validationDefects: {
-      defectsTitle: 'Open Scientific, Catalog, Metadata & Infrastructure Defects',
+      defectsTitle: 'Open Scientific Limitations & Resolved Audit Ledger',
+      statusOpen: 'Open',
+      statusResolved: 'Resolved in current release',
       protocolsTitle: 'Recommended Experimental Validation Protocols (Missing Evidence)',
       controlledVarsLabel: 'Controlled variables',
       observablesLabel: 'Required observables & units',
@@ -390,6 +409,10 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     loadingDocs: 'Wczytywanie dokumentacji naukowej…',
     copyLinkLabel: 'Kopiuj link do kotwicy',
     copyLinkCopied: 'Skopiowano',
+    copyLinkFailed: 'Kopiuj link',
+    copyLinkManualHint: 'Schowek niedostępny — zaznacz i skopiuj kanoniczny adres',
+    filterClearedForAnchor: 'Wyczyszczono aktywne filtry, aby przejść do #{anchor}.',
+    dismissNotice: 'Zamknij',
     searchPlaceholder: 'Szukaj parametrów, symboli, równań, materiałów, DOI, zgłoszeń…',
     searchAriaLabel: 'Filtruj wpisy dokumentacji naukowej',
     clearFilters: 'Wyczyść filtry',
@@ -398,9 +421,11 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     filterFidelityLabel: 'Poziom modelu',
     filterTopologyLabel: 'Topologia',
     filterAllOption: 'Wszystkie',
-    matchCountLabel: 'Wyświetlono {shown} z {total} pozycji inwentarza',
+    matchCountLabel: 'Wyświetlono {shown} z {total} pozycji indeksu',
+    matchCountDetailed:
+      'Wyświetlono {shown} z {total} pozycji ({quantities} wielkości · {equations} równań · {catalogs} katalog · {other} źródła i słownik)',
     noMatchesText:
-      'Żaden wpis dokumentacji nie pasuje do bieżących filtrów. Wyczyść filtry, aby zobaczyć cały inwentarz.',
+      'Żaden wpis, równanie, rekord katalogu ani cytowanie nie pasuje do bieżących filtrów. Wyczyść filtry, aby zobaczyć cały inwentarz.',
     honestyBannerTitle: 'Audyt wdrożonej implementacji — nie walidacja eksperymentalna',
     honestyBannerBody:
       'Ta strona opisuje dokładnie to, co oblicza wdrożony kod MFC Lab — łącznie z ograniczeniami zakresów, wartościami zastępczymi, założeniami poglądowymi, niezweryfikowanymi cytowaniami oraz znanymi rozbieżnościami względem publikacji. Wartość obliczona nie jest pomiarem, wynik z literatury nie dowodzi poprawności dla konkretnego reaktora, a dopasowanie krzywej nie stanowi niezależnej walidacji. Lokalne eksperymenty i własne profile materiałów pozostają wyłącznie w przeglądarce użytkownika i nigdy nie są tu publikowane.',
@@ -531,7 +556,9 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     workedExamples: {
       heading: 'Żywe, odtwarzalne przykłady obliczeniowe (wyliczane bezpośrednio z jądra)',
       intro:
-        'Wszystkie poniższe liczby są obliczane deterministycznie w czasie renderowania przez dokładnie te same czyste funkcje jądra (evaluateCircuit, buildSnapshot, resolveMembraneSeparator, computeCathodeO2Transport, evaluatePublishedLiteratureBenchmark) i sprawdzane testami automatycznymi.',
+        'Wszystkie poniższe liczby są obliczane deterministycznie po pierwszym wyrenderowaniu przez dokładnie te same czyste funkcje jądra (evaluateCircuit, buildSnapshot, resolveMembraneSeparator, computeCathodeO2Transport, evaluatePublishedLiteratureBenchmark) i sprawdzane testami automatycznymi.',
+      loadingLabel: 'Obliczanie żywych przykładów obliczeniowych z jądra symulacji…',
+      benchmarkLoadingLabel: 'Obliczanie żywych niekalibrowanych porównań z publikacjami…',
       inputsLabel: 'Dane wejściowe',
       intermediatesLabel: 'Kluczowe wielkości pośrednie',
       outputsLabel: 'Obliczony punkt pracy i bilanse',
@@ -567,7 +594,7 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       customPrivacyBody:
         'Własne profile anod tworzone w module #45 są przechowywane wyłącznie w pamięci localStorage przeglądarki i dołączane jako niezmienne migawki w zapisanych przebiegach oraz manifestach. Nigdy nie są wysyłane na serwer ani publikowane na tej stronie dokumentacji.',
       unwiredTreatmentsNote:
-        'Uwaga: tabela CATHODE_LAYER_TREATMENTS w src/data/catalogs/materials.ts ma obecnie charakter wyłącznie metadanych i NIE jest podłączona do solvera katody L1 ani L2 (śledzone w #57).',
+        'Wyłącznie metadane informacyjne: tabela CATHODE_LAYER_TREATMENTS w src/data/catalogs/materials.ts ma charakter poglądowy i NIE jest podłączona do solvera katody L1 ani L2 (opór spoiwa ujęty jest w katalogowym ASR katody/GDL; zaktualizowano w #57).',
     },
     visualsExports: {
       solverVsSchematicTitle: 'Rozróżnienie między wielkościami z solvera a wizualizacjami schematycznymi',
@@ -576,7 +603,9 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       excludedTitle: 'Celowo wyłączone nienaukowe detale interfejsu',
     },
     validationDefects: {
-      defectsTitle: 'Otwarte defekty naukowe, katalogowe, metadanych i infrastruktury',
+      defectsTitle: 'Otwarte ograniczenia naukowe i rejestr naprawionych defektów audytu',
+      statusOpen: 'Otwarte',
+      statusResolved: 'Naprawione w bieżącym wydaniu',
       protocolsTitle: 'Zalecane protokoły walidacji eksperymentalnej (brakujące dowody)',
       controlledVarsLabel: 'Zmienne kontrolowane',
       observablesLabel: 'Wymagane wielkości mierzone i jednostki',

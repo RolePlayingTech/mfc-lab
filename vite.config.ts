@@ -1,6 +1,10 @@
 import { execSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const rootDir = dirname(fileURLToPath(import.meta.url));
 
 function resolveBuildSha(): string {
   const envSha = process.env.MFC_BUILD_SHA?.trim();
@@ -33,6 +37,10 @@ export default defineConfig({
     sourcemap: 'hidden',
     chunkSizeWarningLimit: 900,
     rollupOptions: {
+      input: {
+        index: resolve(rootDir, 'index.html'),
+        docs: resolve(rootDir, 'docs/index.html'),
+      },
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, '/');

@@ -256,10 +256,12 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
         ).toBeLessThanOrEqual(vp.height + 2);
       }
 
-      // Accessible mobile header menu opens/closes cleanly with >= 44px targets & Escape focus return
+      // #33 Accessible mobile header menu: DOM & forward Tab order match visual layout,
+      // >= 44px touch targets, and reliable focus return on Escape, topology, and mode selection
       const menuBtn = page.getByTestId('mobile-header-menu-btn');
       await expect(menuBtn).toBeVisible();
-      await menuBtn.click();
+      await menuBtn.focus();
+      await page.keyboard.press('Enter');
       await expect(menuBtn).toHaveAttribute('aria-expanded', 'true');
       await expect(page.getByTestId('topology-air-cathode-mfc')).toBeVisible();
       await expect(page.getByTestId('mode-showcase-pill')).toBeVisible();
@@ -268,8 +270,77 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
         '.top-bar button',
         `${testInfo.project.name} expanded mobile header menu`
       );
+
+      // Verify forward Tab from Menu trigger visits revealed .mobile-menu-item controls in visual DOM order
+      const tabbedControls: string[] = [];
+      for (let step = 0; step < 9; step += 1) {
+        await page.keyboard.press('Tab');
+        const activeInfo = await page.evaluate(() => {
+          const el = document.activeElement as HTMLElement | null;
+          if (!el) return '';
+          return (
+            el.getAttribute('data-testid') ||
+            el.id ||
+            el.getAttribute('aria-label') ||
+            el.textContent?.trim() ||
+            ''
+          );
+        });
+        tabbedControls.push(activeInfo);
+      }
+      expect(
+        tabbedControls.indexOf('topology-air-cathode-mfc'),
+        `#33 forward Tab from mobile Menu did not reach topology-air-cathode-mfc first: ${JSON.stringify(tabbedControls)}`
+      ).toBe(0);
+      expect(
+        tabbedControls.indexOf('topology-dual-chamber-hcell'),
+        `#33 forward Tab did not visit dual-chamber-hcell right after air-cathode: ${JSON.stringify(tabbedControls)}`
+      ).toBe(1);
+      expect(
+        tabbedControls.indexOf('mode-explore-pill'),
+        `#33 forward Tab did not reach mode controls after topology: ${JSON.stringify(tabbedControls)}`
+      ).toBe(2);
+      expect(
+        tabbedControls.indexOf('mode-research-pill'),
+        `#33 forward Tab did not visit mode-research-pill in order: ${JSON.stringify(tabbedControls)}`
+      ).toBe(3);
+      expect(
+        tabbedControls.indexOf('mode-showcase-pill'),
+        `#33 forward Tab did not visit mode-showcase-pill in order: ${JSON.stringify(tabbedControls)}`
+      ).toBe(4);
+      expect(
+        tabbedControls.indexOf('mode-docs-pill'),
+        `#33 forward Tab did not visit mode-docs-pill in order: ${JSON.stringify(tabbedControls)}`
+      ).toBe(5);
+
+      // Selecting topology inside open mobile menu closes it and restores focus to menu trigger
+      await page.getByTestId('topology-dual-chamber-hcell').click();
+      await expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(menuBtn).toBeFocused();
+      // Restore Air-Cathode topology and confirm focus returns again
+      await menuBtn.click();
+      await page.getByTestId('topology-air-cathode-mfc').click();
+      await expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(menuBtn).toBeFocused();
+
+      // Selecting Explore/Research mode inside open mobile menu closes it and restores focus to menu trigger
+      await menuBtn.click();
+      await page.getByTestId('mode-explore-pill').click();
+      await expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(menuBtn).toBeFocused();
+      await menuBtn.click();
+      await page.getByTestId('mode-research-pill').click();
+      await expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(menuBtn).toBeFocused();
+      // Return to Reactor section for subsequent tests
+      await page.getByTestId('mobile-nav-reactor').click();
+
+      // Escape closes open mobile menu and restores focus to menu trigger
+      await menuBtn.click();
+      await expect(menuBtn).toHaveAttribute('aria-expanded', 'true');
       await page.keyboard.press('Escape');
       await expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(menuBtn).toBeFocused();
     }
 
     // Mobile/portrait-tablet sticky workspace switcher is visible & >= 44px touch targets

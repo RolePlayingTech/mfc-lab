@@ -431,6 +431,14 @@ button:hover:not(:disabled) {
   background: var(--accent-soft);
 }
 
+.lab-workspace-host {
+  display: contents;
+}
+
+.lab-workspace-hidden {
+  display: none !important;
+}
+
 /* Full-Viewport Dedicated Showcase / Presentation Mode (reuses single StudioScene <Canvas>) */
 .lab-shell.is-showcase-mode {
   height: 100vh;

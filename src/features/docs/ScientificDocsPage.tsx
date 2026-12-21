@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PUBLISHED_LITERATURE_BENCHMARKS } from '../../data/benchmarks/publishedBenchmarks.ts';
 import { CUSTOM_MATERIAL_SCHEMA_VERSION } from '../../data/catalogs/customMaterials.ts';
 import { CATALOG_SCHEMA_VERSION } from '../../data/catalogs/provenance.ts';
 import {
@@ -26,7 +27,11 @@ import {
   UPSTREAM_CATALOG_RECORDS,
 } from './bibliography.ts';
 import { AnchorPermalinkButton, ProvenanceBadge, VerificationBadge } from './DocsBadges.tsx';
-import { DocsCatalogSection } from './DocsCatalogSection.tsx';
+import {
+  DocsCatalogSection,
+  filterDocsCatalogs,
+  type DocsCatalogFilterCriteria,
+} from './DocsCatalogSection.tsx';
 import { DOCS_I18N } from './docsI18n.ts';
 import {
   DocsBenchmarkComparisonTable,
@@ -48,7 +53,11 @@ import {
   DOC_VALIDATION_PROTOCOLS,
   GITHUB_REPO_ISSUES_URL,
 } from './validationAndGlossaryData.ts';
-import { getLiveDocsWorkedBundle } from './workedExamples.ts';
+import {
+  getLiveDocsWorkedBundle,
+  peekCachedDocsWorkedBundle,
+  type LiveDocsWorkedBundle,
+} from './workedExamples.ts';
 import './docs.css';
 
 export const APP_PACKAGE_VERSION = '0.1.0';
@@ -83,6 +92,52 @@ const VERIFICATION_CLASSES: readonly DocVerificationClass[] = [
   'known_implementation_defect',
 ] as const;
 
+const WORKED_EXAMPLE_META: ReadonlyArray<{
+  readonly id: string;
+  readonly fidelity: ModelFidelity;
+  readonly topology: ReactorTopology;
+  readonly searchText: string;
+}> = [
+  {
+    id: 'worked-air-l1',
+    fidelity: 'L1',
+    topology: 'air-cathode-mfc',
+    searchText: 'worked-air-l1 air-cathode graphite-brush heat-450 pt-c ptfe-4dl geobacter acetate l1',
+  },
+  {
+    id: 'worked-air-l2',
+    fidelity: 'L2',
+    topology: 'air-cathode-mfc',
+    searchText: 'worked-air-l2 air-cathode porous anode fvm carbon-felt 6.4 mm delta phi_s phi_l l2',
+  },
+  {
+    id: 'worked-hcell-l1',
+    fidelity: 'L1',
+    topology: 'dual-chamber-hcell',
+    searchText: 'worked-hcell-l1 dual-chamber h-cell nafion-117 carbon-cloth wastewater l1',
+  },
+  {
+    id: 'worked-l0-matched',
+    fidelity: 'L0',
+    topology: 'air-cathode-mfc',
+    searchText: 'worked-l0-matched l0 analytic benchmark matched load 2310.4 mw/m2',
+  },
+];
+
+/**
+ * Safely decodes URL hash fragments without throwing `URIError` on malformed percent-encoding
+ * (e.g. `/docs/#%E0%A4%A`).
+ */
+export function safeDecodeAnchor(rawHash: string): string | null {
+  const trimmed = rawHash.replace(/^#/, '').trim();
+  if (!trimmed) return null;
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
 export interface ScientificDocsPageProps {
   readonly locale: Locale;
   readonly onChangeLocale: (next: Locale) => void;
@@ -91,6 +146,8 @@ export interface ScientificDocsPageProps {
   readonly onBackToLab: () => void;
   readonly buildSha: string;
   readonly buildTime: string;
+  /** Optional precomputed bundle (primarily for deterministic unit/SSR testing; browser leaves undefined for async post-paint load) */
+  readonly initialWorkedBundle?: LiveDocsWorkedBundle;
 }
 
 function entryMatchesFilters(
@@ -118,12 +175,201 @@ function entryMatchesFilters(
     entry.nominalOrFormula.pl,
     entry.sourceLocator.file,
     entry.sourceLocator.symbol,
+    ...entry.dependencies,
     ...entry.citationIds,
     ...(entry.relatedDefectIssues?.map((n) => `#${n}`) ?? []),
   ]
     .join(' ')
     .toLowerCase();
   return hay.includes(query);
+}
+
+/**
+ * Unified pure search & facet filter across ALL indexed documentation domains:
+ * quantities, governing equations, typed catalogs, worked examples, benchmarks,
+ * defects, glossary, and bibliography. Single source of truth for rendering,
+ * result counters, and empty-state detection.
+ */
+export function filterDocsIndex(criteria: DocsCatalogFilterCriteria) {
+  const query = criteria.searchQuery.trim().toLowerCase();
+  const { provFilter, verifFilter, fidelityFilter, topologyFilter } = criteria;
+
+  const filteredEntries = ALL_DOC_QUANTITY_ENTRIES.filter((e) =>
+    entryMatchesFilters(e, query, provFilter, verifFilter, fidelityFilter, topologyFilter)
+  );
+
+  const filteredEquations = DOC_EQUATIONS.filter((eq) => {
+    if (provFilter !== 'all' && eq.provenance !== provFilter) return false;
+    if (verifFilter !== 'all' && eq.verification !== verifFilter) return false;
+    if (fidelityFilter !== 'all' && !eq.fidelities.includes(fidelityFilter)) return false;
+    if (topologyFilter !== 'all' && !eq.topologies.includes(topologyFilter)) return false;
+    if (!query) return true;
+    return [
+      eq.id,
+      eq.code,
+      eq.title.en,
+      eq.title.pl,
+      ...eq.formulaLines,
+      eq.derivationAndRationale.en,
+      eq.derivationAndRationale.pl,
+      eq.sourceLocator.file,
+      eq.sourceLocator.symbol,
+      ...eq.citationIds,
+      ...(eq.relatedDefectIssues?.map((n) => `#${n}`) ?? []),
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query);
+  });
+
+  const catalogResult = filterDocsCatalogs(criteria);
+
+  const filteredWorkedIds = new Set(
+    WORKED_EXAMPLE_META.filter((w) => {
+      if (provFilter !== 'all' && provFilter !== 'calculated') return false;
+      if (verifFilter !== 'all' && verifFilter !== 'source_verified') return false;
+      if (fidelityFilter !== 'all' && w.fidelity !== fidelityFilter) return false;
+      if (topologyFilter !== 'all' && w.topology !== topologyFilter) return false;
+      if (!query) return true;
+      return w.searchText.includes(query);
+    }).map((w) => w.id)
+  );
+
+  const filteredBenchmarkIds = new Set(
+    PUBLISHED_LITERATURE_BENCHMARKS.filter((bm) => {
+      const bmVerif: DocVerificationClass =
+        bm.id === 'ahn2013_anode_thickness' ? 'abstract_or_index_only' : 'source_verified';
+      if (provFilter !== 'all' && provFilter !== 'measured') return false;
+      if (verifFilter !== 'all' && verifFilter !== bmVerif) return false;
+      if (fidelityFilter !== 'all' && bm.recommendedFidelity !== fidelityFilter) return false;
+      if (topologyFilter !== 'all' && topologyFilter !== 'air-cathode-mfc') return false;
+      if (!query) return true;
+      return [
+        bm.id,
+        bm.titleEn,
+        bm.titlePl,
+        bm.shortCitation,
+        bm.fullCitation,
+        bm.doi,
+        bm.reactorSummaryEn,
+        bm.reactorSummaryPl,
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(query);
+    }).map((bm) => bm.id)
+  );
+
+  const hasNonQueryFacet =
+    provFilter !== 'all' ||
+    verifFilter !== 'all' ||
+    fidelityFilter !== 'all' ||
+    topologyFilter !== 'all';
+
+  const filteredDefects = DOC_DEFECTS.filter((def) => {
+    if (verifFilter !== 'all') {
+      const matchesDefectVerif =
+        (def.resolutionState === 'open' && verifFilter === 'known_implementation_defect') ||
+        (def.resolutionState === 'resolved' && verifFilter === 'source_verified');
+      if (!matchesDefectVerif) return false;
+    }
+    if (provFilter !== 'all' || fidelityFilter !== 'all' || topologyFilter !== 'all') {
+      if (!query) return false;
+    }
+    if (!query) return true;
+    return [
+      `#${def.issueNumber}`,
+      `issue ${def.issueNumber}`,
+      def.resolutionState,
+      def.category,
+      def.title.en,
+      def.title.pl,
+      def.statusNote.en,
+      def.statusNote.pl,
+      ...def.fileLocators,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query);
+  });
+
+  const filteredGlossary = DOC_GLOSSARY.filter((term) => {
+    if (hasNonQueryFacet && !query) return true;
+    if (hasNonQueryFacet) return false;
+    if (!query) return true;
+    return [
+      term.id,
+      term.symbol ?? '',
+      term.term.en,
+      term.term.pl,
+      term.definition.en,
+      term.definition.pl,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query);
+  });
+
+  const filteredBibliography = DOC_BIBLIOGRAPHY.filter((cit) => {
+    if (verifFilter !== 'all' && cit.verification !== verifFilter) return false;
+    if (provFilter !== 'all' || fidelityFilter !== 'all' || topologyFilter !== 'all') {
+      if (!query && verifFilter === 'all') return true;
+      if (provFilter !== 'all' || fidelityFilter !== 'all' || topologyFilter !== 'all') return false;
+    }
+    if (!query) return true;
+    return [
+      cit.id,
+      cit.shortLabel,
+      cit.authors,
+      String(cit.year),
+      cit.title,
+      cit.venue,
+      cit.doi ?? '',
+      cit.locator.en,
+      cit.locator.pl,
+      cit.verificationNote.en,
+      cit.verificationNote.pl,
+      ...cit.appliesTo,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query);
+  });
+
+  const otherShown =
+    filteredWorkedIds.size +
+    filteredBenchmarkIds.size +
+    filteredDefects.length +
+    filteredGlossary.length +
+    filteredBibliography.length;
+  const otherTotal =
+    WORKED_EXAMPLE_META.length +
+    PUBLISHED_LITERATURE_BENCHMARKS.length +
+    DOC_DEFECTS.length +
+    DOC_GLOSSARY.length +
+    DOC_BIBLIOGRAPHY.length;
+
+  const totalShown =
+    filteredEntries.length + filteredEquations.length + catalogResult.totalShown + otherShown;
+  const totalAll =
+    ALL_DOC_QUANTITY_ENTRIES.length + DOC_EQUATIONS.length + catalogResult.totalAll + otherTotal;
+
+  return {
+    filteredEntries,
+    filteredEquations,
+    catalogResult,
+    catalogShown: catalogResult.totalShown,
+    catalogTotal: catalogResult.totalAll,
+    filteredWorkedIds,
+    filteredBenchmarkIds,
+    filteredDefects,
+    filteredGlossary,
+    filteredBibliography,
+    otherShown,
+    otherTotal,
+    totalShown,
+    totalAll,
+  };
 }
 
 function QuantityCard({
@@ -210,6 +456,25 @@ function QuantityCard({
           <dt>{dt.entryFields.uncertainty}</dt>
           <dd>{loc(entry.uncertaintyOrSensitivity)}</dd>
         </div>
+        {entry.dependencies.length > 0 && (
+          <div>
+            <dt>{dt.entryFields.dependencies}</dt>
+            <dd className="docs-inline-links" data-testid={`docs-deps-${entry.id}`}>
+              {entry.dependencies.map((depId) => (
+                <a
+                  key={depId}
+                  href={`#${depId}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAnchor(depId);
+                  }}
+                >
+                  <code>#{depId}</code>
+                </a>
+              ))}
+            </dd>
+          </div>
+        )}
         <div>
           <dt>{dt.entryFields.limitations}</dt>
           <dd>{loc(entry.limitations)}</dd>
@@ -232,7 +497,10 @@ function QuantityCard({
                   <a
                     key={cid}
                     href={`#bib-${cid}`}
-                    onClick={() => onNavigateAnchor(`bib-${cid}`)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigateAnchor(`bib-${cid}`);
+                    }}
                   >
                     {cit?.shortLabel ?? cid}
                   </a>
@@ -249,7 +517,10 @@ function QuantityCard({
                 <a
                   key={num}
                   href={`#defect-${num}`}
-                  onClick={() => onNavigateAnchor(`defect-${num}`)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigateAnchor(`defect-${num}`);
+                  }}
                   className="docs-issue-chip"
                 >
                   #{num}
@@ -271,6 +542,7 @@ export function ScientificDocsPage({
   onBackToLab,
   buildSha,
   buildTime,
+  initialWorkedBundle,
 }: ScientificDocsPageProps) {
   const dt = DOCS_I18N[locale];
   const isPl = locale === 'pl';
@@ -282,34 +554,113 @@ export function ScientificDocsPage({
   const [fidelityFilter, setFidelityFilter] = useState<ModelFidelity | 'all'>('all');
   const [topologyFilter, setTopologyFilter] = useState<ReactorTopology | 'all'>('all');
   const [tocOpen, setTocOpen] = useState(false);
+  const [filterClearedAnchor, setFilterClearedAnchor] = useState<string | null>(null);
   const [activeAnchor, setActiveAnchor] = useState<string | null>(() =>
-    typeof window !== 'undefined' && window.location.hash.length > 1
-      ? decodeURIComponent(window.location.hash.slice(1))
-      : null
+    typeof window !== 'undefined' ? safeDecodeAnchor(window.location.hash) : null
+  );
+  const pendingAnchorScrollRef = useRef<{ id: string; immediate: boolean } | null>(null);
+
+  // Offload synchronous L2 FVM worked examples & 3 benchmark suites off initial first paint
+  const [workedBundle, setWorkedBundle] = useState<LiveDocsWorkedBundle | null>(
+    () => initialWorkedBundle ?? peekCachedDocsWorkedBundle()
   );
 
-  const workedBundle = useMemo(() => getLiveDocsWorkedBundle(), []);
-
-  const scrollToAnchor = useCallback((anchorId: string, immediate = false) => {
-    setActiveAnchor(anchorId);
-    setTocOpen(false);
+  useEffect(() => {
+    if (workedBundle !== null) return;
     if (typeof window === 'undefined') return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        const computed = getLiveDocsWorkedBundle();
+        if (!cancelled) {
+          setWorkedBundle(computed);
+        }
+      }, 0);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [workedBundle]);
+
+  const hasActiveFilters =
+    searchInput.trim().length > 0 ||
+    provFilter !== 'all' ||
+    verifFilter !== 'all' ||
+    fidelityFilter !== 'all' ||
+    topologyFilter !== 'all';
+
+  const resetFilters = useCallback(() => {
+    setSearchInput('');
+    setProvFilter('all');
+    setVerifFilter('all');
+    setFidelityFilter('all');
+    setTopologyFilter('all');
+  }, []);
+
+  const performDomScroll = useCallback((anchorId: string, immediate: boolean): boolean => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+    const target = document.getElementById(anchorId);
+    if (!target) return false;
     const reducedMotion =
       immediate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    window.requestAnimationFrame(() => {
-      const target = document.getElementById(anchorId);
-      if (target) {
-        target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    return true;
+  }, []);
+
+  const scrollToAnchor = useCallback(
+    (anchorId: string, immediate = false) => {
+      setActiveAnchor(anchorId);
+      setTocOpen(false);
+      if (typeof window === 'undefined') return;
+
+      // Update URL hash cleanly on canonical /docs/ path
+      const url = new URL(window.location.href);
+      url.searchParams.delete('mode');
+      url.hash = encodeURIComponent(anchorId);
+      const nextRel = `/docs/${url.search}${url.hash}`;
+      if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextRel) {
+        window.history.replaceState(window.history.state, '', nextRel);
+      }
+
+      if (performDomScroll(anchorId, immediate)) {
+        pendingAnchorScrollRef.current = null;
+        return;
+      }
+
+      // If an internal anchor is currently hidden by active filters, auto-clear filters
+      // and scroll immediately after React commits the unfiltered view.
+      if (hasActiveFilters) {
+        pendingAnchorScrollRef.current = { id: anchorId, immediate };
+        setFilterClearedAnchor(anchorId);
+        resetFilters();
+      } else {
+        // Target may belong to the deferred worked-examples/benchmarks bundle still computing
+        pendingAnchorScrollRef.current = { id: anchorId, immediate };
+      }
+    },
+    [hasActiveFilters, performDomScroll, resetFilters]
+  );
+
+  // Fulfill deferred scroll once filters clear OR workedBundle finishes loading
+  useEffect(() => {
+    const pending = pendingAnchorScrollRef.current;
+    if (!pending) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (performDomScroll(pending.id, pending.immediate)) {
+        pendingAnchorScrollRef.current = null;
       }
     });
-  }, []);
+    return () => window.cancelAnimationFrame(raf);
+  }, [hasActiveFilters, workedBundle, performDomScroll]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const syncFromHash = (immediate: boolean) => {
-      const raw = window.location.hash.replace(/^#/, '');
-      if (!raw) return;
-      const decoded = decodeURIComponent(raw);
+      const decoded = safeDecodeAnchor(window.location.hash);
+      if (!decoded) return;
       scrollToAnchor(decoded, immediate);
     };
     syncFromHash(true);
@@ -318,56 +669,27 @@ export function ScientificDocsPage({
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [scrollToAnchor]);
 
-  const query = searchInput.trim().toLowerCase();
-  const hasActiveFilters =
-    query.length > 0 ||
-    provFilter !== 'all' ||
-    verifFilter !== 'all' ||
-    fidelityFilter !== 'all' ||
-    topologyFilter !== 'all';
-
-  const filteredEntries = useMemo(
-    () =>
-      ALL_DOC_QUANTITY_ENTRIES.filter((e) =>
-        entryMatchesFilters(e, query, provFilter, verifFilter, fidelityFilter, topologyFilter)
-      ),
-    [query, provFilter, verifFilter, fidelityFilter, topologyFilter]
+  const filterCriteria: DocsCatalogFilterCriteria = useMemo(
+    () => ({
+      searchQuery: searchInput,
+      provFilter,
+      verifFilter,
+      fidelityFilter,
+      topologyFilter,
+    }),
+    [searchInput, provFilter, verifFilter, fidelityFilter, topologyFilter]
   );
+
+  const indexResult = useMemo(() => filterDocsIndex(filterCriteria), [filterCriteria]);
 
   const entriesBySection = useMemo(() => {
     const map = new Map<DocSectionId, DocQuantityEntry[]>();
     for (const s of SECTION_ORDER) map.set(s, []);
-    for (const e of filteredEntries) {
+    for (const e of indexResult.filteredEntries) {
       map.get(e.sectionId)?.push(e);
     }
     return map;
-  }, [filteredEntries]);
-
-  const filteredEquations = useMemo(
-    () =>
-      DOC_EQUATIONS.filter((eq) => {
-        if (provFilter !== 'all' && eq.provenance !== provFilter) return false;
-        if (verifFilter !== 'all' && eq.verification !== verifFilter) return false;
-        if (fidelityFilter !== 'all' && !eq.fidelities.includes(fidelityFilter)) return false;
-        if (topologyFilter !== 'all' && !eq.topologies.includes(topologyFilter)) return false;
-        if (!query) return true;
-        return [
-          eq.id,
-          eq.code,
-          eq.title.en,
-          eq.title.pl,
-          ...eq.formulaLines,
-          eq.derivationAndRationale.en,
-          eq.derivationAndRationale.pl,
-          eq.sourceLocator.file,
-          eq.sourceLocator.symbol,
-        ]
-          .join(' ')
-          .toLowerCase()
-          .includes(query);
-      }),
-    [query, provFilter, verifFilter, fidelityFilter, topologyFilter]
-  );
+  }, [indexResult.filteredEntries]);
 
   const unverifiedOrConflictingBib = useMemo(
     () =>
@@ -379,13 +701,13 @@ export function ScientificDocsPage({
     []
   );
 
-  const resetFilters = () => {
-    setSearchInput('');
-    setProvFilter('all');
-    setVerifFilter('all');
-    setFidelityFilter('all');
-    setTopologyFilter('all');
-  };
+  const matchSummaryText = dt.matchCountDetailed
+    .replace('{shown}', String(indexResult.totalShown))
+    .replace('{total}', String(indexResult.totalAll))
+    .replace('{quantities}', String(indexResult.filteredEntries.length))
+    .replace('{equations}', String(indexResult.filteredEquations.length))
+    .replace('{catalogs}', String(indexResult.catalogShown))
+    .replace('{other}', String(indexResult.otherShown));
 
   return (
     <div
@@ -505,10 +827,6 @@ export function ScientificDocsPage({
                   className={activeAnchor === secId ? 'active' : undefined}
                   onClick={(e) => {
                     e.preventDefault();
-                    const url = new URL(window.location.href);
-                    url.searchParams.set('mode', 'docs');
-                    url.hash = secId;
-                    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
                     scrollToAnchor(secId);
                   }}
                 >
@@ -538,7 +856,10 @@ export function ScientificDocsPage({
                   type="search"
                   data-testid="docs-search-input"
                   value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
+                  onChange={(e) => {
+                    setFilterClearedAnchor(null);
+                    setSearchInput(e.target.value);
+                  }}
                   placeholder={dt.searchPlaceholder}
                   aria-label={dt.searchAriaLabel}
                 />
@@ -550,7 +871,10 @@ export function ScientificDocsPage({
                   <select
                     data-testid="docs-filter-provenance"
                     value={provFilter}
-                    onChange={(e) => setProvFilter(e.target.value as DocProvenanceClass | 'all')}
+                    onChange={(e) => {
+                      setFilterClearedAnchor(null);
+                      setProvFilter(e.target.value as DocProvenanceClass | 'all');
+                    }}
                   >
                     <option value="all">{dt.filterAllOption}</option>
                     {PROVENANCE_CLASSES.map((c) => (
@@ -566,7 +890,10 @@ export function ScientificDocsPage({
                   <select
                     data-testid="docs-filter-verification"
                     value={verifFilter}
-                    onChange={(e) => setVerifFilter(e.target.value as DocVerificationClass | 'all')}
+                    onChange={(e) => {
+                      setFilterClearedAnchor(null);
+                      setVerifFilter(e.target.value as DocVerificationClass | 'all');
+                    }}
                   >
                     <option value="all">{dt.filterAllOption}</option>
                     {VERIFICATION_CLASSES.map((c) => (
@@ -582,7 +909,10 @@ export function ScientificDocsPage({
                   <select
                     data-testid="docs-filter-fidelity"
                     value={fidelityFilter}
-                    onChange={(e) => setFidelityFilter(e.target.value as ModelFidelity | 'all')}
+                    onChange={(e) => {
+                      setFilterClearedAnchor(null);
+                      setFidelityFilter(e.target.value as ModelFidelity | 'all');
+                    }}
                   >
                     <option value="all">{dt.filterAllOption}</option>
                     <option value="L0">L0</option>
@@ -596,7 +926,10 @@ export function ScientificDocsPage({
                   <select
                     data-testid="docs-filter-topology"
                     value={topologyFilter}
-                    onChange={(e) => setTopologyFilter(e.target.value as ReactorTopology | 'all')}
+                    onChange={(e) => {
+                      setFilterClearedAnchor(null);
+                      setTopologyFilter(e.target.value as ReactorTopology | 'all');
+                    }}
                   >
                     <option value="all">{dt.filterAllOption}</option>
                     <option value="air-cathode-mfc">Air-Cathode MFC</option>
@@ -609,7 +942,10 @@ export function ScientificDocsPage({
                     type="button"
                     className="docs-reset-btn"
                     data-testid="docs-reset-filters"
-                    onClick={resetFilters}
+                    onClick={() => {
+                      setFilterClearedAnchor(null);
+                      resetFilters();
+                    }}
                   >
                     {dt.clearFilters}
                   </button>
@@ -617,10 +953,25 @@ export function ScientificDocsPage({
               </div>
 
               <div className="docs-match-summary" data-testid="docs-match-count">
-                {dt.matchCountLabel
-                  .replace('{shown}', String(filteredEntries.length))
-                  .replace('{total}', String(ALL_DOC_QUANTITY_ENTRIES.length))}
+                {matchSummaryText}
               </div>
+
+              {filterClearedAnchor && (
+                <div
+                  className="docs-inline-alert docs-alert-info docs-filter-cleared-notice"
+                  role="status"
+                  data-testid="docs-filter-cleared-notice"
+                >
+                  <span>{dt.filterClearedForAnchor.replace('{anchor}', filterClearedAnchor)}</span>
+                  <button
+                    type="button"
+                    className="docs-reset-btn"
+                    onClick={() => setFilterClearedAnchor(null)}
+                  >
+                    {dt.dismissNotice}
+                  </button>
+                </div>
+              )}
             </div>
           </section>
 
@@ -822,8 +1173,8 @@ export function ScientificDocsPage({
               <h3>{isPl ? 'Konwersje jednostek kanonicznych SI (UnitConversions)' : 'Canonical SI Unit Conversions (UnitConversions)'}</h3>
               <p className="docs-lead-note">
                 {isPl
-                  ? 'Jądro symulacji przechowuje wyłącznie jednostki SI (kg, m, s, K, mol, A, V, Ω, J, W). Parser CSV eksperymentów ściśle rozróżnia wielkość liter przedrostków SI (mV ≠ MV, mA ≠ MA, mW ≠ MW, mS ≠ MS, µm ≠ mm) i odrzuca niejednoznaczne zapisy.'
-                  : 'The simulation kernel stores strictly SI units (kg, m, s, K, mol, A, V, Ω, J, W). The experimental CSV importer enforces case-sensitive SI prefixes (mV ≠ MV, mA ≠ MA, mW ≠ MW, mS ≠ MS, µm ≠ mm) and rejects ambiguous strings.'}
+                  ? 'Jądro symulacji przechowuje wyłącznie jednostki SI (kg, m, s, K, mol, A, V, Ω, J, W). Parser CSV eksperymentów ściśle rozróżnia wielkość liter przedrostków SI (mV ≠ MV, mA ≠ MA, mW ≠ MW, mS ≠ MS, µm ≠ mm) i odrzuca niejednoznaczne zapisy (w tym nagłówki CE bez jednostki).'
+                  : 'The simulation kernel stores strictly SI units (kg, m, s, K, mol, A, V, Ω, J, W). The experimental CSV importer enforces case-sensitive SI prefixes (mV ≠ MV, mA ≠ MA, mW ≠ MW, mS ≠ MS, µm ≠ mm) and rejects ambiguous strings (including bare unitless CE columns).'}
               </p>
               <div className="docs-formula-block">
                 <code>1 kg COD/m³ = 1000 mg/L · 1 S/m = 10 mS/cm · 1 Ω·cm² = 10⁻⁴ Ω·m² · 1 cm² = 10⁻⁴ m² · 1 mL = 10⁻⁶ m³ · 1 W/m² = 1000 mW/m² · T[K] = T[°C] + 273.15</code>
@@ -885,7 +1236,7 @@ export function ScientificDocsPage({
             </div>
 
             <div className="docs-entries-stack">
-              {filteredEquations.map((eq) => (
+              {indexResult.filteredEquations.map((eq) => (
                 <article
                   key={eq.id}
                   id={eq.id}
@@ -977,7 +1328,10 @@ export function ScientificDocsPage({
                             <a
                               key={cid}
                               href={`#bib-${cid}`}
-                              onClick={() => scrollToAnchor(`bib-${cid}`)}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                scrollToAnchor(`bib-${cid}`);
+                              }}
                             >
                               {DOC_BIBLIOGRAPHY_BY_ID.get(cid)?.shortLabel ?? cid}
                             </a>
@@ -993,7 +1347,10 @@ export function ScientificDocsPage({
                             <a
                               key={num}
                               href={`#defect-${num}`}
-                              onClick={() => scrollToAnchor(`defect-${num}`)}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                scrollToAnchor(`defect-${num}`);
+                              }}
                               className="docs-issue-chip"
                             >
                               #{num}
@@ -1012,6 +1369,7 @@ export function ScientificDocsPage({
               locale={locale}
               activeAnchor={activeAnchor}
               onNavigateAnchor={scrollToAnchor}
+              visibleIds={hasActiveFilters ? indexResult.filteredWorkedIds : null}
             />
           </section>
 
@@ -1059,6 +1417,10 @@ export function ScientificDocsPage({
             <DocsCatalogSection
               locale={locale}
               searchQuery={searchInput}
+              provFilter={provFilter}
+              verifFilter={verifFilter}
+              fidelityFilter={fidelityFilter}
+              topologyFilter={topologyFilter}
               activeAnchor={activeAnchor}
               onNavigateAnchor={scrollToAnchor}
             />
@@ -1121,6 +1483,7 @@ export function ScientificDocsPage({
               locale={locale}
               activeAnchor={activeAnchor}
               onNavigateAnchor={scrollToAnchor}
+              visibleIds={hasActiveFilters ? indexResult.filteredBenchmarkIds : null}
             />
 
             <div className="docs-subsection" id="open-defects-ledger">
@@ -1134,13 +1497,13 @@ export function ScientificDocsPage({
               </div>
 
               <div className="docs-defects-grid">
-                {DOC_DEFECTS.map((def) => {
+                {indexResult.filteredDefects.map((def) => {
                   const anchorId = `defect-${def.issueNumber}`;
                   return (
                     <article
                       key={def.issueNumber}
                       id={anchorId}
-                      className={`docs-card docs-defect-card docs-sev-${def.severity}${activeAnchor === anchorId ? ' docs-anchor-target' : ''}`}
+                      className={`docs-card docs-defect-card docs-sev-${def.severity} docs-defect-${def.resolutionState}${activeAnchor === anchorId ? ' docs-anchor-target' : ''}`}
                     >
                       <div className="docs-card-header">
                         <div>
@@ -1153,6 +1516,14 @@ export function ScientificDocsPage({
                             >
                               Issue #{def.issueNumber}
                             </a>
+                            <span
+                              className={`docs-badge docs-defect-status-${def.resolutionState}`}
+                              data-defect-state={def.resolutionState}
+                            >
+                              {def.resolutionState === 'resolved'
+                                ? dt.validationDefects.statusResolved
+                                : dt.validationDefects.statusOpen}
+                            </span>
                             <span className="docs-cat-tag">{def.category}</span>
                           </div>
                           <h4>{loc(def.title)}</h4>
@@ -1255,7 +1626,7 @@ export function ScientificDocsPage({
               </div>
 
               <div className="docs-glossary-grid">
-                {DOC_GLOSSARY.map((term) => (
+                {indexResult.filteredGlossary.map((term) => (
                   <article
                     key={term.id}
                     id={term.id}
@@ -1326,7 +1697,10 @@ export function ScientificDocsPage({
                   <li key={cit.id}>
                     <a
                       href={`#bib-${cit.id}`}
-                      onClick={() => scrollToAnchor(`bib-${cit.id}`)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        scrollToAnchor(`bib-${cit.id}`);
+                      }}
                     >
                       <strong>{cit.shortLabel}</strong>
                     </a>{' '}
@@ -1340,7 +1714,8 @@ export function ScientificDocsPage({
             <div className="docs-subsection" id="docs-bibliography">
               <div className="docs-subheading-row">
                 <h3>
-                  {dt.glossaryBib.bibliographyTitle} ({DOC_BIBLIOGRAPHY.length})
+                  {dt.glossaryBib.bibliographyTitle} ({indexResult.filteredBibliography.length}/
+                  {DOC_BIBLIOGRAPHY.length})
                 </h3>
                 <AnchorPermalinkButton
                   anchorId="docs-bibliography"
@@ -1350,7 +1725,7 @@ export function ScientificDocsPage({
               </div>
 
               <div className="docs-entries-stack">
-                {DOC_BIBLIOGRAPHY.map((cit) => {
+                {indexResult.filteredBibliography.map((cit) => {
                   const anchorId = `bib-${cit.id}`;
                   return (
                     <article
@@ -1410,10 +1785,17 @@ export function ScientificDocsPage({
             </div>
           </section>
 
-          {hasActiveFilters && filteredEntries.length === 0 && filteredEquations.length === 0 && (
-            <div className="docs-empty-state" role="status">
+          {hasActiveFilters && indexResult.totalShown === 0 && (
+            <div className="docs-empty-state" role="status" data-testid="docs-empty-state">
               <p>{dt.noMatchesText}</p>
-              <button type="button" className="docs-reset-btn" onClick={resetFilters}>
+              <button
+                type="button"
+                className="docs-reset-btn"
+                onClick={() => {
+                  setFilterClearedAnchor(null);
+                  resetFilters();
+                }}
+              >
                 {dt.clearFilters}
               </button>
             </div>

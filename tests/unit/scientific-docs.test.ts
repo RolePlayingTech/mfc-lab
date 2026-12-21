@@ -1,8 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isDocsPathname } from '../../src/app/App.tsx';
 import { PUBLISHED_LITERATURE_BENCHMARKS } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import { CORPUS_RANGES } from '../../src/data/catalogs/corpusRanges.ts';
+import {
+  createCustomAnodeProfile,
+  ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES,
+} from '../../src/data/catalogs/customMaterials.ts';
 import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
@@ -11,6 +18,7 @@ import {
   CATHODE_MATERIALS,
   GDL_CATALOG,
   MEMBRANE_MATERIALS,
+  resolveAnodeThicknessDomain,
 } from '../../src/data/catalogs/materials.ts';
 import { MICROBE_CATALOG } from '../../src/data/catalogs/microbes.ts';
 import {
@@ -26,25 +34,46 @@ import {
   DOC_BIBLIOGRAPHY,
   DOC_BIBLIOGRAPHY_BY_ID,
 } from '../../src/features/docs/bibliography.ts';
+import {
+  buildCanonicalDocsAnchorUrl,
+  copyTextToClipboard,
+} from '../../src/features/docs/DocsBadges.tsx';
 import { DOCS_I18N } from '../../src/features/docs/docsI18n.ts';
 import { DOC_EQUATIONS } from '../../src/features/docs/equationsData.ts';
 import {
   ALL_DOC_QUANTITY_ENTRIES,
+  DOC_EXTRA_CONSTANT_ENTRIES,
   DOC_PHYSICAL_CONSTANT_ENTRIES,
   DOC_RESEARCH_OVERRIDE_ENTRIES,
   DOC_THERMO_ENTRIES,
 } from '../../src/features/docs/inventoryData.ts';
-import { APP_PACKAGE_VERSION } from '../../src/features/docs/ScientificDocsPage.tsx';
+import {
+  APP_PACKAGE_VERSION,
+  filterDocsIndex,
+  safeDecodeAnchor,
+  ScientificDocsPage,
+} from '../../src/features/docs/ScientificDocsPage.tsx';
 import {
   DOC_COVERAGE_MANIFEST,
   DOC_DEFECTS,
   DOC_GLOSSARY,
   DOC_VALIDATION_PROTOCOLS,
 } from '../../src/features/docs/validationAndGlossaryData.ts';
-import { getLiveDocsWorkedBundle } from '../../src/features/docs/workedExamples.ts';
+import {
+  getLiveDocsWorkedBundle,
+  peekCachedDocsWorkedBundle,
+  resetDocsWorkedBundleCacheForTests,
+} from '../../src/features/docs/workedExamples.ts';
+import {
+  DEFAULT_STABILIZATION_CRITERIA,
+  diagnoseLimitingMechanism,
+  evaluateStabilization,
+} from '../../src/simulation/analytics.ts';
 import {
   agAgClPotentialVsSheV,
   anodeEquilibriumPotentialSheV,
+  GasLiquidTransport,
+  L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S,
   PHYSICAL_CONSTANTS,
   SUBSTRATE_THERMODYNAMICS,
 } from '../../src/simulation/constants.ts';
@@ -56,6 +85,7 @@ import {
   INOCULUM_STARTUP_PROFILES,
   resolveAnodeElectrodeCouple,
   resolveMembraneSeparator,
+  validateConfig,
 } from '../../src/simulation/engine.ts';
 
 const REPO_ROOT = path.resolve(process.cwd());
@@ -74,7 +104,10 @@ function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   return keys;
 }
 
-function collectStrings(obj: Record<string, unknown>, prefix = ''): Array<{ path: string; value: string }> {
+function collectStrings(
+  obj: Record<string, unknown>,
+  prefix = ''
+): Array<{ path: string; value: string }> {
   const out: Array<{ path: string; value: string }> = [];
   for (const key of Object.keys(obj).sort()) {
     const val = obj[key];
@@ -88,21 +121,85 @@ function collectStrings(obj: Record<string, unknown>, prefix = ''): Array<{ path
   return out;
 }
 
-describe('Public Scientific Documentation — Freshness, Coverage & Integrity Gate (#55)', () => {
-  it('matches package.json application version identically', () => {
+function extractRenderedDomIds(html: string): Set<string> {
+  const ids = new Set<string>();
+  const rx = /\bid="([^"]+)"/g;
+  let match: RegExpExecArray | null = rx.exec(html);
+  while (match !== null) {
+    ids.add(match[1]);
+    match = rx.exec(html);
+  }
+  return ids;
+}
+
+function extractInternalHashHrefs(html: string): string[] {
+  const out: string[] = [];
+  const rx = /\bhref="#([^"]+)"/g;
+  let match: RegExpExecArray | null = rx.exec(html);
+  while (match !== null) {
+    out.push(match[1]);
+    match = rx.exec(html);
+  }
+  return out;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing Gate (#55)', () => {
+  it('matches package.json version and enforces strict CSP-compliant static /docs/ multi-page SEO files', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
     expect(APP_PACKAGE_VERSION).toBe(pkg.version);
+
+    const rootHtml = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+    expect(rootHtml).toContain('href="/favicon.svg"');
+    expect(rootHtml).not.toContain('href="./favicon.svg"');
+    expect(rootHtml).toContain('rel="canonical" href="https://mfc-lab.roleplayingtech.com/"');
+    expect(rootHtml).toContain('name="description"');
+    expect(rootHtml).not.toMatch(/<style[\s>]/i);
+    expect(rootHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+
+    const docsHtml = fs.readFileSync(path.join(REPO_ROOT, 'docs/index.html'), 'utf8');
+    expect(docsHtml).toContain('href="/favicon.svg"');
+    expect(docsHtml).toContain('rel="canonical" href="https://mfc-lab.roleplayingtech.com/docs/"');
+    expect(docsHtml).toContain('name="description"');
+    expect(docsHtml).toContain('<noscript>');
+    expect(docsHtml).toContain('src="/src/main.tsx"');
+    expect(docsHtml).not.toMatch(/<style[\s>]/i);
+    expect(docsHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+
+    const viteConfig = fs.readFileSync(path.join(REPO_ROOT, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain("resolve(rootDir, 'index.html')");
+    expect(viteConfig).toContain("resolve(rootDir, 'docs/index.html')");
+
+    const robots = fs.readFileSync(path.join(REPO_ROOT, 'public/robots.txt'), 'utf8');
+    expect(robots).toContain('Sitemap: https://mfc-lab.roleplayingtech.com/sitemap.xml');
+
+    const sitemap = fs.readFileSync(path.join(REPO_ROOT, 'public/sitemap.xml'), 'utf8');
+    expect(sitemap).toContain('<loc>https://mfc-lab.roleplayingtech.com/</loc>');
+    expect(sitemap).toContain('<loc>https://mfc-lab.roleplayingtech.com/docs/</loc>');
+
+    // Canonical pathname detection
+    expect(isDocsPathname('/docs')).toBe(true);
+    expect(isDocsPathname('/docs/')).toBe(true);
+    expect(isDocsPathname('/')).toBe(false);
+    expect(isDocsPathname('/docs/subpath')).toBe(false);
+    expect(isDocsPathname('/other')).toBe(false);
   });
 
-  it('covers 100% of built-in constants, thermodynamics, config keys, overrides, catalogs, benchmarks, scenarios & equations in DOC_COVERAGE_MANIFEST', () => {
+  it('covers 100% of constants, thermodynamics, config (including optional keys), overrides, catalogs, outputs, nested structures & granularity in DOC_COVERAGE_MANIFEST', () => {
     const covered = new Set(DOC_COVERAGE_MANIFEST.map((r) => r.inventoryId));
     expect(covered.size).toBe(DOC_COVERAGE_MANIFEST.length);
 
     for (const k of Object.keys(PHYSICAL_CONSTANTS)) {
       expect(covered.has(`PHYSICAL_CONSTANTS.${k}`), `Missing constant ${k}`).toBe(true);
     }
+    expect(covered.has('L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S')).toBe(true);
+    expect(DOC_EXTRA_CONSTANT_ENTRIES.some((e) => e.id === 'const-l2-o2-scavenging')).toBe(true);
+
     for (const sub of Object.keys(SUBSTRATE_THERMODYNAMICS)) {
       expect(covered.has(`SUBSTRATE_THERMODYNAMICS.${sub}`), `Missing thermo ${sub}`).toBe(true);
     }
@@ -112,6 +209,19 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
     for (const cfgKey of Object.keys(DUAL_CHAMBER_HCELL_PRESET)) {
       expect(covered.has(`SimulationConfig.${cfgKey}`), `Missing SimulationConfig.${cfgKey}`).toBe(true);
     }
+    // Optional SimulationConfig keys (#9 audit)
+    for (const optKey of [
+      'customAnodeProfile',
+      'researchOverrides',
+      'cathodeAssemblyPresetId',
+      'membraneThicknessM',
+      'electrodeAreaM2',
+    ] as const) {
+      expect(covered.has(`SimulationConfig.${optKey}`), `Missing optional SimulationConfig.${optKey}`).toBe(
+        true
+      );
+    }
+
     for (const pathKey of Object.keys(RESEARCH_OVERRIDE_SPECS)) {
       expect(covered.has(`RESEARCH_OVERRIDE_SPECS.${pathKey}`), `Missing override ${pathKey}`).toBe(true);
     }
@@ -125,7 +235,10 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
       expect(covered.has(`ANODE_SURFACE_TREATMENTS.${tr.id}`), `Missing treatment ${tr.id}`).toBe(true);
     }
     for (const ctr of CATHODE_LAYER_TREATMENTS) {
-      expect(covered.has(`CATHODE_LAYER_TREATMENTS.${ctr.id}`), `Missing cathode treatment ${ctr.id}`).toBe(true);
+      expect(
+        covered.has(`CATHODE_LAYER_TREATMENTS.${ctr.id}`),
+        `Missing cathode treatment ${ctr.id}`
+      ).toBe(true);
     }
     for (const g of GDL_CATALOG) {
       expect(covered.has(`GDL_CATALOG.${g.id}`), `Missing GDL ${g.id}`).toBe(true);
@@ -143,7 +256,9 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
       expect(covered.has(`CORPUS_RANGES.${cr.key}`), `Missing corpus ${cr.key}`).toBe(true);
     }
     for (const bm of PUBLISHED_LITERATURE_BENCHMARKS) {
-      expect(covered.has(`PUBLISHED_LITERATURE_BENCHMARKS.${bm.id}`), `Missing benchmark ${bm.id}`).toBe(true);
+      expect(covered.has(`PUBLISHED_LITERATURE_BENCHMARKS.${bm.id}`), `Missing benchmark ${bm.id}`).toBe(
+        true
+      );
     }
     for (const sc of EXPLORE_SCENARIOS) {
       expect(covered.has(`EXPLORE_SCENARIOS.${sc.id}`), `Missing scenario ${sc.id}`).toBe(true);
@@ -155,19 +270,171 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
       expect(covered.has(`EQUATION.${eq.id}`), `Missing equation ${eq.id}`).toBe(true);
     }
 
-    // Verify dynamic state & output keys against live snapshot keys
-    const liveState = createDevelopedReferenceState(AIR_CATHODE_MFC_PRESET);
-    const liveOutputs = evaluateCircuit(liveState, AIR_CATHODE_MFC_PRESET);
-    const liveSnap = buildSnapshot(liveState, AIR_CATHODE_MFC_PRESET, 'reference');
+    // Live runtime keys across SimulationState, CircuitOutputs, DerivedOhmicBreakdown,
+    // LossBreakdown, SimulationSnapshot, L2SpatialProfile, LimitingMechanismDiagnosis,
+    // StabilizationAssessment, and CustomAnodeProfileRevision
+    const l2Config = { ...AIR_CATHODE_MFC_PRESET, fidelity: 'L2' as const, anodeMaterialId: 'carbon-felt', anodeThicknessM: 0.0064 };
+    const liveState = createDevelopedReferenceState(l2Config);
+    const liveOutputs = evaluateCircuit(liveState, l2Config);
+    const liveSnap = buildSnapshot(liveState, l2Config, 'reference');
+    const liveDiag = diagnoseLimitingMechanism(l2Config, liveState, liveSnap);
+    const liveStab = evaluateStabilization([], l2Config);
+    const liveCustomRev = createCustomAnodeProfile(
+      ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('en')
+    );
+
     for (const k of Object.keys(liveState)) {
       expect(covered.has(`SimulationState.${k}`), `Missing SimulationState.${k}`).toBe(true);
     }
     for (const k of Object.keys(liveOutputs)) {
       expect(covered.has(`CircuitOutputs.${k}`), `Missing CircuitOutputs.${k}`).toBe(true);
     }
+    for (const k of Object.keys(liveOutputs.ohmicBreakdown)) {
+      expect(covered.has(`DerivedOhmicBreakdown.${k}`), `Missing DerivedOhmicBreakdown.${k}`).toBe(true);
+    }
+    for (const k of Object.keys(liveOutputs.lossBreakdown)) {
+      expect(covered.has(`LossBreakdown.${k}`), `Missing LossBreakdown.${k}`).toBe(true);
+    }
     for (const k of Object.keys(liveSnap)) {
       expect(covered.has(`SimulationSnapshot.${k}`), `Missing SimulationSnapshot.${k}`).toBe(true);
     }
+    expect(liveSnap.l2Profile).not.toBeNull();
+    for (const k of Object.keys(liveSnap.l2Profile!)) {
+      expect(covered.has(`L2SpatialProfile.${k}`), `Missing L2SpatialProfile.${k}`).toBe(true);
+    }
+    for (const k of Object.keys(liveDiag)) {
+      expect(
+        covered.has(`LimitingMechanismDiagnosis.${k}`),
+        `Missing LimitingMechanismDiagnosis.${k}`
+      ).toBe(true);
+    }
+    for (const k of Object.keys(liveStab)) {
+      expect(covered.has(`StabilizationAssessment.${k}`), `Missing StabilizationAssessment.${k}`).toBe(true);
+    }
+    for (const k of Object.keys(liveCustomRev)) {
+      expect(
+        covered.has(`CustomAnodeProfileRevision.${k}`),
+        `Missing CustomAnodeProfileRevision.${k}`
+      ).toBe(true);
+    }
+
+    // Verify dedicated vs grouped coverageGranularity honesty
+    const anchorCounts = new Map<string, number>();
+    for (const rec of DOC_COVERAGE_MANIFEST) {
+      anchorCounts.set(rec.anchorId, (anchorCounts.get(rec.anchorId) ?? 0) + 1);
+    }
+    const dedicatedCount = DOC_COVERAGE_MANIFEST.filter((r) => r.coverageGranularity === 'dedicated').length;
+    const groupedCount = DOC_COVERAGE_MANIFEST.filter((r) => r.coverageGranularity === 'grouped').length;
+    expect(dedicatedCount).toBeGreaterThan(80);
+    expect(groupedCount).toBeGreaterThan(80);
+    for (const rec of DOC_COVERAGE_MANIFEST) {
+      const expected =
+        (anchorCounts.get(rec.anchorId) ?? 0) === 1 && !rec.anchorId.startsWith('sec-')
+          ? 'dedicated'
+          : 'grouped';
+      expect(rec.coverageGranularity, `Granularity mismatch for ${rec.inventoryId}`).toBe(expected);
+    }
+  });
+
+  it('renders EVERY DOC_COVERAGE_MANIFEST anchor, dependency link, glossary link, and internal href in EN & PL DOM, and defers worked bundle on cold paint', () => {
+    const noop = () => undefined;
+
+    // 1. Cold render MUST NOT synchronously compute live worked bundle
+    resetDocsWorkedBundleCacheForTests();
+    expect(peekCachedDocsWorkedBundle()).toBeNull();
+    const coldHtml = renderToStaticMarkup(
+      createElement(ScientificDocsPage, {
+        locale: 'en',
+        onChangeLocale: noop,
+        studioTheme: 'light',
+        onChangeTheme: noop,
+        onBackToLab: noop,
+        buildSha: 'testsha',
+        buildTime: '2026-12-20T00:00:00Z',
+      })
+    );
+    expect(peekCachedDocsWorkedBundle()).toBeNull();
+    expect(coldHtml).toContain('data-testid="docs-worked-loading"');
+    expect(coldHtml).toContain('id="worked-examples"');
+    expect(coldHtml).toContain('id="published-benchmarks-comparison"');
+
+    // 2. Full hydrated render in EN and PL
+    const bundle = getLiveDocsWorkedBundle();
+    const enHtml = renderToStaticMarkup(
+      createElement(ScientificDocsPage, {
+        locale: 'en',
+        onChangeLocale: noop,
+        studioTheme: 'light',
+        onChangeTheme: noop,
+        onBackToLab: noop,
+        buildSha: 'testsha',
+        buildTime: '2026-12-20T00:00:00Z',
+        initialWorkedBundle: bundle,
+      })
+    );
+    const plHtml = renderToStaticMarkup(
+      createElement(ScientificDocsPage, {
+        locale: 'pl',
+        onChangeLocale: noop,
+        studioTheme: 'light',
+        onChangeTheme: noop,
+        onBackToLab: noop,
+        buildSha: 'testsha',
+        buildTime: '2026-12-20T00:00:00Z',
+        initialWorkedBundle: bundle,
+      })
+    );
+
+    const enIds = extractRenderedDomIds(enHtml);
+    const plIds = extractRenderedDomIds(plHtml);
+    expect(plIds).toEqual(enIds);
+
+    // Every manifest anchorId MUST exist in rendered DOM
+    for (const rec of DOC_COVERAGE_MANIFEST) {
+      expect(
+        enIds.has(rec.anchorId),
+        `Manifest anchorId "${rec.anchorId}" (for ${rec.inventoryId}) is missing from rendered DOM`
+      ).toBe(true);
+    }
+
+    // Every quantity entry with non-empty dependencies MUST render its dependency block & valid target IDs
+    for (const entry of ALL_DOC_QUANTITY_ENTRIES) {
+      if (entry.dependencies.length > 0) {
+        expect(
+          enHtml.includes(`data-testid="docs-deps-${entry.id}"`),
+          `Rendered QuantityCard for ${entry.id} is missing docs-deps block`
+        ).toBe(true);
+      }
+      for (const dep of entry.dependencies) {
+        expect(
+          enIds.has(dep),
+          `Dependency anchor "${dep}" on ${entry.id} does not exist in rendered DOM`
+        ).toBe(true);
+      }
+    }
+
+    // Every glossary relatedAnchor MUST exist in rendered DOM
+    for (const g of DOC_GLOSSARY) {
+      for (const rel of g.relatedAnchors) {
+        expect(enIds.has(rel), `Glossary relatedAnchor "${rel}" on ${g.id} missing from DOM`).toBe(true);
+      }
+    }
+
+    // Every internal href="#..." link emitted in rendered HTML MUST target an existing DOM id
+    for (const target of extractInternalHashHrefs(enHtml)) {
+      expect(enIds.has(target), `Broken internal href="#${target}" in EN rendered DOM`).toBe(true);
+    }
+    for (const target of extractInternalHashHrefs(plHtml)) {
+      expect(plIds.has(target), `Broken internal href="#${target}" in PL rendered DOM`).toBe(true);
+    }
+
+    // Polish comma decimals & key scientific terms in rendered DOM
+    expect(plHtml).toContain('2310,4 mW/m²');
+    expect(plHtml).toContain('ChZT');
+    expect(plHtml).toContain('Spadek w matrycy Δφ_s');
+    expect(plHtml).toContain('Poziom modelu');
+    expect(plHtml).toContain('nanodrutów');
+    expect(enHtml).toContain('2310.4 mW/m²');
   });
 
   it('has unique anchors, valid bibliography references, valid defect issue links, and existing source files', () => {
@@ -223,28 +490,192 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
     }
   });
 
-  it('keeps displayed constant, thermodynamic, and override entries synchronized with canonical code', () => {
+  it('enforces machine-checked equation, constant, catalog & bibliography parity against canonical implementation (#9 & #56/#57)', () => {
     expect(DOC_PHYSICAL_CONSTANT_ENTRIES.length).toBe(Object.keys(PHYSICAL_CONSTANTS).length);
     expect(DOC_THERMO_ENTRIES.length).toBe(Object.keys(SUBSTRATE_THERMODYNAMICS).length);
     expect(DOC_RESEARCH_OVERRIDE_ENTRIES.length).toBe(Object.keys(RESEARCH_OVERRIDE_SPECS).length);
 
     for (const entry of DOC_RESEARCH_OVERRIDE_ENTRIES) {
-      const pathKey = entry.inventoryKey.replace('RESEARCH_OVERRIDE_SPECS.', '') as keyof typeof RESEARCH_OVERRIDE_SPECS;
+      const pathKey = entry.inventoryKey.replace(
+        'RESEARCH_OVERRIDE_SPECS.',
+        ''
+      ) as keyof typeof RESEARCH_OVERRIDE_SPECS;
       const spec = RESEARCH_OVERRIDE_SPECS[pathKey];
       expect(entry.canonicalUnit).toBe(spec.unit);
     }
 
-    // Confirm catalog audit flags known conflicting citations (#56) honestly
-    expect(DOC_BIBLIOGRAPHY_BY_ID.get('huggins2014_conflict')?.verification).toBe('conflicting_evidence');
-    expect(DOC_BIBLIOGRAPHY_BY_ID.get('roche2010_conflict')?.verification).toBe('conflicting_evidence');
-    expect(DOC_BIBLIOGRAPHY_BY_ID.get('kim2007')?.verification).toBe('conflicting_evidence');
-    expect(DOC_BIBLIOGRAPHY_BY_ID.get('bretschger2007_conflict')?.verification).toBe('conflicting_evidence');
+    const eqById = new Map(DOC_EQUATIONS.map((e) => [e.id, e]));
+    const eqText = (id: string) => {
+      const eq = eqById.get(id);
+      expect(eq, `Missing equation ${id}`).toBeDefined();
+      return [
+        ...eq!.formulaLines,
+        eq!.derivationAndRationale.en,
+        eq!.derivationAndRationale.pl,
+        eq!.signConvention.en,
+        eq!.boundaryAndInitialConditions.en,
+        eq!.numericalMethod.en,
+        eq!.sourceLocator.symbol,
+        ...(eq!.symbolDefinitions.map((s) => `${s.symbol} ${s.meaning.en}`)),
+      ].join('\n');
+    };
+
+    // Eq. 2: E_rev floor at 0 V + Buck/Tetens water vapor formula
+    const eq2 = eqText('eq-nernst');
+    expect(eq2).toContain('max(0,');
+    expect(eq2).toContain('611.21');
+    const pSat25 = GasLiquidTransport.waterVaporPressurePa(298.15);
+    const buck25 = 611.21 * Math.exp((18.678 - 25 / 234.5) * (25 / (257.14 + 25)));
+    expect(pSat25).toBeCloseTo(buck25, 6);
+
+    // Eq. 5: fixed_chamber_depth 3 mm minimum liquid gap
+    const eq5 = eqText('eq-ohmic-breakdown');
+    expect(eq5).toContain('0.003 m');
+
+    // Eq. 6: GDL O2 transport — H_cc * R_gas (NEVER R_gas / H_cc), (1 - s_w)^2.5, R_liq, Henry constants, s_w values, 0.70 flooding
+    const eq6 = eqText('eq-gdl-transport');
+    expect(eq6).toContain('H_cc · R_gas');
+    expect(eq6).not.toContain('R_gas / H_cc');
+    expect(eq6).toContain('(1 − s_w)^2.5');
+    expect(eq6).toContain('0.35 · s_w²');
+    expect(eq6).toContain('1.246×10⁻⁵');
+    expect(eq6).toContain('1500');
+    expect(eq6).toContain('0.70');
+    expect(eq6).not.toContain('millingtonQuirkEffectiveDiffusivity');
+    const hcc25 = GasLiquidTransport.henryDimensionlessO2(298.15);
+    expect(hcc25).toBeCloseTo(1.246e-5 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15, 9);
+    const gdl0 = GDL_CATALOG.find((g) => g.id === 'ptfe-0dl');
+    const gdl4 = GDL_CATALOG.find((g) => g.id === 'ptfe-4dl');
+    expect(gdl0?.defaultWaterSaturation.value).toBeCloseTo(0.10, 6);
+    expect(gdl4?.defaultWaterSaturation.value).toBeCloseTo(0.12, 6);
+    expect(eq6).toContain('0.10');
+    expect(eq6).toContain('0.12');
+
+    // Eq. 7: Butler-Volmer — η_conc,c uses α_c·F, parallel support+catalyst BV, Pt/C L_half = 0.15 mg/cm², anode i_0 formula omits f_Monod(S)
+    const eq7 = eqText('eq-butler-volmer');
+    const eq7Formulas = eqById.get('eq-butler-volmer')!.formulaLines.join('\n');
+    expect(eq7).toContain('α_c · F');
+    expect(eq7).not.toContain('RT / (4F)');
+    expect(eq7).toContain('min(0.999');
+    expect(eq7).toContain('j_sup');
+    expect(eq7).toContain('0.15 mg/cm²');
+    expect(eq7).toContain('18.0');
+    expect(eq7Formulas).not.toContain('f_Monod(S)');
+    const ptc = CATHODE_MATERIALS.find((c) => c.id === 'pt-c');
+    expect(ptc?.utilizationHalfLoadingMgPerCm2?.value).toBeCloseTo(0.15, 6);
+
+    // Eq. 8: 0.999 plateau fraction
+    expect(eqText('eq-l1-operating-point')).toContain('0.999');
+
+    // Eq. 9: growth headroom h_grow + partial startup ~28 µm
+    const eq9 = eqText('eq-biofilm-ode');
+    expect(eq9).toContain('Growth headroom');
+    expect(eq9).toContain('h_grow');
+    const partialThicknessUm =
+      ((INOCULUM_STARTUP_PROFILES.partial.attachedActiveBiofilmKgPerM2 +
+        INOCULUM_STARTUP_PROFILES.partial.attachedInactiveBiofilmKgPerM2) /
+        PHYSICAL_CONSTANTS.BIOFILM_DENSITY_KG_PER_M3) *
+      1e6;
+    expect(Math.round(partialThicknessUm)).toBe(28);
+    expect(eq9).toContain('28 µm');
+
+    // Eq. 10: stabilization criteria matching DEFAULT_STABILIZATION_CRITERIA
+    const eq10 = eqText('eq-stabilization');
+    expect(DEFAULT_STABILIZATION_CRITERIA.minHours).toBe(48);
+    expect(DEFAULT_STABILIZATION_CRITERIA.windowHours).toBe(24);
+    expect(DEFAULT_STABILIZATION_CRITERIA.maxVoltageDriftPct).toBe(1.0);
+    expect(DEFAULT_STABILIZATION_CRITERIA.maxBiomassDriftPct).toBe(1.0);
+    expect(eq10).toContain('48 h');
+    expect(eq10).toContain('24 h');
+    expect(eq10).toContain('1.0%');
+
+    // Eq. 11: L2 FVM — ∫w(x)dx = 1, spine floor(N/2), edge_frame 0.65·σ_eff, scavenging 1.6e-7, 4-term anode decomposition
+    const eq11 = eqText('eq-l2-fvm');
+    expect(eq11).toContain('∫_0^{L_a} w(x) dx = 1');
+    expect(eq11).toContain('floor(N/2)');
+    expect(eq11).toContain('0.65·σ_eff');
+    expect(eq11).toContain('1.6×10⁻⁷');
+    expect(L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S).toBe(1.6e-7);
+
+    // Eq. 12: 48 (L1) / 20 (L2) loads on [2 Ω, 50 kΩ] + golden-section
+    const eq12 = eqText('eq-limiting-diagnosis');
+    expect(eq12).toContain('48');
+    expect(eq12).toContain('20');
+    expect(eq12).toContain('50 kΩ');
+    expect(eq12.toLowerCase()).toContain('golden-section');
+
+    // Eq. 13: linear triangular LHS only, N in [32, 160]
+    const eq13 = eqText('eq-uncertainty-lhs');
+    expect(eq13).toContain('[32, 160]');
+    expect(eq13.toLowerCase()).toContain('strictly linear');
+    expect(eq13.toLowerCase()).toContain('no log-triangular');
+
+    // Eq. 14: calibration residual sign r_i = predicted - observed
+    const eq14 = eqText('eq-calibration-wls');
+    expect(eq14).toContain('y_pred,i − y_obs,i');
+    expect(eq14).toContain('predicted − observed');
+
+    // Bibliography & catalog audit freshness (#56 + #9)
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('ahn2013')?.title).toBe(
+      'Altering Anode Thickness to Improve Power Production in Microbial Fuel Cells with Different Electrode Distances'
+    );
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('ahn2013')?.venue).toContain('27(1):271–276');
+
+    const chengBib = DOC_BIBLIOGRAPHY_BY_ID.get('cheng2006_gdl');
+    const chengBm = PUBLISHED_LITERATURE_BENCHMARKS.find((b) => b.id === 'cheng2006_ptfe_dl');
+    expect(chengBib?.locator.en).toContain('19.1%');
+    expect(chengBib?.locator.en).toContain('32.0%');
+    expect(chengBm?.conditions.find((c) => c.conditionId === 'ptfe_0dl')?.reportedCePct).toBeCloseTo(
+      19.1,
+      4
+    );
+    expect(chengBm?.conditions.find((c) => c.conditionId === 'ptfe_4dl')?.reportedCePct).toBeCloseTo(
+      32.0,
+      4
+    );
+
+    const acCathode = CATHODE_MATERIALS.find((c) => c.id === 'activated-carbon');
+    expect(acCathode?.referenceLoadingMgPerCm2.value).toBe(30);
+    expect(acCathode?.validLoadingRangeMgPerCm2).toEqual([5, 50]);
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('dong2012')?.conversionOrDerivation.en).toContain('30 mg/cm²');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('dong2012')?.conversionOrDerivation.en).toContain('[5, 50]');
+
+    // Post-#56 primary source verification records
+    const cmiMem = MEMBRANE_MATERIALS.find((m) => m.id === 'ultrex-cmi7000');
+    expect(cmiMem?.oxygenPermeabilityMPerS.value).toBeCloseTo(0.94e-6, 12);
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('kim2007')?.verification).toBe('source_verified');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('volkov2021')?.verification).toBe('source_verified');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('huggins2014_conflict')?.doi).toBe('10.1016/j.biortech.2014.01.058');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('roche2010_conflict')?.doi).toBe('10.1007/s10800-009-9957-4');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('pani_cnt_pending')?.doi).toBe('10.1002/smll.202304754');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('dollhopf2000')?.authors).toContain('Dollhopf');
     expect(DOC_BIBLIOGRAPHY_BY_ID.get('zhao2017_unverified')?.verification).toBe('not_checked_inaccessible');
-    expect(DOC_BIBLIOGRAPHY_BY_ID.get('pani_cnt_pending')?.verification).toBe('not_checked_inaccessible');
+
+    // Carbon felt thickness range [0.5, 30] mm matches ANODE_MATERIALS
+    expect(resolveAnodeThicknessDomain('carbon-felt').adjustableRangeM).toEqual([0.0005, 0.03]);
+
+    // validateConfig domain bounds match documented bounds (T in [273.15, 343.15], pH in [2, 12], sigma > 0)
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, temperatureK: 273.15 }).valid).toBe(true);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, temperatureK: 272.0 }).valid).toBe(false);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, temperatureK: 343.15 }).valid).toBe(true);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, temperatureK: 344.0 }).valid).toBe(false);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, ph: 2.0 }).valid).toBe(true);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, ph: 1.9 }).valid).toBe(false);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, ph: 12.0 }).valid).toBe(true);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, ph: 12.1 }).valid).toBe(false);
+    expect(validateConfig({ ...AIR_CATHODE_MFC_PRESET, electrolyteConductivitySPerM: 0 }).valid).toBe(false);
+
+    // Defects accurately reflect resolved (#56, #57, #50, #51, #52, #53, #54, #48) vs open (#43, #44, #26, #27, #25)
+    const defectByIssue = new Map(DOC_DEFECTS.map((d) => [d.issueNumber, d]));
+    for (const openNum of [43, 44, 26, 27, 25]) {
+      expect(defectByIssue.get(openNum)?.resolutionState).toBe('open');
+    }
+    for (const resolvedNum of [56, 57, 50, 51, 52, 53, 54, 48]) {
+      expect(defectByIssue.get(resolvedNum)?.resolutionState).toBe('resolved');
+    }
   });
 
-  it('independently verifies representative equations, live worked examples, and edge/fallback cases', () => {
-    // 1. Live worked examples invariants
+  it('independently verifies representative equations, live worked examples, L2 4-term decomposition, and edge/fallback cases', () => {
     const bundle = getLiveDocsWorkedBundle();
     expect(bundle.examples).toHaveLength(4);
     expect(bundle.benchmarks).toHaveLength(PUBLISHED_LITERATURE_BENCHMARKS.length);
@@ -271,15 +702,26 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
     expect(airL2.snapshot.l2Profile?.meshNodes).toBe(40);
     expect(airL2.snapshot.l2Profile?.converged).toBe(true);
 
-    // 2. Independent Nernst & Ag/AgCl verification
-    const eAc25 = anodeEquilibriumPotentialSheV('acetate', 298.15, 7.0, 1.0);
-    expect(eAc25).toBeCloseTo(-0.296, 6);
-    const eLa25 = anodeEquilibriumPotentialSheV('lactate', 298.15, 7.0, 1.0);
-    expect(eLa25).toBeCloseTo(-0.335, 6);
+    // #57 exact L2 4-term anode overpotential decomposition identity
+    const l2Out = airL2.snapshot.outputs;
+    const sum4 =
+      l2Out.anodeBvActivationLossV +
+      l2Out.anodePorousMatrixOhmicLossV +
+      l2Out.anodePorousIonicLossV +
+      l2Out.anodePoreConcentrationLossV;
+    expect(sum4).toBeCloseTo(l2Out.anodeTotalOverpotentialV, 12);
+    expect(l2Out.anodeTotalOverpotentialV).toBeCloseTo(l2Out.anodeActivationLossV, 12);
+    expect(l2Out.activationLossV).toBeCloseTo(
+      l2Out.anodeBvActivationLossV + l2Out.cathodeActivationLossV,
+      12
+    );
+
+    // Independent Nernst & Ag/AgCl verification
+    expect(anodeEquilibriumPotentialSheV('acetate', 298.15, 7.0, 1.0)).toBeCloseTo(-0.296, 6);
+    expect(anodeEquilibriumPotentialSheV('lactate', 298.15, 7.0, 1.0)).toBeCloseTo(-0.335, 6);
     expect(agAgClPotentialVsSheV(298.15)).toBeCloseTo(0.197, 6);
     expect(agAgClPotentialVsSheV(308.15)).toBeCloseTo(0.197 - 0.0066, 6);
 
-    // Single-chamber uniform pH slope verification (+7.4 mV/pH acetate at 25 °C)
     const pO2AirPa = 0.2095 * PHYSICAL_CONSTANTS.STANDARD_ATM_PA;
     const ph7 = computeHalfCellThermodynamics({
       temperatureK: 298.15,
@@ -297,14 +739,18 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
       pO2Pa: pO2AirPa,
       substrateType: 'acetate',
     });
-    const expectedSlopeMv = ((9 / 8 - 1) * Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15 * 1000) / PHYSICAL_CONSTANTS.FARADAY;
+    const expectedSlopeMv =
+      ((9 / 8 - 1) * Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15 * 1000) /
+      PHYSICAL_CONSTANTS.FARADAY;
     expect((ph8.thermodynamicEmfV - ph7.thermodynamicEmfV) * 1000).toBeCloseTo(expectedSlopeMv, 3);
 
-    // 3. Independent Tafel slope check (n_rds = 1)
-    const handTafel25 = (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15 * 1000) / (0.5 * PHYSICAL_CONSTANTS.FARADAY);
+    // Independent Tafel slope check (n_rds = 1)
+    const handTafel25 =
+      (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15 * 1000) /
+      (0.5 * PHYSICAL_CONSTANTS.FARADAY);
     expect(deriveTafelSlopeMvPerDecade(0.5, 298.15)).toBeCloseTo(handTafel25, 6);
 
-    // 4. Independent separator thickness law & ohmic contact/bridge check
+    // Independent separator thickness law & ohmic contact check
     const nafionCat = MEMBRANE_MATERIALS.find((m) => m.id === 'nafion-117');
     const ceramicCat = MEMBRANE_MATERIALS.find((m) => m.id === 'ceramic-terracotta');
     expect(nafionCat?.thickness.scaling?.adjustableRangeM).toEqual([51e-6, 183e-6]);
@@ -328,11 +774,10 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
       (sep117.oxygenTransferMPerS ?? 0) * (183 / 127),
       12
     );
-    // Verify documented R_contacts = 8 Ω (Air-Cathode) and 12 Ω (H-Cell)
     expect(airL1.rContactsOhm).toBe(8);
     expect(hcellL1.rContactsOhm).toBe(12);
 
-    // 5. Edge / fallback / unknown cases: glucose couple routing & S=0 floor & unknown microbe kinetics
+    // Edge / fallback / unknown cases
     const glucoseMixed = resolveAnodeElectrodeCouple({
       ...AIR_CATHODE_MFC_PRESET,
       microbeId: 'mixed-wastewater-consortium',
@@ -359,17 +804,137 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
     }
   });
 
-  it('enforces 100% PL/EN key parity and Polish scientific terminology rules in docsI18n and bilingual docs copy', () => {
+  it('handles malformed hashes safely, filters catalogs without false empty state, builds canonical permalinks & reports honest clipboard failures', async () => {
+    // Malformed percent-encoding NEVER throws URIError
+    expect(() => safeDecodeAnchor('#%E0%A4%A')).not.toThrow();
+    expect(safeDecodeAnchor('#%E0%A4%A')).toBe('%E0%A4%A');
+    expect(safeDecodeAnchor('#eq-l2-fvm')).toBe('eq-l2-fvm');
+    expect(safeDecodeAnchor('#param-pH%20test')).toBe('param-pH test');
+    expect(safeDecodeAnchor('')).toBeNull();
+    expect(safeDecodeAnchor('#')).toBeNull();
+
+    // Unified search & facet filtering across quantities, equations, AND catalogs
+    const biocharHit = filterDocsIndex({
+      searchQuery: 'biochar',
+      provFilter: 'all',
+      verifFilter: 'all',
+      fidelityFilter: 'all',
+      topologyFilter: 'all',
+    });
+    expect(biocharHit.catalogResult.anodes.some((a) => a.id === 'biochar')).toBe(true);
+    expect(biocharHit.catalogShown).toBeGreaterThan(0);
+    expect(biocharHit.totalShown).toBeGreaterThan(0);
+
+    const emptyHit = filterDocsIndex({
+      searchQuery: 'zzzz-impossible-token-987654',
+      provFilter: 'all',
+      verifFilter: 'all',
+      fidelityFilter: 'all',
+      topologyFilter: 'all',
+    });
+    expect(emptyHit.totalShown).toBe(0);
+
+    const l0Hit = filterDocsIndex({
+      searchQuery: '',
+      provFilter: 'all',
+      verifFilter: 'all',
+      fidelityFilter: 'L0',
+      topologyFilter: 'all',
+    });
+    expect(l0Hit.catalogShown).toBe(0);
+    expect(l0Hit.filteredEquations.some((e) => e.id === 'eq-l0-circuit')).toBe(true);
+    expect(l0Hit.totalShown).toBeGreaterThan(0);
+
+    const unverifiedHit = filterDocsIndex({
+      searchQuery: '',
+      provFilter: 'all',
+      verifFilter: 'not_checked_inaccessible',
+      fidelityFilter: 'all',
+      topologyFilter: 'all',
+    });
+    expect(unverifiedHit.catalogResult.anodes.some((a) => a.id === 'pedot-pss')).toBe(true);
+    expect(unverifiedHit.filteredBibliography.some((b) => b.id === 'zhao2017_unverified')).toBe(true);
+
+    // Canonical locale-aware permalink builder
+    expect(
+      buildCanonicalDocsAnchorUrl(
+        'eq-l2-fvm',
+        'pl',
+        'https://mfc-lab.roleplayingtech.com/docs/?lang=en#sec-overview'
+      )
+    ).toBe('https://mfc-lab.roleplayingtech.com/docs/?lang=pl#eq-l2-fvm');
+    expect(
+      buildCanonicalDocsAnchorUrl('param-ph', 'en', 'http://127.0.0.1:4173/?mode=docs')
+    ).toBe('http://127.0.0.1:4173/docs/?lang=en#param-ph');
+
+    // Honest clipboard reporting on unavailable / rejected / resolved clipboard API
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+    expect(await copyTextToClipboard('https://mfc-lab.roleplayingtech.com/docs/#eq-l2-fvm')).toBe(
+      false
+    );
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: vi.fn().mockRejectedValue(new Error('Permission denied')),
+        },
+      },
+    });
+    expect(await copyTextToClipboard('https://mfc-lab.roleplayingtech.com/docs/#eq-l2-fvm')).toBe(
+      false
+    );
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: vi.fn().mockResolvedValue(undefined),
+        },
+      },
+    });
+    expect(await copyTextToClipboard('https://mfc-lab.roleplayingtech.com/docs/#eq-l2-fvm')).toBe(
+      true
+    );
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: origNav,
+    });
+  });
+
+  it('enforces 100% PL/EN key parity and Polish scientific terminology rules across all docs copy', () => {
     const enKeys = collectKeys(DOCS_I18N.en as unknown as Record<string, unknown>);
     const plKeys = collectKeys(DOCS_I18N.pl as unknown as Record<string, unknown>);
     expect(plKeys).toEqual(enKeys);
     expect(enKeys.length).toBeGreaterThan(100);
 
-    const plUiStrings = collectStrings(DOCS_I18N.pl as unknown as Record<string, unknown>, 'docsI18n.pl');
+    const plUiStrings = collectStrings(
+      DOCS_I18N.pl as unknown as Record<string, unknown>,
+      'docsI18n.pl'
+    );
     const plContentStrings: Array<{ path: string; value: string }> = [
       ...plUiStrings,
-      ...DOC_GLOSSARY.map((g) => ({ path: `glossary.${g.id}.pl`, value: `${g.term.pl} ${g.definition.pl}` })),
-      ...DOC_DEFECTS.map((d) => ({ path: `defect.${d.issueNumber}.pl`, value: `${d.title.pl} ${d.statusNote.pl}` })),
+      ...ALL_DOC_QUANTITY_ENTRIES.map((e) => ({
+        path: `entry.${e.id}.pl`,
+        value: `${e.name.pl} ${e.meaning.pl} ${e.nominalOrFormula.pl} ${e.effectiveVsNominal.pl} ${e.limitations.pl}`,
+      })),
+      ...DOC_EQUATIONS.map((eq) => ({
+        path: `eq.${eq.id}.pl`,
+        value: `${eq.title.pl} ${eq.derivationAndRationale.pl} ${eq.numericalMethod.pl} ${eq.boundaryAndInitialConditions.pl}`,
+      })),
+      ...DOC_GLOSSARY.map((g) => ({
+        path: `glossary.${g.id}.pl`,
+        value: `${g.term.pl} ${g.definition.pl}`,
+      })),
+      ...DOC_DEFECTS.map((d) => ({
+        path: `defect.${d.issueNumber}.pl`,
+        value: `${d.title.pl} ${d.statusNote.pl}`,
+      })),
       ...DOC_VALIDATION_PROTOCOLS.map((p) => ({
         path: `protocol.${p.id}.pl`,
         value: `${p.title.pl} ${p.objective.pl} ${p.controlledVariables.pl} ${p.observablesAndUnits.pl} ${p.acceptanceCriteria.pl}`,
@@ -392,10 +957,11 @@ describe('Public Scientific Documentation — Freshness, Coverage & Integrity Ga
       }
     }
 
-    // Verify required Polish scientific terms appear in Polish docs
     expect(DOCS_I18N.pl.filterFidelityLabel).toBe('Poziom modelu');
     expect(DOC_GLOSSARY.find((g) => g.id === 'gloss-cod')?.term.pl).toContain('ChZT');
     expect(DOC_GLOSSARY.find((g) => g.id === 'gloss-eet')?.definition.pl).toContain('nanodrutów');
-    expect(DOC_GLOSSARY.find((g) => g.id === 'gloss-matrix-drop')?.term.pl).toContain('Spadek w matrycy Δφ_s');
+    expect(DOC_GLOSSARY.find((g) => g.id === 'gloss-matrix-drop')?.term.pl).toContain(
+      'Spadek w matrycy Δφ_s'
+    );
   });
 });
