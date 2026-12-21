@@ -38,6 +38,7 @@ export const GITHUB_REPO_ISSUES_URL = 'https://github.com/RolePlayingTech/mfc-la
 export const DOC_DEFECTS: readonly DocDefectRecord[] = [
   {
     issueNumber: 43,
+    resolutionState: 'open',
     title: {
       en: 'External independent wet-lab pointwise & longitudinal validation still pending',
       pl: 'Brak niezależnej zewnętrznej walidacji eksperymentalnej (punktowej i czasowej)',
@@ -53,6 +54,7 @@ export const DOC_DEFECTS: readonly DocDefectRecord[] = [
   },
   {
     issueNumber: 44,
+    resolutionState: 'open',
     title: {
       en: 'GDL hydrostatic flooding sign inversion (0 DL > 4 DL), ~2–3× neutral-pH overprediction & instantaneous vs cycle CE gap',
       pl: 'Odwrócenie znaku dla zalewania GDL (0 DL > 4 DL), ~2–3× zawyżenie mocy w neutralnym pH i różnica CE chwilowego vs cyklowego',
@@ -60,14 +62,15 @@ export const DOC_DEFECTS: readonly DocDefectRecord[] = [
     severity: 'critical',
     category: 'scientific_model',
     statusNote: {
-      en: 'Exposed directly in live Cheng et al. (2006) and Liu & Logan (2004) benchmark tables below. Requires physical weeping/flooding coupling and neutral-pH baseline calibration.',
-      pl: 'Widoczne bezpośrednio w żywych tabelach Cheng i in. (2006) oraz Liu i Logan (2004) poniżej. Wymaga modelu przeciekania/zalewania GDL i kalibracji bazy w neutralnym pH.',
+      en: 'Open scientific limitation exposed directly in live Cheng et al. (2006) and Liu & Logan (2004) benchmark tables below. Requires physical capillary weeping/flooding coupling and neutral-pH baseline calibration.',
+      pl: 'Otwarte ograniczenie naukowe widoczne bezpośrednio w żywych tabelach Cheng i in. (2006) oraz Liu i Logan (2004) poniżej. Wymaga modelu przeciekania/zalewania GDL i kalibracji bazy w neutralnym pH.',
     },
     affectedAnchors: ['eq-gdl-transport', 'eq-biofilm-ode', 'out-electrical-power', 'sec-validation-defects'],
     fileLocators: ['src/simulation/engine.ts', 'src/data/benchmarks/publishedBenchmarks.ts'],
   },
   {
     issueNumber: 26,
+    resolutionState: 'open',
     title: {
       en: 'Unmodeled separator cation competition & transmembrane pH-splitting power penalty (Liu & Logan 2004)',
       pl: 'Niemodelowana konkurencja kationów w separatorze i spadek mocy od rozszczepienia pH (Liu i Logan 2004)',
@@ -75,14 +78,15 @@ export const DOC_DEFECTS: readonly DocDefectRecord[] = [
     severity: 'high',
     category: 'scientific_model',
     statusNote: {
-      en: 'Neutral-pH MFCs with Nafion experience large anode-acidification / cathode-alkalization power drops (~262 vs 494 mW/m²) that pure ohmic ASR scaling does not reproduce.',
-      pl: 'Ogniwa MFC z Nafionem w neutralnym pH doświadczają silnego spadku mocy przez rozszczepienie pH (~262 vs 494 mW/m²), którego sam opór omowy ASR nie odtwarza.',
+      en: 'Open scientific limitation: neutral-pH MFCs with Nafion experience large anode-acidification / cathode-alkalization power drops (~262 vs 494 mW/m²) that pure ohmic ASR scaling does not reproduce.',
+      pl: 'Otwarte ograniczenie naukowe: ogniwa MFC z Nafionem w neutralnym pH doświadczają silnego spadku mocy przez rozszczepienie pH (~262 vs 494 mW/m²), którego sam opór omowy ASR nie odtwarza.',
     },
     affectedAnchors: ['eq-separator', 'param-membrane-thickness-m', 'param-ph'],
     fileLocators: ['src/simulation/engine.ts', 'src/data/catalogs/materials.ts'],
   },
   {
     issueNumber: 27,
+    resolutionState: 'open',
     title: {
       en: 'Electrochemical chemistry simplifications: 2e⁻/H₂O₂ ORR, O₂ reaction order, 4e⁻ Shewanella lactate & CO₂(aq) speciation below pH 6.35',
       pl: 'Uproszczenia elektrochemiczne: 2e⁻/H₂O₂ ORR, rząd reakcji O₂, 4e⁻ mleczan u Shewanella i specjacja CO₂(aq) poniżej pH 6,35',
@@ -90,146 +94,155 @@ export const DOC_DEFECTS: readonly DocDefectRecord[] = [
     severity: 'high',
     category: 'scientific_model',
     statusNote: {
-      en: 'All cathodes use 4e⁻ ORR thermodynamics with O₂ order 0.5; Shewanella uses complete 12e⁻ lactate; bicarbonate Nernst ignores CO₂(aq) below pKa1 = 6.35.',
-      pl: 'Wszystkie katody używają termodynamiki 4e⁻ ORR z rzędem O₂ = 0,5; Shewanella używa pełnego 12e⁻ mleczanu; równanie Nernsta pomija CO₂(aq) poniżej pKa1 = 6,35.',
+      en: 'Open scientific limitation: all cathodes use 4e⁻ ORR thermodynamics with O₂ order 0.5; Shewanella uses complete 12e⁻ lactate; bicarbonate Nernst ignores CO₂(aq) below pKa1 = 6.35.',
+      pl: 'Otwarte ograniczenie naukowe: wszystkie katody używają termodynamiki 4e⁻ ORR z rzędem O₂ = 0,5; Shewanella używa pełnego 12e⁻ mleczanu; równanie Nernsta pomija CO₂(aq) poniżej pKa1 = 6,35.',
     },
     affectedAnchors: ['eq-nernst', 'eq-butler-volmer', 'thermo-lactate', 'thermo-glucose'],
     fileLocators: ['src/simulation/constants.ts', 'src/simulation/engine.ts'],
   },
   {
-    issueNumber: 56,
+    issueNumber: 25,
+    resolutionState: 'open',
     title: {
-      en: 'Catalog citation & primary value mismatches uncovered during #55 audit (Biochar DOI, Roche journal, CMI-7000 k_O2, MR-4 citation, unverified DOIs)',
-      pl: 'Błędy cytowań i wartości katalogowych wykryte w audycie #55 (DOI biowęgla, czasopismo Roche, k_O2 CMI-7000, cytat MR-4, niezweryfikowane DOI)',
+      en: 'Physical iOS Safari / Android mobile hardware & real-GPU cross-browser verification pending (#25, #28)',
+      pl: 'Oczekuje fizyczna weryfikacja na sprzęcie iOS Safari / Android i realnym GPU (#25, #28)',
+    },
+    severity: 'info',
+    category: 'validation_gap',
+    statusNote: {
+      en: 'Responsive checks run on Playwright Chromium emulation (SwiftShader); physical Safari/Android touch sign-off and Firefox/WebKit/real-GPU checks (#28) remain open.',
+      pl: 'Testy responsywne działają obecnie w emulacji Playwright Chromium (SwiftShader); fizyczna weryfikacja Safari/Android oraz testy Firefox/WebKit/realnego GPU (#28) pozostają otwarte.',
+    },
+    affectedAnchors: ['sec-overview'],
+    fileLocators: ['tests/e2e/mobile-responsive.spec.ts'],
+  },
+  {
+    issueNumber: 56,
+    resolutionState: 'resolved',
+    title: {
+      en: 'Catalog citation & primary value mismatches (Biochar DOI, Roche journal, CMI-7000 k_O2, MR-4 citation, PANI@CNT & Volkov 2021)',
+      pl: 'Błędy cytowań i wartości katalogowych (DOI biowęgla, czasopismo Roche, k_O2 CMI-7000, cytat MR-4, PANI@CNT i Volkov 2021)',
     },
     severity: 'high',
     category: 'catalog_citation',
     statusNote: {
-      en: 'Filed directly from this audit: biochar DOI points to Arends 2014 instead of Huggins 2014 (10.1016/j.biortech.2014.01.058); Roche 2010 was in J. Appl. Electrochem. not Bioelectrochemistry; CMI-7000 stores 1.2×10⁻⁶ vs Kim 2007 0.94×10⁻⁶ m/s; MR-4 cites MR-1 Bretschger 2007; pedot-pss/pani-cnt/Volkov 2021 need primary verification.',
-      pl: 'Zgłoszone w tym audycie: DOI biowęgla wskazuje na Arends 2014 zamiast Huggins 2014 (10.1016/j.biortech.2014.01.058); Roche 2010 wyszło w J. Appl. Electrochem., nie Bioelectrochemistry; CMI-7000 ma 1,2×10⁻⁶ zamiast 0,94×10⁻⁶ m/s wg Kim 2007; MR-4 cytuje MR-1 Bretschger 2007; pedot-pss/pani-cnt/Volkov 2021 wymagają weryfikacji.',
+      en: 'Resolved in current release: biochar DOI corrected to Huggins et al. (2014, 10.1016/j.biortech.2014.01.058); Roche 2010 corrected to J. Appl. Electrochem. (10.1007/s10800-009-9957-4); CMI-7000 k_O2 corrected to 0.94×10⁻⁶ m/s (measured, Kim 2007 Table 1); shewanella_oneidensis_mr4 corrected to Shewanella sp. MR-4 citing Dollhopf et al. (2000); pani-cnt-sponge updated to Small 2023 (10.1002/smll.202304754); Volkov 2021 Na⁺ impedance locator (1.1 S/m at 98% RH) recorded. pedot-pss (10.1039/C7RA12005B) remains honestly flagged as unverified in primary RSC indexing.',
+      pl: 'Naprawione w bieżącym wydaniu: poprawiono DOI biochar na Huggins i in. (2014, 10.1016/j.biortech.2014.01.058); czasopismo Roche 2010 na J. Appl. Electrochem.; k_O2 CMI-7000 na 0,94×10⁻⁶ m/s (zmierzone, Kim 2007 Tabela 1); shewanella_oneidensis_mr4 na Shewanella sp. MR-4 (Dollhopf i in. 2000); pani-cnt-sponge na Small 2023 (10.1002/smll.202304754); dodano lokalizację Volkov 2021 (1,1 S/m przy 98% RH). pedot-pss pozostaje jawnie oznaczony jako niezweryfikowany w indeksie RSC.',
     },
     affectedAnchors: ['sec-catalogs', 'sec-glossary-bibliography', 'eq-separator'],
     fileLocators: ['src/data/catalogs/materials.ts', 'src/data/catalogs/microbes.ts'],
   },
   {
     issueNumber: 57,
+    resolutionState: 'resolved',
     title: {
-      en: 'Solver/catalog metadata, override provenance & benchmark config discrepancies uncovered during #55 audit',
-      pl: 'Rozbieżności metadanych solvera/katalogu, statusu nadpisań i konfiguracji benchmarków wykryte w audycie #55',
+      en: 'Solver/catalog metadata, override provenance, benchmark fixed thickness & L2 anode 4-term overpotential decomposition',
+      pl: 'Metadane solvera/katalogu, status nadpisań, stała grubość w benchmarkach i 4-składnikowy rozkład nadpotencjału anody L2',
     },
     severity: 'high',
     category: 'metadata_solver',
     statusNote: {
-      en: 'Filed directly from this audit: materials.ts:318 claims symmetric L1 BV despite active asymmetric BV; l2PorousAnode.ts overwrites custom override provenance to illustrative; LOGAN_28ML_BASE_PATCH sets 1.2 mm on fixed-thickness cloth/paper; dead microbe.ceBonus & unwired CATHODE_LAYER_TREATMENTS exposed; L2 anodeActivationLossV bundles BV + Δφ_s + Δφ_l + local substrate drop.',
-      pl: 'Zgłoszone w tym audycie: materials.ts:318 opisuje symetryczne BV w L1 mimo aktywnego niesymetrycznego BV; l2PorousAnode.ts zamienia status nadpisań na poglądowy; LOGAN_28ML_BASE_PATCH zadaje 1,2 mm na tkaninie/papierze o stałej grubości; martwe microbe.ceBonus i niepodłączone CATHODE_LAYER_TREATMENTS w metadanych; anodeActivationLossV w L2 agreguje BV + Δφ_s + Δφ_l + lokalny spadek substratu.',
+      en: 'Resolved in current release: removed stale "symmetric L1 BV" notes from anode records; resolveAnodePorousProperties preserves override provenance statuses; LOGAN_28ML_BASE_PATCH fixed-thickness benchmark coercion removed (0.35 mm cloth, 0.19 mm paper); dead microbe.ceBonus deprecated (contextOnly) and CATHODE_LAYER_TREATMENTS notes updated; CircuitOutputs & LossBreakdown expose exact 4-term L2 anode overpotential decomposition.',
+      pl: 'Naprawione w bieżącym wydaniu: usunięto nieaktualne notatki „symmetric L1 BV”; resolveAnodePorousProperties zachowuje status pochodzenia nadpisań; usunięto konflikt grubości w LOGAN_28ML_BASE_PATCH (0,35 mm tkanina, 0,19 mm papier); oznaczono microbe.ceBonus jako przestarzałe i zaktualizowano notatki CATHODE_LAYER_TREATMENTS; CircuitOutputs i LossBreakdown udostępniają dokładny 4-składnikowy rozkład nadpotencjału anody L2.',
     },
-    affectedAnchors: ['eq-butler-volmer', 'eq-l2-fvm', 'out-potentials-losses', 'out-l2-spatial-profile', 'param-anode-thickness-m'],
+    affectedAnchors: ['eq-butler-volmer', 'eq-l2-fvm', 'out-potentials-losses', 'out-l2-anode-overpotential-decomp', 'out-l2-spatial-profile', 'param-anode-thickness-m'],
     fileLocators: ['src/data/catalogs/materials.ts', 'src/simulation/l2PorousAnode.ts', 'src/simulation/engine.ts', 'src/data/benchmarks/publishedBenchmarks.ts'],
   },
   {
     issueNumber: 50,
+    resolutionState: 'resolved',
     title: {
-      en: 'Custom anode CSV/JSON import provenance, basis validation, archival flag & revision conflict edge cases (#45)',
-      pl: 'Defekty importu CSV/JSON, walidacji bazy, archiwizacji i konfliktów rewizji własnych anod (#45)',
+      en: 'Custom anode canonical basis allowlist, thickness fallback contract, metadata validation, archival & CSV/JSON fidelity (#45)',
+      pl: 'Kontrakt baz fizycznych, grubości bazowej, walidacji metadanych, archiwizacji i importu CSV/JSON własnych anod (#45)',
     },
     severity: 'medium',
     category: 'metadata_solver',
     statusNote: {
-      en: 'Local custom electrode workbench (#45) preserves immutable snapshots in saved runs, with open edge-case hardening tracked in #50.',
-      pl: 'Lokalny warsztat własnych elektrod (#45) zachowuje niezmienne migawki w zapisanych przebiegach, z otwartymi poprawkami przypadków brzegowych w #50.',
+      en: 'Resolved in current release: enforced CANONICAL_CUSTOM_ANODE_ALLOWED_BASES (rejecting incompatible BET_N2/ECSA bases on kinetic quantities), validated fallback thickness against adjustableThicknessRangeM, hardened metadata typing, duplicate revision-number rejection, archive export/import, and CSV/editor provenance preservation.',
+      pl: 'Naprawione w bieżącym wydaniu: wymuszono CANONICAL_CUSTOM_ANODE_ALLOWED_BASES (odrzucając niezgodne bazy BET_N2/ECSA), zwalidowano zgodność odziedziczonej grubości z adjustableThicknessRangeM, wzmocniono walidację typów metadanych, odrzucanie duplikatów numerów rewizji, eksport flagi archiwizacji oraz zachowanie pochodzenia w CSV i edytorze.',
     },
-    affectedAnchors: ['sec-catalogs', 'vis-workers-exports'],
-    fileLocators: ['src/data/catalogs/customMaterials.ts'],
+    affectedAnchors: ['sec-catalogs', 'param-custom-anode-revision', 'vis-workers-exports'],
+    fileLocators: ['src/data/catalogs/customMaterials.ts', 'src/data/catalogs/materials.ts'],
   },
   {
     issueNumber: 51,
+    resolutionState: 'resolved',
     title: {
-      en: 'Assembled 3D STL/OBJ CAD export async geometry-freeze race',
-      pl: 'Wyścig zamrożenia geometrii przy asynchronicznym eksporcie STL/OBJ',
+      en: 'Assembled 3D STL/OBJ CAD export geometry freeze before async exporter import',
+      pl: 'Zamrożenie geometrii przy asynchronicznym eksporcie 3D STL/OBJ',
     },
     severity: 'medium',
     category: 'visual_export',
     statusNote: {
-      en: 'Schematic CAD export can race if configuration changes during asynchronous scene assembly.',
-      pl: 'Schematyczny eksport CAD może wejść w wyścig przy zmianie konfiguracji w trakcie składania sceny.',
+      en: 'Resolved in current release: STL and OBJ exporters freeze assembled and exploded/cutaway geometry snapshots synchronously prior to dynamic exporter import, with explicit error handling and resource disposal.',
+      pl: 'Naprawione w bieżącym wydaniu: eksportery STL i OBJ zamrażają migawkę geometrii synchronicznie przed asynchronicznym importem eksportera, z jawną obsługą błędów i zwalnianiem zasobów.',
     },
     affectedAnchors: ['vis-workers-exports'],
-    fileLocators: ['src/scene/exporters.ts'],
+    fileLocators: ['src/scene/exporters.ts', 'src/scene/StudioScene.tsx'],
   },
   {
     issueNumber: 52,
+    resolutionState: 'resolved',
     title: {
-      en: 'Calibration identity mismatch settle / dispatched immutable config race in UI',
-      pl: 'Wyścig uzgadniania niezmiennej tożsamości konfiguracji w interfejsie kalibracji',
+      en: 'Calibration immutable baseConfig dispatch & identity-mismatch UI settling',
+      pl: 'Przekazywanie niezmiennego baseConfig i rozstrzyganie niezgodności tożsamości kalibracji w UI',
     },
     severity: 'medium',
     category: 'metadata_solver',
     statusNote: {
-      en: 'Worker-side calibration identity hashing is active; remaining UI settle edge case tracked in #52.',
-      pl: 'Hashowanie tożsamości kalibracji w workerze jest aktywne; pozostały przypadek brzegowy w UI śledzony w #52.',
+      en: 'Resolved in current release: calibration worker receives frozen snapshot.baseConfig (immune to concurrent live edits) and settles mismatched, missing-identity, or cancelled replies cleanly without stuck UI state.',
+      pl: 'Naprawione w bieżącym wydaniu: worker kalibracji otrzymuje zamrożone snapshot.baseConfig (odporne na bieżące zmiany w UI) i czysto rozstrzyga niezgodne lub anulowane odpowiedzi.',
     },
     affectedAnchors: ['eq-calibration-wls', 'vis-workers-exports'],
-    fileLocators: ['src/features/research/ValidationCalibrationTab.tsx'],
+    fileLocators: ['src/features/research/ValidationCalibrationTab.tsx', 'src/features/research/validationSession.ts'],
   },
   {
     issueNumber: 53,
+    resolutionState: 'resolved',
     title: {
-      en: 'Macro 3D scale bar labeled physical cm while sharedHardware.tsx clamps rendered chamber dimensions',
-      pl: 'Makro-skala 3D opisana w fizycznych cm mimo przycinania wymiarów komory w sharedHardware.tsx',
+      en: 'Macro 3D scale bar explicit nominal/clamped disclosure when chamber framing is clamped',
+      pl: 'Jawne oznaczenie nominalnej/przyciętej makro-skali 3D przy kadrowaniu komory',
     },
     severity: 'medium',
     category: 'visual_export',
     statusNote: {
-      en: '3D chamber geometry is visually clamped for camera framing; solver always uses true physical SI dimensions.',
-      pl: 'Geometria komory 3D jest wizualnie przycinana do kadru; solver zawsze używa prawdziwych fizycznych wymiarów SI.',
+      en: 'Resolved in current release: sharedHardware.tsx reports active geometry clamp status to DimensionScale3D so macro scale bar explicitly discloses nominal/clamped framing in EN and PL while solver uses true physical SI dimensions.',
+      pl: 'Naprawione w bieżącym wydaniu: sharedHardware.tsx przekazuje stan przycięcia do DimensionScale3D, dzięki czemu makro-skala jawnie rozróżnia tryb fizyczny i nominalny/przycięty w EN i PL, przy zachowaniu dokładnych wymiarów SI w solverze.',
     },
     affectedAnchors: ['vis-3d-chamber-clamp', 'param-geometry-areas-spacing'],
     fileLocators: ['src/scene/reactors/sharedHardware.tsx', 'src/scene/overlays/DimensionScale3D.tsx'],
   },
   {
     issueNumber: 54,
+    resolutionState: 'resolved',
     title: {
-      en: 'Shortening Band 2 duration invalidates own manifest & recovery can drop logged interventions',
-      pl: 'Skrócenie czasu trwania Pasma 2 unieważnia własny manifest i może gubić zapisane interwencje',
+      en: 'Band 2 duration shortening policy & staged worker recovery manifest restoration',
+      pl: 'Polityka skracania czasu trwania Pasma 2 i etapowe odtwarzanie manifestu po restarcie workera',
     },
     severity: 'medium',
     category: 'metadata_solver',
     statusNote: {
-      en: 'Affects dynamic Band 2 duration edits mid-experiment; does not affect Band 1 live reference.',
-      pl: 'Dotyczy zmiany czasu trwania Pasma 2 w trakcie eksperymentu; nie wpływa na referencję Pasma 1.',
+      en: 'Resolved in current release: shortening Band 2 duration obeys explicit intervention-truncation policy emitting valid manifests, and worker recovery awaits manifest load ACK before seeking.',
+      pl: 'Naprawione w bieżącym wydaniu: skracanie czasu trwania Pasma 2 stosuje jawną politykę dla interwencji generującą poprawne manifesty, a odzyskiwanie workera czeka na potwierdzenie wczytania manifestu przed przewinięciem.',
     },
     affectedAnchors: ['state-dynamic-vars', 'vis-workers-exports'],
     fileLocators: ['src/features/experiment/DynamicExperimentSection.tsx', 'src/worker/simulation.worker.ts'],
   },
   {
     issueNumber: 48,
+    resolutionState: 'resolved',
     title: {
-      en: 'Production deployment & rollback script safety defects (release-safety gate)',
-      pl: 'Defekty bezpieczeństwa skryptów wdrożenia i cofania produkcji (bramka wydania)',
+      en: 'Production exact-SHA deployment & rollback script hardening (repo scripts fixed; host wrapper install maintainer-scoped)',
+      pl: 'Utwardzenie skryptów wdrożenia i cofania exact-SHA (skrypty repo naprawione; instalacja wrapperów na hoście wymaga uprawnień maintainer)',
     },
     severity: 'high',
     category: 'deployment_safety',
     statusNote: {
-      en: 'Four confirmed safety defects in scripts/mfc-lab-deploy.mjs plus legacy host bash scripts block unattended automated production swap until resolved in a dedicated deployment PR.',
-      pl: 'Cztery potwierdzone defekty w scripts/mfc-lab-deploy.mjs oraz stare skrypty bash na hoście blokują bezpieczne automatyczne wdrożenie do czasu osobnej naprawy.',
+      en: 'Repository scripts (scripts/mfc-lab-deploy.mjs, scripts/mfc-lab-rollback.mjs, scripts/smoke-static.mjs) hardened against malformed release-info.json, post-swap rollback masking, incomplete rollback targets, and dirty build worktrees, plus /docs/ 301/200/CSP verification. Installing root-owned /usr/local/bin wrappers remains a maintainer-only step.',
+      pl: 'Skrypty w repozytorium (scripts/mfc-lab-deploy.mjs, scripts/mfc-lab-rollback.mjs, scripts/smoke-static.mjs) utwardzono przed błędnym release-info.json, maskowaniem błędów cofania, niekompletnymi wydaniami i weryfikacją /docs/. Instalacja wrapperów root w /usr/local/bin pozostaje krokiem opiekuna serwera.',
     },
     affectedAnchors: ['sec-overview'],
-    fileLocators: ['scripts/mfc-lab-deploy.mjs'],
-  },
-  {
-    issueNumber: 25,
-    title: {
-      en: 'Physical iOS Safari / Android mobile hardware verification pending (emulation only so far)',
-      pl: 'Oczekuje fizyczna weryfikacja na sprzęcie iOS Safari / Android (dotychczas wyłącznie emulacja)',
-    },
-    severity: 'info',
-    category: 'validation_gap',
-    statusNote: {
-      en: 'All responsive checks currently run on Playwright Chromium emulation; physical Safari/Android touch sign-off remains open alongside #28 real-GPU cross-browser testing.',
-      pl: 'Wszystkie testy responsywne działają obecnie w emulacji Playwright Chromium; fizyczna weryfikacja Safari/Android oraz realnego GPU (#28) pozostaje otwarta.',
-    },
-    affectedAnchors: ['sec-overview'],
-    fileLocators: ['tests/e2e/mobile-responsive.spec.ts'],
+    fileLocators: ['scripts/mfc-lab-deploy.mjs', 'scripts/mfc-lab-rollback.mjs'],
   },
 ];
 
@@ -542,11 +555,11 @@ export const DOC_EXCLUDED_UI_ITEMS: readonly DocExcludedItem[] = [
  * and resolves to a real anchor and source file.
  */
 export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
-  const records: DocCoverageRecord[] = [];
+  const rawRecords: Array<Omit<DocCoverageRecord, 'coverageGranularity'>> = [];
 
   for (const key of Object.keys(PHYSICAL_CONSTANTS) as Array<keyof typeof PHYSICAL_CONSTANTS>) {
     const entry = ALL_DOC_QUANTITY_ENTRIES.find((e) => e.inventoryKey === `PHYSICAL_CONSTANTS.${key}`);
-    records.push({
+    rawRecords.push({
       inventoryId: `PHYSICAL_CONSTANTS.${key}`,
       domain: 'physical_constant',
       anchorId: entry?.id ?? 'sec-constants-thermo',
@@ -556,8 +569,17 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     });
   }
 
+  rawRecords.push({
+    inventoryId: 'L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S',
+    domain: 'physical_constant',
+    anchorId: 'const-l2-o2-scavenging',
+    sourceFile: 'src/simulation/constants.ts',
+    provenance: 'assumed_illustrative',
+    verification: 'source_verified',
+  });
+
   for (const sub of Object.keys(SUBSTRATE_THERMODYNAMICS)) {
-    records.push({
+    rawRecords.push({
       inventoryId: `SUBSTRATE_THERMODYNAMICS.${sub}`,
       domain: 'substrate_thermo',
       anchorId: `thermo-${sub}`,
@@ -567,7 +589,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     });
   }
 
-  // Every SimulationConfig key explicitly mapped to its documented parameter anchor
+  // Every SimulationConfig key (including optional fields) explicitly mapped to its documented anchor
   const configKeyAnchors: Readonly<Record<string, string>> = {
     schemaVersion: 'param-topology-fidelity',
     topology: 'param-topology-fidelity',
@@ -575,7 +597,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     seed: 'param-topology-fidelity',
     provenance: 'param-topology-fidelity',
     anodeMaterialId: 'param-materials-selection',
-    customAnodeProfile: 'param-materials-selection',
+    customAnodeProfile: 'param-custom-anode-revision',
     cathodeMaterialId: 'param-materials-selection',
     surfaceTreatmentId: 'param-surface-treatment',
     membraneMaterialId: 'param-materials-selection',
@@ -623,7 +645,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   };
 
   for (const [k, anchorId] of Object.entries(configKeyAnchors)) {
-    records.push({
+    rawRecords.push({
       inventoryId: `SimulationConfig.${k}`,
       domain: 'config_control',
       anchorId,
@@ -633,16 +655,43 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     });
   }
 
+  const customAnodeRevisionKeys = [
+    'schemaVersion',
+    'profileId',
+    'revisionId',
+    'revisionNumber',
+    'contentHash',
+    'parentRevisionId',
+    'createdAtUtc',
+    'archived',
+    'name',
+    'sampleCode',
+    'structureClass',
+    'color',
+    'isIllustrativeTemplate',
+    'fallbackReferenceAnodeId',
+    'solverParameters',
+    'characterization',
+  ] as const;
+  for (const k of customAnodeRevisionKeys) {
+    rawRecords.push({
+      inventoryId: `CustomAnodeProfileRevision.${k}`,
+      domain: 'custom_anode_revision_field',
+      anchorId: 'param-custom-anode-revision',
+      sourceFile: 'src/data/catalogs/customMaterials.ts',
+      provenance: 'assumed_illustrative',
+      verification: 'source_verified',
+    });
+  }
+
   for (const spec of Object.values(RESEARCH_OVERRIDE_SPECS)) {
-    records.push({
+    rawRecords.push({
       inventoryId: `RESEARCH_OVERRIDE_SPECS.${spec.canonicalPath}`,
       domain: 'research_override',
       anchorId: `override-${spec.canonicalPath.replace(/\./g, '-')}`,
       sourceFile: 'src/data/catalogs/provenance.ts',
       provenance: 'assumed_illustrative',
-      verification: spec.canonicalPath.startsWith('anode.') && spec.canonicalPath !== 'anode.exchangeCurrentDensityApm2'
-        ? 'known_implementation_defect'
-        : 'source_verified',
+      verification: 'source_verified',
     });
   }
 
@@ -654,7 +703,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'cumulativeCodAerobicKg', 'cumulativeCodNonEetKg', 'cumulativeChargeC', 'cumulativeEnergyJ',
   ] as const;
   for (const k of stateKeys) {
-    records.push({
+    rawRecords.push({
       inventoryId: `SimulationState.${k}`,
       domain: 'state_variable',
       anchorId: 'state-dynamic-vars',
@@ -678,6 +727,11 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     electronSupplyBoundA: 'out-cod-o2-ce',
     activationLossV: 'out-potentials-losses',
     anodeActivationLossV: 'out-potentials-losses',
+    anodeTotalOverpotentialV: 'out-l2-anode-overpotential-decomp',
+    anodeBvActivationLossV: 'out-l2-anode-overpotential-decomp',
+    anodePorousMatrixOhmicLossV: 'out-l2-anode-overpotential-decomp',
+    anodePorousIonicLossV: 'out-l2-anode-overpotential-decomp',
+    anodePoreConcentrationLossV: 'out-l2-anode-overpotential-decomp',
     cathodeActivationLossV: 'out-potentials-losses',
     ohmicLossV: 'out-potentials-losses',
     concentrationLossV: 'out-potentials-losses',
@@ -715,13 +769,56 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     solverStatus: 'out-cod-o2-ce',
   };
   for (const [k, anchorId] of Object.entries(circuitOutputAnchors)) {
-    records.push({
+    rawRecords.push({
       inventoryId: `CircuitOutputs.${k}`,
       domain: 'circuit_output',
       anchorId,
       sourceFile: 'src/simulation/types.ts',
       provenance: 'calculated',
-      verification: k === 'anodeActivationLossV' ? 'known_implementation_defect' : 'source_verified',
+      verification: 'source_verified',
+    });
+  }
+
+  const derivedOhmicKeys = [
+    'electrolyteOhm',
+    'membraneOhm',
+    'electrodesOhm',
+    'contactsOhm',
+    'totalOhmicOhm',
+  ] as const;
+  for (const k of derivedOhmicKeys) {
+    rawRecords.push({
+      inventoryId: `DerivedOhmicBreakdown.${k}`,
+      domain: 'derived_ohmic_field',
+      anchorId: 'out-potentials-losses',
+      sourceFile: 'src/simulation/types.ts',
+      provenance: 'calculated',
+      verification: 'source_verified',
+    });
+  }
+
+  const lossBreakdownAnchors: Readonly<Record<string, string>> = {
+    reversibleVoltageV: 'out-potentials-losses',
+    terminalVoltageV: 'out-potentials-losses',
+    anodeActivationLossV: 'out-potentials-losses',
+    anodeTotalOverpotentialV: 'out-l2-anode-overpotential-decomp',
+    anodeBvActivationLossV: 'out-l2-anode-overpotential-decomp',
+    anodePorousMatrixOhmicLossV: 'out-l2-anode-overpotential-decomp',
+    anodePorousIonicLossV: 'out-l2-anode-overpotential-decomp',
+    anodePoreConcentrationLossV: 'out-l2-anode-overpotential-decomp',
+    cathodeActivationLossV: 'out-potentials-losses',
+    ohmicLossV: 'out-potentials-losses',
+    concentrationLossV: 'out-potentials-losses',
+    voltageBalanceResidualV: 'out-potentials-losses',
+  };
+  for (const [k, anchorId] of Object.entries(lossBreakdownAnchors)) {
+    rawRecords.push({
+      inventoryId: `LossBreakdown.${k}`,
+      domain: 'loss_breakdown_field',
+      anchorId,
+      sourceFile: 'src/simulation/types.ts',
+      provenance: 'calculated',
+      verification: 'source_verified',
     });
   }
 
@@ -742,7 +839,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'warnings',
   ] as const;
   for (const k of snapshotKeys) {
-    records.push({
+    rawRecords.push({
       inventoryId: `SimulationSnapshot.${k}`,
       domain: 'snapshot_output',
       anchorId: 'out-snapshot-derived',
@@ -760,13 +857,57 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'massBalanceResidualKgPerS', 'converged', 'iterations', 'porousPropertyProvenance',
   ] as const;
   for (const k of l2Keys) {
-    records.push({
+    rawRecords.push({
       inventoryId: `L2SpatialProfile.${k}`,
       domain: 'l2_profile_field',
       anchorId: 'out-l2-spatial-profile',
       sourceFile: 'src/simulation/types.ts',
       provenance: 'calculated',
-      verification: k === 'porousPropertyProvenance' ? 'known_implementation_defect' : 'source_verified',
+      verification: 'source_verified',
+    });
+  }
+
+  const limitingDiagnosisKeys = [
+    'fidelity',
+    'solverStatus',
+    'observedLossLedger',
+    'bounds',
+    'sensitivities',
+    'primaryMechanism',
+    'secondaryMechanism',
+    'evidenceMetrics',
+    'insensitivityFactors',
+  ] as const;
+  for (const k of limitingDiagnosisKeys) {
+    rawRecords.push({
+      inventoryId: `LimitingMechanismDiagnosis.${k}`,
+      domain: 'limiting_diagnosis_field',
+      anchorId: 'diag-limiting-regimes',
+      sourceFile: 'src/simulation/types.ts',
+      provenance: 'calculated',
+      verification: 'source_verified',
+    });
+  }
+
+  const stabilizationKeys = [
+    'status',
+    'windowHours',
+    'stabilizedAtTimeS',
+    'voltageDriftPct',
+    'powerDriftPct',
+    'biomassDriftPct',
+    'codDriftPct',
+    'maxRelativeDriftPct',
+    'criteria',
+  ] as const;
+  for (const k of stabilizationKeys) {
+    rawRecords.push({
+      inventoryId: `StabilizationAssessment.${k}`,
+      domain: 'stabilization_field',
+      anchorId: 'state-dynamic-vars',
+      sourceFile: 'src/simulation/types.ts',
+      provenance: 'calculated',
+      verification: 'source_verified',
     });
   }
 
@@ -777,7 +918,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'circuit_internal_resistance_limited',
   ] as const;
   for (const r of limitingRegimes) {
-    records.push({
+    rawRecords.push({
       inventoryId: `LimitingRegimeId.${r}`,
       domain: 'limiting_regime',
       anchorId: 'diag-limiting-regimes',
@@ -797,7 +938,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'custom_anode_inherited_unknown_parameters',
   ] as const;
   for (const w of warningCodes) {
-    records.push({
+    rawRecords.push({
       inventoryId: `WarningCode.${w}`,
       domain: 'validation_warning',
       anchorId: 'diag-limiting-regimes',
@@ -808,34 +949,29 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   for (const a of ANODE_MATERIALS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `ANODE_MATERIALS.${a.id}`,
       domain: 'anode_material',
       anchorId: `cat-anode-${a.id}`,
       sourceFile: 'src/data/catalogs/materials.ts',
       provenance: mapCatalogStatusToDocProvenance(a.exchangeCurrentDensityApm2.status),
-      verification:
-        a.id === 'biochar'
-          ? 'conflicting_evidence'
-          : a.id === 'pedot-pss' || a.id === 'pani-cnt-sponge'
-            ? 'not_checked_inaccessible'
-            : 'known_implementation_defect',
+      verification: a.id === 'pedot-pss' ? 'not_checked_inaccessible' : 'abstract_or_index_only',
     });
   }
 
   for (const c of CATHODE_MATERIALS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `CATHODE_MATERIALS.${c.id}`,
       domain: 'cathode_material',
       anchorId: `cat-cathode-${c.id}`,
       sourceFile: 'src/data/catalogs/materials.ts',
       provenance: mapCatalogStatusToDocProvenance(c.exchangeCurrentDensityApm2.status),
-      verification: c.id === 'mno2' ? 'conflicting_evidence' : 'abstract_or_index_only',
+      verification: 'abstract_or_index_only',
     });
   }
 
   for (const tr of ANODE_SURFACE_TREATMENTS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `ANODE_SURFACE_TREATMENTS.${tr.id}`,
       domain: 'anode_treatment',
       anchorId: `cat-treatment-${tr.id}`,
@@ -846,18 +982,18 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   for (const ctr of CATHODE_LAYER_TREATMENTS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `CATHODE_LAYER_TREATMENTS.${ctr.id}`,
       domain: 'cathode_treatment',
       anchorId: `cat-cathode-treatment-${ctr.id}`,
       sourceFile: 'src/data/catalogs/materials.ts',
       provenance: 'assumed_illustrative',
-      verification: 'known_implementation_defect',
+      verification: 'source_verified',
     });
   }
 
   for (const g of GDL_CATALOG) {
-    records.push({
+    rawRecords.push({
       inventoryId: `GDL_CATALOG.${g.id}`,
       domain: 'gdl',
       anchorId: `cat-gdl-${g.id}`,
@@ -868,48 +1004,43 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   for (const p of CATHODE_ASSEMBLY_PRESETS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `CATHODE_ASSEMBLY_PRESETS.${p.id}`,
       domain: 'cathode_preset',
       anchorId: `cat-preset-${p.id}`,
       sourceFile: 'src/data/catalogs/materials.ts',
       provenance: 'assumed_illustrative',
-      verification: p.id === 'air-mno2-4dl' ? 'conflicting_evidence' : 'abstract_or_index_only',
+      verification: 'abstract_or_index_only',
     });
   }
 
   for (const m of MEMBRANE_MATERIALS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `MEMBRANE_MATERIALS.${m.id}`,
       domain: 'membrane',
       anchorId: `cat-membrane-${m.id}`,
       sourceFile: 'src/data/catalogs/materials.ts',
       provenance: mapCatalogStatusToDocProvenance(m.areaSpecificResistanceOhmM2.status),
       verification:
-        m.id === 'ultrex-cmi7000'
-          ? 'conflicting_evidence'
-          : m.id === 'nafion-117'
-            ? 'source_verified'
-            : 'abstract_or_index_only',
+        m.id === 'ultrex-cmi7000' || m.id === 'nafion-117'
+          ? 'source_verified'
+          : 'abstract_or_index_only',
     });
   }
 
   for (const mic of MICROBE_CATALOG) {
-    records.push({
+    rawRecords.push({
       inventoryId: `MICROBE_CATALOG.${mic.id}`,
       domain: 'microbe',
       anchorId: `cat-microbe-${mic.id}`,
       sourceFile: 'src/data/catalogs/microbes.ts',
       provenance: mapCatalogStatusToDocProvenance(mic.activityMultiplier.status),
-      verification:
-        mic.id === 'shewanella_oneidensis_mr4'
-          ? 'conflicting_evidence'
-          : 'abstract_or_index_only',
+      verification: 'abstract_or_index_only',
     });
   }
 
   for (const cr of Object.values(CORPUS_RANGES)) {
-    records.push({
+    rawRecords.push({
       inventoryId: `CORPUS_RANGES.${cr.key}`,
       domain: 'corpus_range',
       anchorId: `cat-corpus-${cr.key}`,
@@ -920,7 +1051,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   for (const bm of PUBLISHED_LITERATURE_BENCHMARKS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `PUBLISHED_LITERATURE_BENCHMARKS.${bm.id}`,
       domain: 'published_benchmark',
       anchorId: `bench-${bm.id}`,
@@ -931,7 +1062,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   for (const sc of EXPLORE_SCENARIOS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `EXPLORE_SCENARIOS.${sc.id}`,
       domain: 'explore_scenario',
       anchorId: 'sec-modes-topologies',
@@ -942,7 +1073,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   for (const inoc of Object.keys(INOCULUM_STARTUP_PROFILES)) {
-    records.push({
+    rawRecords.push({
       inventoryId: `INOCULUM_STARTUP_PROFILES.${inoc}`,
       domain: 'inoculum_profile',
       anchorId: 'state-dynamic-vars',
@@ -953,7 +1084,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   for (const eq of DOC_EQUATIONS) {
-    records.push({
+    rawRecords.push({
       inventoryId: `EQUATION.${eq.id}`,
       domain: 'equation',
       anchorId: eq.id,
@@ -963,14 +1094,14 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     });
   }
 
-  records.push(
+  rawRecords.push(
     {
       inventoryId: 'Visuals.3D_Schematic_vs_Solver',
       domain: 'visual_or_export',
       anchorId: 'vis-3d-chamber-clamp',
       sourceFile: 'src/scene/separatorSchematic.ts',
       provenance: 'assumed_illustrative',
-      verification: 'known_implementation_defect',
+      verification: 'source_verified',
     },
     {
       inventoryId: 'Workers_And_Export_Contracts',
@@ -978,11 +1109,23 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
       anchorId: 'vis-workers-exports',
       sourceFile: 'src/simulation/protocolManifest.ts',
       provenance: 'calculated',
-      verification: 'known_implementation_defect',
+      verification: 'source_verified',
     }
   );
 
-  return records;
+  // Compute exact dedicated (1:1 anchor) vs grouped (shared bucket anchor) granularity honestly
+  const anchorCounts = new Map<string, number>();
+  for (const rec of rawRecords) {
+    anchorCounts.set(rec.anchorId, (anchorCounts.get(rec.anchorId) ?? 0) + 1);
+  }
+
+  return rawRecords.map((rec) => ({
+    ...rec,
+    coverageGranularity:
+      (anchorCounts.get(rec.anchorId) ?? 0) === 1 && !rec.anchorId.startsWith('sec-')
+        ? 'dedicated'
+        : 'grouped',
+  }));
 }
 
 export const DOC_COVERAGE_MANIFEST: readonly DocCoverageRecord[] = buildDocCoverageManifest();

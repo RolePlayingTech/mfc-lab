@@ -18,25 +18,191 @@ import {
   formatLengthM,
 } from '../../i18n/format.ts';
 import type { Locale } from '../../i18n/types.ts';
+import type { ModelFidelity, ReactorTopology } from '../../simulation/types.ts';
 import { AnchorPermalinkButton, ProvenanceBadge, VerificationBadge } from './DocsBadges.tsx';
 import { DOCS_I18N } from './docsI18n.ts';
-import { mapCatalogStatusToDocProvenance } from './docTypes.ts';
+import {
+  type DocProvenanceClass,
+  type DocVerificationClass,
+  mapCatalogStatusToDocProvenance,
+} from './docTypes.ts';
 import { GITHUB_REPO_ISSUES_URL } from './validationAndGlossaryData.ts';
 
-interface DocsCatalogSectionProps {
-  readonly locale: Locale;
+export interface DocsCatalogFilterCriteria {
   readonly searchQuery: string;
-  readonly activeAnchor: string | null;
-  readonly onNavigateAnchor: (id: string) => void;
+  readonly provFilter: DocProvenanceClass | 'all';
+  readonly verifFilter: DocVerificationClass | 'all';
+  readonly fidelityFilter: ModelFidelity | 'all';
+  readonly topologyFilter: ReactorTopology | 'all';
 }
 
-function matchesFilter(query: string, ...parts: Array<string | null | undefined>): boolean {
+export function getAnodeCatalogVerification(id: string): DocVerificationClass {
+  return id === 'pedot-pss' ? 'not_checked_inaccessible' : 'abstract_or_index_only';
+}
+
+export function getCathodeCatalogVerification(_id: string): DocVerificationClass {
+  return 'abstract_or_index_only';
+}
+
+export function getGdlCatalogVerification(id: string): DocVerificationClass {
+  return id === 'ptfe-0dl' ? 'known_implementation_defect' : 'abstract_or_index_only';
+}
+
+export function getMembraneCatalogVerification(id: string): DocVerificationClass {
+  return id === 'ultrex-cmi7000' || id === 'nafion-117'
+    ? 'source_verified'
+    : 'abstract_or_index_only';
+}
+
+export function getMicrobeCatalogVerification(_id: string): DocVerificationClass {
+  return 'abstract_or_index_only';
+}
+
+function matchesText(query: string, ...parts: Array<string | null | undefined>): boolean {
   if (!query) return true;
   const hay = parts
     .filter((p): p is string => Boolean(p))
     .join(' ')
     .toLowerCase();
   return hay.includes(query);
+}
+
+function matchesFacets(
+  criteria: DocsCatalogFilterCriteria,
+  prov: DocProvenanceClass,
+  verif: DocVerificationClass,
+  topologies: readonly ReactorTopology[] = ['air-cathode-mfc', 'dual-chamber-hcell']
+): boolean {
+  // Catalog materials & microbes couple into L1 and L2 only (L0 is strictly material/biology-independent)
+  if (criteria.fidelityFilter === 'L0') return false;
+  if (criteria.provFilter !== 'all' && prov !== criteria.provFilter) return false;
+  if (criteria.verifFilter !== 'all' && verif !== criteria.verifFilter) return false;
+  if (criteria.topologyFilter !== 'all' && !topologies.includes(criteria.topologyFilter)) {
+    return false;
+  }
+  return true;
+}
+
+export function filterDocsCatalogs(criteria: DocsCatalogFilterCriteria) {
+  const q = criteria.searchQuery.trim().toLowerCase();
+
+  const anodes = ANODE_MATERIALS.filter((a) => {
+    const prov = mapCatalogStatusToDocProvenance(a.exchangeCurrentDensityApm2.status);
+    const verif = getAnodeCatalogVerification(a.id);
+    return (
+      matchesFacets(criteria, prov, verif) &&
+      matchesText(q, a.id, a.name, a.structureClass, a.reference, a.notes)
+    );
+  });
+
+  const cathodes = CATHODE_MATERIALS.filter((c) => {
+    const prov = mapCatalogStatusToDocProvenance(c.exchangeCurrentDensityApm2.status);
+    const verif = getCathodeCatalogVerification(c.id);
+    return (
+      matchesFacets(criteria, prov, verif) &&
+      matchesText(q, c.id, c.name, c.formulationName, c.chemistryClass, c.reference, c.notes)
+    );
+  });
+
+  const anodeTreatments = ANODE_SURFACE_TREATMENTS.filter(
+    (tr) =>
+      matchesFacets(criteria, 'assumed_illustrative', 'abstract_or_index_only') &&
+      matchesText(q, tr.id, tr.name, tr.effect, tr.reference)
+  );
+
+  const cathodeTreatments = CATHODE_LAYER_TREATMENTS.filter(
+    (tr) =>
+      matchesFacets(criteria, 'assumed_illustrative', 'source_verified') &&
+      matchesText(q, tr.id, tr.name, tr.effect, tr.deferredNote, tr.reference)
+  );
+
+  const gdls = GDL_CATALOG.filter((g) => {
+    const prov = mapCatalogStatusToDocProvenance(g.porosity.status);
+    const verif = getGdlCatalogVerification(g.id);
+    const topos: readonly ReactorTopology[] =
+      g.architecture === 'submerged-aqueous' ? ['dual-chamber-hcell'] : ['air-cathode-mfc'];
+    return (
+      matchesFacets(criteria, prov, verif, topos) &&
+      matchesText(q, g.id, g.name, g.architecture, g.reference, g.notes)
+    );
+  });
+
+  const presets = CATHODE_ASSEMBLY_PRESETS.filter(
+    (p) =>
+      matchesFacets(criteria, 'assumed_illustrative', 'abstract_or_index_only', [p.topology]) &&
+      matchesText(q, p.id, p.name, p.catalystFormulationId, p.gdlId, p.source, p.notes)
+  );
+
+  const membranes = MEMBRANE_MATERIALS.filter((m) => {
+    const prov = mapCatalogStatusToDocProvenance(m.areaSpecificResistanceOhmM2.status);
+    const verif = getMembraneCatalogVerification(m.id);
+    return (
+      matchesFacets(criteria, prov, verif) &&
+      matchesText(q, m.id, m.name, m.namePl, m.reference)
+    );
+  });
+
+  const microbes = MICROBE_CATALOG.filter((m) => {
+    const prov = mapCatalogStatusToDocProvenance(m.activityMultiplier.status);
+    const verif = getMicrobeCatalogVerification(m.id);
+    return (
+      matchesFacets(criteria, prov, verif) &&
+      matchesText(q, m.id, m.scientificName, m.eetMechanism, m.reference)
+    );
+  });
+
+  const corpusAll = Object.values(CORPUS_RANGES);
+  const corpusRows = corpusAll.filter((cr) => {
+    const prov: DocProvenanceClass =
+      cr.source === 'mess-parameters-corpus' ? 'literature_range' : 'assumed_illustrative';
+    const verif: DocVerificationClass =
+      cr.source === 'mess-parameters-corpus'
+        ? 'abstract_or_index_only'
+        : 'not_checked_inaccessible';
+    return matchesFacets(criteria, prov, verif) && matchesText(q, cr.key, cr.unit, cr.source);
+  });
+
+  const totalShown =
+    anodes.length +
+    cathodes.length +
+    anodeTreatments.length +
+    cathodeTreatments.length +
+    gdls.length +
+    presets.length +
+    membranes.length +
+    microbes.length +
+    corpusRows.length;
+
+  const totalAll =
+    ANODE_MATERIALS.length +
+    CATHODE_MATERIALS.length +
+    ANODE_SURFACE_TREATMENTS.length +
+    CATHODE_LAYER_TREATMENTS.length +
+    GDL_CATALOG.length +
+    CATHODE_ASSEMBLY_PRESETS.length +
+    MEMBRANE_MATERIALS.length +
+    MICROBE_CATALOG.length +
+    corpusAll.length;
+
+  return {
+    anodes,
+    cathodes,
+    anodeTreatments,
+    cathodeTreatments,
+    gdls,
+    presets,
+    membranes,
+    microbes,
+    corpusRows,
+    totalShown,
+    totalAll,
+  };
+}
+
+interface DocsCatalogSectionProps extends DocsCatalogFilterCriteria {
+  readonly locale: Locale;
+  readonly activeAnchor: string | null;
+  readonly onNavigateAnchor: (id: string) => void;
 }
 
 function fmtOptFixed(val: number | null, digits: number, locale: Locale, scale = 1): string {
@@ -52,40 +218,38 @@ function fmtOptExp(val: number | null, digits: number, locale: Locale): string {
 export function DocsCatalogSection({
   locale,
   searchQuery,
+  provFilter,
+  verifFilter,
+  fidelityFilter,
+  topologyFilter,
   activeAnchor,
   onNavigateAnchor,
 }: DocsCatalogSectionProps) {
   const dt = DOCS_I18N[locale];
   const isPl = locale === 'pl';
-  const q = searchQuery.trim().toLowerCase();
 
-  const anodes = ANODE_MATERIALS.filter((a) =>
-    matchesFilter(q, a.id, a.name, a.structureClass, a.reference, a.notes)
-  );
-  const cathodes = CATHODE_MATERIALS.filter((c) =>
-    matchesFilter(q, c.id, c.name, c.formulationName, c.chemistryClass, c.reference, c.notes)
-  );
-  const anodeTreatments = ANODE_SURFACE_TREATMENTS.filter((tr) =>
-    matchesFilter(q, tr.id, tr.name, tr.effect, tr.reference)
-  );
-  const cathodeTreatments = CATHODE_LAYER_TREATMENTS.filter((tr) =>
-    matchesFilter(q, tr.id, tr.name, tr.effect, tr.deferredNote, tr.reference)
-  );
-  const gdls = GDL_CATALOG.filter((g) =>
-    matchesFilter(q, g.id, g.name, g.architecture, g.reference, g.notes)
-  );
-  const presets = CATHODE_ASSEMBLY_PRESETS.filter((p) =>
-    matchesFilter(q, p.id, p.name, p.catalystFormulationId, p.gdlId, p.notes)
-  );
-  const membranes = MEMBRANE_MATERIALS.filter((m) =>
-    matchesFilter(q, m.id, m.name, m.namePl, m.reference)
-  );
-  const microbes = MICROBE_CATALOG.filter((m) =>
-    matchesFilter(q, m.id, m.scientificName, m.eetMechanism, m.reference)
-  );
-  const corpusRows = Object.values(CORPUS_RANGES).filter((cr) =>
-    matchesFilter(q, cr.key, cr.unit, cr.source)
-  );
+  const {
+    anodes,
+    cathodes,
+    anodeTreatments,
+    cathodeTreatments,
+    gdls,
+    presets,
+    membranes,
+    microbes,
+    corpusRows,
+  } = filterDocsCatalogs({
+    searchQuery,
+    provFilter,
+    verifFilter,
+    fidelityFilter,
+    topologyFilter,
+  });
+
+  const handleJump = (e: React.MouseEvent<HTMLAnchorElement>, anchorId: string) => {
+    e.preventDefault();
+    onNavigateAnchor(anchorId);
+  };
 
   return (
     <div className="docs-catalogs-root" data-testid="docs-catalogs-section">
@@ -95,14 +259,30 @@ export function DocsCatalogSection({
         className="docs-subnav-pills"
         aria-label={isPl ? 'Szybkie skoki do katalogów' : 'Catalog quick jumps'}
       >
-        <a href="#cat-group-anodes">{dt.catalogs.tabs.anodes}</a>
-        <a href="#cat-group-cathodes">{dt.catalogs.tabs.cathodes}</a>
-        <a href="#cat-group-treatments">{dt.catalogs.tabs.treatments}</a>
-        <a href="#cat-group-gdls">{dt.catalogs.tabs.gdls}</a>
-        <a href="#cat-group-membranes">{dt.catalogs.tabs.membranes}</a>
-        <a href="#cat-group-microbes">{dt.catalogs.tabs.microbes}</a>
-        <a href="#cat-group-corpus">{dt.catalogs.tabs.corpus}</a>
-        <a href="#cat-group-custom">{dt.catalogs.tabs.customContract}</a>
+        <a href="#cat-group-anodes" onClick={(e) => handleJump(e, 'cat-group-anodes')}>
+          {dt.catalogs.tabs.anodes}
+        </a>
+        <a href="#cat-group-cathodes" onClick={(e) => handleJump(e, 'cat-group-cathodes')}>
+          {dt.catalogs.tabs.cathodes}
+        </a>
+        <a href="#cat-group-treatments" onClick={(e) => handleJump(e, 'cat-group-treatments')}>
+          {dt.catalogs.tabs.treatments}
+        </a>
+        <a href="#cat-group-gdls" onClick={(e) => handleJump(e, 'cat-group-gdls')}>
+          {dt.catalogs.tabs.gdls}
+        </a>
+        <a href="#cat-group-membranes" onClick={(e) => handleJump(e, 'cat-group-membranes')}>
+          {dt.catalogs.tabs.membranes}
+        </a>
+        <a href="#cat-group-microbes" onClick={(e) => handleJump(e, 'cat-group-microbes')}>
+          {dt.catalogs.tabs.microbes}
+        </a>
+        <a href="#cat-group-corpus" onClick={(e) => handleJump(e, 'cat-group-corpus')}>
+          {dt.catalogs.tabs.corpus}
+        </a>
+        <a href="#cat-group-custom" onClick={(e) => handleJump(e, 'cat-group-custom')}>
+          {dt.catalogs.tabs.customContract}
+        </a>
       </nav>
 
       {/* 7.1 ANODE MATERIALS */}
@@ -117,22 +297,25 @@ export function DocsCatalogSection({
             onNavigateAnchor={onNavigateAnchor}
           />
         </div>
-        <p className="docs-inline-alert docs-alert-warn">
+        <p className="docs-inline-alert docs-alert-info">
           {isPl ? (
             <>
-              <strong>Uwaga audytowa (#56, #57):</strong> wszystkie rekordy w{' '}
-              <code>materials.ts:318</code> mają nieaktualną notatkę o „symetrycznym BV w L1”, mimo
-              że solver stosuje niesymetryczny BV (<code>n_rds = 1</code>). Powierzchnia{' '}
-              <code>BET</code> jest wyłącznie informacyjna i nigdy nie zastępuje powierzchni
-              rzutowanej ani dostępnej biologicznie.
+              <strong>Status audytu (#56, #57 naprawione):</strong> wszystkie rekordy anod używają
+              aktywnego niesymetrycznego równania Butlera–Volmera (<code>n_rds = 1</code>), a
+              nieaktualne notatki o „symetrycznym BV w L1” zostały usunięte (#57). Poprawiono DOI{' '}
+              <code>biochar</code> (Huggins 2014) oraz <code>pani-cnt-sponge</code> (Small 2023);{' '}
+              <code>pedot-pss</code> pozostaje jawnie oznaczony jako niezweryfikowany w indeksie RSC.
+              Powierzchnia <code>BET</code> jest wyłącznie informacyjna i nigdy nie zastępuje
+              powierzchni rzutowanej ani dostępnej biologicznie.
             </>
           ) : (
             <>
-              <strong>Audit notice (#56, #57):</strong> every anode record in{' '}
-              <code>materials.ts:318</code> carries a stale &ldquo;symmetric L1 BV&rdquo; note even
-              though L1 and L2 actively evaluate asymmetric <code>n_rds = 1</code> BV.{' '}
-              <code>BET</code> is informational only and is never substituted for projected or
-              biologically accessible area.
+              <strong>Audit status (#56, #57 resolved):</strong> all anode records actively evaluate
+              asymmetric <code>n_rds = 1</code> Butler–Volmer in L1 and L2 (stale &ldquo;symmetric
+              L1 BV&rdquo; notes removed in #57). <code>biochar</code> (Huggins 2014) and{' '}
+              <code>pani-cnt-sponge</code> (Small 2023) DOIs are verified; <code>pedot-pss</code>{' '}
+              remains explicitly flagged unverified in primary RSC indexing. <code>BET</code> is
+              informational only and is never substituted for projected or bio-accessible area.
             </>
           )}
         </p>
@@ -165,12 +348,7 @@ export function DocsCatalogSection({
                   a.areaSpecificResistanceOhmM2.value ?? 0.0004,
                   a.bioAccessibleAreaFactor.value ?? 1.5
                 );
-                const verif =
-                  a.id === 'biochar'
-                    ? 'conflicting_evidence'
-                    : a.id === 'pedot-pss' || a.id === 'pani-cnt-sponge'
-                      ? 'not_checked_inaccessible'
-                      : 'known_implementation_defect';
+                const verif = getAnodeCatalogVerification(a.id);
                 return (
                   <tr
                     key={a.id}
@@ -291,7 +469,7 @@ export function DocsCatalogSection({
                           locale={locale}
                         />
                         <VerificationBadge
-                          status={c.id === 'mno2' ? 'conflicting_evidence' : 'abstract_or_index_only'}
+                          status={getCathodeCatalogVerification(c.id)}
                           locale={locale}
                         />
                       </div>
@@ -308,7 +486,10 @@ export function DocsCatalogSection({
       {/* 7.3 TREATMENTS (WIRED + UNWIRED) */}
       <div className="docs-subsection" id="cat-group-treatments">
         <div className="docs-subheading-row">
-          <h3>7.3 {dt.catalogs.tabs.treatments}</h3>
+          <h3>
+            7.3 {dt.catalogs.tabs.treatments} ({anodeTreatments.length + cathodeTreatments.length}/
+            {ANODE_SURFACE_TREATMENTS.length + CATHODE_LAYER_TREATMENTS.length})
+          </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-treatments"
             locale={locale}
@@ -361,13 +542,13 @@ export function DocsCatalogSection({
           </table>
         </div>
 
-        <p className="docs-inline-alert docs-alert-warn">{dt.catalogs.unwiredTreatmentsNote}</p>
+        <p className="docs-inline-alert docs-alert-info">{dt.catalogs.unwiredTreatmentsNote}</p>
         <div className="docs-table-wrap" tabIndex={0}>
           <table className="docs-table">
             <caption>
               {isPl
-                ? 'Niepodłączone rekordy CATHODE_LAYER_TREATMENTS (wyłącznie metadane, nie wpływają na solver — #57).'
-                : 'Unwired CATHODE_LAYER_TREATMENTS records (metadata only, zero solver effect — #57).'}
+                ? 'Niepodłączone rekordy CATHODE_LAYER_TREATMENTS (wyłącznie metadane informacyjne, zero wpływu na solver).'
+                : 'Unwired CATHODE_LAYER_TREATMENTS records (informational metadata only, zero solver effect).'}
             </caption>
             <thead>
               <tr>
@@ -390,7 +571,7 @@ export function DocsCatalogSection({
                     </td>
                     <td>
                       <span className="docs-badge docs-badge-unwired">{dt.entryFields.unwiredBadge}</span>{' '}
-                      <VerificationBadge status="known_implementation_defect" locale={locale} />
+                      <VerificationBadge status="source_verified" locale={locale} />
                     </td>
                     <td>{tr.deferredNote}</td>
                   </tr>
@@ -404,7 +585,10 @@ export function DocsCatalogSection({
       {/* 7.4 GDLs & PRESETS */}
       <div className="docs-subsection" id="cat-group-gdls">
         <div className="docs-subheading-row">
-          <h3>7.4 {dt.catalogs.tabs.gdls}</h3>
+          <h3>
+            7.4 {dt.catalogs.tabs.gdls} ({gdls.length + presets.length}/
+            {GDL_CATALOG.length + CATHODE_ASSEMBLY_PRESETS.length})
+          </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-gdls"
             locale={locale}
@@ -422,7 +606,7 @@ export function DocsCatalogSection({
               <tr>
                 <th scope="col">ID / {isPl ? 'Architektura' : 'Architecture'}</th>
                 <th scope="col">L_gdl (µm)</th>
-                <th scope="col">ε / τ / s_liq</th>
+                <th scope="col">ε / τ / s_w</th>
                 <th scope="col">δ_cl (µm)</th>
                 <th scope="col">k_O2,meas (m/s)</th>
                 <th scope="col">{isPl ? 'Status' : 'Status'}</th>
@@ -458,7 +642,7 @@ export function DocsCatalogSection({
                           locale={locale}
                         />
                         <VerificationBadge
-                          status={g.id === 'ptfe-0dl' ? 'known_implementation_defect' : 'abstract_or_index_only'}
+                          status={getGdlCatalogVerification(g.id)}
                           locale={locale}
                         />
                       </div>
@@ -520,7 +704,9 @@ export function DocsCatalogSection({
       {/* 7.5 MEMBRANES / SEPARATORS */}
       <div className="docs-subsection" id="cat-group-membranes">
         <div className="docs-subheading-row">
-          <h3>7.5 {dt.catalogs.tabs.membranes}</h3>
+          <h3>
+            7.5 {dt.catalogs.tabs.membranes} ({membranes.length}/{MEMBRANE_MATERIALS.length})
+          </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-membranes"
             locale={locale}
@@ -560,14 +746,7 @@ export function DocsCatalogSection({
                       <div className="docs-cell-sub">{isPl ? m.namePl : m.name}</div>
                     </td>
                     <td>{fmtOptFixed(m.areaSpecificResistanceOhmM2.value, 1, locale, 1e4)}</td>
-                    <td>
-                      {fmtOptExp(m.oxygenPermeabilityMPerS.value, 2, locale)}
-                      {m.id === 'ultrex-cmi7000' && (
-                        <div className="docs-cell-warn">
-                          {isPl ? 'Kim 2007: 0,94e-6 m/s (#56)' : 'Kim 2007: 0.94e-6 m/s (#56)'}
-                        </div>
-                      )}
-                    </td>
+                    <td>{fmtOptExp(m.oxygenPermeabilityMPerS.value, 2, locale)}</td>
                     <td>
                       {refVal > 0 ? formatLengthM(refVal, locale) : '0'} ({th.state})
                       {th.scaling?.adjustableRangeM && (
@@ -589,13 +768,7 @@ export function DocsCatalogSection({
                           locale={locale}
                         />
                         <VerificationBadge
-                          status={
-                            m.id === 'ultrex-cmi7000'
-                              ? 'conflicting_evidence'
-                              : m.id === 'nafion-117'
-                                ? 'source_verified'
-                                : 'abstract_or_index_only'
-                          }
+                          status={getMembraneCatalogVerification(m.id)}
                           locale={locale}
                         />
                       </div>
@@ -622,8 +795,8 @@ export function DocsCatalogSection({
         </div>
         <p className="docs-inline-alert docs-alert-info">
           {isPl
-            ? 'Dla wszystkich 16 profili szczepowo-specyficzne stałe Monoda (μ_max, K_S) pozostają jawnie oznaczone jako nieznane (unknown ≠ 0). Pole microbe.ceBonus nie jest używane przez solver (#57). Wpis shewanella_oneidensis_mr4 ma zgłoszony błąd cytowania MR-1 (#56).'
-            : 'For all 16 profiles, strain-specific Monod kinetics (μ_max, K_S) stay explicitly unknown (unknown ≠ 0). microbe.ceBonus is completely unused by the solver (#57). shewanella_oneidensis_mr4 has a logged MR-1 citation mismatch (#56).'}
+            ? 'Dla wszystkich 16 profili szczepowo-specyficzne stałe Monoda (μ_max, K_S) pozostają jawnie oznaczone jako nieznane (unknown ≠ 0). Pole microbe.ceBonus zostało oznaczone jako przestarzałe (contextOnly) i usunięte z manifestów pochodzenia (#57). Wpis shewanella_oneidensis_mr4 został skorygowany do Shewanella sp. MR-4 z cytowaniem Dollhopf i in. 2000 (#56).'
+            : 'For all 16 profiles, strain-specific Monod kinetics (μ_max, K_S) stay explicitly unknown (unknown ≠ 0). Legacy microbe.ceBonus is deprecated (contextOnly) and excluded from provenance manifests (#57). shewanella_oneidensis_mr4 has been corrected to Shewanella sp. MR-4 citing Dollhopf et al. 2000 (#56).'}
         </p>
         <div className="docs-table-wrap" tabIndex={0}>
           <table className="docs-table">
@@ -683,11 +856,7 @@ export function DocsCatalogSection({
                           locale={locale}
                         />
                         <VerificationBadge
-                          status={
-                            m.id === 'shewanella_oneidensis_mr4'
-                              ? 'conflicting_evidence'
-                              : 'abstract_or_index_only'
-                          }
+                          status={getMicrobeCatalogVerification(m.id)}
                           locale={locale}
                         />
                       </div>
@@ -786,8 +955,8 @@ export function DocsCatalogSection({
             </li>
             <li>
               {isPl
-                ? 'Kwarantanna danych charakteryzacyjnych: powierzchnia BET, skład prekursorów, temperatura pirolizy i kąt zwilżania są wyłącznie informacyjne — kod nigdy nie generuje z nich fikcyjnych mnożników aktywności elektrochemicznej.'
-                : 'Characterization quarantine: BET area, precursor recipe, pyrolysis temperature, and contact angle are strictly informational — the code never synthesizes fake electrochemical activity multipliers from them.'}
+                ? 'Kwarantanna danych charakteryzacyjnych i kanoniczne bazy fizyczne (#50): powierzchnia BET, skład prekursorów, temperatura pirolizy i kąt zwilżania są wyłącznie informacyjne; walidator odrzuca niezgodne bazy fizyczne (np. BET_N2/ECSA dla i_0,a lub bulk_solid dla σ_eff).'
+                : 'Characterization quarantine & canonical physical bases (#50): BET area, precursor recipe, pyrolysis temperature, and contact angle are strictly informational; the resolver rejects incompatible bases (e.g. BET_N2/ECSA on i_0,a or bulk_solid on σ_eff).'}
             </li>
             <li>
               {isPl
@@ -797,19 +966,43 @@ export function DocsCatalogSection({
             <li>
               {isPl ? (
                 <>
-                  Otwarte przypadki brzegowe importu CSV/JSON i flagi archiwizacji są śledzone w{' '}
-                  <a href={`${GITHUB_REPO_ISSUES_URL}/50`} target="_blank" rel="noopener noreferrer">
+                  Kontrakt walidacji CSV/JSON, zachowania flagi archiwizacji i spójności grubości
+                  bazowej został utwardzony w{' '}
+                  <a
+                    href={`${GITHUB_REPO_ISSUES_URL}/50`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
                     #50
+                  </a>{' '}
+                  (szczegóły schematu:{' '}
+                  <a
+                    href="#param-custom-anode-revision"
+                    onClick={(e) => handleJump(e, 'param-custom-anode-revision')}
+                  >
+                    #param-custom-anode-revision
                   </a>
-                  .
+                  ).
                 </>
               ) : (
                 <>
-                  Open CSV/JSON import provenance and archival edge cases are tracked in{' '}
-                  <a href={`${GITHUB_REPO_ISSUES_URL}/50`} target="_blank" rel="noopener noreferrer">
+                  CSV/JSON validation, archival persistence, duplicate revision rejection, and
+                  fallback-thickness contract hardened in{' '}
+                  <a
+                    href={`${GITHUB_REPO_ISSUES_URL}/50`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
                     #50
+                  </a>{' '}
+                  (schema details:{' '}
+                  <a
+                    href="#param-custom-anode-revision"
+                    onClick={(e) => handleJump(e, 'param-custom-anode-revision')}
+                  >
+                    #param-custom-anode-revision
                   </a>
-                  .
+                  ).
                 </>
               )}
             </li>

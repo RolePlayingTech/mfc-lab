@@ -149,6 +149,7 @@ export interface DocEquationSpec {
 
 export interface DocDefectRecord {
   readonly issueNumber: number;
+  readonly resolutionState: 'open' | 'resolved';
   readonly title: BilingualText;
   readonly severity: 'critical' | 'high' | 'medium' | 'info';
   readonly category:
@@ -198,7 +199,12 @@ export interface DocCoverageRecord {
     | 'state_variable'
     | 'circuit_output'
     | 'snapshot_output'
+    | 'derived_ohmic_field'
+    | 'loss_breakdown_field'
+    | 'limiting_diagnosis_field'
+    | 'stabilization_field'
     | 'l2_profile_field'
+    | 'custom_anode_revision_field'
     | 'limiting_regime'
     | 'validation_warning'
     | 'anode_material'
@@ -216,6 +222,7 @@ export interface DocCoverageRecord {
     | 'equation'
     | 'visual_or_export';
   readonly anchorId: string;
+  readonly coverageGranularity: 'dedicated' | 'grouped';
   readonly sourceFile: string;
   readonly provenance: DocProvenanceClass;
   readonly verification: DocVerificationClass;

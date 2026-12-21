@@ -105,6 +105,21 @@ function buildWorkedCase(params: {
 let cachedBundle: LiveDocsWorkedBundle | null = null;
 
 /**
+ * Returns the memoized worked-example bundle if already computed during this session,
+ * or `null` on cold initial render so first paint is never blocked by synchronous FVM solves.
+ */
+export function peekCachedDocsWorkedBundle(): LiveDocsWorkedBundle | null {
+  return cachedBundle;
+}
+
+/**
+ * Clears the session cache (strictly for deterministic cold-entry unit tests).
+ */
+export function resetDocsWorkedBundleCacheForTests(): void {
+  cachedBundle = null;
+}
+
+/**
  * Deterministically computes all worked examples and published literature
  * benchmark evaluations directly from the live simulation engine.
  * Memoized once per session since all inputs are immutable built-in presets.
