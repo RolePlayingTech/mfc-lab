@@ -51,7 +51,7 @@ const BUILD_TIME =
     ? __MFC_LAB_BUILD_TIME__
     : '';
 
-type WorkspaceMode = AppMode | 'showcase';
+type WorkspaceMode = AppMode | 'showcase' | 'docs';
 type MobileSection = 'reactor' | 'lab' | 'experiment';
 
 const LazyStudioScene = lazy(() =>
@@ -60,6 +60,12 @@ const LazyStudioScene = lazy(() =>
 
 const LazyShowcaseShell = lazy(() =>
   import('../features/showcase/ShowcaseShell.tsx').then((m) => ({ default: m.ShowcaseShell }))
+);
+
+const LazyScientificDocsPage = lazy(() =>
+  import('../features/docs/ScientificDocsPage.tsx').then((m) => ({
+    default: m.ScientificDocsPage,
+  }))
 );
 
 const LazyDynamicExperimentSection = lazy(() =>
@@ -72,9 +78,18 @@ function detectInitialMode(): WorkspaceMode {
   if (typeof window === 'undefined') return 'research';
   const params = new URLSearchParams(window.location.search);
   const queryMode = params.get('mode')?.toLowerCase();
+  if (queryMode === 'docs') return 'docs';
   if (queryMode === 'showcase') return 'showcase';
   if (queryMode === 'explore') return 'explore';
   return 'research';
+}
+
+function detectInitialLocaleWithQuery(): Locale {
+  if (typeof window !== 'undefined') {
+    const queryLang = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
+    if (queryLang === 'pl' || queryLang === 'en') return queryLang;
+  }
+  return detectInitialLocale(typeof navigator !== 'undefined' ? navigator.language : 'pl');
 }
 
 function formatWarningMessage(code: string, t: TranslationDictionary): string {
@@ -286,9 +301,7 @@ function useViewportSize(): ViewportSizeSnapshot {
 }
 
 export function App() {
-  const [locale, setLocale] = useState<Locale>(() =>
-    detectInitialLocale(typeof navigator !== 'undefined' ? navigator.language : 'pl')
-  );
+  const [locale, setLocale] = useState<Locale>(() => detectInitialLocaleWithQuery());
   const [mode, setMode] = useState<WorkspaceMode>(() => detectInitialMode());
   const lastLabModeRef = useRef<AppMode>('research');
   const [showcaseDirector, setShowcaseDirector] = useState<ShowcaseDirectorState | null>(null);
@@ -310,23 +323,38 @@ export function App() {
   const isCompactViewport = useIsCompactViewport();
   const viewportSize = useViewportSize();
   const isShowcase = mode === 'showcase';
+  const isDocs = mode === 'docs';
   const topBarRef = useRef<HTMLElement>(null);
   const mobileHeaderMenuBtnRef = useRef<HTMLButtonElement>(null);
 
   const handleSelectMode = useCallback(
     (nextMode: WorkspaceMode) => {
       setMobileHeaderMenuOpen(false);
+      if (nextMode === 'docs') {
+        setShowcaseDirector(null);
+        if (typeof window !== 'undefined') {
+          const url = new URL(window.location.href);
+          if (url.searchParams.get('mode') !== 'docs') {
+            url.searchParams.set('mode', 'docs');
+            window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
+          }
+        }
+        setMode('docs');
+        return;
+      }
       if (nextMode !== 'showcase') {
         lastLabModeRef.current = nextMode;
         setShowcaseDirector(null);
         if (typeof window !== 'undefined') {
           const url = new URL(window.location.href);
-          if (url.searchParams.get('mode') === 'showcase') {
+          const currentQueryMode = url.searchParams.get('mode')?.toLowerCase();
+          if (currentQueryMode === 'showcase' || currentQueryMode === 'docs') {
             url.searchParams.delete('mode');
-            window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+            const nextHash = currentQueryMode === 'docs' ? '' : url.hash;
+            window.history.pushState(null, '', `${url.pathname}${url.search}${nextHash}`);
           }
         }
-        if (isCompactViewport && mode !== 'showcase' && nextMode !== mode) {
+        if (isCompactViewport && mode !== 'showcase' && mode !== 'docs' && nextMode !== mode) {
           setMobileSection('lab');
           // Keep live reactor preview visible above the switched Explore/Research workbench
           setMobilePeek3D(true);
@@ -336,6 +364,24 @@ export function App() {
     },
     [isCompactViewport, mode]
   );
+
+  // Sync browser Back/Forward navigation cleanly between Docs and active Lab mode without losing state
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const next = detectInitialMode();
+      if (next === 'explore' || next === 'research') {
+        lastLabModeRef.current = next;
+      }
+      setMode(next);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleExitDocs = useCallback(() => {
+    handleSelectMode(lastLabModeRef.current);
+  }, [handleSelectMode]);
 
   // Close compact mobile header menu cleanly on Escape (restoring focus) or outside pointer tap
   useEffect(() => {
@@ -603,6 +649,30 @@ export function App() {
     .filter(Boolean)
     .join(' ');
 
+  if (isDocs) {
+    return (
+      <Suspense
+        fallback={
+          <div className={`lab-shell theme-${studioTheme}`}>
+            <div className="card" role="status">
+              <p className="muted">{mc.loading.docsMode}</p>
+            </div>
+          </div>
+        }
+      >
+        <LazyScientificDocsPage
+          locale={locale}
+          onChangeLocale={setLocale}
+          studioTheme={studioTheme}
+          onChangeTheme={setStudioTheme}
+          onBackToLab={handleExitDocs}
+          buildSha={BUILD_SHA}
+          buildTime={BUILD_TIME}
+        />
+      </Suspense>
+    );
+  }
+
   return (
     <div className={shellClasses} data-mobile-section={mobileSection}>
       {/* Primary Top Bar (Desktop >= 900px full single-row; Mobile <= 640px compact 1-row + accessible Menu drawer) */}
@@ -676,6 +746,16 @@ export function App() {
               onClick={() => handleSelectMode('showcase')}
             >
               {mc.showcasePill}
+            </button>
+            <button
+              type="button"
+              className={isDocs ? 'active' : ''}
+              aria-pressed={isDocs}
+              aria-label={mc.docsPillAria}
+              data-testid="mode-docs-pill"
+              onClick={() => handleSelectMode('docs')}
+            >
+              {mc.docsPill}
             </button>
           </div>
 

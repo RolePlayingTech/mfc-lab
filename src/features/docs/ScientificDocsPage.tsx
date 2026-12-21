@@ -1,0 +1,1425 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CUSTOM_MATERIAL_SCHEMA_VERSION } from '../../data/catalogs/customMaterials.ts';
+import { CATALOG_SCHEMA_VERSION } from '../../data/catalogs/provenance.ts';
+import {
+  AIR_CATHODE_MFC_PRESET,
+  DUAL_CHAMBER_HCELL_PRESET,
+  EXPLORE_SCENARIOS,
+} from '../../data/presets.ts';
+import { formatFixedLocale } from '../../i18n/format.ts';
+import type { Locale } from '../../i18n/types.ts';
+import type { StudioTheme } from '../../scene/types.ts';
+import { INOCULUM_STARTUP_PROFILES } from '../../simulation/engine.ts';
+import { PROTOCOL_MANIFEST_SCHEMA_VERSION } from '../../simulation/protocolManifest.ts';
+import {
+  CURRENT_MODEL_VERSION,
+  CURRENT_SOLVER_VERSION,
+} from '../../simulation/serialization.ts';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type ModelFidelity,
+  type ReactorTopology,
+} from '../../simulation/types.ts';
+import {
+  DOC_BIBLIOGRAPHY,
+  DOC_BIBLIOGRAPHY_BY_ID,
+  UPSTREAM_CATALOG_RECORDS,
+} from './bibliography.ts';
+import { AnchorPermalinkButton, ProvenanceBadge, VerificationBadge } from './DocsBadges.tsx';
+import { DocsCatalogSection } from './DocsCatalogSection.tsx';
+import { DOCS_I18N } from './docsI18n.ts';
+import {
+  DocsBenchmarkComparisonTable,
+  DocsWorkedExamplesSection,
+} from './DocsWorkedExamplesSection.tsx';
+import type {
+  DocProvenanceClass,
+  DocQuantityEntry,
+  DocSectionId,
+  DocVerificationClass,
+} from './docTypes.ts';
+import { DOC_EQUATIONS } from './equationsData.ts';
+import { ALL_DOC_QUANTITY_ENTRIES } from './inventoryData.ts';
+import {
+  DOC_COVERAGE_MANIFEST,
+  DOC_DEFECTS,
+  DOC_EXCLUDED_UI_ITEMS,
+  DOC_GLOSSARY,
+  DOC_VALIDATION_PROTOCOLS,
+  GITHUB_REPO_ISSUES_URL,
+} from './validationAndGlossaryData.ts';
+import { getLiveDocsWorkedBundle } from './workedExamples.ts';
+import './docs.css';
+
+export const APP_PACKAGE_VERSION = '0.1.0';
+
+const SECTION_ORDER: readonly DocSectionId[] = [
+  'sec-overview',
+  'sec-modes-topologies',
+  'sec-constants-thermo',
+  'sec-parameters-controls',
+  'sec-equations-numerical',
+  'sec-outputs-states',
+  'sec-catalogs',
+  'sec-visuals-exports',
+  'sec-validation-defects',
+  'sec-glossary-bibliography',
+] as const;
+
+const PROVENANCE_CLASSES: readonly DocProvenanceClass[] = [
+  'measured',
+  'literature_range',
+  'fitted',
+  'calculated',
+  'assumed_illustrative',
+  'unknown',
+] as const;
+
+const VERIFICATION_CLASSES: readonly DocVerificationClass[] = [
+  'source_verified',
+  'abstract_or_index_only',
+  'not_checked_inaccessible',
+  'conflicting_evidence',
+  'known_implementation_defect',
+] as const;
+
+export interface ScientificDocsPageProps {
+  readonly locale: Locale;
+  readonly onChangeLocale: (next: Locale) => void;
+  readonly studioTheme: StudioTheme;
+  readonly onChangeTheme: (next: StudioTheme) => void;
+  readonly onBackToLab: () => void;
+  readonly buildSha: string;
+  readonly buildTime: string;
+}
+
+function entryMatchesFilters(
+  entry: DocQuantityEntry,
+  query: string,
+  prov: DocProvenanceClass | 'all',
+  verif: DocVerificationClass | 'all',
+  fidelity: ModelFidelity | 'all',
+  topology: ReactorTopology | 'all'
+): boolean {
+  if (prov !== 'all' && entry.provenance !== prov) return false;
+  if (verif !== 'all' && entry.verification !== verif) return false;
+  if (fidelity !== 'all' && !entry.applicability.fidelities.includes(fidelity)) return false;
+  if (topology !== 'all' && !entry.applicability.topologies.includes(topology)) return false;
+  if (!query) return true;
+  const hay = [
+    entry.id,
+    entry.inventoryKey,
+    entry.symbol,
+    entry.name.en,
+    entry.name.pl,
+    entry.meaning.en,
+    entry.meaning.pl,
+    entry.nominalOrFormula.en,
+    entry.nominalOrFormula.pl,
+    entry.sourceLocator.file,
+    entry.sourceLocator.symbol,
+    ...entry.citationIds,
+    ...(entry.relatedDefectIssues?.map((n) => `#${n}`) ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(query);
+}
+
+function QuantityCard({
+  entry,
+  locale,
+  activeAnchor,
+  onNavigateAnchor,
+}: {
+  readonly entry: DocQuantityEntry;
+  readonly locale: Locale;
+  readonly activeAnchor: string | null;
+  readonly onNavigateAnchor: (id: string) => void;
+}) {
+  const dt = DOCS_I18N[locale];
+  const isPl = locale === 'pl';
+  const loc = (b: { readonly en: string; readonly pl: string }) => (isPl ? b.pl : b.en);
+
+  return (
+    <article
+      id={entry.id}
+      className={`docs-card docs-quantity-card${activeAnchor === entry.id ? ' docs-anchor-target' : ''}`}
+      data-testid={`docs-entry-${entry.id}`}
+    >
+      <div className="docs-card-header">
+        <div>
+          <div className="docs-entry-kicker">
+            <span className="docs-cat-tag">{dt.categoryLabels[entry.category]}</span>
+            <code className="docs-symbol-chip">{entry.symbol}</code>
+            {entry.displayOnlyOrUnwired && (
+              <span className="docs-badge docs-badge-unwired">
+                {dt.entryFields.displayOnlyBadge}
+              </span>
+            )}
+          </div>
+          <h4>{loc(entry.name)}</h4>
+          <p className="docs-card-summary">{loc(entry.meaning)}</p>
+        </div>
+        <div className="docs-badge-row">
+          <ProvenanceBadge status={entry.provenance} locale={locale} />
+          <VerificationBadge status={entry.verification} locale={locale} />
+          <AnchorPermalinkButton
+            anchorId={entry.id}
+            locale={locale}
+            onNavigateAnchor={onNavigateAnchor}
+          />
+        </div>
+      </div>
+
+      <dl className="docs-kv-grid">
+        <div>
+          <dt>{dt.entryFields.canonicalUnit}</dt>
+          <dd>
+            <code>{entry.canonicalUnit}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.displayUnits}</dt>
+          <dd>{entry.displayUnits}</dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.physicalBasis}</dt>
+          <dd>{loc(entry.physicalBasis)}</dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.nominalOrFormula}</dt>
+          <dd>{loc(entry.nominalOrFormula)}</dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.rangeOrDomain}</dt>
+          <dd>{loc(entry.rangeOrDomain)}</dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.effectiveVsNominal}</dt>
+          <dd>{loc(entry.effectiveVsNominal)}</dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.applicability}</dt>
+          <dd>
+            {entry.applicability.fidelities.join(' / ')} ·{' '}
+            {entry.applicability.topologies.join(' / ')} · {entry.applicability.modes.join(', ')}
+          </dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.uncertainty}</dt>
+          <dd>{loc(entry.uncertaintyOrSensitivity)}</dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.limitations}</dt>
+          <dd>{loc(entry.limitations)}</dd>
+        </div>
+        <div>
+          <dt>{dt.entryFields.sourceCode}</dt>
+          <dd>
+            <code>
+              {entry.sourceLocator.file} :: {entry.sourceLocator.symbol}
+            </code>
+          </dd>
+        </div>
+        {entry.citationIds.length > 0 && (
+          <div>
+            <dt>{dt.entryFields.citations}</dt>
+            <dd className="docs-inline-links">
+              {entry.citationIds.map((cid) => {
+                const cit = DOC_BIBLIOGRAPHY_BY_ID.get(cid);
+                return (
+                  <a
+                    key={cid}
+                    href={`#bib-${cid}`}
+                    onClick={() => onNavigateAnchor(`bib-${cid}`)}
+                  >
+                    {cit?.shortLabel ?? cid}
+                  </a>
+                );
+              })}
+            </dd>
+          </div>
+        )}
+        {entry.relatedDefectIssues && entry.relatedDefectIssues.length > 0 && (
+          <div>
+            <dt>{dt.entryFields.openDefects}</dt>
+            <dd className="docs-inline-links">
+              {entry.relatedDefectIssues.map((num) => (
+                <a
+                  key={num}
+                  href={`#defect-${num}`}
+                  onClick={() => onNavigateAnchor(`defect-${num}`)}
+                  className="docs-issue-chip"
+                >
+                  #{num}
+                </a>
+              ))}
+            </dd>
+          </div>
+        )}
+      </dl>
+    </article>
+  );
+}
+
+export function ScientificDocsPage({
+  locale,
+  onChangeLocale,
+  studioTheme,
+  onChangeTheme,
+  onBackToLab,
+  buildSha,
+  buildTime,
+}: ScientificDocsPageProps) {
+  const dt = DOCS_I18N[locale];
+  const isPl = locale === 'pl';
+  const loc = (b: { readonly en: string; readonly pl: string }) => (isPl ? b.pl : b.en);
+
+  const [searchInput, setSearchInput] = useState('');
+  const [provFilter, setProvFilter] = useState<DocProvenanceClass | 'all'>('all');
+  const [verifFilter, setVerifFilter] = useState<DocVerificationClass | 'all'>('all');
+  const [fidelityFilter, setFidelityFilter] = useState<ModelFidelity | 'all'>('all');
+  const [topologyFilter, setTopologyFilter] = useState<ReactorTopology | 'all'>('all');
+  const [tocOpen, setTocOpen] = useState(false);
+  const [activeAnchor, setActiveAnchor] = useState<string | null>(() =>
+    typeof window !== 'undefined' && window.location.hash.length > 1
+      ? decodeURIComponent(window.location.hash.slice(1))
+      : null
+  );
+
+  const workedBundle = useMemo(() => getLiveDocsWorkedBundle(), []);
+
+  const scrollToAnchor = useCallback((anchorId: string, immediate = false) => {
+    setActiveAnchor(anchorId);
+    setTocOpen(false);
+    if (typeof window === 'undefined') return;
+    const reducedMotion =
+      immediate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(anchorId);
+      if (target) {
+        target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncFromHash = (immediate: boolean) => {
+      const raw = window.location.hash.replace(/^#/, '');
+      if (!raw) return;
+      const decoded = decodeURIComponent(raw);
+      scrollToAnchor(decoded, immediate);
+    };
+    syncFromHash(true);
+    const onHashChange = () => syncFromHash(false);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [scrollToAnchor]);
+
+  const query = searchInput.trim().toLowerCase();
+  const hasActiveFilters =
+    query.length > 0 ||
+    provFilter !== 'all' ||
+    verifFilter !== 'all' ||
+    fidelityFilter !== 'all' ||
+    topologyFilter !== 'all';
+
+  const filteredEntries = useMemo(
+    () =>
+      ALL_DOC_QUANTITY_ENTRIES.filter((e) =>
+        entryMatchesFilters(e, query, provFilter, verifFilter, fidelityFilter, topologyFilter)
+      ),
+    [query, provFilter, verifFilter, fidelityFilter, topologyFilter]
+  );
+
+  const entriesBySection = useMemo(() => {
+    const map = new Map<DocSectionId, DocQuantityEntry[]>();
+    for (const s of SECTION_ORDER) map.set(s, []);
+    for (const e of filteredEntries) {
+      map.get(e.sectionId)?.push(e);
+    }
+    return map;
+  }, [filteredEntries]);
+
+  const filteredEquations = useMemo(
+    () =>
+      DOC_EQUATIONS.filter((eq) => {
+        if (provFilter !== 'all' && eq.provenance !== provFilter) return false;
+        if (verifFilter !== 'all' && eq.verification !== verifFilter) return false;
+        if (fidelityFilter !== 'all' && !eq.fidelities.includes(fidelityFilter)) return false;
+        if (topologyFilter !== 'all' && !eq.topologies.includes(topologyFilter)) return false;
+        if (!query) return true;
+        return [
+          eq.id,
+          eq.code,
+          eq.title.en,
+          eq.title.pl,
+          ...eq.formulaLines,
+          eq.derivationAndRationale.en,
+          eq.derivationAndRationale.pl,
+          eq.sourceLocator.file,
+          eq.sourceLocator.symbol,
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(query);
+      }),
+    [query, provFilter, verifFilter, fidelityFilter, topologyFilter]
+  );
+
+  const unverifiedOrConflictingBib = useMemo(
+    () =>
+      DOC_BIBLIOGRAPHY.filter(
+        (b) =>
+          b.verification === 'conflicting_evidence' ||
+          b.verification === 'not_checked_inaccessible'
+      ),
+    []
+  );
+
+  const resetFilters = () => {
+    setSearchInput('');
+    setProvFilter('all');
+    setVerifFilter('all');
+    setFidelityFilter('all');
+    setTopologyFilter('all');
+  };
+
+  return (
+    <div
+      className={`docs-page-shell theme-${studioTheme}`}
+      data-testid="scientific-docs-page"
+      data-locale={locale}
+    >
+      <a className="docs-skip-link" href="#docs-main-content">
+        {dt.skipToContent}
+      </a>
+
+      {/* Sticky Top Documentation Header */}
+      <header className="docs-topbar" data-testid="docs-topbar">
+        <div className="docs-topbar-left">
+          <button
+            type="button"
+            className="docs-back-btn"
+            data-testid="docs-back-to-lab"
+            aria-label={dt.backToLabAria}
+            onClick={onBackToLab}
+          >
+            {dt.backToLab}
+          </button>
+          <div className="docs-brand-title">
+            <strong>MFC Lab</strong>
+            <span>{dt.pageTitle}</span>
+          </div>
+        </div>
+
+        <div className="docs-topbar-actions">
+          <button
+            type="button"
+            className="docs-toc-toggle"
+            data-testid="docs-mobile-toc-toggle"
+            aria-expanded={tocOpen}
+            aria-controls="docs-toc-nav"
+            onClick={() => setTocOpen((v) => !v)}
+          >
+            {tocOpen ? dt.tocMobileToggleClose : dt.tocMobileToggleOpen}
+          </button>
+
+          <div
+            className="segmented docs-theme-seg"
+            role="group"
+            aria-label={isPl ? 'Motyw strony' : 'Color theme'}
+          >
+            <button
+              type="button"
+              className={studioTheme === 'light' ? 'active' : ''}
+              aria-pressed={studioTheme === 'light'}
+              aria-label={isPl ? 'Jasne studio' : 'Light Studio'}
+              onClick={() => onChangeTheme('light')}
+            >
+              ☀
+            </button>
+            <button
+              type="button"
+              className={studioTheme === 'dark' ? 'active' : ''}
+              aria-pressed={studioTheme === 'dark'}
+              aria-label={isPl ? 'Ciemny grafit' : 'Dark Graphite'}
+              onClick={() => onChangeTheme('dark')}
+            >
+              ☾
+            </button>
+          </div>
+
+          <div
+            className="segmented docs-lang-seg"
+            role="group"
+            aria-label={isPl ? 'Język dokumentacji' : 'Documentation language'}
+          >
+            <button
+              type="button"
+              data-testid="docs-lang-pl"
+              className={locale === 'pl' ? 'active' : ''}
+              aria-pressed={locale === 'pl'}
+              onClick={() => onChangeLocale('pl')}
+            >
+              PL
+            </button>
+            <button
+              type="button"
+              data-testid="docs-lang-en"
+              className={locale === 'en' ? 'active' : ''}
+              aria-pressed={locale === 'en'}
+              onClick={() => onChangeLocale('en')}
+            >
+              EN
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className="docs-print-btn"
+            data-testid="docs-print-btn"
+            onClick={() => window.print()}
+          >
+            {dt.printButton}
+          </button>
+        </div>
+      </header>
+
+      <div className="docs-layout">
+        {/* Sticky Desktop / Collapsible Mobile Contents Navigation */}
+        <nav
+          id="docs-toc-nav"
+          className={`docs-toc${tocOpen ? ' is-open' : ''}`}
+          aria-label={dt.tocTitle}
+          data-testid="docs-toc"
+        >
+          <div className="docs-toc-heading">{dt.tocTitle}</div>
+          <ol className="docs-toc-list">
+            {SECTION_ORDER.map((secId) => (
+              <li key={secId}>
+                <a
+                  href={`#${secId}`}
+                  className={activeAnchor === secId ? 'active' : undefined}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    const url = new URL(window.location.href);
+                    url.searchParams.set('mode', 'docs');
+                    url.hash = secId;
+                    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+                    scrollToAnchor(secId);
+                  }}
+                >
+                  {dt.sections[secId].shortTitle}
+                </a>
+              </li>
+            ))}
+          </ol>
+        </nav>
+
+        {/* Main Documentation Article */}
+        <main id="docs-main-content" className="docs-main" tabIndex={-1}>
+          {/* Hero + Honesty Banner + Search & Filters */}
+          <section className="docs-hero" aria-labelledby="docs-page-h1">
+            <h1 id="docs-page-h1">{dt.pageTitle}</h1>
+            <p className="docs-hero-subtitle">{dt.pageSubtitle}</p>
+
+            <div className="docs-honesty-banner" role="note" data-testid="docs-honesty-banner">
+              <strong>{dt.honestyBannerTitle}</strong>
+              <p>{dt.honestyBannerBody}</p>
+            </div>
+
+            <div className="docs-filter-bar" role="search" data-testid="docs-filter-bar">
+              <label className="docs-search-wrap">
+                <span className="sr-only">{dt.searchAriaLabel}</span>
+                <input
+                  type="search"
+                  data-testid="docs-search-input"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder={dt.searchPlaceholder}
+                  aria-label={dt.searchAriaLabel}
+                />
+              </label>
+
+              <div className="docs-filter-selects">
+                <label>
+                  <span>{dt.filterProvenanceLabel}</span>
+                  <select
+                    data-testid="docs-filter-provenance"
+                    value={provFilter}
+                    onChange={(e) => setProvFilter(e.target.value as DocProvenanceClass | 'all')}
+                  >
+                    <option value="all">{dt.filterAllOption}</option>
+                    {PROVENANCE_CLASSES.map((c) => (
+                      <option key={c} value={c}>
+                        {dt.provenanceLabels[c]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>{dt.filterVerificationLabel}</span>
+                  <select
+                    data-testid="docs-filter-verification"
+                    value={verifFilter}
+                    onChange={(e) => setVerifFilter(e.target.value as DocVerificationClass | 'all')}
+                  >
+                    <option value="all">{dt.filterAllOption}</option>
+                    {VERIFICATION_CLASSES.map((c) => (
+                      <option key={c} value={c}>
+                        {dt.verificationLabels[c]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>{dt.filterFidelityLabel}</span>
+                  <select
+                    data-testid="docs-filter-fidelity"
+                    value={fidelityFilter}
+                    onChange={(e) => setFidelityFilter(e.target.value as ModelFidelity | 'all')}
+                  >
+                    <option value="all">{dt.filterAllOption}</option>
+                    <option value="L0">L0</option>
+                    <option value="L1">L1</option>
+                    <option value="L2">L2</option>
+                  </select>
+                </label>
+
+                <label>
+                  <span>{dt.filterTopologyLabel}</span>
+                  <select
+                    data-testid="docs-filter-topology"
+                    value={topologyFilter}
+                    onChange={(e) => setTopologyFilter(e.target.value as ReactorTopology | 'all')}
+                  >
+                    <option value="all">{dt.filterAllOption}</option>
+                    <option value="air-cathode-mfc">Air-Cathode MFC</option>
+                    <option value="dual-chamber-hcell">Dual-Chamber H-Cell</option>
+                  </select>
+                </label>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="docs-reset-btn"
+                    data-testid="docs-reset-filters"
+                    onClick={resetFilters}
+                  >
+                    {dt.clearFilters}
+                  </button>
+                )}
+              </div>
+
+              <div className="docs-match-summary" data-testid="docs-match-count">
+                {dt.matchCountLabel
+                  .replace('{shown}', String(filteredEntries.length))
+                  .replace('{total}', String(ALL_DOC_QUANTITY_ENTRIES.length))}
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 1: OVERVIEW, IDENTITY & EPISTEMIC STATUS */}
+          <section
+            id="sec-overview"
+            className={`docs-section${activeAnchor === 'sec-overview' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-overview'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-overview"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-card">
+              <h3>{dt.identityHeading}</h3>
+              <dl className="docs-identity-grid" data-testid="docs-identity-grid">
+                <div>
+                  <dt>{dt.identityLabels.appVersion}</dt>
+                  <dd><code>{APP_PACKAGE_VERSION}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.buildSha}</dt>
+                  <dd title={buildTime || undefined}><code>{buildSha}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.modelVersion}</dt>
+                  <dd><code>{CURRENT_MODEL_VERSION}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.solverVersion}</dt>
+                  <dd><code>{CURRENT_SOLVER_VERSION}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.schemaVersion}</dt>
+                  <dd><code>{CURRENT_SCHEMA_VERSION}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.protocolVersion}</dt>
+                  <dd><code>{PROTOCOL_MANIFEST_SCHEMA_VERSION}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.catalogSchema}</dt>
+                  <dd><code>{CATALOG_SCHEMA_VERSION}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.customMaterialSchema}</dt>
+                  <dd><code>{CUSTOM_MATERIAL_SCHEMA_VERSION}</code></dd>
+                </div>
+                <div>
+                  <dt>{dt.identityLabels.coverageCount}</dt>
+                  <dd><strong>{DOC_COVERAGE_MANIFEST.length}</strong></dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="docs-card">
+              <h3>{dt.statusLegendTitle}</h3>
+              <div className="docs-legend-columns">
+                <div>
+                  <h4>{dt.provenanceAxisTitle}</h4>
+                  <ul className="docs-legend-list">
+                    {PROVENANCE_CLASSES.map((c) => (
+                      <li key={c}>
+                        <ProvenanceBadge status={c} locale={locale} />
+                        <span>{dt.provenanceDescriptions[c]}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <h4>{dt.verificationAxisTitle}</h4>
+                  <ul className="docs-legend-list">
+                    {VERIFICATION_CLASSES.map((c) => (
+                      <li key={c}>
+                        <VerificationBadge status={c} locale={locale} />
+                        <span>{dt.verificationDescriptions[c]}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 2: TOPOLOGIES, FIDELITY LADDER & WORKFLOW MODES */}
+          <section
+            id="sec-modes-topologies"
+            className={`docs-section${activeAnchor === 'sec-modes-topologies' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-modes-topologies'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-modes-topologies"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-table-wrap" tabIndex={0}>
+              <table className="docs-table">
+                <caption>
+                  {isPl
+                    ? 'Porównanie trzech poziomów modelu MFC Lab (L0, L1, L2) — zakres fizyki i ograniczenia.'
+                    : 'Comparison of the three MFC Lab model fidelity levels (L0, L1, L2) — active physics and scope.'}
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">{isPl ? 'Poziom modelu' : 'Model level'}</th>
+                    <th scope="col">{isPl ? 'Elektrochemia i Nernst' : 'Electrochemistry & Nernst'}</th>
+                    <th scope="col">{isPl ? 'Biologia i 3-ścieżkowy ChZT' : 'Biology & 3-pathway COD'}</th>
+                    <th scope="col">{isPl ? 'Grubość anody L_a' : 'Anode thickness L_a'}</th>
+                    <th scope="col">{isPl ? 'Pola przestrzenne' : 'Spatial fields'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>L0</strong></td>
+                    <td>{isPl ? 'Wyłączone (ręczne E_oc, R_int)' : 'Disabled (manual E_oc, R_int)'}</td>
+                    <td>{isPl ? 'Wyłączone (brak sprzężenia)' : 'Disabled (uncoupled)'}</td>
+                    <td>{isPl ? 'Nieaktywne' : 'Inactive'}</td>
+                    <td><code>null</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>L1</strong></td>
+                    <td>{isPl ? 'Nernst + niesym. BV + GDL 2-strefowy + R_ohmic' : 'Nernst + asym. BV + two-film GDL + R_ohmic'}</td>
+                    <td>{isPl ? 'Aktywne (4 stany biofilmu, RK4)' : 'Active (4-state biofilm, RK4)'}</td>
+                    <td>{isPl ? 'Tylko geometria (V_liq, d_ac)' : 'Geometry only (V_liq, d_ac)'}</td>
+                    <td><code>null</code> ({isPl ? 'brak zmyślonych pól' : 'no fabricated fields'})</td>
+                  </tr>
+                  <tr>
+                    <td><strong>L2</strong></td>
+                    <td>{isPl ? 'Jak L1 + 1D FVM anody (N = 40)' : 'As L1 + 1D porous-anode FVM (N = 40)'}</td>
+                    <td>{isPl ? 'Aktywne (masa biofilmu zachowana, RK2)' : 'Active (biofilm mass conserved, RK2)'}</td>
+                    <td>{isPl ? 'Pełne sprzężenie PDE (S, O₂, φ_s, φ_l)' : 'Fully coupled PDEs (S, O₂, φ_s, φ_l)'}</td>
+                    <td><code>L2SpatialProfile</code> (N = 40)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div className="docs-two-col">
+              <div className="docs-card">
+                <h3>{isPl ? 'Pasmo 1 (Referencja) vs Pasmo 2 (Eksperyment w czasie)' : 'Band 1 (Live Reference) vs Band 2 (Time Experiment)'}</h3>
+                <ul className="docs-bullet-list">
+                  <li>
+                    {isPl
+                      ? 'Pasmo 1 — Stan referencyjny rozwiniętego biofilmu (~65 µm, aklimatyzacja 100%, bieżące S = initialCodKgPerM3): natychmiastowa reakcja na zmianę parametrów bez naciskania Start. Jawnie NIE jest obliczonym stanem ustalonym.'
+                      : 'Band 1 — Developed-biofilm reference state (~65 µm, 100% acclimation, S = initialCodKgPerM3): immediate live response without pressing Play. Explicitly NOT a computed steady state.'}
+                  </li>
+                  <li>
+                    {isPl
+                      ? `Pasmo 2 — Oddzielny eksperyment czasowy (7, 14, 30, 60 dni) na migawce konfiguracji: profile startowe fresh (aklim. ${formatFixedLocale(INOCULUM_STARTUP_PROFILES.fresh.acclimationFraction * 100, 0, locale)}%), partial (${formatFixedLocale(INOCULUM_STARTUP_PROFILES.partial.acclimationFraction * 100, 0, locale)}%), mature (${formatFixedLocale(INOCULUM_STARTUP_PROFILES.mature.acclimationFraction * 100, 0, locale)}%). Nigdy nie zmienia wstecznie Pasma 1.`
+                      : `Band 2 — Separate time-dependent experiment (7, 14, 30, 60 days) from a config snapshot: inoculum profiles fresh (${formatFixedLocale(INOCULUM_STARTUP_PROFILES.fresh.acclimationFraction * 100, 0, locale)}% accl.), partial (${formatFixedLocale(INOCULUM_STARTUP_PROFILES.partial.acclimationFraction * 100, 0, locale)}%), mature (${formatFixedLocale(INOCULUM_STARTUP_PROFILES.mature.acclimationFraction * 100, 0, locale)}%). Strictly independent of Band 1.`}
+                  </li>
+                  <li>
+                    {isPl
+                      ? `Presety topologii: Katoda powietrzna (${AIR_CATHODE_MFC_PRESET.anodeMaterialId}, ${AIR_CATHODE_MFC_PRESET.membraneMaterialId}, ${AIR_CATHODE_MFC_PRESET.externalResistanceOhm} Ω) oraz H-Cell (${DUAL_CHAMBER_HCELL_PRESET.anodeMaterialId}, ${DUAL_CHAMBER_HCELL_PRESET.membraneMaterialId}, ${DUAL_CHAMBER_HCELL_PRESET.externalResistanceOhm} Ω).`
+                      : `Topology presets: Air-Cathode (${AIR_CATHODE_MFC_PRESET.anodeMaterialId}, ${AIR_CATHODE_MFC_PRESET.membraneMaterialId}, ${AIR_CATHODE_MFC_PRESET.externalResistanceOhm} Ω) and H-Cell (${DUAL_CHAMBER_HCELL_PRESET.anodeMaterialId}, ${DUAL_CHAMBER_HCELL_PRESET.membraneMaterialId}, ${DUAL_CHAMBER_HCELL_PRESET.externalResistanceOhm} Ω).`}
+                  </li>
+                </ul>
+              </div>
+
+              <div className="docs-card">
+                <h3>{isPl ? 'Scenariusze edukacyjne (EXPLORE_SCENARIOS)' : 'Explore Guided Scenarios (EXPLORE_SCENARIOS)'}</h3>
+                <ul className="docs-bullet-list">
+                  {EXPLORE_SCENARIOS.map((sc) => (
+                    <li key={sc.id}>
+                      <code>{sc.id}</code> — {isPl ? 'cel:' : 'target:'}{' '}
+                      <strong>{sc.targetBand}</strong>
+                      {sc.initialCondition ? ` · ${sc.initialCondition}` : ''}
+                      {sc.durationDays ? ` · ${sc.durationDays} d` : ''} ·{' '}
+                      <code>R_ext = {sc.configOverrides.externalResistanceOhm ?? '—'} Ω</code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 3: PHYSICAL CONSTANTS & THERMODYNAMICS */}
+          <section
+            id="sec-constants-thermo"
+            className={`docs-section${activeAnchor === 'sec-constants-thermo' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-constants-thermo'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-constants-thermo"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-card">
+              <h3>{isPl ? 'Konwersje jednostek kanonicznych SI (UnitConversions)' : 'Canonical SI Unit Conversions (UnitConversions)'}</h3>
+              <p className="docs-lead-note">
+                {isPl
+                  ? 'Jądro symulacji przechowuje wyłącznie jednostki SI (kg, m, s, K, mol, A, V, Ω, J, W). Parser CSV eksperymentów ściśle rozróżnia wielkość liter przedrostków SI (mV ≠ MV, mA ≠ MA, mW ≠ MW, mS ≠ MS, µm ≠ mm) i odrzuca niejednoznaczne zapisy.'
+                  : 'The simulation kernel stores strictly SI units (kg, m, s, K, mol, A, V, Ω, J, W). The experimental CSV importer enforces case-sensitive SI prefixes (mV ≠ MV, mA ≠ MA, mW ≠ MW, mS ≠ MS, µm ≠ mm) and rejects ambiguous strings.'}
+              </p>
+              <div className="docs-formula-block">
+                <code>1 kg COD/m³ = 1000 mg/L · 1 S/m = 10 mS/cm · 1 Ω·cm² = 10⁻⁴ Ω·m² · 1 cm² = 10⁻⁴ m² · 1 mL = 10⁻⁶ m³ · 1 W/m² = 1000 mW/m² · T[K] = T[°C] + 273.15</code>
+              </div>
+            </div>
+
+            <div className="docs-entries-stack">
+              {(entriesBySection.get('sec-constants-thermo') ?? []).map((entry) => (
+                <QuantityCard
+                  key={entry.id}
+                  entry={entry}
+                  locale={locale}
+                  activeAnchor={activeAnchor}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* SECTION 4: CONTROLS, CONFIG SCHEMA & RESEARCH OVERRIDES */}
+          <section
+            id="sec-parameters-controls"
+            className={`docs-section${activeAnchor === 'sec-parameters-controls' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-parameters-controls'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-parameters-controls"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-entries-stack">
+              {(entriesBySection.get('sec-parameters-controls') ?? []).map((entry) => (
+                <QuantityCard
+                  key={entry.id}
+                  entry={entry}
+                  locale={locale}
+                  activeAnchor={activeAnchor}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* SECTION 5: GOVERNING EQUATIONS, NUMERICAL SOLVERS & WORKED EXAMPLES */}
+          <section
+            id="sec-equations-numerical"
+            className={`docs-section${activeAnchor === 'sec-equations-numerical' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-equations-numerical'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-equations-numerical"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-entries-stack">
+              {filteredEquations.map((eq) => (
+                <article
+                  key={eq.id}
+                  id={eq.id}
+                  className={`docs-card docs-equation-card${activeAnchor === eq.id ? ' docs-anchor-target' : ''}`}
+                  data-testid={`docs-eq-${eq.id}`}
+                >
+                  <div className="docs-card-header">
+                    <div>
+                      <div className="docs-entry-kicker">
+                        <span className="docs-cat-tag">{eq.code}</span>
+                        <code className="docs-symbol-chip">{eq.fidelities.join(' / ')}</code>
+                      </div>
+                      <h3>{loc(eq.title)}</h3>
+                    </div>
+                    <div className="docs-badge-row">
+                      <ProvenanceBadge status={eq.provenance} locale={locale} />
+                      <VerificationBadge status={eq.verification} locale={locale} />
+                      <AnchorPermalinkButton
+                        anchorId={eq.id}
+                        locale={locale}
+                        onNavigateAnchor={scrollToAnchor}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="docs-formula-block" aria-label={dt.equationFields.formula}>
+                    {eq.formulaLines.map((line, i) => (
+                      <div key={i} className="docs-formula-line">
+                        <code>{line}</code>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="docs-table-wrap" tabIndex={0}>
+                    <table className="docs-table docs-table-compact">
+                      <thead>
+                        <tr>
+                          <th scope="col">{dt.entryFields.symbol}</th>
+                          <th scope="col">{dt.entryFields.canonicalUnit}</th>
+                          <th scope="col">{dt.equationFields.symbols}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {eq.symbolDefinitions.map((sd) => (
+                          <tr key={sd.symbol}>
+                            <td><code>{sd.symbol}</code></td>
+                            <td><code>{sd.unit}</code></td>
+                            <td>{loc(sd.meaning)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <dl className="docs-kv-grid">
+                    <div>
+                      <dt>{dt.equationFields.derivation}</dt>
+                      <dd>{loc(eq.derivationAndRationale)}</dd>
+                    </div>
+                    <div>
+                      <dt>{dt.equationFields.signConvention}</dt>
+                      <dd>{loc(eq.signConvention)}</dd>
+                    </div>
+                    <div>
+                      <dt>{dt.equationFields.numericalMethod}</dt>
+                      <dd>{loc(eq.numericalMethod)}</dd>
+                    </div>
+                    <div>
+                      <dt>{dt.equationFields.boundaryConditions}</dt>
+                      <dd>{loc(eq.boundaryAndInitialConditions)}</dd>
+                    </div>
+                    <div>
+                      <dt>{dt.equationFields.limitations}</dt>
+                      <dd>{loc(eq.limitations)}</dd>
+                    </div>
+                    <div>
+                      <dt>{dt.entryFields.sourceCode}</dt>
+                      <dd>
+                        <code>
+                          {eq.sourceLocator.file} :: {eq.sourceLocator.symbol}
+                        </code>
+                      </dd>
+                    </div>
+                    {eq.citationIds.length > 0 && (
+                      <div>
+                        <dt>{dt.entryFields.citations}</dt>
+                        <dd className="docs-inline-links">
+                          {eq.citationIds.map((cid) => (
+                            <a
+                              key={cid}
+                              href={`#bib-${cid}`}
+                              onClick={() => scrollToAnchor(`bib-${cid}`)}
+                            >
+                              {DOC_BIBLIOGRAPHY_BY_ID.get(cid)?.shortLabel ?? cid}
+                            </a>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                    {eq.relatedDefectIssues && eq.relatedDefectIssues.length > 0 && (
+                      <div>
+                        <dt>{dt.entryFields.openDefects}</dt>
+                        <dd className="docs-inline-links">
+                          {eq.relatedDefectIssues.map((num) => (
+                            <a
+                              key={num}
+                              href={`#defect-${num}`}
+                              onClick={() => scrollToAnchor(`defect-${num}`)}
+                              className="docs-issue-chip"
+                            >
+                              #{num}
+                            </a>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                </article>
+              ))}
+            </div>
+
+            <DocsWorkedExamplesSection
+              bundle={workedBundle}
+              locale={locale}
+              activeAnchor={activeAnchor}
+              onNavigateAnchor={scrollToAnchor}
+            />
+          </section>
+
+          {/* SECTION 6: STATE VARIABLES, OUTPUTS & DIAGNOSTICS */}
+          <section
+            id="sec-outputs-states"
+            className={`docs-section${activeAnchor === 'sec-outputs-states' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-outputs-states'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-outputs-states"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-entries-stack">
+              {(entriesBySection.get('sec-outputs-states') ?? []).map((entry) => (
+                <QuantityCard
+                  key={entry.id}
+                  entry={entry}
+                  locale={locale}
+                  activeAnchor={activeAnchor}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* SECTION 7: COMPLETE TYPED CATALOG AUDIT */}
+          <section
+            id="sec-catalogs"
+            className={`docs-section${activeAnchor === 'sec-catalogs' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-catalogs'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-catalogs"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <DocsCatalogSection
+              locale={locale}
+              searchQuery={searchInput}
+              activeAnchor={activeAnchor}
+              onNavigateAnchor={scrollToAnchor}
+            />
+          </section>
+
+          {/* SECTION 8: VISUALS, WORKERS, EXPORTS & EXCLUSIONS */}
+          <section
+            id="sec-visuals-exports"
+            className={`docs-section${activeAnchor === 'sec-visuals-exports' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-visuals-exports'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-visuals-exports"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-entries-stack">
+              {(entriesBySection.get('sec-visuals-exports') ?? []).map((entry) => (
+                <QuantityCard
+                  key={entry.id}
+                  entry={entry}
+                  locale={locale}
+                  activeAnchor={activeAnchor}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              ))}
+            </div>
+
+            <div className="docs-card">
+              <h3>{dt.visualsExports.excludedTitle}</h3>
+              <ul className="docs-bullet-list">
+                {DOC_EXCLUDED_UI_ITEMS.map((item) => (
+                  <li key={item.id}>
+                    <strong>{loc(item.name)}:</strong> {loc(item.rationale)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+
+          {/* SECTION 9: LIMITATIONS, BENCHMARKS, DEFECTS & VALIDATION GUIDE */}
+          <section
+            id="sec-validation-defects"
+            className={`docs-section${activeAnchor === 'sec-validation-defects' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-validation-defects'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-validation-defects"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <DocsBenchmarkComparisonTable
+              bundle={workedBundle}
+              locale={locale}
+              activeAnchor={activeAnchor}
+              onNavigateAnchor={scrollToAnchor}
+            />
+
+            <div className="docs-subsection" id="open-defects-ledger">
+              <div className="docs-subheading-row">
+                <h3>{dt.validationDefects.defectsTitle}</h3>
+                <AnchorPermalinkButton
+                  anchorId="open-defects-ledger"
+                  locale={locale}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              </div>
+
+              <div className="docs-defects-grid">
+                {DOC_DEFECTS.map((def) => {
+                  const anchorId = `defect-${def.issueNumber}`;
+                  return (
+                    <article
+                      key={def.issueNumber}
+                      id={anchorId}
+                      className={`docs-card docs-defect-card docs-sev-${def.severity}${activeAnchor === anchorId ? ' docs-anchor-target' : ''}`}
+                    >
+                      <div className="docs-card-header">
+                        <div>
+                          <div className="docs-entry-kicker">
+                            <a
+                              href={`${GITHUB_REPO_ISSUES_URL}/${def.issueNumber}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="docs-issue-chip"
+                            >
+                              Issue #{def.issueNumber}
+                            </a>
+                            <span className="docs-cat-tag">{def.category}</span>
+                          </div>
+                          <h4>{loc(def.title)}</h4>
+                        </div>
+                        <AnchorPermalinkButton
+                          anchorId={anchorId}
+                          locale={locale}
+                          onNavigateAnchor={scrollToAnchor}
+                        />
+                      </div>
+                      <p>{loc(def.statusNote)}</p>
+                      <div className="docs-defect-meta">
+                        <code>{def.fileLocators.join(' · ')}</code>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="docs-subsection" id="validation-protocols">
+              <div className="docs-subheading-row">
+                <h3>{dt.validationDefects.protocolsTitle}</h3>
+                <AnchorPermalinkButton
+                  anchorId="validation-protocols"
+                  locale={locale}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              </div>
+
+              <div className="docs-entries-stack">
+                {DOC_VALIDATION_PROTOCOLS.map((proto) => (
+                  <article
+                    key={proto.id}
+                    id={proto.id}
+                    className={`docs-card${activeAnchor === proto.id ? ' docs-anchor-target' : ''}`}
+                  >
+                    <div className="docs-card-header">
+                      <div>
+                        <h4>{loc(proto.title)}</h4>
+                        <p className="docs-card-summary">{loc(proto.objective)}</p>
+                      </div>
+                      <AnchorPermalinkButton
+                        anchorId={proto.id}
+                        locale={locale}
+                        onNavigateAnchor={scrollToAnchor}
+                      />
+                    </div>
+                    <dl className="docs-kv-grid">
+                      <div>
+                        <dt>{dt.validationDefects.controlledVarsLabel}</dt>
+                        <dd>{loc(proto.controlledVariables)}</dd>
+                      </div>
+                      <div>
+                        <dt>{dt.validationDefects.observablesLabel}</dt>
+                        <dd>{loc(proto.observablesAndUnits)}</dd>
+                      </div>
+                      <div>
+                        <dt>{dt.validationDefects.criteriaLabel}</dt>
+                        <dd>{loc(proto.acceptanceCriteria)}</dd>
+                      </div>
+                      <div>
+                        <dt>{dt.validationDefects.missingEvidenceLabel}</dt>
+                        <dd>{loc(proto.missingEvidence)}</dd>
+                      </div>
+                    </dl>
+                  </article>
+                ))}
+              </div>
+            </div>
+
+            <div className="docs-inline-alert docs-alert-info" role="note">
+              <strong>{dt.validationDefects.selfReviewDisclosureTitle}:</strong>{' '}
+              {dt.validationDefects.selfReviewDisclosureBody}
+            </div>
+          </section>
+
+          {/* SECTION 10: GLOSSARY & AUDITABLE BIBLIOGRAPHY */}
+          <section
+            id="sec-glossary-bibliography"
+            className={`docs-section${activeAnchor === 'sec-glossary-bibliography' ? ' docs-anchor-target' : ''}`}
+          >
+            <div className="docs-section-header">
+              <h2>{dt.sections['sec-glossary-bibliography'].title}</h2>
+              <AnchorPermalinkButton
+                anchorId="sec-glossary-bibliography"
+                locale={locale}
+                onNavigateAnchor={scrollToAnchor}
+              />
+            </div>
+
+            <div className="docs-subsection" id="docs-glossary">
+              <div className="docs-subheading-row">
+                <h3>{dt.glossaryBib.glossaryTitle}</h3>
+                <AnchorPermalinkButton
+                  anchorId="docs-glossary"
+                  locale={locale}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              </div>
+
+              <div className="docs-glossary-grid">
+                {DOC_GLOSSARY.map((term) => (
+                  <article
+                    key={term.id}
+                    id={term.id}
+                    className={`docs-card docs-glossary-card${activeAnchor === term.id ? ' docs-anchor-target' : ''}`}
+                  >
+                    <div className="docs-card-header">
+                      <div>
+                        <h4>{loc(term.term)}</h4>
+                        {term.symbol && <code className="docs-symbol-chip">{term.symbol}</code>}
+                      </div>
+                      <AnchorPermalinkButton
+                        anchorId={term.id}
+                        locale={locale}
+                        onNavigateAnchor={scrollToAnchor}
+                      />
+                    </div>
+                    <p>{loc(term.definition)}</p>
+                  </article>
+                ))}
+              </div>
+            </div>
+
+            <div className="docs-subsection" id="docs-upstream-catalogs">
+              <div className="docs-subheading-row">
+                <h3>{dt.glossaryBib.upstreamCatalogsTitle}</h3>
+                <AnchorPermalinkButton
+                  anchorId="docs-upstream-catalogs"
+                  locale={locale}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              </div>
+              <div className="docs-table-wrap" tabIndex={0}>
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Repository</th>
+                      <th scope="col">Pinned Commit</th>
+                      <th scope="col">{dt.glossaryBib.licenseLabel}</th>
+                      <th scope="col">{isPl ? 'Rola w MFC Lab' : 'Role in MFC Lab'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {UPSTREAM_CATALOG_RECORDS.map((u) => (
+                      <tr key={u.id}>
+                        <td><code>{u.repo}</code></td>
+                        <td><code>{u.commit.slice(0, 12)}</code></td>
+                        <td>{u.license}</td>
+                        <td>{isPl ? u.rolePl : u.roleEn}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="docs-subsection" id="docs-unverified-sources">
+              <div className="docs-subheading-row">
+                <h3>{dt.glossaryBib.unverifiedSectionTitle}</h3>
+                <AnchorPermalinkButton
+                  anchorId="docs-unverified-sources"
+                  locale={locale}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              </div>
+              <p className="docs-lead-note">{dt.glossaryBib.unverifiedSectionIntro}</p>
+              <ul className="docs-unverified-list">
+                {unverifiedOrConflictingBib.map((cit) => (
+                  <li key={cit.id}>
+                    <a
+                      href={`#bib-${cit.id}`}
+                      onClick={() => scrollToAnchor(`bib-${cit.id}`)}
+                    >
+                      <strong>{cit.shortLabel}</strong>
+                    </a>{' '}
+                    <VerificationBadge status={cit.verification} locale={locale} /> —{' '}
+                    {loc(cit.verificationNote)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="docs-subsection" id="docs-bibliography">
+              <div className="docs-subheading-row">
+                <h3>
+                  {dt.glossaryBib.bibliographyTitle} ({DOC_BIBLIOGRAPHY.length})
+                </h3>
+                <AnchorPermalinkButton
+                  anchorId="docs-bibliography"
+                  locale={locale}
+                  onNavigateAnchor={scrollToAnchor}
+                />
+              </div>
+
+              <div className="docs-entries-stack">
+                {DOC_BIBLIOGRAPHY.map((cit) => {
+                  const anchorId = `bib-${cit.id}`;
+                  return (
+                    <article
+                      key={cit.id}
+                      id={anchorId}
+                      className={`docs-card docs-bib-card${activeAnchor === anchorId ? ' docs-anchor-target' : ''}`}
+                    >
+                      <div className="docs-card-header">
+                        <div>
+                          <h4>{cit.shortLabel}</h4>
+                          <p className="docs-bib-citation">
+                            {cit.authors} ({cit.year}). <em>{cit.title}</em>. {cit.venue}.{' '}
+                            {cit.url && (
+                              <a href={cit.url} target="_blank" rel="noopener noreferrer">
+                                {cit.doi ? `https://doi.org/${cit.doi}` : cit.url}
+                              </a>
+                            )}
+                          </p>
+                        </div>
+                        <div className="docs-badge-row">
+                          <span className="docs-cat-tag">{cit.citationKind}</span>
+                          <VerificationBadge status={cit.verification} locale={locale} />
+                          <AnchorPermalinkButton
+                            anchorId={anchorId}
+                            locale={locale}
+                            onNavigateAnchor={scrollToAnchor}
+                          />
+                        </div>
+                      </div>
+
+                      <dl className="docs-kv-grid">
+                        <div>
+                          <dt>{dt.glossaryBib.locatorLabel}</dt>
+                          <dd>{loc(cit.locator)}</dd>
+                        </div>
+                        <div>
+                          <dt>{dt.glossaryBib.conditionsLabel}</dt>
+                          <dd>{loc(cit.originalUnitsAndConditions)}</dd>
+                        </div>
+                        <div>
+                          <dt>{dt.glossaryBib.conversionLabel}</dt>
+                          <dd>{loc(cit.conversionOrDerivation)}</dd>
+                        </div>
+                        <div>
+                          <dt>{dt.glossaryBib.licenseLabel}</dt>
+                          <dd>{cit.license}</dd>
+                        </div>
+                        <div>
+                          <dt>{dt.glossaryBib.verificationNoteLabel}</dt>
+                          <dd>{loc(cit.verificationNote)}</dd>
+                        </div>
+                      </dl>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {hasActiveFilters && filteredEntries.length === 0 && filteredEquations.length === 0 && (
+            <div className="docs-empty-state" role="status">
+              <p>{dt.noMatchesText}</p>
+              <button type="button" className="docs-reset-btn" onClick={resetFilters}>
+                {dt.clearFilters}
+              </button>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

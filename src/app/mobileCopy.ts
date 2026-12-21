@@ -3,6 +3,8 @@ import type { ReactorTopology } from '../simulation/types.ts';
 
 export interface MobileCopyDictionary {
   readonly showcasePill: string;
+  readonly docsPill: string;
+  readonly docsPillAria: string;
   readonly mobileTools: string;
   readonly topologyCompact: Readonly<Record<ReactorTopology, string>>;
   readonly mobileTabs: {
@@ -28,6 +30,7 @@ export interface MobileCopyDictionary {
   readonly loading: {
     readonly experimentBand: string;
     readonly showcaseMode: string;
+    readonly docsMode: string;
   };
   readonly exploreAnalogies: {
     readonly low: string;
@@ -79,6 +82,8 @@ export interface MobileCopyDictionary {
 export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
   en: {
     showcasePill: 'Showcase',
+    docsPill: 'Docs',
+    docsPillAria: 'Open public scientific documentation reference',
     mobileTools: 'Tools',
     topologyCompact: {
       'air-cathode-mfc': 'Air-Cathode',
@@ -107,6 +112,7 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
     loading: {
       experimentBand: 'Loading time-dependent experiment workbench…',
       showcaseMode: 'Loading presentation showcase…',
+      docsMode: 'Loading scientific reference documentation…',
     },
     exploreAnalogies: {
       low: 'Micro environmental sensor scale',
@@ -160,6 +166,8 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
   },
   pl: {
     showcasePill: 'Pokaz',
+    docsPill: 'Dokumentacja',
+    docsPillAria: 'Otwórz publiczną dokumentację naukową MFC Lab',
     mobileTools: 'Narzędzia',
     topologyCompact: {
       'air-cathode-mfc': 'Katoda pow.',
@@ -188,6 +196,7 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
     loading: {
       experimentBand: 'Wczytywanie modułu eksperymentu w czasie…',
       showcaseMode: 'Wczytywanie trybu pokazu…',
+      docsMode: 'Wczytywanie dokumentacji naukowej…',
     },
     exploreAnalogies: {
       low: 'Skala mikro-czujnika środowiskowego',
