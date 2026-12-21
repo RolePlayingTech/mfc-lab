@@ -18,7 +18,7 @@
  *      and 2D fallback toggle.
  *
  * Usage:
- *   node scripts/smoke-static.mjs [--dir dist] [--base /] [--browser]
+ *   node scripts/smoke-static.mjs [--dir dist] [--base /] [--browser] [--require-docs]
  */
 
 import assert from 'node:assert/strict';
@@ -37,6 +37,7 @@ const distDir = path.resolve(process.cwd(), getArg('--dir', 'dist'));
 const rawBase = getArg('--base', '/');
 const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 const runBrowser = args.includes('--browser');
+const requireDocs = args.includes('--require-docs');
 
 const STRICT_CSP = [
   "default-src 'self'",
@@ -60,7 +61,39 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.wasm': 'application/wasm',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
 };
+
+const NON_ASSET_LINK_RELS = new Set(['canonical', 'alternate']);
+
+function getTagAttr(tagText, attrName) {
+  const rx = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = tagText.match(rx);
+  return m ? (m[1] ?? m[2] ?? '').trim() : null;
+}
+
+function extractHtmlResourceRefs(html) {
+  const refs = new Set();
+  for (const m of html.matchAll(/<(?:script|img|iframe|source|audio|video|embed)\b[^>]*>/gi)) {
+    const src = getTagAttr(m[0], 'src');
+    if (src) refs.add(src);
+  }
+  for (const m of html.matchAll(/<object\b[^>]*>/gi)) {
+    const data = getTagAttr(m[0], 'data');
+    if (data) refs.add(data);
+  }
+  for (const m of html.matchAll(/<link\b[^>]*>/gi)) {
+    const relRaw = getTagAttr(m[0], 'rel') ?? '';
+    const relTokens = relRaw.toLowerCase().split(/\s+/).filter(Boolean);
+    if (relTokens.length > 0 && relTokens.every((tok) => NON_ASSET_LINK_RELS.has(tok))) {
+      continue;
+    }
+    const href = getTagAttr(m[0], 'href');
+    if (href) refs.add(href);
+  }
+  return refs;
+}
 
 const SECRET_PATTERNS = [
   /\bsmm_[A-Za-z0-9_-]{12,}/,
@@ -89,25 +122,60 @@ function startStaticServer(rootDir, mountBase) {
       return;
     }
 
-    let rel = pathname.slice(mountBase.length);
+    const securityHeaders = {
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Content-Security-Policy': STRICT_CSP,
+    };
+
+    const rawRel = pathname.slice(mountBase.length);
+    const rawTarget = path.resolve(resolvedRoot, rawRel);
+    if (!rawTarget.startsWith(resolvedRoot + path.sep) && rawTarget !== resolvedRoot) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders });
+      res.end('Forbidden');
+      return;
+    }
+
+    // Mirror Nginx `try_files $uri $uri/ =404`: directory without trailing slash -> 301 to `<path>/<query>`
+    if (
+      rawRel !== '' &&
+      !rawRel.endsWith('/') &&
+      fs.existsSync(rawTarget) &&
+      fs.statSync(rawTarget).isDirectory() &&
+      fs.existsSync(path.join(rawTarget, 'index.html')) &&
+      fs.statSync(path.join(rawTarget, 'index.html')).isFile()
+    ) {
+      res.writeHead(301, {
+        Location: `${pathname}/${reqUrl.search}`,
+        'Cache-Control': 'no-cache, must-revalidate',
+        'Content-Type': 'text/html; charset=utf-8',
+        ...securityHeaders,
+      });
+      res.end('Moved Permanently');
+      return;
+    }
+
+    let rel = rawRel;
     if (rel === '' || rel.endsWith('/')) rel += 'index.html';
 
     const target = path.resolve(resolvedRoot, rel);
     if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders });
       res.end('Forbidden');
       return;
     }
 
     // Never expose source maps or Cloudflare _headers metadata publicly
     if (target.toLowerCase().endsWith('.map') || path.basename(target).toLowerCase() === '_headers') {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders });
       res.end('Not Found');
       return;
     }
 
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders });
       res.end('Not Found');
       return;
     }
@@ -122,11 +190,7 @@ function startStaticServer(rootDir, mountBase) {
       'Cache-Control': isHashedAsset
         ? 'public, max-age=31536000, immutable'
         : 'no-cache, must-revalidate',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'DENY',
-      'Referrer-Policy': 'strict-origin-when-cross-origin',
-      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-      'Content-Security-Policy': STRICT_CSP,
+      ...securityHeaders,
       Vary: 'Accept-Encoding',
     };
 
@@ -175,7 +239,7 @@ function assertCleanBundleText(label, text) {
   }
 }
 
-async function runBrowserSmoke(baseUrl) {
+async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({
     headless: true,
@@ -254,6 +318,19 @@ async function runBrowserSmoke(baseUrl) {
     await page.waitForTimeout(200);
     assert.ok((await page.locator('.fallback-2d-svg').count()) > 0, '2D fallback did not render');
 
+    // Verify public /docs/ direct entry and legacy /?mode=docs under strict CSP when docs route is built
+    if (hasDocsIndex) {
+      const docsUrl = new URL('docs/', baseUrl).href;
+      const docsRes = await page.goto(docsUrl, { waitUntil: 'networkidle', timeout: 30_000 });
+      assert.equal(docsRes?.status(), 200, `Direct navigation to ${docsUrl} returned ${docsRes?.status()}`);
+      await page.waitForSelector('main, article, h1', { timeout: 25_000 });
+
+      const legacyDocsUrl = new URL('?mode=docs', baseUrl).href;
+      const legacyRes = await page.goto(legacyDocsUrl, { waitUntil: 'networkidle', timeout: 30_000 });
+      assert.equal(legacyRes?.status(), 200, `Legacy navigation to ${legacyDocsUrl} returned ${legacyRes?.status()}`);
+      await page.waitForSelector('main, article, h1', { timeout: 25_000 });
+    }
+
     const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
     assert.deepEqual(cspViolations, [], `Unexpected CSP violations: ${JSON.stringify(cspViolations)}`);
     assert.deepEqual(externalRequests, [], `Unexpected external requests: ${JSON.stringify(externalRequests)}`);
@@ -273,11 +350,11 @@ async function main() {
   const localOrigin = new URL(baseUrl).origin;
   // The standalone smoke process must not fetch external assets or follow redirects.
   // Browser CSP alone cannot protect the Node HTTP integrity scan.
-  const fetchLocal = (reference) => {
+  const fetchLocal = (reference, { redirect = 'error' } = {}) => {
     const url = new URL(reference, baseUrl);
     assert.equal(url.origin, localOrigin, `External asset reference rejected: ${url.href}`);
     assert.ok(!url.username && !url.password, 'Credential-bearing asset URL rejected');
-    return fetch(url, { redirect: 'error' });
+    return fetch(url, { redirect });
   };
   try {
     // 1. Entry HTML check
@@ -290,11 +367,8 @@ async function main() {
 
     const html = await htmlRes.text();
 
-    // 2. Discover all referenced assets in index.html & enforce ADR-0001 lazy 3D split
-    const refs = new Set();
-    for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
-      refs.add(m[1]);
-    }
+    // 2. Discover all referenced resource assets in index.html & enforce ADR-0001 lazy 3D split
+    const refs = extractHtmlResourceRefs(html);
     assert.ok(refs.size >= 3, `Expected JS, CSS, and favicon references in index.html, found ${refs.size}`);
     for (const forbiddenLazy of ['vendor-three', 'vendor-r3f', 'StudioScene', 'STLExporter', 'OBJExporter']) {
       assert.equal(
@@ -379,7 +453,108 @@ async function main() {
       });
     }
 
-    // 4. Verify source maps & _headers are NOT publicly served (404) and path traversal is rejected
+    // 3c. Verify static /docs/ route (Nginx try_files 301 on /docs -> /docs/, 200 on /docs/, 404 on unknown)
+    const docsIndexOnDisk = path.join(distDir, 'docs', 'index.html');
+    const hasDocsIndex = fs.existsSync(docsIndexOnDisk) && fs.statSync(docsIndexOnDisk).isFile();
+    if (requireDocs) {
+      assert.ok(hasDocsIndex, `Missing ${docsIndexOnDisk} (--require-docs enforced)`);
+    }
+    if (hasDocsIndex) {
+      const docsRedirectRes = await fetchLocal(new URL('docs', baseUrl).href, { redirect: 'manual' });
+      assert.equal(docsRedirectRes.status, 301, `GET docs expected 301 redirect, got ${docsRedirectRes.status}`);
+      assert.equal(docsRedirectRes.headers.get('location'), `${basePath}docs/`);
+      assert.equal(docsRedirectRes.headers.get('content-security-policy'), STRICT_CSP);
+      assert.match(docsRedirectRes.headers.get('cache-control') ?? '', /no-cache/);
+
+      const docsQueryRedirectRes = await fetchLocal(new URL('docs?lang=en', baseUrl).href, {
+        redirect: 'manual',
+      });
+      assert.equal(
+        docsQueryRedirectRes.status,
+        301,
+        `GET docs?lang=en expected 301 redirect, got ${docsQueryRedirectRes.status}`
+      );
+      assert.equal(docsQueryRedirectRes.headers.get('location'), `${basePath}docs/?lang=en`);
+
+      const docsUrl = new URL('docs/', baseUrl).href;
+      const docsRes = await fetchLocal(docsUrl);
+      assert.equal(docsRes.status, 200, `GET ${docsUrl} returned ${docsRes.status}`);
+      assert.equal(docsRes.headers.get('content-type'), 'text/html; charset=utf-8');
+      assert.match(docsRes.headers.get('cache-control') ?? '', /no-cache/);
+      assert.equal(docsRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(docsRes.headers.get('content-security-policy'), STRICT_CSP);
+
+      const docsHtml = await docsRes.text();
+      const docsRefs = extractHtmlResourceRefs(docsHtml);
+      assert.ok(docsRefs.size >= 1, 'Expected JS/CSS/icon references in docs/index.html');
+      for (const forbiddenLazy of ['vendor-three', 'vendor-r3f', 'StudioScene', 'STLExporter', 'OBJExporter']) {
+        assert.equal(
+          docsHtml.includes(forbiddenLazy),
+          false,
+          `docs/index.html must not eagerly preload lazy 3D/exporter chunk "${forbiddenLazy}"`
+        );
+      }
+      for (const ref of docsRefs) {
+        const assetUrl = new URL(ref, docsUrl).href;
+        const aRes = await fetchLocal(assetUrl);
+        assert.equal(aRes.status, 200, `docs/index.html asset ${ref} (${assetUrl}) returned HTTP ${aRes.status}`);
+      }
+
+      const legacyDocsRes = await fetchLocal(new URL('?mode=docs', baseUrl).href);
+      assert.equal(legacyDocsRes.status, 200, `GET ?mode=docs returned ${legacyDocsRes.status}`);
+      assert.equal(legacyDocsRes.headers.get('content-security-policy'), STRICT_CSP);
+
+      const docsMissingRes = await fetchLocal(new URL('docs/nonexistent-check', baseUrl).href);
+      assert.equal(
+        docsMissingRes.status,
+        404,
+        `Expected 404 for unknown /docs/ subroute, got ${docsMissingRes.status}`
+      );
+      checkedAssets.push({
+        ref: 'docs/index.html',
+        status: docsRes.status,
+        bytes: Buffer.byteLength(docsHtml, 'utf8'),
+        ctype: docsRes.headers.get('content-type'),
+      });
+    }
+
+    // 3d. Verify static SEO metadata files when present in dist/
+    const robotsOnDisk = path.join(distDir, 'robots.txt');
+    if (fs.existsSync(robotsOnDisk) && fs.statSync(robotsOnDisk).isFile()) {
+      const rRes = await fetchLocal(new URL('robots.txt', baseUrl).href);
+      assert.equal(rRes.status, 200, `GET robots.txt returned ${rRes.status}`);
+      assert.equal(rRes.headers.get('content-type'), 'text/plain; charset=utf-8');
+      assert.match(rRes.headers.get('cache-control') ?? '', /no-cache/);
+      assert.equal(rRes.headers.get('content-security-policy'), STRICT_CSP);
+      const rText = await rRes.text();
+      checkedAssets.push({
+        ref: 'robots.txt',
+        status: rRes.status,
+        bytes: Buffer.byteLength(rText, 'utf8'),
+        ctype: rRes.headers.get('content-type'),
+      });
+    }
+
+    const sitemapOnDisk = path.join(distDir, 'sitemap.xml');
+    if (fs.existsSync(sitemapOnDisk) && fs.statSync(sitemapOnDisk).isFile()) {
+      const sRes = await fetchLocal(new URL('sitemap.xml', baseUrl).href);
+      assert.equal(sRes.status, 200, `GET sitemap.xml returned ${sRes.status}`);
+      assert.equal(sRes.headers.get('content-type'), 'application/xml; charset=utf-8');
+      assert.match(sRes.headers.get('cache-control') ?? '', /no-cache/);
+      assert.equal(sRes.headers.get('content-security-policy'), STRICT_CSP);
+      const sText = await sRes.text();
+      assert.ok(sText.includes('<urlset'), 'sitemap.xml must contain <urlset');
+      checkedAssets.push({
+        ref: 'sitemap.xml',
+        status: sRes.status,
+        bytes: Buffer.byteLength(sText, 'utf8'),
+        ctype: sRes.headers.get('content-type'),
+      });
+    }
+
+    // 4. Verify source maps, _headers, and unknown routes are NOT publicly served (404) and path traversal is rejected
+    const missingRouteRes = await fetchLocal(new URL('nonexistent-route-check', baseUrl).href);
+    assert.equal(missingRouteRes.status, 404, `Expected 404 for unknown route, got ${missingRouteRes.status}`);
     assert.ok(entryJsUrl, 'Entry index-*.js chunk not found');
     const mapFiles = new Set([
       ...diskJsFiles.map((name) => `${name}.map`),
@@ -441,7 +616,7 @@ async function main() {
 
     // 6. Optional real-browser verification against the standalone static server
     if (runBrowser) {
-      await runBrowserSmoke(baseUrl);
+      await runBrowserSmoke(baseUrl, { hasDocsIndex });
     }
 
     console.log(
@@ -450,6 +625,7 @@ async function main() {
           status: 'ok',
           distDir: path.relative(process.cwd(), distDir) || '.',
           basePath,
+          docsVerified: hasDocsIndex,
           browserVerified: runBrowser,
           cspVerified: STRICT_CSP,
           sourceMapsBlocked: true,

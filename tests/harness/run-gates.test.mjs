@@ -254,6 +254,71 @@ test('static smoke verifies all assets, rejects external refs, and requires exac
   assert.match(run().stderr, /scope policy to all paths/);
 });
 
+test('static smoke supports Nginx-exact /docs 301->/docs/, --require-docs, SEO files, and canonical links without weakening external-asset checks', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mfc-static-docs-fixture-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const assets = path.join(tmp, 'assets');
+  fs.mkdirSync(assets);
+  const repo = fileURLToPath(new URL('../..', import.meta.url));
+  const smoke = path.join(repo, 'scripts', 'smoke-static.mjs');
+  const header = fs.readFileSync(path.join(repo, 'public', '_headers'), 'utf8');
+  const rootIndex =
+    '<link rel="canonical" href="https://mfc-lab.roleplayingtech.com/">' +
+    '<link rel="alternate" hreflang="en" href="https://mfc-lab.roleplayingtech.com/?lang=en">' +
+    '<link rel="icon" href="/favicon.svg">' +
+    '<link rel="stylesheet" href="/assets/index-aaaaaaaa.css">' +
+    '<script type="module" src="/assets/index-aaaaaaaa.js"></script>';
+  fs.writeFileSync(path.join(tmp, 'index.html'), rootIndex);
+  fs.writeFileSync(path.join(tmp, 'favicon.svg'), '<svg/>');
+  fs.writeFileSync(path.join(tmp, '_headers'), header);
+  fs.writeFileSync(path.join(assets, 'index-aaaaaaaa.css'), 'body{}');
+  fs.writeFileSync(path.join(assets, 'index-aaaaaaaa.js'), 'const worker="simulation.worker-bbbbbbbb.js";');
+  fs.writeFileSync(path.join(assets, 'simulation.worker-bbbbbbbb.js'), 'const ok=true;');
+  for (const id of ['cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff']) {
+    fs.writeFileSync(path.join(assets, `chunk-${id}.js`), 'const ok=true;');
+  }
+
+  // Without docs/index.html: default succeeds (docsVerified: false), --require-docs fails closed
+  const noDocsDefault = execute(process.execPath, [smoke, '--dir', tmp], repo);
+  assert.equal(noDocsDefault.status, 0, noDocsDefault.stdout + noDocsDefault.stderr);
+  assert.equal(JSON.parse(noDocsDefault.stdout).docsVerified, false);
+
+  const noDocsRequired = execute(process.execPath, [smoke, '--dir', tmp, '--require-docs'], repo);
+  assert.notEqual(noDocsRequired.status, 0);
+  assert.match(noDocsRequired.stderr, /--require-docs/);
+
+  // With docs/index.html, robots.txt, sitemap.xml: --require-docs passes and verifies 301/200/404/MIME
+  fs.mkdirSync(path.join(tmp, 'docs'), { recursive: true });
+  const docsIndex =
+    '<link rel="canonical" href="https://mfc-lab.roleplayingtech.com/docs/">' +
+    '<link rel="icon" href="/favicon.svg">' +
+    '<link rel="stylesheet" href="/assets/index-aaaaaaaa.css">' +
+    '<script type="module" src="/assets/index-aaaaaaaa.js"></script>';
+  fs.writeFileSync(path.join(tmp, 'docs', 'index.html'), docsIndex);
+  fs.writeFileSync(path.join(tmp, 'robots.txt'), 'User-agent: *\nAllow: /\n');
+  fs.writeFileSync(
+    path.join(tmp, 'sitemap.xml'),
+    '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>'
+  );
+
+  const withDocs = execute(process.execPath, [smoke, '--dir', tmp, '--require-docs'], repo);
+  assert.equal(withDocs.status, 0, withDocs.stdout + withDocs.stderr);
+  const parsedOut = JSON.parse(withDocs.stdout);
+  assert.equal(parsedOut.docsVerified, true);
+  assert.equal(parsedOut.checkedAssets.some((a) => a.ref === 'docs/index.html'), true);
+  assert.equal(parsedOut.checkedAssets.some((a) => a.ref === 'robots.txt'), true);
+  assert.equal(parsedOut.checkedAssets.some((a) => a.ref === 'sitemap.xml'), true);
+
+  // External stylesheet in docs/index.html must STILL be rejected fail-closed
+  fs.writeFileSync(
+    path.join(tmp, 'docs', 'index.html'),
+    docsIndex + '<link rel="stylesheet" href="https://example.invalid/evil.css">'
+  );
+  const externalDocsCss = execute(process.execPath, [smoke, '--dir', tmp, '--require-docs'], repo);
+  assert.notEqual(externalDocsCss.status, 0);
+  assert.match(externalDocsCss.stderr, /External asset reference rejected/);
+});
+
 test('perf runner rejects invalid renderer instead of silently running zero profiles', () => {
   const repo = fileURLToPath(new URL('../..', import.meta.url));
   for (const args of [['--renderer'], ['--renderer', 'typo']]) {

@@ -4,7 +4,7 @@
 - **Architecture Basis:** Static HTTPS SPA (`dist/`) per [ADR-0001](adr/0001-production-architecture-and-hosting.md) and [`public/_headers`](../public/_headers)
 - **Canonical Repo Tooling (Issue #48):** [`scripts/mfc-lab-deploy.mjs`](../scripts/mfc-lab-deploy.mjs), [`scripts/mfc-lab-rollback.mjs`](../scripts/mfc-lab-rollback.mjs)
 - **Mandatory Gates:** [`AGENTS.md`](../AGENTS.md) §6–§7 (`node scripts/run-gates.mjs`)
-- **Last Verified Against Live Host:** `2026-12-14` (`main` `cb07a59`) — *production deployment requires an approved deployment window; do not deploy outside one.*
+- **Last Verified Against Live Host:** `2026-12-21` (hardened #48 tooling & `/docs/` static verification; live production on `552abb5` pending final iteration #58 verified deploy) — *production deployment requires an approved deployment window; do not deploy outside one.*
 
 > **Operational scope & safety:** This runbook documents the verified static-SPA hosting topology and release procedures for MFC Lab only. Never embed secrets, tokens, or private credentials in repository files, `release-info.json`, or logs, and never modify unrelated host services (for example, `monitor-mfc.roleplayingtech.com` on the same server runs an independent stack and is strictly out of scope).
 
@@ -30,8 +30,8 @@
 
 Every production deployment must preserve parity with [`public/_headers`](../public/_headers) and [`scripts/smoke-static.mjs`](../scripts/smoke-static.mjs):
 
-- **`GET /` (`index.html`) and `GET /release-info.json`:**
-  - `HTTP/2 200`
+- **`GET /` (`index.html`), `GET /docs/` (`docs/index.html`), `GET /release-info.json`, `GET /robots.txt`, `GET /sitemap.xml`:**
+  - `HTTP/2 200` (and `GET /docs` without trailing slash returns `HTTP/2 301` → `https://mfc-lab.roleplayingtech.com/docs/` preserving query string via existing Nginx `try_files $uri $uri/ =404` — zero Nginx config edits required)
   - `cache-control: no-cache, must-revalidate`
   - `strict-transport-security: max-age=31536000; includeSubDomains`
   - `x-content-type-options: nosniff`
@@ -44,9 +44,10 @@ Every production deployment must preserve parity with [`public/_headers`](../pub
   - `cache-control: public, max-age=31536000, immutable`
   - `vary: Accept-Encoding` (serves pre-compressed `.gz` via `gzip_static on` when `Accept-Encoding: gzip` is sent)
   - All strict global security headers above (inherited from Nginx `server` block)
-- **Blocked sensitive/metadata paths (must return `HTTP/2 404`):**
+- **Blocked sensitive/metadata & unknown paths (must return `HTTP/2 404`):**
   - `/_headers`
   - `/assets/*.map` (`vite.config.ts` emits `sourcemap: 'hidden'`, `mfc-lab-deploy.mjs` excludes `*.map` during staging, and Nginx regex blocks `*.map`)
+  - Unknown routes such as `/nonexistent-route-404-check` and `/docs/nonexistent-doc-404-check` (never broadened to SPA catch-all `index.html`)
 
 ### Static Release Manifest (`release-info.json`)
 
@@ -80,24 +81,29 @@ node -v   # must satisfy package.json engines.node (^22.12.0 || >=24.0.0)
 
 ### 2.1 Updating Host `/usr/local/bin/mfc-lab-deploy` and `/usr/local/bin/mfc-lab-rollback` (`root:root 0755`)
 
-> **Important status note:** The legacy bash helpers currently installed at `/usr/local/bin/mfc-lab-deploy` and `/usr/local/bin/mfc-lab-rollback` are owned by `root:root` (`0755`) outside git. Unprivileged agents do **not** modify `/usr/local/bin/*`. Until root/maintainer updates them, invoke `node /var/www/mfc-lab/scripts/mfc-lab-deploy.mjs` and `node /var/www/mfc-lab/scripts/mfc-lab-rollback.mjs` directly.
+> **Important status & privilege boundary:** The legacy bash helpers currently installed at `/usr/local/bin/mfc-lab-deploy` and `/usr/local/bin/mfc-lab-rollback` are owned by `root:root` (`0755`) outside git. Unprivileged agents do **not** modify `/usr/local/bin/*`, and **never** run deploy or rollback as `root` (`sudo` is used ONLY by the maintainer to install reviewed root-owned helper files). Executing deploys and rollbacks against `/srv/mfc-lab` runs strictly as `admin` (zero `sudo` required). Until the maintainer installs the wrappers below, invoke `node /var/www/mfc-lab/scripts/mfc-lab-deploy.mjs` and `node /var/www/mfc-lab/scripts/mfc-lab-rollback.mjs` directly under Node 24.
 
-Both [`scripts/mfc-lab-deploy.mjs`](../scripts/mfc-lab-deploy.mjs) and [`scripts/mfc-lab-rollback.mjs`](../scripts/mfc-lab-rollback.mjs) are **completely self-contained** (Node built-ins only, zero npm dependencies, zero relative imports) so root/maintainer can install them cleanly in either of two ways:
+Both [`scripts/mfc-lab-deploy.mjs`](../scripts/mfc-lab-deploy.mjs) and [`scripts/mfc-lab-rollback.mjs`](../scripts/mfc-lab-rollback.mjs) are **completely self-contained** (Node built-ins only, zero npm dependencies, zero relative imports).
 
-#### Option A — Direct `sudo install` (requires Node 24 first on `PATH`)
+#### Recommended (Maintainer-Preferred): Option B — `/usr/local/lib/mfc-lab/` with Node-24 Pinned Wrappers + Timestamped Backup
+
+Back up the legacy Dec 14 scripts, install the exact verified repo scripts into `/usr/local/lib/mfc-lab/`, and install PATH-independent Node-24 wrappers at `/usr/local/bin/mfc-lab-{deploy,rollback}`:
+
 ```bash
-sudo install -o root -g root -m 0755 \
-  /var/www/mfc-lab/scripts/mfc-lab-deploy.mjs \
-  /usr/local/bin/mfc-lab-deploy
+set -euo pipefail
 
-sudo install -o root -g root -m 0755 \
-  /var/www/mfc-lab/scripts/mfc-lab-rollback.mjs \
-  /usr/local/bin/mfc-lab-rollback
-```
-*(Node 24 executes extensionless ESM files via `#!/usr/bin/env node`; ensure `/home/admin/.local/node-v24.19.0/bin` precedes `/usr/bin` in `PATH` because `/usr/bin/node` is v20.20.2.)*
+# 1. Verify exact reviewed repo SHA before installing
+cd /var/www/mfc-lab
+git status --short
+git rev-parse HEAD
 
-#### Option B — `sudo install` to `/usr/local/lib/mfc-lab/` with Node-24 pinned wrappers (PATH-independent)
-```bash
+# 2. Backup existing legacy root-owned helpers
+BACKUP_DIR="/var/backups/mfc-lab-helpers-$(date -u +%Y%m%dT%H%M%SZ)"
+sudo install -d -o root -g root -m 0755 "${BACKUP_DIR}"
+sudo cp -a /usr/local/bin/mfc-lab-deploy /usr/local/bin/mfc-lab-rollback "${BACKUP_DIR}/"
+ls -la "${BACKUP_DIR}"
+
+# 3. Install hardened self-contained ESM scripts
 sudo install -d -o root -g root -m 0755 /usr/local/lib/mfc-lab
 sudo install -o root -g root -m 0644 \
   /var/www/mfc-lab/scripts/mfc-lab-deploy.mjs \
@@ -106,6 +112,7 @@ sudo install -o root -g root -m 0644 \
   /var/www/mfc-lab/scripts/mfc-lab-rollback.mjs \
   /usr/local/lib/mfc-lab/mfc-lab-rollback.mjs
 
+# 4. Install Node-24-pinned wrappers (never hit system /usr/bin/node v20)
 sudo tee /usr/local/bin/mfc-lab-deploy >/dev/null <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -122,14 +129,16 @@ EOF
 
 sudo chmod 0755 /usr/local/bin/mfc-lab-deploy /usr/local/bin/mfc-lab-rollback
 sudo chown root:root /usr/local/bin/mfc-lab-deploy /usr/local/bin/mfc-lab-rollback
-```
 
-Verify installation (read-only `--help` check):
-```bash
-ls -la /usr/local/bin/mfc-lab-deploy /usr/local/bin/mfc-lab-rollback
+# 5. Read-only installation & SHA parity verification (run as unprivileged admin)
+ls -la /usr/local/bin/mfc-lab-deploy /usr/local/bin/mfc-lab-rollback /usr/local/lib/mfc-lab/
+sha256sum /var/www/mfc-lab/scripts/mfc-lab-deploy.mjs /usr/local/lib/mfc-lab/mfc-lab-deploy.mjs
+sha256sum /var/www/mfc-lab/scripts/mfc-lab-rollback.mjs /usr/local/lib/mfc-lab/mfc-lab-rollback.mjs
 /usr/local/bin/mfc-lab-deploy --help
 /usr/local/bin/mfc-lab-rollback --help
 ```
+
+*(Rollback of helper installation if ever needed: `sudo cp -a "${BACKUP_DIR}/mfc-lab-deploy" "${BACKUP_DIR}/mfc-lab-rollback" /usr/local/bin/`.)*
 
 ---
 
@@ -198,15 +207,16 @@ Once root/maintainer has installed the hardened scripts to `/usr/local/bin/mfc-l
    - zero diagnostic bypass flags (`--skip-ci`, `--desktop-only`, `--grep`);
    - required core steps (`npm-ci`, `verify`, `smoke-static`, `smoke-static-browser`) and **all 5 required Chromium projects** (`desktop-chromium`, `tablet-landscape`, `tablet-portrait`, `mobile-portrait`, `mobile-compact`) all passed non-optionally (`code === 0`) with integer `passed > 0`, `unexpected === 0`, `flaky === 0`, and valid totals;
    - all mandatory device-coverage disclosures (`desktopChromium`, `mobileTabletEmulated`, `firefox`, `webkit`, `physicalMobileDevices`, `hardwareGpu`) are present and explicitly disclose emulation vs physical hardware.
-3. **Repository, Remote Integrity & Serve-Root Lock:** Rejects any modified/staged/untracked file (`git status --porcelain=v1 -z --untracked-files=all`), hidden git index flags (`assume-unchanged`/`skip-worktree`), `HEAD` mismatch, or freshly fetched `origin/main` mismatch against `<sha>` — both before build **and** immediately before atomic swap (preventing TOCTOU races). Acquires an exclusive `<serve-root>/.deploy-lock` (shared with `scripts/mfc-lab-rollback.mjs` and released in `finally`) to prevent concurrent deploys/rollbacks.
-4. **Clean Isolated Temporary `git worktree` Build:** Checks out exact `<sha>` into a fresh temporary `git worktree` (never packaging mutable working-tree `dist/`), validates `public/_headers`, runs clean `npm ci --no-audit --no-fund`, `npm run build`, and `npm run smoke:static`, and always removes the temporary worktree in `finally`.
-5. **Immutable Staging & Atomic Swap:** Copies `dist/` excluding `*.map`, `_headers`, and dotfiles into `/srv/mfc-lab/releases/<UTC-stamp>-<shortSha>`, writes non-secret `release-info.json`, pre-compresses compressible assets `> 1024` bytes into `.gz` siblings, enforces `0755`/`0644` permissions, double-checks zero leaked `.map`/`_headers`, atomically swaps `/srv/mfc-lab/current` (and updates `/srv/mfc-lab/previous`), and appends to `/srv/mfc-lab/logs/deploy-history.log`.
-6. **Live Post-Deploy HTTP/HTTPS Verification:** Verifies against `--base-url`:
-   - `GET /release-info.json` → HTTP `200`, exact `sha`, `shortSha`, `releaseId`, `gateRunId`, `no-cache`, strict security headers;
+3. **Repository, Remote Integrity, Preflight & Serve-Root Lock:** Rejects any modified/staged/untracked file (`git status --porcelain=v1 -z --untracked-files=all`), hidden git index flags (`assume-unchanged`/`skip-worktree`), `HEAD` mismatch, or freshly fetched `origin/main` mismatch against `<sha>` — both before build **and** immediately before atomic swap (preventing TOCTOU races). Acquires an exclusive `<serve-root>/.deploy-lock` (shared with `scripts/mfc-lab-rollback.mjs` and released in `finally`) and **preflights** `<serve-root>` symlinks and a writable regular audit log file (`logs/deploy-history.log`) BEFORE mutating any symlink.
+4. **Clean Isolated Temporary `git worktree` Build with Per-Phase Identity Rechecks:** Checks out exact `<sha>` into a fresh temporary `git worktree` (never packaging mutable working-tree `dist/`), validates `public/_headers`, runs clean `npm ci --no-audit --no-fund`, `npm run build`, and `npm run smoke:static`, **re-verifies isolated worktree Git cleanliness/HEAD after install, after build, after smoke, and immediately before packaging**, and always removes the temporary worktree in `finally`.
+5. **Immutable Staging & Atomic Swap:** Copies `dist/` excluding `*.map`, `_headers`, and dotfiles into `/srv/mfc-lab/releases/<UTC-stamp>-<shortSha>`, writes non-secret `release-info.json`, pre-compresses compressible assets `> 1024` bytes (`.js/.mjs/.css/.svg/.json/.html/.xml/.txt`) into `.gz` siblings, enforces `0755`/`0644` permissions, rejects any symlinks or leaked `.map`/`_headers`, validates complete referenced HTML assets + entry JS + hashed Web Worker JS, atomically swaps `/srv/mfc-lab/current` (using random-nonce temp symlink names) and updates `/srv/mfc-lab/previous`, and enters a fully protected post-swap transaction.
+6. **Live Post-Deploy HTTP/HTTPS Verification (Fail-Closed Manifest & `/docs/`):** Verifies against `--base-url`:
+   - `GET /release-info.json` → HTTP `200`, strict plain-object schema validation (`schema: "mfc-lab-release-info-v1"`, rejects JSON `null`/primitives/arrays), exact `sha`, `shortSha`, `releaseId`, `deployedAtUtc`, `gateRunId`, `no-cache`, strict security headers;
    - `GET /` (and `/favicon.svg` when present) → HTTP `200`, exact MIME, `no-cache`, exact security headers matching `public/_headers` + HSTS (on `https://`), HTML references expected hashed entry JS;
+   - When `docs/index.html` is present in the release: `GET /docs` → `301/308` to `/docs/` with strict security headers, `GET /docs/` → HTTP `200` `text/html` + `no-cache` + strict CSP + expected entry asset, `GET /docs/nonexistent-doc-404-check` → HTTP `404` (plus `/robots.txt` and `/sitemap.xml` when present);
    - `GET /assets/<entry>.js` (+ CSS) and every hashed Web Worker `/assets/*.worker-*.js` → HTTP `200`, `immutable` cache, `gzip` + `Vary: Accept-Encoding` on pre-compressed assets, strict security headers, zero `//# sourceMappingURL=`;
-   - `GET /_headers` and `GET /assets/*.js.map` → HTTP `404`.
-7. **Automatic Atomic Rollback on Verification Failure:** If any post-deploy check fails, re-validates the prior release as known-good (valid HTML, zero `.map`/`_headers`, valid `release-info.json` if present), atomically swaps `current` back to it (restoring `previous` cleanly so it never points to the failed release), logs `ROLLBACK_AUTO`, runs full post-rollback HTTP/header/CSP/asset/404 verification (`rollbackVerified: false` if server faults persist), and exits **non-zero**. Pass `--no-auto-rollback` only if you want manual rollback handling.
+   - `GET /_headers`, `GET /assets/*.js.map`, and `GET /nonexistent-route-404-check` → HTTP `404`.
+7. **Protected Post-Swap Transaction & Automatic Atomic Rollback:** The entire post-swap block (audit-log append AND live verifier execution) runs inside fail-closed rollback protection. On ANY post-swap failure (verification failure, audit-log write error, or unexpected verifier exception), re-validates the prior release as known-good (complete local HTML assets, verified entry JS + hashed Web Worker JS, zero symlinks/`.map`/`_headers`, schema-valid `release-info.json` if present), atomically swaps `current` back to it (`rolledBack: true`), records `ROLLBACK_AUTO` (reporting any `rollbackLogError` separately without masking restoration or skipping verification), runs full post-rollback HTTP/header/CSP/worker/404 verification (`requireWorker: true`, setting `rollbackVerified: false` if server faults persist), and exits **non-zero**. Pass `--no-auto-rollback` only if you want manual rollback handling.
 8. **Release Retention Pruning:** Only after live verification passes, prunes releases older than `--keep-releases` (`5`), never deleting `current` or `previous`.
 
 ### Immediate Post-Swap Check
@@ -236,22 +246,33 @@ curl -fsS "$BASE/release-info.json"
 # 3. Root HTML status, no-cache, HSTS, security headers & strict zero-unsafe-inline CSP
 curl -sI "$BASE/"
 
-# 4. Extract active hashed entry JS asset from live HTML and verify immutable cache + gzip
+# 4. Canonical public /docs route (301 /docs -> /docs/, 200 /docs/ with strict CSP & no-cache) & SEO metadata
+curl -sI "$BASE/docs" | head -n 12
+curl -sI "$BASE/docs?lang=en" | head -n 8
+curl -sI "$BASE/docs/"
+curl -sI "$BASE/?mode=docs" | head -n 8
+curl -sI "$BASE/robots.txt" | head -n 8
+curl -sI "$BASE/sitemap.xml" | head -n 8
+
+# 5. Extract active hashed entry JS asset from live HTML and verify immutable cache + gzip
 ENTRY_JS=$(curl -s "$BASE/" | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' | head -n 1)
 echo "ENTRY_JS=$ENTRY_JS"
 curl -sI -H 'Accept-Encoding: gzip' "${BASE}${ENTRY_JS}"
 
-# 5. Negative checks — both MUST return HTTP/2 404
+# 6. Negative checks — all MUST return HTTP/2 404
 curl -sI "$BASE/_headers" | head -n 1
 curl -sI "${BASE}${ENTRY_JS}.map" | head -n 1
+curl -sI "$BASE/nonexistent-route-404-check" | head -n 1
+curl -sI "$BASE/docs/nonexistent-doc-404-check" | head -n 1
 ```
 
 Expected pass criteria:
 - HTTP redirects with `301` to `https://mfc-lab.roleplayingtech.com/`.
-- `/release-info.json` returns `HTTP/2 200` with exact deployed `sha`, `releaseId`, and `gateRunId`.
-- Root `/` returns `HTTP/2 200`, `cache-control: no-cache, must-revalidate`, `strict-transport-security`, `x-content-type-options: nosniff`, `x-frame-options: DENY`, and strict CSP with **no** `unsafe-inline` or `unsafe-eval`.
+- `/release-info.json` returns `HTTP/2 200` with exact deployed `schema`, `sha`, `shortSha`, `releaseId`, `deployedAtUtc`, and `gateRunId`.
+- Root `/` and `/docs/` return `HTTP/2 200`, `cache-control: no-cache, must-revalidate`, `strict-transport-security`, `x-content-type-options: nosniff`, `x-frame-options: DENY`, and strict CSP with **no** `unsafe-inline` or `unsafe-eval`.
+- `/docs` (and `/docs?lang=en`) returns `HTTP/2 301` redirecting to `https://mfc-lab.roleplayingtech.com/docs/` (preserving `?lang=en`).
 - `${ENTRY_JS}` returns `HTTP/2 200`, `cache-control: public, max-age=31536000, immutable`, `content-encoding: gzip`, and `vary: Accept-Encoding`.
-- `/_headers` and `${ENTRY_JS}.map` both return `HTTP/2 404`.
+- `/_headers`, `${ENTRY_JS}.map`, `/nonexistent-route-404-check`, and `/docs/nonexistent-doc-404-check` all return `HTTP/2 404`.
 
 ### B. Live Production Playwright Browser Verification (Read-Only)
 
@@ -321,12 +342,23 @@ try {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.ok(overflow <= 1, 'Horizontal overflow on 390x844: ' + overflow + 'px');
 
+  // Direct /docs/ route & legacy /?mode=docs verification under strict CSP
+  const docsRes = await page.goto(`${origin}/docs/`, { waitUntil: 'networkidle', timeout: 30_000 });
+  assert.equal(docsRes?.status(), 200, 'Expected /docs/ HTTP 200');
+  await page.waitForSelector('main, article, h1', { timeout: 15_000 });
+  const docsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(docsOverflow <= 1, 'Horizontal overflow on /docs/ 390x844: ' + docsOverflow + 'px');
+
+  const legacyDocsRes = await page.goto(`${origin}/?mode=docs`, { waitUntil: 'networkidle', timeout: 30_000 });
+  assert.equal(legacyDocsRes?.status(), 200, 'Expected /?mode=docs HTTP 200');
+  await page.waitForSelector('main, article, h1', { timeout: 15_000 });
+
   const csp = await page.evaluate(() => window.__csp ?? []);
   assert.deepEqual(csp, [], 'CSP violations: ' + JSON.stringify(csp));
   assert.deepEqual(externalReqs, [], 'External requests: ' + JSON.stringify(externalReqs));
   assert.deepEqual(consoleErrors, [], 'Console errors: ' + JSON.stringify(consoleErrors));
   assert.deepEqual(pageErrors, [], 'Page errors: ' + JSON.stringify(pageErrors));
-  console.log(JSON.stringify({ status: 'ok', url, workerStatus, pBefore, clock, overflowPx: overflow }));
+  console.log(JSON.stringify({ status: 'ok', url, workerStatus, pBefore, clock, overflowPx: overflow, docsOverflowPx: docsOverflow }));
   await ctx.close();
 } finally {
   await browser.close();
@@ -351,7 +383,11 @@ Roll back immediately if post-deploy verification or live traffic reveals:
 
 ### Instant Atomic Rollback (`scripts/mfc-lab-rollback.mjs`)
 
-[`scripts/mfc-lab-rollback.mjs`](../scripts/mfc-lab-rollback.mjs) rolls back **only** to an explicitly identified known-good release (`--to previous` or `--to <release-id>`). Before modifying any symlink, it verifies the target resolves strictly inside `/srv/mfc-lab/releases/`, has a valid non-empty `index.html`, contains zero `.map` or `_headers` files, and (when present) has a valid `release-info.json` matching its release ID (while remaining backwards-compatible with pre-#48 releases on `/srv/mfc-lab/releases/` that predate `release-info.json`).
+[`scripts/mfc-lab-rollback.mjs`](../scripts/mfc-lab-rollback.mjs) enforces Node 24 (`engines.node`) and rolls back **only** to an explicitly identified known-good release (`--to previous` or `--to <release-id>`). Before modifying any symlink, it:
+1. Preflights `<serve-root>` symlinks and a writable regular audit log file (`logs/deploy-history.log`).
+2. Verifies the target is a direct child of `/srv/mfc-lab/releases/`, contains zero symlinks or leaked `.map`/`_headers` files, has a valid non-empty `index.html` (and `docs/index.html` if present) whose local referenced assets all exist as non-empty regular files, contains verified hashed entry JS + hashed Web Worker JS (compatible with genuine Dec 14 legacy releases and #48+), and (when present) has a strictly schema-valid `release-info.json` matching its release ID.
+3. Validates the prior active release before pointing `/srv/mfc-lab/previous` at it (never marking a corrupted release as `previous`).
+4. **Defaults `--base-url` to `https://mfc-lab.roleplayingtech.com`** so live post-rollback HTTP/CSP/manifest/asset/worker/`/docs`/404 verification always runs unless explicitly bypassed with `--skip-http-verify` (offline fixtures or host-down emergencies only).
 
 Executable by `admin` without `sudo`:
 
@@ -363,17 +399,15 @@ readlink -f /srv/mfc-lab/current
 readlink -f /srv/mfc-lab/previous
 ls -lt /srv/mfc-lab/releases
 
-# 2. Roll back to `previous` with live post-rollback HTTPS/header verification
+# 2. Roll back to `previous` (live HTTPS verification against https://mfc-lab.roleplayingtech.com runs by default)
 node /var/www/mfc-lab/scripts/mfc-lab-rollback.mjs \
   --to previous \
-  --serve-root /srv/mfc-lab \
-  --base-url https://mfc-lab.roleplayingtech.com
+  --serve-root /srv/mfc-lab
 
 # Or roll back to a specific older retained release ID (with optional --expected-sha <40-hex>):
 node /var/www/mfc-lab/scripts/mfc-lab-rollback.mjs \
   --to <chosen-release-id> \
-  --serve-root /srv/mfc-lab \
-  --base-url https://mfc-lab.roleplayingtech.com
+  --serve-root /srv/mfc-lab
 
 # 3. Verify active target switched and confirm audit log entry
 readlink -f /srv/mfc-lab/current
@@ -381,7 +415,7 @@ readlink -f /srv/mfc-lab/previous
 tail -n 5 /srv/mfc-lab/logs/deploy-history.log
 ```
 
-*(Once `/usr/local/bin/mfc-lab-rollback` is updated via §2.1, invoke `/usr/local/bin/mfc-lab-rollback --to previous --base-url https://mfc-lab.roleplayingtech.com`. The existing legacy `/usr/local/bin/mfc-lab-rollback` also remains symlink-compatible with `/srv/mfc-lab/{current,previous}` until replaced.)*
+*(Once `/usr/local/bin/mfc-lab-rollback` is updated via §2.1, invoke `/usr/local/bin/mfc-lab-rollback --to previous` — live verification against `https://mfc-lab.roleplayingtech.com` is on by default.)*
 
 Re-run Section 5B (live Playwright smoke) immediately after any rollback, and record the incident and faulty SHA in a GitHub issue before preparing a forward fix.
 

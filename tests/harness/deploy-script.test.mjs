@@ -12,8 +12,22 @@ import {
   CANONICAL_ASSET_CACHE_CONTROL,
   CANONICAL_GLOBAL_HEADERS,
   CANONICAL_STRICT_CSP,
+  RELEASE_INFO_SCHEMA,
+  deployRelease,
+  inspectKnownGoodReleaseDir,
+  parseDeployArgs,
   validateGateSummary,
+  validateKnownGoodReleaseDir,
+  validateReleaseManifest,
+  verifyServedDeployment,
 } from '../../scripts/mfc-lab-deploy.mjs';
+import {
+  DEFAULT_BASE_URL as ROLLBACK_DEFAULT_BASE_URL,
+  executeRollback,
+  parseRollbackArgs,
+  validateRollbackTarget,
+  verifyPostRollbackHttp,
+} from '../../scripts/mfc-lab-rollback.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const DEPLOY_SCRIPT = path.join(REPO_ROOT, 'scripts', 'mfc-lab-deploy.mjs');
@@ -141,6 +155,7 @@ async function startMockNginxServer(serveRoot) {
     breakFavicon: false,
     wrongManifestSha: null,
     wrongManifestShaOnlyForSha: null,
+    rawManifestBody: null,
     rootStatus: null,
   };
 
@@ -150,6 +165,8 @@ async function startMockNginxServer(serveRoot) {
     '.css': 'text/css; charset=utf-8',
     '.svg': 'image/svg+xml',
     '.json': 'application/json; charset=utf-8',
+    '.xml': 'application/xml; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
   };
 
   const server = http.createServer((req, res) => {
@@ -203,7 +220,44 @@ async function startMockNginxServer(serveRoot) {
       return;
     }
     const rootDir = fs.realpathSync(currentLink);
-    let rel = pathname.startsWith('/') ? pathname.slice(1) : pathname;
+    const rawRel = pathname.startsWith('/') ? pathname.slice(1) : pathname;
+    const rawTarget = path.resolve(rootDir, rawRel);
+    if (!rawTarget.startsWith(rootDir + path.sep) && rawTarget !== rootDir) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.end('Forbidden');
+      return;
+    }
+
+    const baseSecurityHeaders = {
+      'X-Content-Type-Options': CANONICAL_GLOBAL_HEADERS['x-content-type-options'],
+      'X-Frame-Options': CANONICAL_GLOBAL_HEADERS['x-frame-options'],
+      'Referrer-Policy': CANONICAL_GLOBAL_HEADERS['referrer-policy'],
+      'Permissions-Policy': CANONICAL_GLOBAL_HEADERS['permissions-policy'],
+      'Content-Security-Policy': faults.corruptCsp
+        ? "default-src 'self'; script-src 'self' 'unsafe-inline'"
+        : CANONICAL_STRICT_CSP,
+    };
+
+    // Match Nginx `try_files $uri $uri/ =404`: directory without trailing slash -> 301 to `<path>/<query>`
+    if (
+      rawRel !== '' &&
+      !rawRel.endsWith('/') &&
+      fs.existsSync(rawTarget) &&
+      fs.statSync(rawTarget).isDirectory() &&
+      fs.existsSync(path.join(rawTarget, 'index.html')) &&
+      fs.statSync(path.join(rawTarget, 'index.html')).isFile()
+    ) {
+      res.writeHead(301, {
+        Location: `${pathname}/${reqUrl.search}`,
+        'Cache-Control': CANONICAL_GLOBAL_HEADERS['cache-control'],
+        'Content-Type': 'text/html; charset=utf-8',
+        ...baseSecurityHeaders,
+      });
+      res.end('Moved Permanently');
+      return;
+    }
+
+    let rel = rawRel;
     if (rel === '' || rel.endsWith('/')) rel += 'index.html';
     const target = path.resolve(rootDir, rel);
     if (!target.startsWith(rootDir + path.sep) && target !== rootDir) {
@@ -211,8 +265,21 @@ async function startMockNginxServer(serveRoot) {
       res.end('Forbidden');
       return;
     }
+
+    if (pathname === '/release-info.json' && faults.rawManifestBody !== null) {
+      const payload = Buffer.from(faults.rawManifestBody, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': CANONICAL_GLOBAL_HEADERS['cache-control'],
+        ...baseSecurityHeaders,
+        'Content-Length': String(payload.length),
+      });
+      res.end(payload);
+      return;
+    }
+
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.writeHead(404, { 'Content-Type': 'text/plain', ...baseSecurityHeaders });
       res.end('Not Found');
       return;
     }
@@ -226,13 +293,7 @@ async function startMockNginxServer(serveRoot) {
       'Cache-Control': isHashedAsset
         ? CANONICAL_ASSET_CACHE_CONTROL
         : CANONICAL_GLOBAL_HEADERS['cache-control'],
-      'X-Content-Type-Options': CANONICAL_GLOBAL_HEADERS['x-content-type-options'],
-      'X-Frame-Options': CANONICAL_GLOBAL_HEADERS['x-frame-options'],
-      'Referrer-Policy': CANONICAL_GLOBAL_HEADERS['referrer-policy'],
-      'Permissions-Policy': CANONICAL_GLOBAL_HEADERS['permissions-policy'],
-      'Content-Security-Policy': faults.corruptCsp
-        ? "default-src 'self'; script-src 'self' 'unsafe-inline'"
-        : CANONICAL_STRICT_CSP,
+      ...baseSecurityHeaders,
       Vary: 'Accept-Encoding',
     };
 
@@ -330,6 +391,7 @@ async function createDeployFixture(t) {
       2
     )
   );
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\ndist/\n');
   fs.writeFileSync(path.join(repo, 'public', '_headers'), REAL_HEADERS_TEXT);
   fs.writeFileSync(path.join(repo, 'version.txt'), 'release-v1\n');
 
@@ -350,9 +412,15 @@ async function createDeployFixture(t) {
     const joined = argv.join(' ');
     if (joined.startsWith('ci')) {
       fs.mkdirSync(path.join(cwd, 'node_modules'), { recursive: true });
+      if (process.env.MFC_DEPLOY_MUTATE_ON_CI === '1') {
+        fs.writeFileSync(path.join(cwd, 'version.txt'), 'mutated-during-npm-ci\\n');
+      }
       process.exit(0);
     }
     if (joined === 'run build') {
+      if (process.env.MFC_DEPLOY_MUTATE_ON_BUILD === '1') {
+        fs.writeFileSync(path.join(cwd, 'version.txt'), 'mutated-during-build\\n');
+      }
       if (process.env.MFC_DEPLOY_ADVANCE_REMOTE_DIR) {
         const other = process.env.MFC_DEPLOY_ADVANCE_REMOTE_DIR;
         fs.writeFileSync(path.join(other, 'version.txt'), 'concurrent-remote-advance\\n');
@@ -368,11 +436,31 @@ async function createDeployFixture(t) {
       fs.mkdirSync(assets, { recursive: true });
       fs.writeFileSync(
         path.join(dist, 'index.html'),
-        '<!doctype html><html><head><link rel="icon" href="/favicon.svg">' +
+        '<!doctype html><html><head><link rel="canonical" href="https://mfc-lab.roleplayingtech.com/"><link rel="icon" href="/favicon.svg">' +
           '<link rel="stylesheet" href="/assets/index-' + short + '.css">' +
           '<script type="module" src="/assets/index-' + short + '.js"></script>' +
           '</head><body><div data-built-sha="' + sha + '" data-ver="' + ver + '"></div></body></html>'
       );
+      if (process.env.MFC_DEPLOY_EMIT_DOCS === '1') {
+        fs.mkdirSync(path.join(dist, 'docs'), { recursive: true });
+        fs.writeFileSync(
+          path.join(dist, 'docs', 'index.html'),
+          '<!doctype html><html><head><link rel="canonical" href="https://mfc-lab.roleplayingtech.com/docs/"><link rel="icon" href="/favicon.svg">' +
+            '<link rel="stylesheet" href="/assets/index-' + short + '.css">' +
+            '<script type="module" src="/assets/index-' + short + '.js"></script>' +
+            '</head><body><main><h1>MFC Lab Scientific Reference</h1></main></body></html>'
+        );
+        fs.writeFileSync(
+          path.join(dist, 'robots.txt'),
+          'User-agent: *\\nAllow: /\\nSitemap: https://mfc-lab.roleplayingtech.com/sitemap.xml\\n'
+        );
+        fs.writeFileSync(
+          path.join(dist, 'sitemap.xml'),
+          '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +
+            '<url><loc>https://mfc-lab.roleplayingtech.com/</loc></url>' +
+            '<url><loc>https://mfc-lab.roleplayingtech.com/docs/</loc></url></urlset>\\n'
+        );
+      }
       fs.writeFileSync(path.join(dist, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
       fs.copyFileSync(path.join(cwd, 'public', '_headers'), path.join(dist, '_headers'));
       const pad = '/* padding */'.repeat(140);
@@ -399,6 +487,9 @@ async function createDeployFixture(t) {
       process.exit(0);
     }
     if (joined === 'run smoke:static') {
+      if (process.env.MFC_DEPLOY_MUTATE_ON_SMOKE === '1') {
+        fs.writeFileSync(path.join(cwd, 'version.txt'), 'mutated-during-smoke\\n');
+      }
       if (process.env.MFC_DEPLOY_FAIL_SMOKE === '1') {
         console.error('Injected smoke:static failure');
         process.exit(1);
@@ -1010,65 +1101,166 @@ test('mfc-lab-rollback validates targets strictly and supports both manifest and
   assert.equal(r1.status, 0, r1.stderr);
   const out1 = JSON.parse(r1.stdout);
 
-  // Missing --to and unsafe path-traversal targets -> exit 2
+  // Missing --to, unsafe path-traversal targets, and mutually exclusive --skip-http-verify + --base-url -> exit 2
   for (const badArgs of [
     ['--serve-root', f.serveRoot],
     ['--to', '../escape', '--serve-root', f.serveRoot],
     ['--to', 'foo/bar', '--serve-root', f.serveRoot],
     ['--to', 'previous', '--serve-root', f.serveRoot, '--expected-sha', 'short'],
+    ['--to', 'previous', '--serve-root', f.serveRoot, '--skip-http-verify', '--base-url', f.httpSrv.baseUrl],
   ]) {
     const res = await f.runRollback(badArgs);
     assert.equal(res.status, 2, `Expected exit 2 for [${badArgs.join(' ')}], got ${res.status}`);
   }
 
+  // Standalone rollback MUST default --base-url to production URL (never silently null!)
+  const defaultRollbackOpts = parseRollbackArgs(['--to', 'previous']);
+  assert.equal(defaultRollbackOpts.baseUrl, ROLLBACK_DEFAULT_BASE_URL);
+  assert.equal(defaultRollbackOpts.skipHttpVerify, false);
+  const skippedRollbackOpts = parseRollbackArgs(['--to', 'previous', '--skip-http-verify']);
+  assert.equal(skippedRollbackOpts.baseUrl, null);
+  assert.equal(skippedRollbackOpts.skipHttpVerify, true);
+
   // No previous release yet -> exit 1
-  const noPrev = await f.runRollback(['--to', 'previous', '--serve-root', f.serveRoot]);
+  const noPrev = await f.runRollback(['--to', 'previous', '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
   assert.notEqual(noPrev.status, 0);
   assert.match(noPrev.stderr, /No previous release symlink/);
 
   // Rolling back to currently active release -> rejected no-op
-  const noop = await f.runRollback(['--to', out1.releaseId, '--serve-root', f.serveRoot]);
+  const noop = await f.runRollback(['--to', out1.releaseId, '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
   assert.notEqual(noop.status, 0);
   assert.match(noop.stderr, /already the active current release/);
 
   // Non-existent release ID -> exit 1
-  const missing = await f.runRollback(['--to', '20260101T000000Z-deadbee', '--serve-root', f.serveRoot]);
+  const missing = await f.runRollback(['--to', '20260101T000000Z-deadbee', '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
   assert.notEqual(missing.status, 0);
 
   // Target missing index.html -> exit 1
   const brokenNoIndex = path.join(f.serveRoot, 'releases', '20261214T000000Z-noindex');
   fs.mkdirSync(brokenNoIndex, { recursive: true });
-  const rNoIndex = await f.runRollback(['--to', '20261214T000000Z-noindex', '--serve-root', f.serveRoot]);
+  const rNoIndex = await f.runRollback(['--to', '20261214T000000Z-noindex', '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
   assert.notEqual(rNoIndex.status, 0);
   assert.match(rNoIndex.stderr, /missing index\.html/);
 
+  // HTML-only target (zero JS/worker assets) -> REJECTED fail-closed (#48 Defect 3)!
+  const htmlOnlyId = '20261214T000000Z-htmlonly';
+  const htmlOnlyDir = path.join(f.serveRoot, 'releases', htmlOnlyId);
+  fs.mkdirSync(htmlOnlyDir, { recursive: true });
+  fs.writeFileSync(path.join(htmlOnlyDir, 'index.html'), '<!doctype html><html><body>only html</body></html>');
+  assert.equal(validateKnownGoodReleaseDir(f.serveRoot, htmlOnlyDir), null);
+  const rHtmlOnly = await f.runRollback(['--to', htmlOnlyId, '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
+  assert.notEqual(rHtmlOnly.status, 0);
+  assert.match(rHtmlOnly.stderr, /references no app script\/style assets/);
+
+  // Target with index.html + entry JS but NO worker JS -> REJECTED fail-closed (#48 Defect 3)!
+  const noWorkerId = '20261214T000000Z-noworker';
+  const noWorkerDir = path.join(f.serveRoot, 'releases', noWorkerId);
+  fs.mkdirSync(path.join(noWorkerDir, 'assets'), { recursive: true });
+  fs.writeFileSync(
+    path.join(noWorkerDir, 'index.html'),
+    '<!doctype html><html><script type="module" src="/assets/index-12345678.js"></script></html>'
+  );
+  fs.writeFileSync(path.join(noWorkerDir, 'assets', 'index-12345678.js'), 'console.log("no worker");');
+  assert.equal(validateKnownGoodReleaseDir(f.serveRoot, noWorkerDir), null);
+  const rNoWorker = await f.runRollback(['--to', noWorkerId, '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
+  assert.notEqual(rNoWorker.status, 0);
+  assert.match(rNoWorker.stderr, /missing hashed Web Worker JS asset/);
+
+  // Target with index.html referencing missing entry JS file -> REJECTED fail-closed!
+  const missingRefId = '20261214T000000Z-missingref';
+  const missingRefDir = path.join(f.serveRoot, 'releases', missingRefId);
+  fs.mkdirSync(path.join(missingRefDir, 'assets'), { recursive: true });
+  fs.writeFileSync(
+    path.join(missingRefDir, 'index.html'),
+    '<!doctype html><html><script type="module" src="/assets/index-missing1.js"></script></html>'
+  );
+  fs.writeFileSync(path.join(missingRefDir, 'assets', 'simulation.worker-12345678.js'), 'self.onmessage=()=>{};');
+  const rMissingRef = await f.runRollback(['--to', missingRefId, '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
+  assert.notEqual(rMissingRef.status, 0);
+  assert.match(rMissingRef.stderr, /referenced asset is missing/);
+
+  // Target containing symlink inside release tree -> REJECTED fail-closed!
+  const symlinkRelId = '20261214T000000Z-symlinkrel';
+  const symlinkRelDir = path.join(f.serveRoot, 'releases', symlinkRelId);
+  fs.mkdirSync(path.join(symlinkRelDir, 'assets'), { recursive: true });
+  fs.writeFileSync(
+    path.join(symlinkRelDir, 'index.html'),
+    '<!doctype html><html><script type="module" src="/assets/index-12345678.js"></script></html>'
+  );
+  fs.writeFileSync(path.join(symlinkRelDir, 'assets', 'index-12345678.js'), 'console.log(1);');
+  fs.writeFileSync(path.join(symlinkRelDir, 'assets', 'simulation.worker-12345678.js'), 'self.onmessage=()=>{};');
+  fs.symlinkSync(path.join(symlinkRelDir, 'index.html'), path.join(symlinkRelDir, 'sneaky-link.html'));
+  assert.equal(validateKnownGoodReleaseDir(f.serveRoot, symlinkRelDir), null);
+  const rSymlink = await f.runRollback(['--to', symlinkRelId, '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
+  assert.notEqual(rSymlink.status, 0);
+  assert.match(rSymlink.stderr, /Symbolic link inside release directory is forbidden/);
+
+  // Target with broken docs/index.html referencing missing relative ./favicon.svg -> REJECTED fail-closed!
+  const brokenDocsId = '20261214T000000Z-brokendocs';
+  const brokenDocsDir = path.join(f.serveRoot, 'releases', brokenDocsId);
+  fs.mkdirSync(path.join(brokenDocsDir, 'assets'), { recursive: true });
+  fs.mkdirSync(path.join(brokenDocsDir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(brokenDocsDir, 'favicon.svg'), '<svg/>');
+  fs.writeFileSync(
+    path.join(brokenDocsDir, 'index.html'),
+    '<!doctype html><html><link rel="icon" href="/favicon.svg"><script type="module" src="/assets/index-12345678.js"></script></html>'
+  );
+  fs.writeFileSync(
+    path.join(brokenDocsDir, 'docs', 'index.html'),
+    '<!doctype html><html><link rel="icon" href="./favicon.svg"><script type="module" src="/assets/index-12345678.js"></script></html>'
+  );
+  fs.writeFileSync(path.join(brokenDocsDir, 'assets', 'index-12345678.js'), 'console.log(1);');
+  fs.writeFileSync(path.join(brokenDocsDir, 'assets', 'simulation.worker-12345678.js'), 'self.onmessage=()=>{};');
+  assert.equal(validateKnownGoodReleaseDir(f.serveRoot, brokenDocsDir), null);
+  const rBrokenDocs = await f.runRollback(['--to', brokenDocsId, '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
+  assert.notEqual(rBrokenDocs.status, 0);
+  assert.match(rBrokenDocs.stderr, /docs\/index\.html referenced asset is missing/);
+
   // Target with corrupt release-info.json -> exit 1
   const brokenManifest = path.join(f.serveRoot, 'releases', '20261214T000001Z-badjson');
-  fs.mkdirSync(brokenManifest, { recursive: true });
-  fs.writeFileSync(path.join(brokenManifest, 'index.html'), '<!doctype html><html></html>');
+  fs.mkdirSync(path.join(brokenManifest, 'assets'), { recursive: true });
+  fs.writeFileSync(
+    path.join(brokenManifest, 'index.html'),
+    '<!doctype html><html><script type="module" src="/assets/index-12345678.js"></script></html>'
+  );
+  fs.writeFileSync(path.join(brokenManifest, 'assets', 'index-12345678.js'), 'console.log(1);');
+  fs.writeFileSync(path.join(brokenManifest, 'assets', 'simulation.worker-12345678.js'), 'self.onmessage=()=>{};');
   fs.writeFileSync(path.join(brokenManifest, 'release-info.json'), '{not-valid-json');
-  const rBadJson = await f.runRollback(['--to', '20261214T000001Z-badjson', '--serve-root', f.serveRoot]);
+  const rBadJson = await f.runRollback(['--to', '20261214T000001Z-badjson', '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
   assert.notEqual(rBadJson.status, 0);
   assert.match(rBadJson.stderr, /corrupt release-info\.json/);
 
   // Target with leaked .map file -> exit 1
   const leakedMap = path.join(f.serveRoot, 'releases', '20261214T000002Z-leakedm');
   fs.mkdirSync(path.join(leakedMap, 'assets'), { recursive: true });
-  fs.writeFileSync(path.join(leakedMap, 'index.html'), '<!doctype html><html></html>');
+  fs.writeFileSync(
+    path.join(leakedMap, 'index.html'),
+    '<!doctype html><html><script type="module" src="/assets/index-12345678.js"></script></html>'
+  );
+  fs.writeFileSync(path.join(leakedMap, 'assets', 'index-12345678.js'), 'console.log(1);');
+  fs.writeFileSync(path.join(leakedMap, 'assets', 'simulation.worker-12345678.js'), 'self.onmessage=()=>{};');
   fs.writeFileSync(path.join(leakedMap, 'assets', 'index-12345678.js.map'), '{}');
-  const rLeaked = await f.runRollback(['--to', '20261214T000002Z-leakedm', '--serve-root', f.serveRoot]);
+  const rLeaked = await f.runRollback(['--to', '20261214T000002Z-leakedm', '--serve-root', f.serveRoot, '--base-url', f.httpSrv.baseUrl]);
   assert.notEqual(rLeaked.status, 0);
   assert.match(rLeaked.stderr, /forbidden files/);
 
-  // Valid legacy pre-#48 release (valid index.html, no release-info.json) -> succeeds!
+  // Valid genuine legacy pre-#48 release (complete index.html + entry JS + CSS + worker JS, no release-info.json) -> succeeds!
   const legacyId = '20261214T141710Z-cb07a59';
   const legacyDir = path.join(f.serveRoot, 'releases', legacyId);
   fs.mkdirSync(path.join(legacyDir, 'assets'), { recursive: true });
   fs.writeFileSync(
     path.join(legacyDir, 'index.html'),
-    '<!doctype html><html><script type="module" src="/assets/index-12345678.js"></script></html>'
+    '<!doctype html><html><link rel="stylesheet" href="/assets/index-12345678.css"><script type="module" src="/assets/index-12345678.js"></script></html>'
   );
-  fs.writeFileSync(path.join(legacyDir, 'assets', 'index-12345678.js'), 'console.log("legacy");');
+  fs.writeFileSync(path.join(legacyDir, 'assets', 'index-12345678.css'), 'body{margin:0}');
+  fs.writeFileSync(
+    path.join(legacyDir, 'assets', 'index-12345678.js'),
+    'export const w="simulation.worker-12345678.js";'
+  );
+  fs.writeFileSync(
+    path.join(legacyDir, 'assets', 'simulation.worker-12345678.js'),
+    'self.onmessage = () => {};'
+  );
 
   const rLegacy = await f.runRollback([
     '--to',
@@ -1082,18 +1274,24 @@ test('mfc-lab-rollback validates targets strictly and supports both manifest and
   const legacyOut = JSON.parse(rLegacy.stdout);
   assert.equal(legacyOut.releaseId, legacyId);
   assert.equal(legacyOut.sha, null);
+  assert.equal(legacyOut.liveVerificationSkipped, false);
   assert.equal(legacyOut.verification.ok, true);
   assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), legacyId);
   assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'previous'))), out1.releaseId);
 
   // Rolling back to legacy release fails if --expected-sha is requested (no release-info.json)
-  const rBack = await f.runRollback(['--to', 'previous', '--serve-root', f.serveRoot]);
+  const rBack = await f.runRollback(['--to', 'previous', '--serve-root', f.serveRoot, '--skip-http-verify']);
   assert.equal(rBack.status, 0);
+  const backOut = JSON.parse(rBack.stdout);
+  assert.equal(backOut.liveVerificationSkipped, true);
+
   const rLegacyWithSha = await f.runRollback([
     '--to',
     legacyId,
     '--serve-root',
     f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
     '--expected-sha',
     f.sha1,
   ]);
@@ -1139,7 +1337,14 @@ test('deploy blocks pre-swap remote TOCTOU advance and both deploy/rollback enfo
   assert.notEqual(lockedDeploy.status, 0);
   assert.match(lockedDeploy.stderr, /exclusive serve-root lock/);
 
-  const lockedRollback = await f.runRollback(['--to', 'previous', '--serve-root', f.serveRoot]);
+  const lockedRollback = await f.runRollback([
+    '--to',
+    'previous',
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+  ]);
   assert.notEqual(lockedRollback.status, 0);
   assert.match(lockedRollback.stderr, /exclusive serve-root lock/);
   fs.rmSync(lockDir, { recursive: true, force: true });
@@ -1171,4 +1376,511 @@ test('deploy blocks pre-swap remote TOCTOU advance and both deploy/rollback enfo
   assert.match(resToctou.stderr, /Freshly fetched origin\/main .* does not match requested --sha/);
   assert.equal(fs.existsSync(path.join(f.serveRoot, 'current')), false);
   assert.equal(fs.existsSync(lockDir), false, '.deploy-lock must be released after TOCTOU failure');
+});
+
+test('#48 Defect 1: verifyServedDeployment and verifyPostRollbackHttp reject HTTP 200 null, primitives, arrays, and schema-invalid /release-info.json', async (t) => {
+  const f = await createDeployFixture(t);
+  const summary1 = f.writeSummary('run-1/summary.json', makeValidSummary(f.sha1));
+  const r1 = await f.runDeploy([
+    '--sha',
+    f.sha1,
+    '--summary',
+    summary1,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.equal(r1.status, 0, r1.stderr);
+
+  const relDir = fs.realpathSync(path.join(f.serveRoot, 'current'));
+  const expectedManifest = JSON.parse(fs.readFileSync(path.join(relDir, 'release-info.json'), 'utf8'));
+  const indexHtml = fs.readFileSync(path.join(relDir, 'index.html'), 'utf8');
+  const headersPolicy = {
+    globalHeaders: { ...CANONICAL_GLOBAL_HEADERS },
+    assetCacheControl: CANONICAL_ASSET_CACHE_CONTROL,
+  };
+
+  // Direct validateReleaseManifest unit checks
+  assert.equal(expectedManifest.schema, RELEASE_INFO_SCHEMA);
+  assert.equal(validateReleaseManifest(expectedManifest, expectedManifest).ok, true);
+  for (const bad of [
+    null,
+    false,
+    0,
+    '',
+    'string',
+    [],
+    {},
+    { ...expectedManifest, schema: 'wrong-schema' },
+    { ...expectedManifest, deployedAtUtc: 'not-a-timestamp' },
+    { ...expectedManifest, shortSha: '0000000' },
+    { ...expectedManifest, gateRunId: '' },
+  ]) {
+    assert.equal(validateReleaseManifest(bad, expectedManifest).ok, false);
+    assert.equal(validateReleaseManifest(bad, null).ok, false);
+  }
+
+  // Loopback HTTP 200 fault injection: literal `null`, primitives, arrays, empty object, bad schema
+  const malformedPayloads = [
+    'null',
+    'false',
+    '0',
+    '""',
+    '[]',
+    '{}',
+    JSON.stringify({ ...expectedManifest, schema: 'tampered-v0' }),
+    JSON.stringify({ ...expectedManifest, shortSha: 'deadbee' }),
+    JSON.stringify({ ...expectedManifest, deployedAtUtc: '2026-99-99' }),
+    JSON.stringify({ ...expectedManifest, gateRunId: '' }),
+  ];
+
+  for (const body of malformedPayloads) {
+    f.httpSrv.faults.rawManifestBody = body;
+
+    // Must fail WITH expectedManifest AND WITHOUT expectedManifest (requireManifest: true)
+    const depCheckWithExpected = await verifyServedDeployment({
+      baseUrl: f.httpSrv.baseUrl,
+      releaseDir: relDir,
+      expectedManifest,
+      headersPolicy,
+      requireManifest: true,
+      requireWorker: true,
+    });
+    assert.equal(
+      depCheckWithExpected.ok,
+      false,
+      `verifyServedDeployment accepted malformed /release-info.json body=${body}`
+    );
+    assert.ok(depCheckWithExpected.failures.length > 0);
+
+    const depCheckWithoutExpected = await verifyServedDeployment({
+      baseUrl: f.httpSrv.baseUrl,
+      releaseDir: relDir,
+      expectedManifest: null,
+      headersPolicy,
+      requireManifest: true,
+      requireWorker: true,
+    });
+    assert.equal(
+      depCheckWithoutExpected.ok,
+      false,
+      `verifyServedDeployment (expectedManifest=null) accepted malformed body=${body}`
+    );
+
+    const rbCheck = await verifyPostRollbackHttp({
+      baseUrl: f.httpSrv.baseUrl,
+      targetReal: relDir,
+      manifest: expectedManifest,
+      indexHtml,
+    });
+    assert.equal(
+      rbCheck.ok,
+      false,
+      `verifyPostRollbackHttp accepted malformed /release-info.json body=${body}`
+    );
+    assert.ok(rbCheck.failures.length > 0);
+  }
+  f.httpSrv.faults.rawManifestBody = null;
+});
+
+test('#48 Defect 2: preflight rejects EISDIR audit log before symlink swap, and post-swap log/verifier exceptions trigger deterministic auto-rollback without masking', async (t) => {
+  const f = await createDeployFixture(t);
+  const summary1 = f.writeSummary('run-1/summary.json', makeValidSummary(f.sha1));
+  const r1 = await f.runDeploy([
+    '--sha',
+    f.sha1,
+    '--summary',
+    summary1,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.equal(r1.status, 0, r1.stderr);
+  const out1 = JSON.parse(r1.stdout);
+
+  const sha2 = f.commitAndPush('release-v2-post-swap-safety');
+  const summary2 = f.writeSummary('run-2/summary.json', makeValidSummary(sha2, { stamp: '2026-12-20T17-00-00-000Z' }));
+
+  // Case A: Audit log path is a directory (EISDIR) -> preflight rejects BOTH deploy & rollback BEFORE symlink swap!
+  const logFile = path.join(f.serveRoot, 'logs', 'deploy-history.log');
+  const savedLog = fs.readFileSync(logFile, 'utf8');
+  fs.unlinkSync(logFile);
+  fs.mkdirSync(logFile);
+
+  const resPreflightDeploy = await f.runDeploy([
+    '--sha',
+    sha2,
+    '--summary',
+    summary2,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.notEqual(resPreflightDeploy.status, 0);
+  assert.match(resPreflightDeploy.stderr, /Deploy audit log path must be a regular file/);
+  assert.equal(
+    path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))),
+    out1.releaseId,
+    'current symlink must stay untouched when log preflight fails'
+  );
+
+  // Also deploy a second release cleanly first so we can test rollback preflight EISDIR on `previous`
+  fs.rmSync(logFile, { recursive: true, force: true });
+  fs.writeFileSync(logFile, savedLog);
+
+  const r2Clean = await f.runDeploy([
+    '--sha',
+    sha2,
+    '--summary',
+    summary2,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.equal(r2Clean.status, 0, r2Clean.stderr);
+  const out2 = JSON.parse(r2Clean.stdout);
+
+  // Set audit log to directory before standalone rollback -> MUST fail BEFORE switching `current`!
+  const savedLog2 = fs.readFileSync(logFile, 'utf8');
+  fs.unlinkSync(logFile);
+  fs.mkdirSync(logFile);
+  const resPreflightRollback = await f.runRollback([
+    '--to',
+    'previous',
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+  ]);
+  assert.notEqual(resPreflightRollback.status, 0);
+  assert.match(resPreflightRollback.stderr, /Rollback audit log path must be a regular file/);
+  assert.equal(
+    path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))),
+    out2.releaseId,
+    'standalone rollback must NOT mutate current symlink when audit log preflight fails'
+  );
+
+  // Restore regular audit log
+  fs.rmSync(logFile, { recursive: true, force: true });
+  fs.writeFileSync(logFile, savedLog2);
+
+  // Case B: Direct post-swap audit-log throw AFTER symlink swap in deployRelease -> auto-rollback restores current
+  // AND STILL runs post-rollback HTTP verification even if rollback log write also fails!
+  const sha3 = f.commitAndPush('release-v3-post-swap-log-throw');
+  const summary3 = f.writeSummary('run-3/summary.json', makeValidSummary(sha3, { stamp: '2026-12-20T17-05-00-000Z' }));
+  const origPath = process.env.PATH;
+  process.env.PATH = `${path.join(f.tmp, 'bin')}${path.delimiter}${origPath}`;
+  try {
+    const opts3 = parseDeployArgs([
+      '--sha',
+      sha3,
+      '--summary',
+      summary3,
+      '--repo',
+      f.repo,
+      '--serve-root',
+      f.serveRoot,
+      '--base-url',
+      f.httpSrv.baseUrl,
+      '--link-node-modules',
+      f.linkedModules,
+    ]);
+
+    let caughtLogThrow = null;
+    try {
+      await deployRelease(opts3, {
+        appendLog() {
+          throw new Error('EISDIR: injected post-swap audit log failure');
+        },
+      });
+    } catch (err) {
+      caughtLogThrow = err;
+    }
+    assert.ok(caughtLogThrow, 'deployRelease must reject on post-swap audit log failure');
+    assert.ok(caughtLogThrow.deployResult, 'deployRelease must attach structured deployResult');
+    assert.equal(caughtLogThrow.deployResult.phase, 'post-swap-audit-log');
+    assert.match(caughtLogThrow.deployResult.deployLogError, /EISDIR/);
+    assert.equal(caughtLogThrow.deployResult.rolledBack, true);
+    assert.equal(caughtLogThrow.deployResult.restoredReleaseId, out2.releaseId);
+    assert.match(caughtLogThrow.deployResult.rollbackLogError, /EISDIR/);
+    assert.equal(
+      caughtLogThrow.deployResult.rollbackVerified,
+      true,
+      'post-rollback HTTP verification must STILL run and pass even when rollback audit log write fails'
+    );
+    assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out2.releaseId);
+    assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'previous'))), out1.releaseId);
+
+    // Case C: Unexpected verifier exception AFTER symlink swap -> auto-rollback restores current cleanly!
+    let caughtVerifyThrow = null;
+    try {
+      await deployRelease(opts3, {
+        async verifyDeployment() {
+          throw new Error('Unexpected internal verifier crash');
+        },
+      });
+    } catch (err) {
+      caughtVerifyThrow = err;
+    }
+    assert.ok(caughtVerifyThrow);
+    assert.ok(caughtVerifyThrow.deployResult);
+    assert.equal(caughtVerifyThrow.deployResult.phase, 'post-swap-exception');
+    assert.match(caughtVerifyThrow.message, /Unexpected internal verifier crash/);
+    assert.equal(caughtVerifyThrow.deployResult.rolledBack, true);
+    assert.equal(caughtVerifyThrow.deployResult.restoredReleaseId, out2.releaseId);
+    assert.equal(caughtVerifyThrow.deployResult.rollbackVerified, true);
+    assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out2.releaseId);
+
+    // Case D: Post-swap audit log throw inside executeRollback -> structured rollbackResult with swapped=true, logError, and live HTTP verification
+    const rbOpts = parseRollbackArgs([
+      '--to',
+      'previous',
+      '--serve-root',
+      f.serveRoot,
+      '--base-url',
+      f.httpSrv.baseUrl,
+    ]);
+    let caughtRbThrow = null;
+    try {
+      await executeRollback(rbOpts, {
+        appendLog() {
+          throw new Error('EIO: injected post-swap rollback log error');
+        },
+      });
+    } catch (err) {
+      caughtRbThrow = err;
+    }
+    assert.ok(caughtRbThrow);
+    assert.ok(caughtRbThrow.rollbackResult);
+    assert.equal(caughtRbThrow.rollbackResult.status, 'failed');
+    assert.equal(caughtRbThrow.rollbackResult.swapped, true);
+    assert.match(caughtRbThrow.rollbackResult.logError, /EIO/);
+    assert.equal(caughtRbThrow.rollbackResult.verification.ok, true);
+  } finally {
+    process.env.PATH = origPath;
+  }
+});
+
+test('#48 Defect 4: isolated build worktree mutation during npm ci, build, or smoke:static is rejected before packaging', async (t) => {
+  const f = await createDeployFixture(t);
+  const summary1 = f.writeSummary('run-1/summary.json', makeValidSummary(f.sha1));
+
+  for (const [label, envKey, expectedPhase] of [
+    ['npm ci tracked mutation', 'MFC_DEPLOY_MUTATE_ON_CI', 'isolated worktree after install'],
+    ['build tracked mutation', 'MFC_DEPLOY_MUTATE_ON_BUILD', 'isolated worktree after build'],
+    ['smoke:static tracked mutation', 'MFC_DEPLOY_MUTATE_ON_SMOKE', 'isolated worktree after smoke:static'],
+  ]) {
+    const res = await f.runDeploy(
+      [
+        '--sha',
+        f.sha1,
+        '--summary',
+        summary1,
+        '--repo',
+        f.repo,
+        '--serve-root',
+        f.serveRoot,
+        '--base-url',
+        f.httpSrv.baseUrl,
+      ],
+      { [envKey]: '1' }
+    );
+    assert.notEqual(res.status, 0, `${label} must fail closed`);
+    assert.match(res.stderr, new RegExp(expectedPhase), `${label}: ${res.stderr}`);
+    assert.equal(
+      fs.existsSync(path.join(f.serveRoot, 'current')),
+      false,
+      `${label} must not swap current symlink`
+    );
+    assert.equal(
+      fs.existsSync(path.join(f.serveRoot, '.deploy-lock')),
+      false,
+      `${label} must release .deploy-lock`
+    );
+  }
+});
+
+test('#48 + #55 full disposable drill: deploy legacy v1 -> deploy /docs/ v2 -> forced-failure v3 auto-rollback -> standalone rollback drill v2<->v1', async (t) => {
+  const f = await createDeployFixture(t);
+
+  // 1. Deploy v1 WITHOUT /docs/ (simulates existing 552abb5 release)
+  const summary1 = f.writeSummary('run-1/summary.json', makeValidSummary(f.sha1, { stamp: '2026-12-20T18-00-00-000Z' }));
+  const r1 = await f.runDeploy([
+    '--sha',
+    f.sha1,
+    '--summary',
+    summary1,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.equal(r1.status, 0, r1.stdout + r1.stderr);
+  const out1 = JSON.parse(r1.stdout);
+
+  // 2. Deploy v2 WITH static /docs/index.html, /robots.txt, /sitemap.xml
+  const sha2 = f.commitAndPush('release-v2-with-docs');
+  const summary2 = f.writeSummary('run-2/summary.json', makeValidSummary(sha2, { stamp: '2026-12-20T18-05-00-000Z' }));
+  const r2 = await f.runDeploy(
+    [
+      '--sha',
+      sha2,
+      '--summary',
+      summary2,
+      '--repo',
+      f.repo,
+      '--serve-root',
+      f.serveRoot,
+      '--base-url',
+      f.httpSrv.baseUrl,
+      '--link-node-modules',
+      f.linkedModules,
+    ],
+    { MFC_DEPLOY_EMIT_DOCS: '1' }
+  );
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  const out2 = JSON.parse(r2.stdout);
+  assert.equal(out2.verification.ok, true);
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === '/docs' && c.status === 301),
+    true,
+    'expected /docs 301 redirect verification'
+  );
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === '/docs/' && c.status === 200),
+    true,
+    'expected /docs/ 200 HTML verification'
+  );
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === '/docs/nonexistent-doc-404-check' && c.status === 404),
+    true,
+    'expected unknown /docs/ subroute 404 verification'
+  );
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === '/robots.txt' && c.status === 200),
+    true
+  );
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === '/sitemap.xml' && c.status === 200),
+    true
+  );
+
+  // Verify release-v2 directory also passes inspectKnownGoodReleaseDir & validateRollbackTarget
+  const v2Dir = fs.realpathSync(path.join(f.serveRoot, 'current'));
+  assert.equal(inspectKnownGoodReleaseDir(f.serveRoot, v2Dir).ok, true);
+  assert.equal(validateRollbackTarget(f.serveRoot, out2.releaseId, sha2).releaseId, out2.releaseId);
+
+  // 3. Deploy v3 with release-specific manifest fault -> auto-rollback restores v2 & re-verifies /docs/!
+  const sha3 = f.commitAndPush('release-v3-forced-failure');
+  const summary3 = f.writeSummary('run-3/summary.json', makeValidSummary(sha3, { stamp: '2026-12-20T18-10-00-000Z' }));
+  f.httpSrv.faults.wrongManifestShaOnlyForSha = sha3;
+  const r3 = await f.runDeploy(
+    [
+      '--sha',
+      sha3,
+      '--summary',
+      summary3,
+      '--repo',
+      f.repo,
+      '--serve-root',
+      f.serveRoot,
+      '--base-url',
+      f.httpSrv.baseUrl,
+      '--link-node-modules',
+      f.linkedModules,
+    ],
+    { MFC_DEPLOY_EMIT_DOCS: '1' }
+  );
+  f.httpSrv.faults.wrongManifestShaOnlyForSha = null;
+  assert.notEqual(r3.status, 0);
+  const out3 = JSON.parse(r3.stdout);
+  assert.equal(out3.rolledBack, true);
+  assert.equal(out3.restoredReleaseId, out2.releaseId);
+  assert.equal(out3.rollbackVerified, true);
+  assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out2.releaseId);
+  assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'previous'))), out1.releaseId);
+
+  // 4. Standalone rollback drill: v2 (with /docs/) -> v1 (no /docs/) -> back to v2 (with /docs/)
+  const rbToV1 = await f.runRollback([
+    '--to',
+    'previous',
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--expected-sha',
+    f.sha1,
+  ]);
+  assert.equal(rbToV1.status, 0, rbToV1.stdout + rbToV1.stderr);
+  const rbV1Out = JSON.parse(rbToV1.stdout);
+  assert.equal(rbV1Out.releaseId, out1.releaseId);
+  assert.equal(rbV1Out.verification.ok, true);
+  assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out1.releaseId);
+  assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'previous'))), out2.releaseId);
+
+  const rbBackToV2 = await f.runRollback([
+    '--to',
+    'previous',
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--expected-sha',
+    sha2,
+  ]);
+  assert.equal(rbBackToV2.status, 0, rbBackToV2.stdout + rbBackToV2.stderr);
+  const rbV2Out = JSON.parse(rbBackToV2.stdout);
+  assert.equal(rbV2Out.releaseId, out2.releaseId);
+  assert.equal(rbV2Out.verification.ok, true);
+  assert.equal(
+    rbV2Out.verification.checked.some((c) => c.path === '/docs/' && c.status === 200),
+    true
+  );
+  assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out2.releaseId);
+  assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'previous'))), out1.releaseId);
+
+  // 5. Rolling back away from a corrupted active release must NOT point `previous` to the broken dir
+  const corruptActiveId = '20261220T181500Z-corrupt';
+  const corruptActiveDir = path.join(f.serveRoot, 'releases', corruptActiveId);
+  fs.mkdirSync(corruptActiveDir, { recursive: true });
+  fs.writeFileSync(path.join(corruptActiveDir, 'index.html'), '<!doctype html><html>broken</html>');
+  fs.rmSync(path.join(f.serveRoot, 'current'), { force: true });
+  fs.symlinkSync(corruptActiveDir, path.join(f.serveRoot, 'current'));
+
+  const rbFromCorrupt = await f.runRollback([
+    '--to',
+    out2.releaseId,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+  ]);
+  assert.equal(rbFromCorrupt.status, 0, rbFromCorrupt.stdout + rbFromCorrupt.stderr);
+  const rbCorruptOut = JSON.parse(rbFromCorrupt.stdout);
+  assert.equal(rbCorruptOut.previousUpdated, false);
+  assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out2.releaseId);
 });
