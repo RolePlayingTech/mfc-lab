@@ -1,3 +1,10 @@
+import {
+  CUSTOM_ANODE_SOLVER_PARAM_KEYS,
+  type CustomAnodeProfileRevision,
+  type CustomParameterStatus,
+} from '../../data/catalogs/customMaterials.ts';
+import { formatFixedLocale } from '../../i18n/format.ts';
+import type { Locale } from '../../i18n/types.ts';
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
 import type {
   ControlledMatrixResult,
@@ -7,6 +14,12 @@ import type {
   SyncDualCompareResult,
 } from '../../simulation/sweeps.ts';
 import { ALL_SWEEP_PARAMETER_SPECS } from '../../simulation/sweeps.ts';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type MatchedMaterialCompareResult,
+  type SimulationConfig,
+  type SimulationSnapshot,
+} from '../../simulation/types.ts';
 import type { UncertaintyAnalysisResult } from '../../simulation/uncertainty.ts';
 
 const BLOB_REVOKE_DELAY_MS = 2000;
@@ -471,8 +484,22 @@ export function formatSyncDualCompareCsv(result: SyncDualCompareResult): string 
     return [...header, ...rows].join('\n');
   }
 
+  const l2Lines: string[] = [];
+  for (const [tag, c] of [
+    ['A', result.caseA],
+    ['B', result.caseB],
+  ] as const) {
+    if (c.config.fidelity === 'L2') {
+      const lb = c.snapshot.outputs.lossBreakdown;
+      l2Lines.push(
+        `# L2_anode_overpotential_${tag}: anode_total_overpotential_V=${lb.anodeTotalOverpotentialV.toFixed(6)}, anode_bv_activation_loss_V=${lb.anodeBvActivationLossV.toFixed(6)}, anode_porous_matrix_ohmic_loss_V=${lb.anodePorousMatrixOhmicLossV.toFixed(6)}, anode_porous_ionic_loss_V=${lb.anodePorousIonicLossV.toFixed(6)}, anode_pore_concentration_loss_V=${lb.anodePoreConcentrationLossV.toFixed(6)}`
+      );
+    }
+  }
+
   const header = [
     `# MFC Lab Synchronized Dual Compare (reference polarization): A="${result.caseA.label}" vs B="${result.caseB.label}"`,
+    ...l2Lines,
     'case,external_resistance_ohm,current_density_A_m2,voltage_V,power_density_mW_m2,ohmic_loss_V,cathode_act_V,anode_act_V,conc_loss_V',
   ];
   const rows = [
@@ -504,4 +531,411 @@ export function formatSyncDualCompareCsv(result: SyncDualCompareResult): string 
     ),
   ];
   return [...header, ...rows].join('\n');
+}
+
+export interface CustomMaterialCompareSvgMetaOptions {
+  readonly locale?: Locale;
+  readonly targetCustomRev?: CustomAnodeProfileRevision | null;
+  readonly width?: number;
+  readonly height?: number;
+  readonly backgroundColor?: string;
+}
+
+function summarizeCustomRevisionStatusCounts(
+  rev: CustomAnodeProfileRevision,
+  locale: Locale
+): string {
+  const counts: Record<CustomParameterStatus, number> = {
+    measured: 0,
+    fitted: 0,
+    assumed: 0,
+    illustrative: 0,
+    unknown: 0,
+  };
+  for (const key of CUSTOM_ANODE_SOLVER_PARAM_KEYS) {
+    counts[rev.solverParameters[key].status] += 1;
+  }
+  const labels: Record<CustomParameterStatus, string> =
+    locale === 'pl'
+      ? {
+          measured: 'zmierzone',
+          fitted: 'dopasowane',
+          assumed: 'założone',
+          illustrative: 'poglądowe',
+          unknown: 'nieznane',
+        }
+      : {
+          measured: 'measured',
+          fitted: 'fitted',
+          assumed: 'assumed',
+          illustrative: 'illustrative',
+          unknown: 'unknown',
+        };
+  const parts = (Object.keys(counts) as CustomParameterStatus[])
+    .filter((k) => counts[k] > 0)
+    .map((k) => `${labels[k]}:${counts[k]}`);
+  return parts.join('/');
+}
+
+/**
+ * Builds publication-ready SVG title, matched-condition subtitle, and immutable custom-anode
+ * revision/provenance/status footer metadata for Issue #45 Slice 2 SVG plot export.
+ */
+export function buildCustomMaterialCompareSvgOptions(
+  result: MatchedMaterialCompareResult,
+  sourceRev: CustomAnodeProfileRevision,
+  options: CustomMaterialCompareSvgMetaOptions = {}
+): PublicationSvgOptions {
+  const locale: Locale = options.locale ?? 'en';
+  const cfg = result.sideA.config;
+  const sideAName = result.sideA.materialName;
+  const sideBName = result.sideB.materialName;
+  const tempC = cfg.temperatureK - 273.15;
+  const rExtLabel = Number.isFinite(cfg.externalResistanceOhm)
+    ? `${formatFixedLocale(cfg.externalResistanceOhm, 0, locale)} Ω`
+    : 'OCV';
+  const topoLabel = cfg.topology === 'air-cathode-mfc' ? 'Air-Cathode' : 'H-Cell';
+  const pPeakA = formatFixedLocale(
+    result.sideA.polarizationAnalysis.peakPowerDensityMWpm2,
+    1,
+    locale
+  );
+  const pPeakB = formatFixedLocale(
+    result.sideB.polarizationAnalysis.peakPowerDensityMWpm2,
+    1,
+    locale
+  );
+
+  const title =
+    locale === 'pl'
+      ? `Dopasowane porównanie anod: ${sideAName} vs ${sideBName}`
+      : `Matched Anode Comparison: ${sideAName} vs ${sideBName}`;
+
+  const subtitle =
+    locale === 'pl'
+      ? `${topoLabel} · ${cfg.fidelity} · R_ext=${rExtLabel} · T=${formatFixedLocale(tempC, 1, locale)} °C · pH ${formatFixedLocale(cfg.ph, 1, locale)} · P_max: A ${pPeakA} vs B ${pPeakB} mW/m² (norm. A_a)`
+      : `${topoLabel} · ${cfg.fidelity} · R_ext=${rExtLabel} · T=${formatFixedLocale(tempC, 1, locale)} °C · pH ${formatFixedLocale(cfg.ph, 1, locale)} · P_max: A ${pPeakA} vs B ${pPeakB} mW/m² (A_a basis)`;
+
+  const statusSummaryA = summarizeCustomRevisionStatusCounts(sourceRev, locale);
+  const templateTag = sourceRev.isIllustrativeTemplate
+    ? locale === 'pl'
+      ? ' · szablon poglądowy'
+      : ' · illustrative template'
+    : '';
+  const sampleTag = sourceRev.sampleCode ? ` [${sourceRev.sampleCode}]` : '';
+  const inheritedTag =
+    result.sideA.inheritedUnknownParameters && result.sideA.inheritedUnknownParameters.length > 0
+      ? locale === 'pl'
+        ? ` · dziedziczone(${result.sideA.inheritedUnknownParameters.length})`
+        : ` · inherited(${result.sideA.inheritedUnknownParameters.length})`
+      : '';
+
+  const targetCustom = options.targetCustomRev ?? result.sideB.config.customAnodeProfile ?? null;
+  const sideBProv = targetCustom
+    ? `B: ${targetCustom.revisionId} #${targetCustom.contentHash.slice(0, 8)} (${summarizeCustomRevisionStatusCounts(targetCustom, locale)})`
+    : locale === 'pl'
+      ? `B: katalog ${result.sideB.materialId}`
+      : `B: built-in ${result.sideB.materialId}`;
+
+  const scopeNotice =
+    locale === 'pl'
+      ? 'Predykcja modelu (nie walidacja doświadczalna)'
+      : 'Model prediction (not experimental validation)';
+
+  const provenanceFooter = `A: ${sourceRev.revisionId} #${sourceRev.contentHash.slice(0, 8)}${sampleTag} (${statusSummaryA}${templateTag}${inheritedTag}) | ${sideBProv} | ${scopeNotice}`;
+
+  return {
+    title,
+    subtitle,
+    provenanceFooter,
+    ...(options.width !== undefined ? { width: options.width } : {}),
+    ...(options.height !== undefined ? { height: options.height } : {}),
+    ...(options.backgroundColor !== undefined ? { backgroundColor: options.backgroundColor } : {}),
+  };
+}
+
+/**
+ * Composes a standalone publication-ready SVG string for a matched custom-anode comparison
+ * by reusing `buildPublicationSvg` with exact revision, content hash, and provenance footer.
+ */
+export function buildCustomMaterialCompareSvg(
+  svgElement: SVGSVGElement,
+  result: MatchedMaterialCompareResult,
+  sourceRev: CustomAnodeProfileRevision,
+  options: CustomMaterialCompareSvgMetaOptions = {}
+): string {
+  return buildPublicationSvg(
+    svgElement,
+    buildCustomMaterialCompareSvgOptions(result, sourceRev, options)
+  );
+}
+
+/**
+ * Triggers browser download of a publication-ready SVG for a matched custom-anode comparison.
+ */
+export function exportCustomMaterialCompareSvg(
+  svgElement: SVGSVGElement | null,
+  result: MatchedMaterialCompareResult,
+  sourceRev: CustomAnodeProfileRevision,
+  options: CustomMaterialCompareSvgMetaOptions = {}
+): boolean {
+  const safeTargetId = result.sideB.materialId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+  const filename = `mfc-lab-compare-${sourceRev.revisionId}-vs-${safeTargetId}.svg`;
+  return exportPublicationSvg(
+    svgElement,
+    filename,
+    buildCustomMaterialCompareSvgOptions(result, sourceRev, options)
+  );
+}
+
+/**
+ * Formats a matched custom-anode comparison CSV including immutable revision/hash identity
+ * and all 5 `#57` L2 porous-anode overpotential decomposition columns.
+ */
+export function formatCustomMaterialCompareCsv(
+  cmp: MatchedMaterialCompareResult,
+  sourceRev: CustomAnodeProfileRevision
+): string {
+  const pFixA = cmp.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2;
+  const pFixB = cmp.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2;
+  const pPeakA = cmp.sideA.polarizationAnalysis.peakPowerDensityMWpm2;
+  const pPeakB = cmp.sideB.polarizationAnalysis.peakPowerDensityMWpm2;
+  const rOptA = cmp.sideA.polarizationAnalysis.optimalResistanceOhm;
+  const rOptB = cmp.sideB.polarizationAnalysis.optimalResistanceOhm;
+  const outA = cmp.sideA.snapshot.outputs;
+  const outB = cmp.sideB.snapshot.outputs;
+  const rows = [
+    [
+      'side',
+      'material_id',
+      'material_name',
+      'revision_id',
+      'content_hash',
+      'is_illustrative_template',
+      'fixed_power_mW_m2',
+      'peak_power_mW_m2',
+      'optimal_load_ohm',
+      'voltage_mV',
+      'ohmic_R_ohm',
+      'ce_inst_pct',
+      'anode_total_overpotential_V',
+      'anode_bv_activation_loss_V',
+      'anode_porous_matrix_ohmic_loss_V',
+      'anode_porous_ionic_loss_V',
+      'anode_pore_concentration_loss_V',
+      'limiting_regime',
+    ].join(','),
+    [
+      'A_custom',
+      cmp.sideA.materialId,
+      csvCell(cmp.sideA.materialName),
+      sourceRev.revisionId,
+      sourceRev.contentHash,
+      sourceRev.isIllustrativeTemplate ? 'true' : 'false',
+      pFixA.toFixed(3),
+      pPeakA.toFixed(3),
+      rOptA !== null ? rOptA.toFixed(2) : '',
+      (outA.voltageV * 1000).toFixed(2),
+      outA.effectiveInternalResistanceOhm.toFixed(3),
+      (outA.instantaneousCe * 100).toFixed(2),
+      outA.anodeTotalOverpotentialV.toFixed(6),
+      outA.anodeBvActivationLossV.toFixed(6),
+      outA.anodePorousMatrixOhmicLossV.toFixed(6),
+      outA.anodePorousIonicLossV.toFixed(6),
+      outA.anodePoreConcentrationLossV.toFixed(6),
+      cmp.sideA.limitingDiagnosis.primaryMechanism,
+    ].join(','),
+    [
+      'B_reference',
+      cmp.sideB.materialId,
+      csvCell(cmp.sideB.materialName),
+      cmp.sideB.customRevisionId ?? 'built-in',
+      cmp.sideB.config.customAnodeProfile?.contentHash ?? 'built-in',
+      cmp.sideB.config.customAnodeProfile?.isIllustrativeTemplate ? 'true' : 'false',
+      pFixB.toFixed(3),
+      pPeakB.toFixed(3),
+      rOptB !== null ? rOptB.toFixed(2) : '',
+      (outB.voltageV * 1000).toFixed(2),
+      outB.effectiveInternalResistanceOhm.toFixed(3),
+      (outB.instantaneousCe * 100).toFixed(2),
+      outB.anodeTotalOverpotentialV.toFixed(6),
+      outB.anodeBvActivationLossV.toFixed(6),
+      outB.anodePorousMatrixOhmicLossV.toFixed(6),
+      outB.anodePorousIonicLossV.toFixed(6),
+      outB.anodePoreConcentrationLossV.toFixed(6),
+      cmp.sideB.limitingDiagnosis.primaryMechanism,
+    ].join(','),
+  ];
+  return rows.join('\n');
+}
+
+export interface L2AnodeOverpotentialJsonPayload {
+  readonly schemaVersion: typeof CURRENT_SCHEMA_VERSION;
+  readonly exportType: 'mfc-lab-l2-anode-overpotential-breakdown';
+  readonly exportedAtUtc: string;
+  readonly topology: SimulationConfig['topology'];
+  readonly fidelity: SimulationConfig['fidelity'];
+  readonly anodeMaterialId: string;
+  readonly customAnodeRevisionId: string | null;
+  readonly customAnodeContentHash: string | null;
+  readonly externalResistanceOhm: number;
+  readonly units: {
+    readonly voltage: 'V';
+    readonly currentDensity: 'A/m²';
+    readonly powerDensityAnode: 'mW/m²';
+  };
+  readonly operatingPoint: {
+    readonly reversibleVoltageV: number;
+    readonly terminalVoltageV: number;
+    readonly currentDensityApm2: number;
+    readonly powerDensityAnodeMWPerM2: number;
+    readonly solverStatus: SimulationSnapshot['outputs']['solverStatus'];
+  };
+  readonly anodeOverpotentialDecomposition: {
+    readonly anodeTotalOverpotentialV: number;
+    readonly anodeBvActivationLossV: number;
+    readonly anodePorousMatrixOhmicLossV: number;
+    readonly anodePorousIonicLossV: number;
+    readonly anodePoreConcentrationLossV: number;
+    readonly closureResidualV: number;
+  };
+  readonly cellLossLedger: {
+    readonly anodeActivationLossV: number;
+    readonly cathodeActivationLossV: number;
+    readonly ohmicLossV: number;
+    readonly concentrationLossV: number;
+    readonly voltageBalanceResidualV: number;
+  };
+  readonly porousPropertyProvenance:
+    | NonNullable<SimulationSnapshot['l2Profile']>['porousPropertyProvenance']
+    | null;
+}
+
+/**
+ * Builds a reproducible JSON payload exposing all 5 `#57` L2 anode overpotential
+ * decomposition terms alongside exact closure and Kirchhoff residuals.
+ */
+export function buildL2AnodeOverpotentialJsonPayload(
+  snapshot: SimulationSnapshot,
+  config: SimulationConfig,
+  exportedAtUtc = new Date().toISOString()
+): L2AnodeOverpotentialJsonPayload {
+  const out = snapshot.outputs;
+  const lb = out.lossBreakdown;
+  const sum4 =
+    lb.anodeBvActivationLossV +
+    lb.anodePorousMatrixOhmicLossV +
+    lb.anodePorousIonicLossV +
+    lb.anodePoreConcentrationLossV;
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    exportType: 'mfc-lab-l2-anode-overpotential-breakdown',
+    exportedAtUtc,
+    topology: config.topology,
+    fidelity: config.fidelity,
+    anodeMaterialId: config.anodeMaterialId,
+    customAnodeRevisionId: config.customAnodeProfile?.revisionId ?? null,
+    customAnodeContentHash: config.customAnodeProfile?.contentHash ?? null,
+    externalResistanceOhm: config.externalResistanceOhm,
+    units: {
+      voltage: 'V',
+      currentDensity: 'A/m²',
+      powerDensityAnode: 'mW/m²',
+    },
+    operatingPoint: {
+      reversibleVoltageV: lb.reversibleVoltageV,
+      terminalVoltageV: lb.terminalVoltageV,
+      currentDensityApm2: out.anodeCurrentDensityApm2,
+      powerDensityAnodeMWPerM2: snapshot.powerDensityMWPerM2,
+      solverStatus: out.solverStatus,
+    },
+    anodeOverpotentialDecomposition: {
+      anodeTotalOverpotentialV: lb.anodeTotalOverpotentialV,
+      anodeBvActivationLossV: lb.anodeBvActivationLossV,
+      anodePorousMatrixOhmicLossV: lb.anodePorousMatrixOhmicLossV,
+      anodePorousIonicLossV: lb.anodePorousIonicLossV,
+      anodePoreConcentrationLossV: lb.anodePoreConcentrationLossV,
+      closureResidualV: lb.anodeTotalOverpotentialV - sum4,
+    },
+    cellLossLedger: {
+      anodeActivationLossV: lb.anodeActivationLossV,
+      cathodeActivationLossV: lb.cathodeActivationLossV,
+      ohmicLossV: lb.ohmicLossV,
+      concentrationLossV: lb.concentrationLossV,
+      voltageBalanceResidualV: lb.voltageBalanceResidualV,
+    },
+    porousPropertyProvenance: snapshot.l2Profile?.porousPropertyProvenance ?? null,
+  };
+}
+
+/**
+ * Formats canonical SI CSV exposing all 5 `#57` L2 anode overpotential decomposition fields
+ * (`anodeTotalOverpotentialV`, `anodeBvActivationLossV`, `anodePorousMatrixOhmicLossV`,
+ * `anodePorousIonicLossV`, `anodePoreConcentrationLossV`) plus exact closure & Kirchhoff residuals.
+ */
+export function formatL2AnodeOverpotentialCsv(
+  snapshot: SimulationSnapshot,
+  config: SimulationConfig
+): string {
+  const out = snapshot.outputs;
+  const lb = out.lossBreakdown;
+  const sum4 =
+    lb.anodeBvActivationLossV +
+    lb.anodePorousMatrixOhmicLossV +
+    lb.anodePorousIonicLossV +
+    lb.anodePoreConcentrationLossV;
+  const closureResidualV = lb.anodeTotalOverpotentialV - sum4;
+  const customRev = config.customAnodeProfile;
+  const header = [
+    `# MFC Lab Anode Overpotential Decomposition (${config.topology}, ${config.fidelity}, anode=${config.anodeMaterialId}${customRev ? ` @ ${customRev.revisionId} #${customRev.contentHash.slice(0, 8)}` : ''})`,
+    [
+      'topology',
+      'fidelity',
+      'anode_material_id',
+      'custom_revision_id',
+      'custom_content_hash',
+      'external_resistance_ohm',
+      'reversible_voltage_V',
+      'voltage_V',
+      'current_density_A_m2',
+      'power_density_anode_mW_m2',
+      'anode_total_overpotential_V',
+      'anode_bv_activation_loss_V',
+      'anode_porous_matrix_ohmic_loss_V',
+      'anode_porous_ionic_loss_V',
+      'anode_pore_concentration_loss_V',
+      'cathode_activation_loss_V',
+      'ohmic_loss_V',
+      'concentration_loss_V',
+      'voltage_balance_residual_V',
+      'l2_decomposition_closure_residual_V',
+      'solver_status',
+    ].join(','),
+  ];
+  const row = [
+    config.topology,
+    config.fidelity,
+    config.anodeMaterialId,
+    customRev?.revisionId ?? '',
+    customRev?.contentHash ?? '',
+    csvCell(config.externalResistanceOhm),
+    lb.reversibleVoltageV.toFixed(6),
+    lb.terminalVoltageV.toFixed(6),
+    out.anodeCurrentDensityApm2.toFixed(6),
+    snapshot.powerDensityMWPerM2.toFixed(4),
+    lb.anodeTotalOverpotentialV.toFixed(6),
+    lb.anodeBvActivationLossV.toFixed(6),
+    lb.anodePorousMatrixOhmicLossV.toFixed(6),
+    lb.anodePorousIonicLossV.toFixed(6),
+    lb.anodePoreConcentrationLossV.toFixed(6),
+    lb.cathodeActivationLossV.toFixed(6),
+    lb.ohmicLossV.toFixed(6),
+    lb.concentrationLossV.toFixed(6),
+    lb.voltageBalanceResidualV.toExponential(4),
+    closureResidualV.toExponential(4),
+    out.solverStatus,
+  ]
+    .map(csvCell)
+    .join(',');
+  return [...header, row].join('\n');
 }

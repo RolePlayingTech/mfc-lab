@@ -72,6 +72,7 @@ export interface CustomMaterialsDictionary {
   readonly pyrolysisAtmLabel: string;
   readonly activationLabel: string;
   readonly betAreaLabel: string;
+  readonly betStatusLabel: string;
   readonly ramanLabel: string;
   readonly elementalLabel: string;
   readonly contactAngleLabel: string;
@@ -96,6 +97,9 @@ export interface CustomMaterialsDictionary {
   readonly compareCustomGroup: string;
   readonly compareExportJsonBtn: string;
   readonly compareExportCsvBtn: string;
+  readonly compareExportSvgBtn: string;
+  readonly comparePlotTitle: string;
+  readonly comparePlotAriaLabel: string;
   readonly compareMetricCol: string;
   readonly compareCustomCol: string;
   readonly compareRefCol: string;
@@ -110,6 +114,7 @@ export interface CustomMaterialsDictionary {
   readonly compareStrippedOverridesPrefix: string;
   readonly compareCloseBtn: string;
   readonly ioSectionTitle: string;
+  readonly csvNarrowerNotice: string;
   readonly exportJsonBtn: string;
   readonly exportCsvBtn: string;
   readonly importFileBtn: string;
@@ -206,6 +211,7 @@ export const CUSTOM_MATERIALS_I18N: Readonly<Record<Locale, CustomMaterialsDicti
     pyrolysisAtmLabel: 'Atmosphere (e.g. N₂, Ar)',
     activationLabel: 'Activation / doping treatment',
     betAreaLabel: 'N₂ BET surface area (m²/g · info-only)',
+    betStatusLabel: 'BET provenance status',
     ramanLabel: 'Raman I_D/I_G ratio',
     elementalLabel: 'Elemental composition',
     contactAngleLabel: 'Water contact angle (deg)',
@@ -232,6 +238,9 @@ export const CUSTOM_MATERIALS_I18N: Readonly<Record<Locale, CustomMaterialsDicti
     compareCustomGroup: 'My custom anodes',
     compareExportJsonBtn: 'Export compare JSON',
     compareExportCsvBtn: 'Export compare CSV',
+    compareExportSvgBtn: 'Export compare SVG',
+    comparePlotTitle: 'Matched polarization & power comparison',
+    comparePlotAriaLabel: 'Matched anode comparison polarization and power curves',
     compareMetricCol: 'Metric',
     compareCustomCol: 'Custom (A)',
     compareRefCol: 'Reference (B)',
@@ -246,6 +255,8 @@ export const CUSTOM_MATERIALS_I18N: Readonly<Record<Locale, CustomMaterialsDicti
     compareStrippedOverridesPrefix: 'Anode overrides stripped for clean comparison',
     compareCloseBtn: 'Close',
     ioSectionTitle: 'Reproducible local export & import',
+    csvNarrowerNotice:
+      'JSON is the lossless archive (full revision history, hashes, per-quantity uncertainty/methods/ranges, and archive flags). CSV exports the latest revision per material in tabular SI format.',
     exportJsonBtn: 'Export JSON',
     exportCsvBtn: 'Export CSV',
     importFileBtn: 'Import JSON / CSV',
@@ -365,6 +376,7 @@ export const CUSTOM_MATERIALS_I18N: Readonly<Record<Locale, CustomMaterialsDicti
     pyrolysisAtmLabel: 'Atmosfera (np. N₂, Ar)',
     activationLabel: 'Aktywacja / domieszkowanie',
     betAreaLabel: 'Powierzchnia BET N₂ (m²/g · tylko info)',
+    betStatusLabel: 'Status pochodzenia BET',
     ramanLabel: 'Stosunek Ramana I_D/I_G',
     elementalLabel: 'Skład pierwiastkowy',
     contactAngleLabel: 'Kąt zwilżania wodą (deg)',
@@ -391,6 +403,9 @@ export const CUSTOM_MATERIALS_I18N: Readonly<Record<Locale, CustomMaterialsDicti
     compareCustomGroup: 'Moje własne anody',
     compareExportJsonBtn: 'Eksport porównania JSON',
     compareExportCsvBtn: 'Eksport porównania CSV',
+    compareExportSvgBtn: 'Eksport wykresu SVG',
+    comparePlotTitle: 'Dopasowane porównanie polaryzacji i mocy',
+    comparePlotAriaLabel: 'Dopasowane krzywe polaryzacji i mocy porównania anod',
     compareMetricCol: 'Metryka',
     compareCustomCol: 'Własny (A)',
     compareRefCol: 'Referencja (B)',
@@ -405,6 +420,8 @@ export const CUSTOM_MATERIALS_I18N: Readonly<Record<Locale, CustomMaterialsDicti
     compareStrippedOverridesPrefix: 'Odizolowane nadpisania anodowe dla czystego porównania',
     compareCloseBtn: 'Zamknij',
     ioSectionTitle: 'Powtarzalny eksport i import lokalny',
+    csvNarrowerNotice:
+      'JSON jest bezstratnym archiwum (pełna historia rewizji, skróty, niepewności, metody, zakresy i flagi archiwizacji). CSV eksportuje najnowszą rewizję każdego materiału w tabelarycznym formacie SI.',
     exportJsonBtn: 'Eksport JSON',
     exportCsvBtn: 'Eksport CSV',
     importFileBtn: 'Import JSON / CSV',

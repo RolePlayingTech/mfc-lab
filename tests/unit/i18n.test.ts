@@ -227,6 +227,12 @@ describe('Bilingual i18n dictionary (EN / PL)', () => {
     }
 
     expect(dictionaries.pl.research.diagnostics.l2Profile.solidDropLabel).toBe('Spadek w matrycy Δφ_s');
+    expect(dictionaries.pl.research.lossLabels.anodePorousMatrixOhmic).toBe('Spadek w matrycy Δφ_s');
+    expect(dictionaries.pl.research.lossLabels.anodePorousIonic).toBe('Spadek jonowy w porach Δφ_l');
+    expect(dictionaries.pl.research.lossLabels.anodeBvActivation).toBe('Strata aktywacji BV anody');
+    expect(dictionaries.pl.research.lossLabels.anodePoreConcentration).toBe(
+      'Strata stężeniowa w porach'
+    );
     expect(dictionaries.pl.research.diagnostics.l2Profile.currentSeries).toContain('i_v(x)');
     expect(dictionaries.en.research.diagnostics.l2Profile.currentSeries).toContain('i_v(x)');
     expect(dictionaries.pl.experiment.inoculum.fresh).toBe('Świeży (~2,5 µm)');

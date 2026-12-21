@@ -17,6 +17,7 @@ import {
   createCustomAnodeRevision,
   exportCustomAnodesCsv,
   exportCustomAnodesJson,
+  getAllCustomAnodeRevisionsForExport,
   getLatestCustomAnodeRevisions,
   ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES,
   importCustomAnodesCsv,
@@ -35,6 +36,7 @@ import {
   ANODE_MATERIALS,
   createCustomAnodeDraftFromBuiltIn,
   resolveAnodeMaterial,
+  validateCustomAnodeResolverContract,
 } from '../../data/catalogs/materials.ts';
 import {
   formatCompactLocaleNumber,
@@ -48,6 +50,10 @@ import type {
   MatchedMaterialCompareResult,
   SimulationConfig,
 } from '../../simulation/types.ts';
+import {
+  exportCustomMaterialCompareSvg,
+  formatCustomMaterialCompareCsv,
+} from '../shared/exportUtils.ts';
 import { CUSTOM_MATERIALS_I18N, type CustomMaterialsDictionary } from './customMaterialsI18n.ts';
 import { downloadBlobSafe, MAX_IMPORT_FILE_BYTES } from './researchI18n.ts';
 
@@ -88,57 +94,14 @@ function formatParamValueForInput(
   return String(qty.value);
 }
 
-function formatCompareCsv(
-  cmp: MatchedMaterialCompareResult,
-  sourceRev: CustomAnodeProfileRevision
-): string {
-  const pFixA = cmp.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2;
-  const pFixB = cmp.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2;
-  const pPeakA = cmp.sideA.polarizationAnalysis.peakPowerDensityMWpm2;
-  const pPeakB = cmp.sideB.polarizationAnalysis.peakPowerDensityMWpm2;
-  const rOptA = cmp.sideA.polarizationAnalysis.optimalResistanceOhm;
-  const rOptB = cmp.sideB.polarizationAnalysis.optimalResistanceOhm;
-  const rows = [
-    ['side', 'material_id', 'material_name', 'revision_id', 'content_hash', 'fixed_power_mW_m2', 'peak_power_mW_m2', 'optimal_load_ohm', 'voltage_mV', 'ohmic_R_ohm', 'ce_inst_pct', 'limiting_regime'].join(','),
-    [
-      'A_custom',
-      cmp.sideA.materialId,
-      `"${cmp.sideA.materialName.replace(/"/g, '""')}"`,
-      sourceRev.revisionId,
-      sourceRev.contentHash,
-      pFixA.toFixed(3),
-      pPeakA.toFixed(3),
-      rOptA !== null ? rOptA.toFixed(2) : '',
-      (cmp.sideA.snapshot.outputs.voltageV * 1000).toFixed(2),
-      cmp.sideA.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(3),
-      (cmp.sideA.snapshot.outputs.instantaneousCe * 100).toFixed(2),
-      cmp.sideA.limitingDiagnosis.primaryMechanism,
-    ].join(','),
-    [
-      'B_reference',
-      cmp.sideB.materialId,
-      `"${cmp.sideB.materialName.replace(/"/g, '""')}"`,
-      cmp.sideB.customRevisionId ?? 'built-in',
-      cmp.sideB.config.customAnodeProfile?.contentHash ?? 'built-in',
-      pFixB.toFixed(3),
-      pPeakB.toFixed(3),
-      rOptB !== null ? rOptB.toFixed(2) : '',
-      (cmp.sideB.snapshot.outputs.voltageV * 1000).toFixed(2),
-      cmp.sideB.snapshot.outputs.effectiveInternalResistanceOhm.toFixed(3),
-      (cmp.sideB.snapshot.outputs.instantaneousCe * 100).toFixed(2),
-      cmp.sideB.limitingDiagnosis.primaryMechanism,
-    ].join(','),
-  ];
-  return rows.join('\n');
-}
-
-interface EditorCandidateInputs {
+export interface EditorCandidateInputs {
   readonly draft: CustomAnodeProfileDraft;
   readonly editingBaseRev: CustomAnodeProfileRevision | null;
   readonly paramTextMap: Record<string, string>;
   readonly thickMinText: string;
   readonly thickMaxText: string;
   readonly betText: string;
+  readonly betStatus?: CustomParameterStatus;
   readonly pyroTempText: string;
   readonly ramanText: string;
   readonly contactAngleText: string;
@@ -146,7 +109,7 @@ interface EditorCandidateInputs {
   readonly dict: CustomMaterialsDictionary;
 }
 
-function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs): {
+export function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs): {
   revision: CustomAnodeProfileRevision;
   errors: readonly string[];
 } {
@@ -157,6 +120,7 @@ function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs): {
     thickMinText,
     thickMaxText,
     betText,
+    betStatus,
     pyroTempText,
     ramanText,
     contactAngleText,
@@ -174,7 +138,8 @@ function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs): {
     if (currentQty.status === 'unknown') {
       nextSp[key] = makeCustomUnknownQuantity(
         dom.unit,
-        key === 'referenceThicknessM' ? draft.solverParameters.thicknessBasis : dom.basis
+        key === 'referenceThicknessM' ? draft.solverParameters.thicknessBasis : dom.basis,
+        currentQty.note
       ) as never;
     } else {
       const parsed = Number(rawTxt.replace(',', '.'));
@@ -190,6 +155,7 @@ function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs): {
           source: currentQty.source.trim() || 'Local laboratory entry',
           ...(currentQty.method ? { method: currentQty.method } : {}),
           ...(currentQty.conditions ? { conditions: currentQty.conditions } : {}),
+          ...(currentQty.uncertainty !== undefined ? { uncertainty: currentQty.uncertainty } : {}),
           ...(currentQty.range ? { range: currentQty.range } : {}),
           ...(currentQty.note ? { note: currentQty.note } : {}),
         }) as never;
@@ -220,26 +186,52 @@ function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs): {
     return n;
   };
 
-  const betVal = parseOptNum(betText, dict.betAreaLabel);
+  const existingBet = draft.characterization.betSpecificAreaM2PerG;
+  const resolvedBetStatus: CustomParameterStatus =
+    betStatus ?? existingBet?.status ?? 'unknown';
+  const trimmedBet = betText.trim();
+  let nextBet: CustomAnodeQuantity<'m²/g'>;
+
+  if (resolvedBetStatus === 'unknown') {
+    if (trimmedBet.length > 0) {
+      parseErrors.push(`${dict.betAreaLabel}: ${dict.invalidNumberError}`);
+    }
+    nextBet = makeCustomUnknownQuantity('m²/g', 'BET_N2', existingBet?.note);
+  } else if (trimmedBet.length === 0) {
+    parseErrors.push(`${dict.betAreaLabel}: ${dict.invalidNumberError}`);
+    nextBet = makeCustomUnknownQuantity('m²/g', 'BET_N2', existingBet?.note);
+  } else {
+    const betVal = parseOptNum(trimmedBet, dict.betAreaLabel);
+    if (betVal === null) {
+      nextBet = makeCustomUnknownQuantity('m²/g', 'BET_N2', existingBet?.note);
+    } else {
+      // Preserve existing BET provenance status, source, method, conditions, uncertainty, range, and note (#50)
+      // — NEVER forcibly reset non-unknown BET status to 'measured'!
+      nextBet = makeCustomQuantity({
+        value: betVal,
+        unit: 'm²/g',
+        status: resolvedBetStatus,
+        basis: 'BET_N2',
+        source:
+          existingBet?.source?.trim() ||
+          draft.characterization.sourceCitationOrLink?.trim() ||
+          'Local characterization metadata',
+        ...(existingBet?.method ? { method: existingBet.method } : {}),
+        ...(existingBet?.conditions ? { conditions: existingBet.conditions } : {}),
+        ...(existingBet?.uncertainty !== undefined ? { uncertainty: existingBet.uncertainty } : {}),
+        ...(existingBet?.range ? { range: existingBet.range } : {}),
+        note: existingBet?.note || 'Info-only N₂ BET; NEVER coupled into solver.',
+      });
+    }
+  }
+
   const nextChar = {
     ...draft.characterization,
     pyrolysisTempC: parseOptNum(pyroTempText, dict.pyrolysisTempLabel),
     ramanIdIgRatio: parseOptNum(ramanText, dict.ramanLabel),
     wettabilityContactAngleDeg: parseOptNum(contactAngleText, dict.contactAngleLabel),
     bulkDensityKgPerM3: parseOptNum(bulkDensityText, dict.bulkDensityLabel),
-    betSpecificAreaM2PerG:
-      betVal !== null
-        ? makeCustomQuantity({
-            value: betVal,
-            unit: 'm²/g',
-            status: draft.isIllustrativeTemplate ? 'illustrative' : 'measured',
-            basis: 'BET_N2',
-            source:
-              draft.characterization.sourceCitationOrLink?.trim() ||
-              'Local characterization metadata',
-            note: 'Info-only N₂ BET; NEVER coupled into solver.',
-          })
-        : makeCustomUnknownQuantity('m²/g', 'BET_N2'),
+    betSpecificAreaM2PerG: nextBet,
   };
 
   const finalizedDraft: CustomAnodeProfileDraft = {
@@ -285,6 +277,7 @@ export function CustomMaterialsPanel({
   const [thickMinText, setThickMinText] = useState('0.5');
   const [thickMaxText, setThickMaxText] = useState('20');
   const [betText, setBetText] = useState('');
+  const [betStatus, setBetStatus] = useState<CustomParameterStatus>('unknown');
   const [pyroTempText, setPyroTempText] = useState('');
   const [ramanText, setRamanText] = useState('');
   const [contactAngleText, setContactAngleText] = useState('');
@@ -295,6 +288,7 @@ export function CustomMaterialsPanel({
   const [historyProfileId, setHistoryProfileId] = useState<string | null>(null);
   const [compareSourceRev, setCompareSourceRev] = useState<CustomAnodeProfileRevision | null>(null);
   const [compareTargetId, setCompareTargetId] = useState<string>('carbon-felt');
+  const compareSvgRef = useRef<SVGSVGElement | null>(null);
 
   // Import/export feedback
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
@@ -326,6 +320,7 @@ export function CustomMaterialsPanel({
     setThickMaxText(rng ? String(Number((rng[1] * 1000).toPrecision(4))) : '20');
     const bet = nextDraft.characterization.betSpecificAreaM2PerG;
     setBetText(bet && bet.status !== 'unknown' && bet.value !== null ? String(bet.value) : '');
+    setBetStatus(bet?.status ?? 'unknown');
     setPyroTempText(
       nextDraft.characterization.pyrolysisTempC !== undefined &&
         nextDraft.characterization.pyrolysisTempC !== null
@@ -362,6 +357,7 @@ export function CustomMaterialsPanel({
       thickMinText,
       thickMaxText,
       betText,
+      betStatus,
       pyroTempText,
       ramanText,
       contactAngleText,
@@ -373,17 +369,24 @@ export function CustomMaterialsPanel({
       return;
     }
 
-    // Validate structure always; when activating, validate strictly for the active fidelity (unknown !== 0!)
+    // Validate structure + canonical resolver contract always; when activating, validate strictly for active fidelity (unknown !== 0!)
     const structCheck = validateCustomAnodeProfile(revision, {
       fidelity: activateAfterSave ? (config.fidelity === 'L0' ? 'L1' : config.fidelity) : 'L0',
       verifyContentHash: true,
     });
-    if (!structCheck.valid) {
-      setEditorErrors(structCheck.errors);
+    const resolverCheck = validateCustomAnodeResolverContract(revision);
+    if (!structCheck.valid || !resolverCheck.valid) {
+      setEditorErrors(Array.from(new Set([...structCheck.errors, ...resolverCheck.errors])));
       return;
     }
 
-    const nextStore = upsertCustomAnodeRevisionInStore(library, revision);
+    let nextStore: CustomAnodeLibraryStore;
+    try {
+      nextStore = upsertCustomAnodeRevisionInStore(library, revision);
+    } catch (err) {
+      setEditorErrors([err instanceof Error ? err.message : String(err)]);
+      return;
+    }
     onUpdateLibrary(nextStore);
     setEditorErrors([]);
     setEditorOpen(false);
@@ -452,6 +455,7 @@ export function CustomMaterialsPanel({
       thickMinText,
       thickMaxText,
       betText,
+      betStatus,
       pyroTempText,
       ramanText,
       contactAngleText,
@@ -462,8 +466,12 @@ export function CustomMaterialsPanel({
       fidelity: config.fidelity === 'L0' ? 'L1' : config.fidelity,
       verifyContentHash: false,
     });
+    const resolverCheck = validateCustomAnodeResolverContract(revision);
+    const dedupErrors = Array.from(
+      new Set([...parseErrors, ...check.errors, ...resolverCheck.errors])
+    );
     return {
-      errors: [...parseErrors, ...check.errors],
+      errors: dedupErrors,
       inherited: check.inheritedUnknownParams,
       missing: check.missingUnknownParams,
     };
@@ -475,6 +483,7 @@ export function CustomMaterialsPanel({
     thickMinText,
     thickMaxText,
     betText,
+    betStatus,
     pyroTempText,
     ramanText,
     contactAngleText,
@@ -514,7 +523,7 @@ export function CustomMaterialsPanel({
   }, [compareSourceRev, compareTargetId, config, isL0, allLatestRevisions]);
 
   const handleExportLibraryJson = () => {
-    const allRevs = Object.values(library.profiles).flatMap((h) => h.revisions);
+    const allRevs = getAllCustomAnodeRevisionsForExport(library);
     if (allRevs.length === 0) return;
     downloadBlobSafe(
       'mfc-lab-custom-anodes.json',
@@ -592,12 +601,13 @@ export function CustomMaterialsPanel({
       </p>
 
       {isHCell && (
-        <div className="inline-info custom-mat-hcell-banner">
+        <div className="inline-info custom-mat-hcell-banner" data-testid="custom-mat-hcell-banner">
           <span>{dict.hcellContextNote}</span>
           {onSwitchToAirCathode && (
             <button
               type="button"
               className="btn-snap"
+              data-testid="custom-mat-switch-air-btn"
               onClick={onSwitchToAirCathode}
             >
               {dict.switchToAirCathodeBtn}
@@ -745,11 +755,12 @@ export function CustomMaterialsPanel({
                       : dict.thicknessModes.fixed}
                     )
                   </span>
-                  {rev.characterization.precursor && (
-                    <span>
-                      {dict.precursorLabel}: {rev.characterization.precursor}
-                    </span>
-                  )}
+                  {typeof rev.characterization.precursor === 'string' &&
+                    rev.characterization.precursor.trim().length > 0 && (
+                      <span>
+                        {dict.precursorLabel}: {rev.characterization.precursor}
+                      </span>
+                    )}
                 </div>
 
                 {resolved.inheritedParameters.length > 0 && (
@@ -1162,8 +1173,36 @@ export function CustomMaterialsPanel({
                   inputMode="decimal"
                   data-testid="custom-mat-bet-input"
                   value={betText}
-                  onChange={(e) => setBetText(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setBetText(nextVal);
+                    if (nextVal.trim().length === 0) {
+                      setBetStatus('unknown');
+                    } else if (betStatus === 'unknown') {
+                      setBetStatus(draft.isIllustrativeTemplate ? 'illustrative' : 'assumed');
+                    }
+                  }}
                 />
+              </label>
+              <label className="custom-mat-field">
+                <span>{dict.betStatusLabel}</span>
+                <select
+                  data-testid="custom-mat-bet-status"
+                  value={betStatus}
+                  onChange={(e) => {
+                    const nextSt = e.target.value as CustomParameterStatus;
+                    setBetStatus(nextSt);
+                    if (nextSt === 'unknown') {
+                      setBetText('');
+                    }
+                  }}
+                >
+                  {VALID_CUSTOM_PARAMETER_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {dict.statuses[st]}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label className="custom-mat-field">
                 <span>{dict.pyrolysisTempLabel}</span>
@@ -1377,15 +1416,127 @@ export function CustomMaterialsPanel({
             </div>
           )}
 
-          {inlineCompare.result && (
+          {inlineCompare.result && (() => {
+            const cmp = inlineCompare.result;
+            const polA = cmp.sideA.polarization;
+            const polB = cmp.sideB.polarization;
+            const maxJ = Math.max(
+              0.2,
+              ...polA.map((p) => p.currentDensityApm2),
+              ...polB.map((p) => p.currentDensityApm2)
+            );
+            const maxV = Math.max(
+              200,
+              ...polA.map((p) => p.voltageV * 1000),
+              ...polB.map((p) => p.voltageV * 1000)
+            );
+            const maxP = Math.max(
+              10,
+              ...polA.map((p) => p.powerDensityWpm2 * 1000),
+              ...polB.map((p) => p.powerDensityWpm2 * 1000)
+            );
+            const w = 420;
+            const h = 190;
+            const padL = 42;
+            const padR = 44;
+            const padT = 22;
+            const padB = 30;
+            const plotW = w - padL - padR;
+            const plotH = h - padT - padB;
+            const xOf = (j: number) => padL + (Math.max(0, j) / maxJ) * plotW;
+            const yVOf = (vMv: number) => padT + (1 - Math.max(0, vMv) / maxV) * plotH;
+            const yPOf = (pMw: number) => padT + (1 - Math.max(0, pMw) / maxP) * plotH;
+            const poly = (pts: readonly { x: number; y: number }[]) =>
+              pts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+            const vLineA = poly(polA.map((p) => ({ x: xOf(p.currentDensityApm2), y: yVOf(p.voltageV * 1000) })));
+            const vLineB = poly(polB.map((p) => ({ x: xOf(p.currentDensityApm2), y: yVOf(p.voltageV * 1000) })));
+            const pLineA = poly(
+              polA.map((p) => ({ x: xOf(p.currentDensityApm2), y: yPOf(p.powerDensityWpm2 * 1000) }))
+            );
+            const pLineB = poly(
+              polB.map((p) => ({ x: xOf(p.currentDensityApm2), y: yPOf(p.powerDensityWpm2 * 1000) }))
+            );
+            const targetCustomRev = isCustomAnodeId(compareTargetId)
+              ? (allLatestRevisions.find((r) => r.profileId === compareTargetId) ?? null)
+              : null;
+
+            return (
             <>
-              {inlineCompare.result.strippedOverrides &&
-                inlineCompare.result.strippedOverrides.length > 0 && (
+              {cmp.strippedOverrides &&
+                cmp.strippedOverrides.length > 0 && (
                   <div className="inline-info" style={{ marginTop: 6 }}>
                     {dict.compareStrippedOverridesPrefix}:{' '}
-                    <code>{inlineCompare.result.strippedOverrides.join(', ')}</code>
+                    <code>{cmp.strippedOverrides.join(', ')}</code>
                   </div>
                 )}
+
+              <div style={{ marginTop: 8 }}>
+                <svg
+                  ref={compareSvgRef}
+                  viewBox={`0 0 ${w} ${h}`}
+                  width="100%"
+                  role="img"
+                  aria-label={dict.comparePlotAriaLabel}
+                  data-testid="custom-mat-compare-svg"
+                  style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
+                >
+                  <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="var(--chart-axis)" strokeWidth="1" />
+                  <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="var(--chart-axis)" strokeWidth="1" />
+                  <line x1={padL + plotW} y1={padT} x2={padL + plotW} y2={padT + plotH} stroke="var(--chart-axis)" strokeWidth="1" />
+                  {[0.25, 0.5, 0.75].map((f) => {
+                    const y = padT + (1 - f) * plotH;
+                    return (
+                      <line
+                        key={f}
+                        x1={padL}
+                        y1={y}
+                        x2={padL + plotW}
+                        y2={y}
+                        stroke="var(--border)"
+                        strokeDasharray="2 3"
+                        strokeWidth="0.7"
+                      />
+                    );
+                  })}
+                  {vLineB && <polyline fill="none" stroke="var(--chart-blue)" strokeWidth="1.5" strokeDasharray="4 3" points={vLineB} />}
+                  {vLineA && <polyline fill="none" stroke="var(--chart-teal)" strokeWidth="2.1" points={vLineA} />}
+                  {pLineB && <polyline fill="none" stroke="var(--chart-violet)" strokeWidth="1.5" strokeDasharray="4 3" points={pLineB} />}
+                  {pLineA && <polyline fill="none" stroke="var(--chart-amber)" strokeWidth="2.1" points={pLineA} />}
+                  <circle
+                    cx={xOf(cmp.sideA.polarizationAnalysis.fixedLoadPoint.currentDensityApm2)}
+                    cy={yPOf(cmp.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2)}
+                    r="3.2"
+                    fill="var(--chart-amber)"
+                  />
+                  <circle
+                    cx={xOf(cmp.sideB.polarizationAnalysis.fixedLoadPoint.currentDensityApm2)}
+                    cy={yPOf(cmp.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2)}
+                    r="3.0"
+                    fill="var(--chart-violet)"
+                  />
+                  <text x={padL} y={13} fill="var(--chart-teal)" fontSize="9" fontWeight="600">
+                    V (A — / B --)
+                  </text>
+                  <text x={padL + plotW} y={13} textAnchor="end" fill="var(--chart-amber)" fontSize="9" fontWeight="600">
+                    P/A_a (A — / B --)
+                  </text>
+                  <text x={padL - 4} y={padT + 4} textAnchor="end" fill="var(--muted)" fontSize="8">
+                    {formatFixedLocale(maxV, 0, locale)}
+                  </text>
+                  <text x={padL - 4} y={padT + plotH} textAnchor="end" fill="var(--muted)" fontSize="8">
+                    0
+                  </text>
+                  <text x={padL + plotW + 4} y={padT + 4} fill="var(--muted)" fontSize="8">
+                    {formatFixedLocale(maxP, 0, locale)}
+                  </text>
+                  <text x={padL + plotW + 4} y={padT + plotH} fill="var(--muted)" fontSize="8">
+                    0
+                  </text>
+                  <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--muted)" fontSize="9">
+                    j_a [A/m²] (0–{formatFixedLocale(maxJ, 2, locale)}) · V [{t.units.millivolts}] / P [{t.units.milliwattsPerM2}]
+                  </text>
+                </svg>
+              </div>
 
               <table className="compare-table" style={{ marginTop: 6 }} data-testid="custom-mat-compare-table">
                 <thead>
@@ -1401,7 +1552,7 @@ export function CustomMaterialsPanel({
                     <td>{dict.compareFixedPower}</td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
+                        cmp.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
                         1,
                         locale
                       )}{' '}
@@ -1409,7 +1560,7 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
+                        cmp.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
                         1,
                         locale
                       )}{' '}
@@ -1417,8 +1568,8 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatSignedLocale(
-                        inlineCompare.result.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2 -
-                          inlineCompare.result.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
+                        cmp.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2 -
+                          cmp.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2,
                         1,
                         locale
                       )}
@@ -1428,7 +1579,7 @@ export function CustomMaterialsPanel({
                     <td>{dict.comparePeakPower}</td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideA.polarizationAnalysis.peakPowerDensityMWpm2,
+                        cmp.sideA.polarizationAnalysis.peakPowerDensityMWpm2,
                         1,
                         locale
                       )}{' '}
@@ -1436,7 +1587,7 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideB.polarizationAnalysis.peakPowerDensityMWpm2,
+                        cmp.sideB.polarizationAnalysis.peakPowerDensityMWpm2,
                         1,
                         locale
                       )}{' '}
@@ -1444,8 +1595,8 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatSignedLocale(
-                        inlineCompare.result.sideA.polarizationAnalysis.peakPowerDensityMWpm2 -
-                          inlineCompare.result.sideB.polarizationAnalysis.peakPowerDensityMWpm2,
+                        cmp.sideA.polarizationAnalysis.peakPowerDensityMWpm2 -
+                          cmp.sideB.polarizationAnalysis.peakPowerDensityMWpm2,
                         1,
                         locale
                       )}
@@ -1454,13 +1605,13 @@ export function CustomMaterialsPanel({
                   <tr>
                     <td>{dict.compareOptimalLoad}</td>
                     <td>
-                      {inlineCompare.result.sideA.polarizationAnalysis.optimalResistanceOhm !== null
-                        ? `${formatFixedLocale(inlineCompare.result.sideA.polarizationAnalysis.optimalResistanceOhm, 0, locale)} ${t.units.ohms}`
+                      {cmp.sideA.polarizationAnalysis.optimalResistanceOhm !== null
+                        ? `${formatFixedLocale(cmp.sideA.polarizationAnalysis.optimalResistanceOhm, 0, locale)} ${t.units.ohms}`
                         : '—'}
                     </td>
                     <td>
-                      {inlineCompare.result.sideB.polarizationAnalysis.optimalResistanceOhm !== null
-                        ? `${formatFixedLocale(inlineCompare.result.sideB.polarizationAnalysis.optimalResistanceOhm, 0, locale)} ${t.units.ohms}`
+                      {cmp.sideB.polarizationAnalysis.optimalResistanceOhm !== null
+                        ? `${formatFixedLocale(cmp.sideB.polarizationAnalysis.optimalResistanceOhm, 0, locale)} ${t.units.ohms}`
                         : '—'}
                     </td>
                     <td>—</td>
@@ -1469,7 +1620,7 @@ export function CustomMaterialsPanel({
                     <td>{dict.compareVoltage}</td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideA.snapshot.outputs.voltageV * 1000,
+                        cmp.sideA.snapshot.outputs.voltageV * 1000,
                         0,
                         locale
                       )}{' '}
@@ -1477,7 +1628,7 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideB.snapshot.outputs.voltageV * 1000,
+                        cmp.sideB.snapshot.outputs.voltageV * 1000,
                         0,
                         locale
                       )}{' '}
@@ -1485,8 +1636,8 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatSignedLocale(
-                        (inlineCompare.result.sideA.snapshot.outputs.voltageV -
-                          inlineCompare.result.sideB.snapshot.outputs.voltageV) *
+                        (cmp.sideA.snapshot.outputs.voltageV -
+                          cmp.sideB.snapshot.outputs.voltageV) *
                           1000,
                         0,
                         locale,
@@ -1498,7 +1649,7 @@ export function CustomMaterialsPanel({
                     <td>{dict.compareOhmicR}</td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideA.snapshot.outputs.effectiveInternalResistanceOhm,
+                        cmp.sideA.snapshot.outputs.effectiveInternalResistanceOhm,
                         1,
                         locale
                       )}{' '}
@@ -1506,7 +1657,7 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideB.snapshot.outputs.effectiveInternalResistanceOhm,
+                        cmp.sideB.snapshot.outputs.effectiveInternalResistanceOhm,
                         1,
                         locale
                       )}{' '}
@@ -1514,8 +1665,8 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatSignedLocale(
-                        inlineCompare.result.sideA.snapshot.outputs.effectiveInternalResistanceOhm -
-                          inlineCompare.result.sideB.snapshot.outputs.effectiveInternalResistanceOhm,
+                        cmp.sideA.snapshot.outputs.effectiveInternalResistanceOhm -
+                          cmp.sideB.snapshot.outputs.effectiveInternalResistanceOhm,
                         1,
                         locale,
                         t.units.ohms
@@ -1526,7 +1677,7 @@ export function CustomMaterialsPanel({
                     <td>{dict.compareCe}</td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideA.snapshot.outputs.instantaneousCe * 100,
+                        cmp.sideA.snapshot.outputs.instantaneousCe * 100,
                         1,
                         locale
                       )}
@@ -1534,7 +1685,7 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatFixedLocale(
-                        inlineCompare.result.sideB.snapshot.outputs.instantaneousCe * 100,
+                        cmp.sideB.snapshot.outputs.instantaneousCe * 100,
                         1,
                         locale
                       )}
@@ -1542,8 +1693,8 @@ export function CustomMaterialsPanel({
                     </td>
                     <td>
                       {formatSignedLocale(
-                        (inlineCompare.result.sideA.snapshot.outputs.instantaneousCe -
-                          inlineCompare.result.sideB.snapshot.outputs.instantaneousCe) *
+                        (cmp.sideA.snapshot.outputs.instantaneousCe -
+                          cmp.sideB.snapshot.outputs.instantaneousCe) *
                           100,
                         1,
                         locale
@@ -1556,14 +1707,14 @@ export function CustomMaterialsPanel({
                       <strong>A:</strong>{' '}
                       {
                         t.research.diagnostics.regimes[
-                          inlineCompare.result.sideA.limitingDiagnosis.primaryMechanism
+                          cmp.sideA.limitingDiagnosis.primaryMechanism
                         ]
                       }
                       <br />
                       <strong>B:</strong>{' '}
                       {
                         t.research.diagnostics.regimes[
-                          inlineCompare.result.sideB.limitingDiagnosis.primaryMechanism
+                          cmp.sideB.limitingDiagnosis.primaryMechanism
                         ]
                       }
                     </td>
@@ -1575,6 +1726,20 @@ export function CustomMaterialsPanel({
                 <button
                   type="button"
                   className="btn-small"
+                  data-testid="custom-mat-compare-export-svg"
+                  onClick={() => {
+                    exportCustomMaterialCompareSvg(compareSvgRef.current, cmp, compareSourceRev, {
+                      locale,
+                      targetCustomRev,
+                    });
+                  }}
+                >
+                  {dict.compareExportSvgBtn}
+                </button>
+                <button
+                  type="button"
+                  className="btn-small"
+                  data-testid="custom-mat-compare-export-json"
                   onClick={() =>
                     downloadBlobSafe(
                       `mfc-lab-compare-${compareSourceRev.revisionId}-vs-${compareTargetId}.json`,
@@ -1582,7 +1747,7 @@ export function CustomMaterialsPanel({
                         {
                           exportedAtUtc: new Date().toISOString(),
                           customAnodeRevision: compareSourceRev,
-                          comparison: inlineCompare.result,
+                          comparison: cmp,
                         },
                         2
                       ),
@@ -1595,12 +1760,11 @@ export function CustomMaterialsPanel({
                 <button
                   type="button"
                   className="btn-small"
+                  data-testid="custom-mat-compare-export-csv"
                   onClick={() => {
-                    const cmp = inlineCompare.result;
-                    if (!cmp) return;
                     downloadBlobSafe(
                       `mfc-lab-compare-${compareSourceRev.revisionId}-vs-${compareTargetId}.csv`,
-                      formatCompareCsv(cmp, compareSourceRev),
+                      formatCustomMaterialCompareCsv(cmp, compareSourceRev),
                       'text/csv'
                     );
                   }}
@@ -1609,13 +1773,17 @@ export function CustomMaterialsPanel({
                 </button>
               </div>
             </>
-          )}
+            );
+          })()}
         </div>
       )}
 
       {/* Reproducible JSON & CSV Export / Import */}
       <div className="custom-mat-io-section" data-testid="custom-mat-io-section">
         <span className="field-sub-label">{dict.ioSectionTitle}</span>
+        <small className="catalog-note" style={{ margin: 0 }}>
+          {dict.csvNarrowerNotice}
+        </small>
         <div className="custom-mat-io-row">
           <button
             type="button"

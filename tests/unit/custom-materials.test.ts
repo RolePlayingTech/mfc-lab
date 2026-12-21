@@ -4,17 +4,21 @@ import { describe, expect, it } from 'vitest';
 import { getDictionary } from '../../src/i18n/index.ts';
 import { Reactor2DFallback } from '../../src/scene/Reactor2DFallback.tsx';
 import {
+  BUILT_IN_ANODE_REFERENCE_THICKNESS_M,
   cloneCustomAnodeProfile,
   createBlankCustomAnodeDraft,
   createCustomAnodeProfile,
   createCustomAnodeRevision,
   createEmptyCustomAnodeLibrary,
+  CUSTOM_ANODE_ALLOWED_BASES,
   exportCustomAnodesCsv,
   exportCustomAnodesJson,
+  getAllCustomAnodeRevisionsForExport,
   getLatestCustomAnodeRevisions,
   ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES,
   importCustomAnodesCsv,
   importCustomAnodesJson,
+  isAllowedCustomAnodeParamBasis,
   loadCustomAnodeLibrary,
   makeCustomQuantity,
   makeCustomUnknownQuantity,
@@ -24,11 +28,16 @@ import {
   validateCustomAnodeProfile,
 } from '../../src/data/catalogs/customMaterials.ts';
 import {
+  ANODE_MATERIALS,
+  CANONICAL_CUSTOM_ANODE_ALLOWED_BASES,
   createCustomAnodeDraftFromBuiltIn,
   getAnodeMaterial,
+  getBuiltInAnodeReferenceThicknessM,
+  isAllowedCustomAnodeBasis,
   resolveAnodeMaterial,
   resolveAnodeThickness,
   resolveAnodeThicknessDomain,
+  validateCustomAnodeResolverContract,
 } from '../../src/data/catalogs/materials.ts';
 import { validateExperimentParameterOverride } from '../../src/data/catalogs/provenance.ts';
 import { generateSyntheticPolarizationFixture } from '../../src/data/benchmarks/publishedBenchmarks.ts';
@@ -66,12 +75,26 @@ import {
   runControlledBatchMatrix,
   runSweep1D,
   runSweep2D,
+  runSynchronizedDualCompare,
 } from '../../src/simulation/sweeps.ts';
 import {
+  buildCustomMaterialCompareSvg,
+  buildCustomMaterialCompareSvgOptions,
+  buildL2AnodeOverpotentialJsonPayload,
+  formatCustomMaterialCompareCsv,
+  formatL2AnodeOverpotentialCsv,
   formatSweep1DCsv,
   formatSweep2DCsv,
+  formatSyncDualCompareCsv,
 } from '../../src/features/shared/exportUtils.ts';
+import { buildCandidateRevisionFromInputs } from '../../src/features/research/CustomMaterialsPanel.tsx';
+import { CUSTOM_MATERIALS_I18N } from '../../src/features/research/customMaterialsI18n.ts';
+import {
+  L2AnodeOverpotentialCard,
+  ResearchPanel,
+} from '../../src/features/research/ResearchPanel.tsx';
 import { mergeLiveConfigPatch } from '../../src/worker/useSimulationWorker.ts';
+import type { SimulationController } from '../../src/worker/useSimulationWorker.ts';
 import { extractSourcedUncertaintyParameters } from '../../src/simulation/uncertainty.ts';
 import type { SimulationConfig } from '../../src/simulation/types.ts';
 import type { WorkerCommand, WorkerMessage } from '../../src/worker/protocol.ts';
@@ -993,5 +1016,641 @@ describe('Issue #45 — Local Custom Electrode Material Workbench & #6 P1 Single
     });
     expect(clonedRevRes).not.toBe(customRes1);
     expect(clonedRevRes.record.name).toBe('Emerald Biochar Foam');
+  });
+
+  it('#50: enforces canonical basis allowlist parity, fallback thickness domain, strict runtime metadata typing, duplicate revisionNumber rejection, archive round-trip, CSV fidelity, and editor round-trip preservation', () => {
+    // 1. Canonical physical basis allowlist & built-in reference thickness tables stay 100% synced with materials.ts
+    expect(CUSTOM_ANODE_ALLOWED_BASES).toEqual(CANONICAL_CUSTOM_ANODE_ALLOWED_BASES);
+    for (const key of Object.keys(CANONICAL_CUSTOM_ANODE_ALLOWED_BASES) as Array<
+      keyof typeof CANONICAL_CUSTOM_ANODE_ALLOWED_BASES
+    >) {
+      for (const b of CANONICAL_CUSTOM_ANODE_ALLOWED_BASES[key]) {
+        expect(isAllowedCustomAnodeParamBasis(key, b)).toBe(true);
+        expect(isAllowedCustomAnodeBasis(key, b)).toBe(true);
+      }
+      expect(isAllowedCustomAnodeParamBasis(key, 'nonsense_basis')).toBe(false);
+    }
+    for (const anode of ANODE_MATERIALS) {
+      expect(BUILT_IN_ANODE_REFERENCE_THICKNESS_M[anode.id]).toBe(
+        getBuiltInAnodeReferenceThicknessM(anode.id)
+      );
+    }
+
+    // 2. Reject incompatible physical bases (BET_N2 / ECSA on i0, bulk_solid on sigma_eff, projected_area on BET)
+    const validBase = makeValidCustomAnode({ name: 'Basis Integrity Sample' });
+    for (const [label, mutator, expectedBadBasis] of [
+      [
+        'i0 BET_N2',
+        (p: ReturnType<typeof makeValidCustomAnode>) => ({
+          ...p,
+          solverParameters: {
+            ...p.solverParameters,
+            exchangeCurrentDensityApm2: makeCustomQuantity({
+              value: 0.001,
+              unit: 'A/m²',
+              status: 'measured',
+              basis: 'BET_N2',
+              source: 'bad basis',
+            }),
+          },
+        }),
+        'BET_N2',
+      ],
+      [
+        'i0 ECSA',
+        (p: ReturnType<typeof makeValidCustomAnode>) => ({
+          ...p,
+          solverParameters: {
+            ...p.solverParameters,
+            exchangeCurrentDensityApm2: makeCustomQuantity({
+              value: 0.001,
+              unit: 'A/m²',
+              status: 'measured',
+              basis: 'ECSA',
+              source: 'bad basis',
+            }),
+          },
+        }),
+        'ECSA',
+      ],
+      [
+        'sigma_eff bulk_solid',
+        (p: ReturnType<typeof makeValidCustomAnode>) => ({
+          ...p,
+          solverParameters: {
+            ...p.solverParameters,
+            effectiveSolidConductivitySPerM: makeCustomQuantity({
+              value: 15,
+              unit: 'S/m',
+              status: 'measured',
+              basis: 'bulk_solid',
+              source: 'bad basis',
+            }),
+          },
+        }),
+        'bulk_solid',
+      ],
+      [
+        'BET projected_area',
+        (p: ReturnType<typeof makeValidCustomAnode>) => ({
+          ...p,
+          characterization: {
+            ...p.characterization,
+            betSpecificAreaM2PerG: makeCustomQuantity({
+              value: 400,
+              unit: 'm²/g',
+              status: 'measured',
+              basis: 'projected_area',
+              source: 'bad basis',
+            }),
+          },
+        }),
+        'projected_area',
+      ],
+    ] as const) {
+      const badDraft = mutator(validBase);
+      const badRev = createCustomAnodeProfile({
+        name: badDraft.name,
+        sampleCode: badDraft.sampleCode,
+        structureClass: badDraft.structureClass,
+        color: badDraft.color,
+        fallbackReferenceAnodeId: badDraft.fallbackReferenceAnodeId,
+        solverParameters: badDraft.solverParameters,
+        characterization: badDraft.characterization,
+      });
+      const vCheck = validateCustomAnodeProfile(badRev, { fidelity: 'L0', verifyContentHash: true });
+      const rCheck = validateCustomAnodeResolverContract(badRev);
+      expect(vCheck.valid, `${label} must fail validateCustomAnodeProfile`).toBe(false);
+      expect(rCheck.valid, `${label} must fail validateCustomAnodeResolverContract`).toBe(false);
+      expect(vCheck.errors.join(' ')).toContain(expectedBadBasis);
+      const importBad = importCustomAnodesJson(exportCustomAnodesJson([badRev]));
+      expect(importBad.ok, `${label} must fail JSON import`).toBe(false);
+      expect(importBad.imported).toEqual([]);
+    }
+
+    // 3. Fallback thickness validation: referenceThicknessM: unknown + carbon-cloth (0.35 mm) outside [5, 20] mm rejected
+    const badFallbackThickRev = createCustomAnodeProfile({
+      name: 'Contradicting Fallback Thickness',
+      structureClass: 'cloth',
+      color: '#2a2520',
+      fallbackReferenceAnodeId: 'carbon-cloth',
+      solverParameters: {
+        ...validBase.solverParameters,
+        referenceThicknessM: makeCustomUnknownQuantity('m', 'wet_uncompressed'),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.005, 0.02],
+      },
+      characterization: validBase.characterization,
+    });
+    const thickVal = validateCustomAnodeProfile(badFallbackThickRev, {
+      fidelity: 'L2',
+      verifyContentHash: true,
+    });
+    expect(thickVal.valid).toBe(false);
+    expect(thickVal.errors.join(' ')).toMatch(/0\.00035|carbon-cloth|adjustableThicknessRangeM/i);
+    expect(validateCustomAnodeResolverContract(badFallbackThickRev).valid).toBe(false);
+    expect(importCustomAnodesJson(exportCustomAnodesJson([badFallbackThickRev])).ok).toBe(false);
+    expect(importCustomAnodesCsv(exportCustomAnodesCsv([badFallbackThickRev])).ok).toBe(false);
+
+    // Unknown referenceThicknessM + null fallback (default 5 mm) outside [0.2, 1.0] mm also rejected cleanly
+    const badNullFallbackRev = createCustomAnodeProfile({
+      name: 'No Fallback Default Thickness Out Of Range',
+      structureClass: 'paper',
+      color: '#2a2520',
+      fallbackReferenceAnodeId: null,
+      solverParameters: {
+        ...validBase.solverParameters,
+        referenceThicknessM: makeCustomUnknownQuantity('m', 'wet_uncompressed'),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.0002, 0.001],
+      },
+      characterization: validBase.characterization,
+    });
+    const nullThickVal = validateCustomAnodeProfile(badNullFallbackRev, {
+      fidelity: 'L0',
+      verifyContentHash: true,
+    });
+    expect(nullThickVal.valid).toBe(false);
+    expect(nullThickVal.errors.join(' ')).toMatch(/0\.005|adjustableThicknessRangeM/i);
+
+    // 4. Strict runtime metadata typing BEFORE hashing/import (zero uncaught TypeError, zero React crash)
+    const validJsonObj = JSON.parse(exportCustomAnodesJson([validBase])) as {
+      exportType: string;
+      schemaVersion: string;
+      exportedAtUtc: string;
+      profiles: Array<Record<string, unknown>>;
+    };
+    const malformedFixtures: Array<{ label: string; mutate: (p: Record<string, unknown>) => void }> = [
+      { label: 'numeric sampleCode', mutate: (p) => { p.sampleCode = 123; } },
+      {
+        label: 'object characterization.precursor',
+        mutate: (p) => {
+          p.characterization = { ...(p.characterization as Record<string, unknown>), precursor: { x: 1 } };
+        },
+      },
+      {
+        label: 'numeric characterization.batchId',
+        mutate: (p) => {
+          p.characterization = { ...(p.characterization as Record<string, unknown>), batchId: 42 };
+        },
+      },
+      {
+        label: 'non-string synthesisNotes',
+        mutate: (p) => { p.synthesisNotes = ['bad']; },
+      },
+      {
+        label: 'non-boolean isIllustrativeTemplate',
+        mutate: (p) => { p.isIllustrativeTemplate = 'true'; },
+      },
+      {
+        label: 'object quantity.method',
+        mutate: (p) => {
+          const sp = { ...(p.solverParameters as Record<string, unknown>) };
+          sp.porosity = { ...(sp.porosity as Record<string, unknown>), method: { bad: true } };
+          p.solverParameters = sp;
+        },
+      },
+    ];
+    for (const fx of malformedFixtures) {
+      const env = structuredClone(validJsonObj);
+      fx.mutate(env.profiles[0]);
+      let res: ReturnType<typeof importCustomAnodesJson> | null = null;
+      expect(() => {
+        res = importCustomAnodesJson(JSON.stringify(env));
+      }, `${fx.label} must not throw`).not.toThrow();
+      expect(res!.ok, `${fx.label} must return ok=false`).toBe(false);
+      expect(res!.imported).toEqual([]);
+      expect(res!.errors.length).toBeGreaterThan(0);
+    }
+
+    // 5. Duplicate revisionNumber conflict rejection (within single JSON file AND in store upsert)
+    const rev1 = makeValidCustomAnode({ name: 'Branch Test Char', i0: 0.001 });
+    const rev2BranchA = createCustomAnodeRevision(rev1, {
+      name: rev1.name,
+      structureClass: rev1.structureClass,
+      color: rev1.color,
+      fallbackReferenceAnodeId: rev1.fallbackReferenceAnodeId,
+      solverParameters: {
+        ...rev1.solverParameters,
+        exchangeCurrentDensityApm2: makeCustomQuantity({
+          value: 0.002,
+          unit: 'A/m²',
+          status: 'measured',
+          basis: 'projected_area',
+          source: 'Branch A',
+        }),
+      },
+      characterization: rev1.characterization,
+    });
+    const rev2BranchB = createCustomAnodeRevision(rev1, {
+      name: rev1.name,
+      structureClass: rev1.structureClass,
+      color: rev1.color,
+      fallbackReferenceAnodeId: rev1.fallbackReferenceAnodeId,
+      solverParameters: {
+        ...rev1.solverParameters,
+        exchangeCurrentDensityApm2: makeCustomQuantity({
+          value: 0.003,
+          unit: 'A/m²',
+          status: 'measured',
+          basis: 'projected_area',
+          source: 'Branch B',
+        }),
+      },
+      characterization: rev1.characterization,
+    });
+    expect(rev2BranchA.revisionNumber).toBe(2);
+    expect(rev2BranchB.revisionNumber).toBe(2);
+    expect(rev2BranchA.revisionId).not.toBe(rev2BranchB.revisionId);
+
+    const conflictingEnvelope = exportCustomAnodesJson([rev1, rev2BranchA, rev2BranchB]);
+    const conflictImport = importCustomAnodesJson(conflictingEnvelope);
+    expect(conflictImport.ok).toBe(false);
+    expect(conflictImport.imported).toEqual([]);
+    expect(conflictImport.errors.join(' ')).toMatch(/conflicting duplicate revisionNumber 2/i);
+
+    // Store upsert also throws on conflicting branch sharing revisionNumber
+    let branchStore = createEmptyCustomAnodeLibrary();
+    branchStore = upsertCustomAnodeRevisionInStore(branchStore, rev1);
+    branchStore = upsertCustomAnodeRevisionInStore(branchStore, rev2BranchA);
+    expect(() => upsertCustomAnodeRevisionInStore(branchStore, rev2BranchB)).toThrow(/conflict/i);
+
+    // 6. Archived flag round-trip: archived=true survives JSON export -> empty-store re-import
+    const archivedStore = setCustomAnodeArchivedInStore(branchStore, rev1.profileId, true);
+    expect(archivedStore.profiles[rev1.profileId].archived).toBe(true);
+    expect(getLatestCustomAnodeRevisions(archivedStore, { includeArchived: false })).toHaveLength(0);
+
+    const backupRevs = getAllCustomAnodeRevisionsForExport(archivedStore);
+    expect(backupRevs.every((r) => r.archived === true)).toBe(true);
+    const backupJson = exportCustomAnodesJson(backupRevs);
+    const reimportArchive = importCustomAnodesJson(backupJson);
+    expect(reimportArchive.ok).toBe(true);
+    expect(reimportArchive.imported).toHaveLength(2);
+    expect(reimportArchive.imported.every((r) => r.archived === true)).toBe(true);
+
+    let restoredStore = createEmptyCustomAnodeLibrary();
+    for (const r of reimportArchive.imported) {
+      restoredStore = upsertCustomAnodeRevisionInStore(restoredStore, r);
+    }
+    expect(restoredStore.profiles[rev1.profileId].archived).toBe(true);
+    expect(getLatestCustomAnodeRevisions(restoredStore, { includeArchived: false })).toHaveLength(0);
+    expect(getLatestCustomAnodeRevisions(restoredStore, { includeArchived: true })[0].archived).toBe(
+      true
+    );
+
+    // 7. CSV provenance & fidelity: illustrative waste template preserves isIllustrativeTemplate,
+    //    BET status ('illustrative', NEVER promoted to 'measured'), per-quantity provenance/uncertainty/range, & archived flag
+    const wasteDraft = ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('en');
+    const wasteDraftWithUnc = {
+      ...wasteDraft,
+      solverParameters: {
+        ...wasteDraft.solverParameters,
+        exchangeCurrentDensityApm2: makeCustomQuantity({
+          value: 0.00075,
+          unit: 'A/m²',
+          status: 'illustrative',
+          basis: 'projected_area',
+          source: 'Template i0 specific source',
+          method: 'Half-cell EIS',
+          conditions: '25 C, pH 7',
+          uncertainty: 0.00012,
+        }),
+      },
+    };
+    const wasteRev = createCustomAnodeProfile(wasteDraftWithUnc, { archived: true });
+    const wasteCsv = exportCustomAnodesCsv([wasteRev]);
+    expect(wasteCsv).toContain('is_illustrative_template');
+    expect(wasteCsv).toContain('bet_status');
+    const wasteReimport = importCustomAnodesCsv(wasteCsv);
+    expect(wasteReimport.ok).toBe(true);
+    expect(wasteReimport.imported).toHaveLength(1);
+    const reimportedWaste = wasteReimport.imported[0];
+    expect(reimportedWaste.isIllustrativeTemplate).toBe(true);
+    expect(reimportedWaste.archived).toBe(true);
+    expect(reimportedWaste.characterization.betSpecificAreaM2PerG?.status).toBe('illustrative');
+    expect(reimportedWaste.characterization.betSpecificAreaM2PerG?.status).not.toBe('measured');
+    expect(reimportedWaste.characterization.betSpecificAreaM2PerG?.value).toBe(380);
+    expect(reimportedWaste.solverParameters.exchangeCurrentDensityApm2.source).toBe(
+      'Template i0 specific source'
+    );
+    expect(reimportedWaste.solverParameters.exchangeCurrentDensityApm2.method).toBe('Half-cell EIS');
+    expect(reimportedWaste.solverParameters.exchangeCurrentDensityApm2.uncertainty).toBeCloseTo(
+      0.00012,
+      9
+    );
+    expect(reimportedWaste.solverParameters.porosity.range).toEqual([0.45, 0.7]);
+
+    // CSV inconsistent row: status='measured' with empty numeric cell MUST be rejected (not silently degraded to unknown!)
+    const csvLines = wasteCsv.split('\n');
+    const hdr = csvLines[0].split(',');
+    const i0ValIdx = hdr.indexOf('exchange_current_A_m2');
+    const i0StIdx = hdr.indexOf('exchange_current_status');
+    const rowCols = csvLines[1].split(',');
+    const emptyValWithStatusRow = [...rowCols];
+    emptyValWithStatusRow[i0ValIdx] = '';
+    emptyValWithStatusRow[i0StIdx] = 'measured';
+    const emptyValRes = importCustomAnodesCsv(
+      [csvLines[0], emptyValWithStatusRow.join(',')].join('\n')
+    );
+    expect(emptyValRes.ok).toBe(false);
+    expect(emptyValRes.errors.join(' ')).toMatch(/missing value cannot carry non-unknown provenance/i);
+
+    // CSV numeric BET without bet_status MUST be rejected (never silently promoted to measured!)
+    const handCsvNoBetStatus = [
+      'name,structure_class,exchange_current_A_m2,exchange_current_status,bet_m2_g_info_only,bet_status',
+      'Manual Biochar,granular,0.001,measured,450,',
+    ].join('\n');
+    const noBetStatusRes = importCustomAnodesCsv(handCsvNoBetStatus);
+    expect(noBetStatusRes.ok).toBe(false);
+    expect(noBetStatusRes.errors.join(' ')).toMatch(/bet_m2_g_info_only.*missing provenance status/i);
+
+    // Hand-authored CSV without quantity_provenance_json imports valid rows cleanly & discloses tabular CSV narrowing
+    const handCsvValid = [
+      'name,structure_class,is_illustrative_template,exchange_current_A_m2,exchange_current_status,bet_m2_g_info_only,bet_status,source_ref',
+      'Hand Biochar,granular,false,0.001,measured,450,assumed,Lab Notebook p.42',
+    ].join('\n');
+    const handCsvRes = importCustomAnodesCsv(handCsvValid);
+    expect(handCsvRes.ok).toBe(true);
+    expect(handCsvRes.imported[0].characterization.betSpecificAreaM2PerG?.status).toBe('assumed');
+    expect(handCsvRes.warnings.join(' ')).toMatch(/quantity_provenance_json|JSON/i);
+
+    // 8. Editor round-trip preservation: uncertainty on solver quantities & BET status/method/conditions/uncertainty preserved
+    const richDraft = {
+      ...wasteDraft,
+      name: 'Non-Template Rich Sample',
+      isIllustrativeTemplate: false,
+      solverParameters: {
+        ...wasteDraft.solverParameters,
+        exchangeCurrentDensityApm2: makeCustomQuantity({
+          value: 0.0018,
+          unit: 'A/m²',
+          status: 'measured',
+          basis: 'projected_area',
+          source: 'EIS Run 7',
+          method: 'Nyquist Rct fit',
+          conditions: '25 C, 50 mM PBS',
+          uncertainty: 0.00025,
+          range: [0.0012, 0.0024],
+        }),
+      },
+      characterization: {
+        ...wasteDraft.characterization,
+        betSpecificAreaM2PerG: makeCustomQuantity({
+          value: 510,
+          unit: 'm²/g',
+          status: 'assumed',
+          basis: 'BET_N2',
+          source: 'Supplier lot datasheet',
+          method: 'Micromeritics ASAP 2020',
+          conditions: '77 K N2, degassed 200 C 12 h',
+          uncertainty: 35,
+          note: 'Assumed from predecessor lot',
+        }),
+      },
+    };
+    const paramTextMap: Record<string, string> = {};
+    for (const [k, q] of Object.entries(richDraft.solverParameters)) {
+      if (q && typeof q === 'object' && 'value' in q) {
+        const val = (q as { value: number | null }).value;
+        paramTextMap[k] =
+          val === null ? '' : k === 'referenceThicknessM' ? String(val * 1000) : String(val);
+      }
+    }
+    const { revision: savedEditorRev, errors: editorParseErrors } = buildCandidateRevisionFromInputs({
+      draft: richDraft,
+      editingBaseRev: null,
+      paramTextMap,
+      thickMinText: '1',
+      thickMaxText: '15',
+      betText: '510',
+      betStatus: 'assumed',
+      pyroTempText: '700',
+      ramanText: '1.05',
+      contactAngleText: '68',
+      bulkDensityText: '420',
+      dict: CUSTOM_MATERIALS_I18N.en,
+    });
+    expect(editorParseErrors).toEqual([]);
+    expect(savedEditorRev.solverParameters.exchangeCurrentDensityApm2.uncertainty).toBe(0.00025);
+    expect(savedEditorRev.solverParameters.exchangeCurrentDensityApm2.method).toBe('Nyquist Rct fit');
+    expect(savedEditorRev.solverParameters.exchangeCurrentDensityApm2.conditions).toBe('25 C, 50 mM PBS');
+    expect(savedEditorRev.solverParameters.exchangeCurrentDensityApm2.range).toEqual([0.0012, 0.0024]);
+    expect(savedEditorRev.characterization.betSpecificAreaM2PerG?.status).toBe('assumed');
+    expect(savedEditorRev.characterization.betSpecificAreaM2PerG?.method).toBe('Micromeritics ASAP 2020');
+    expect(savedEditorRev.characterization.betSpecificAreaM2PerG?.conditions).toBe(
+      '77 K N2, degassed 200 C 12 h'
+    );
+    expect(savedEditorRev.characterization.betSpecificAreaM2PerG?.uncertainty).toBe(35);
+    expect(savedEditorRev.characterization.betSpecificAreaM2PerG?.source).toBe(
+      'Supplier lot datasheet'
+    );
+  });
+
+  it('#45 & #57: exports publication SVG with custom variant provenance, exposes all 5 L2 anode overpotential fields in UI & CSV/JSON, and removes dead microbe.ceBonus from ResearchPanel', () => {
+    const varA = makeValidCustomAnode({ name: 'Apple Pomace 700C', i0: 0.0012, sigmaEff: 8 });
+    const varB = makeValidCustomAnode({ name: 'Apple Pomace KOH 850C', i0: 0.0038, sigmaEff: 42 });
+    const cfgA = makeAirConfigWithCustom(varA, 'L2');
+
+    // 1. Two-variant custom anode matched comparison + publication SVG export provenance (EN & PL)
+    const cmp = computeMatchedMaterialComparison(cfgA, 'anode', varB.profileId, 1, varA.profileId, {
+      baseCustomProfile: varA,
+      compareCustomProfile: varB,
+    });
+    const optsEn = buildCustomMaterialCompareSvgOptions(cmp, varA, {
+      locale: 'en',
+      targetCustomRev: varB,
+    });
+    expect(optsEn.title).toContain('Apple Pomace 700C');
+    expect(optsEn.title).toContain('Apple Pomace KOH 850C');
+    expect(optsEn.provenanceFooter).toContain(varA.revisionId);
+    expect(optsEn.provenanceFooter).toContain(varA.contentHash.slice(0, 8));
+    expect(optsEn.provenanceFooter).toContain(varB.revisionId);
+    expect(optsEn.provenanceFooter).toContain(varB.contentHash.slice(0, 8));
+    expect(optsEn.provenanceFooter).toMatch(/not experimental validation/i);
+
+    const optsPl = buildCustomMaterialCompareSvgOptions(cmp, varA, {
+      locale: 'pl',
+      targetCustomRev: varB,
+    });
+    expect(optsPl.title).toContain('Dopasowane porównanie anod');
+    expect(optsPl.subtitle).toMatch(/\d+,\d+/); // Polish comma decimals
+    expect(optsPl.provenanceFooter).toContain('Predykcja modelu');
+
+    // Mock SVG element to exercise buildPublicationSvg color resolution & XML composition directly
+    const attrs = new Map<string, string>([
+      ['viewBox', '0 0 420 190'],
+      ['stroke', 'var(--chart-teal)'],
+    ]);
+    const mockClone = {
+      innerHTML: '<polyline stroke="#0f766e" points="0,0 100,100" />',
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      setAttribute: (k: string, v: string) => {
+        attrs.set(k, v);
+      },
+      querySelectorAll: () => [],
+    };
+    const mockSvg = {
+      cloneNode: () => mockClone,
+      closest: () => null,
+    } as unknown as SVGSVGElement;
+    const svgXml = buildCustomMaterialCompareSvg(mockSvg, cmp, varA, {
+      locale: 'en',
+      targetCustomRev: varB,
+    });
+    expect(svgXml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(svgXml).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+    expect(svgXml).toContain(varA.revisionId);
+    expect(svgXml).toContain(varB.revisionId);
+    expect(attrs.get('stroke')).toBe('#0f766e');
+
+    // XML-escaping regression check: special chars in material name / sampleCode cannot inject raw markup
+    const xssVar = createCustomAnodeProfile(
+      {
+        ...ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('en'),
+        name: 'Biochar <A&B> "700C"',
+        sampleCode: 'AP<1>&"2"',
+        isIllustrativeTemplate: false,
+      },
+      { createdAtUtc: '2026-12-20T12:00:00.000Z' }
+    );
+    const xssCmp = computeMatchedMaterialComparison(
+      makeAirConfigWithCustom(xssVar, 'L1'),
+      'anode',
+      'carbon-felt',
+      1,
+      xssVar.profileId,
+      { baseCustomProfile: xssVar }
+    );
+    const xssSvgXml = buildCustomMaterialCompareSvg(mockSvg, xssCmp, xssVar, { locale: 'en' });
+    expect(xssSvgXml).toContain('Biochar &lt;A&amp;B&gt; &quot;700C&quot;');
+    expect(xssSvgXml).toContain('AP&lt;1&gt;&amp;&quot;2&quot;');
+    expect(xssSvgXml).not.toContain('<A&B>');
+    expect(xssSvgXml).not.toContain('AP<1>');
+
+    // Compare CSV carries all 5 L2 anode overpotential fields
+    const cmpCsv = formatCustomMaterialCompareCsv(cmp, varA);
+    for (const col of [
+      'anode_total_overpotential_V',
+      'anode_bv_activation_loss_V',
+      'anode_porous_matrix_ohmic_loss_V',
+      'anode_porous_ionic_loss_V',
+      'anode_pore_concentration_loss_V',
+    ]) {
+      expect(cmpCsv).toContain(col);
+    }
+
+    // 2. #57 L2 anode overpotential breakdown CSV, JSON, SyncDual CSV, and EN/PL UI card
+    const snapL2 = buildSnapshot(createDevelopedReferenceState(cfgA), cfgA, 'reference');
+    const lb = snapL2.outputs.lossBreakdown;
+    const sum4 =
+      lb.anodeBvActivationLossV +
+      lb.anodePorousMatrixOhmicLossV +
+      lb.anodePorousIonicLossV +
+      lb.anodePoreConcentrationLossV;
+    expect(Math.abs(sum4 - lb.anodeTotalOverpotentialV)).toBeLessThan(1e-6);
+
+    const l2Csv = formatL2AnodeOverpotentialCsv(snapL2, cfgA);
+    expect(l2Csv).toContain('anode_total_overpotential_V');
+    expect(l2Csv).toContain('anode_bv_activation_loss_V');
+    expect(l2Csv).toContain('anode_porous_matrix_ohmic_loss_V');
+    expect(l2Csv).toContain('anode_porous_ionic_loss_V');
+    expect(l2Csv).toContain('anode_pore_concentration_loss_V');
+    expect(l2Csv).toContain(varA.revisionId);
+
+    const l2Json = buildL2AnodeOverpotentialJsonPayload(snapL2, cfgA);
+    expect(l2Json.anodeOverpotentialDecomposition.anodeTotalOverpotentialV).toBeCloseTo(
+      lb.anodeTotalOverpotentialV,
+      12
+    );
+    expect(Math.abs(l2Json.anodeOverpotentialDecomposition.closureResidualV)).toBeLessThan(1e-9);
+    expect(l2Json.customAnodeRevisionId).toBe(varA.revisionId);
+
+    // SyncDualCompare CSV in L2 reference mode includes L2 overpotential decomposition header summary
+    const dualL2 = runSynchronizedDualCompare({
+      mode: 'reference',
+      caseA: { label: 'Var A', config: cfgA },
+      caseB: { label: 'Var B', config: makeAirConfigWithCustom(varB, 'L2') },
+    });
+    const dualCsv = formatSyncDualCompareCsv(dualL2);
+    expect(dualCsv).toContain('L2_anode_overpotential_A');
+    expect(dualCsv).toContain('anode_porous_matrix_ohmic_loss_V');
+    expect(dualCsv).toContain('anode_pore_concentration_loss_V');
+
+    // UI rendering of L2AnodeOverpotentialCard in EN & PL
+    const htmlCardEn = renderToStaticMarkup(
+      createElement(L2AnodeOverpotentialCard, {
+        snapshot: snapL2,
+        config: cfgA,
+        t: getDictionary('en'),
+        locale: 'en',
+      })
+    );
+    expect(htmlCardEn).toContain('L2 porous-anode overpotential breakdown');
+    expect(htmlCardEn).toContain('Anode BV activation loss');
+    expect(htmlCardEn).toContain('Solid-matrix drop Δφ_s');
+    expect(htmlCardEn).toContain('Pore ionic drop Δφ_l');
+    expect(htmlCardEn).toContain('Pore concentration loss');
+
+    const htmlCardPl = renderToStaticMarkup(
+      createElement(L2AnodeOverpotentialCard, {
+        snapshot: snapL2,
+        config: cfgA,
+        t: getDictionary('pl'),
+        locale: 'pl',
+      })
+    );
+    expect(htmlCardPl).toContain('Rozkład nadpotencjału porowatej anody L2');
+    expect(htmlCardPl).toContain('Strata aktywacji BV anody');
+    expect(htmlCardPl).toContain('Spadek w matrycy Δφ_s');
+    expect(htmlCardPl).toContain('Spadek jonowy w porach Δφ_l');
+    expect(htmlCardPl).toContain('Strata stężeniowa w porach');
+    expect(htmlCardPl).not.toContain('Spadek stały');
+    expect(htmlCardPl).toMatch(/\d+,\d+\s*mV/);
+
+    // 3. #57 Dead microbe.ceBonus is removed from ResearchPanel microbe ProvenanceDrawer
+    const fakeSim = {
+      liveConfig: cfgA,
+      resolvedLiveConfig: cfgA,
+      reference: {
+        generation: 1,
+        config: cfgA,
+        snapshot: snapL2,
+        polarization: [],
+        polarizationAnalysis: cmp.sideA.polarizationAnalysis,
+        sensitivity: [],
+        limitingDiagnosis: cmp.sideA.limitingDiagnosis,
+        sanityChecks: [],
+      },
+      isLiveUpdating: false,
+      canSaveReference: true,
+      updateLiveConfig: () => {},
+      setLiveConfig: () => {},
+      refreshReferenceAnalytics: () => {},
+      runMatchedMaterialCompare: () => 1,
+    } as unknown as SimulationController;
+    const panelHtmlEn = renderToStaticMarkup(
+      createElement(ResearchPanel, {
+        sim: fakeSim,
+        t: getDictionary('en'),
+        locale: 'en',
+        activeTab: 'parameters',
+        onTabChange: () => {},
+        selectedPart: null,
+        onClearSelectedPart: () => {},
+        onScrollToExperiment: () => {},
+        runs: [],
+        slotAId: null,
+        slotBId: null,
+        onSaveCurrentRun: () => {},
+        onQuickPairCompare: () => {},
+        onAssignA: () => {},
+        onAssignB: () => {},
+        onLoadRun: () => {},
+        onDeleteRun: () => {},
+      })
+    );
+    expect(panelHtmlEn).toContain('provenance-drawer-microbe');
+    expect(panelHtmlEn).not.toContain('L1 CE scaling descriptor');
+    expect(panelHtmlEn).not.toContain('ceBonus');
   });
 });

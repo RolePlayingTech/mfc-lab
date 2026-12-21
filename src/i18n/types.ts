@@ -653,6 +653,17 @@ export interface TranslationDictionary {
       statusTransportLimited: string;
       statusOpenCircuit: string;
       statusNoFeasible: string;
+      l2AnodeDecompositionTitle: string;
+      l2AnodeDecompositionNote: string;
+      anodeTotalOverpotential: string;
+      anodeBvActivation: string;
+      anodePorousMatrixOhmic: string;
+      anodePorousIonic: string;
+      anodePoreConcentration: string;
+      l2AnodeClosureResidual: string;
+      l2AnodeShareOfAnodeCol: string;
+      l2AnodeExportCsv: string;
+      l2AnodeExportJson: string;
     };
     codBalanceResidual: string;
     voltageBalanceResidual: string;
