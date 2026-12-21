@@ -179,6 +179,7 @@ export function RunsCompareTab({
                 voltageLabel={t.research.runs.voltageRunA}
                 powerLabel={t.research.runs.powerRunA}
                 t={t}
+                locale={locale}
               />
             </div>
           )}

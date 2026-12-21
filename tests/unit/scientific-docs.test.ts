@@ -38,6 +38,7 @@ import {
   buildCanonicalDocsAnchorUrl,
   copyTextToClipboard,
 } from '../../src/features/docs/DocsBadges.tsx';
+import { formatCatalogSubheading } from '../../src/features/docs/DocsCatalogSection.tsx';
 import { DOCS_I18N } from '../../src/features/docs/docsI18n.ts';
 import { DOC_EQUATIONS } from '../../src/features/docs/equationsData.ts';
 import {
@@ -435,6 +436,19 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     expect(plHtml).toContain('Poziom modelu');
     expect(plHtml).toContain('nanodrutów');
     expect(enHtml).toContain('2310.4 mW/m²');
+
+    // Catalog subheadings display ONE clean count (never duplicated like "7.5 Separators (4) (4/4)")
+    expect(enHtml).toContain('7.5 Separators (4)');
+    expect(enHtml).toContain('7.6 Microbes (16)');
+    expect(plHtml).toContain('7.5 Separatory (4)');
+    expect(plHtml).toContain('7.6 Mikroorganizmy (16)');
+    expect(enHtml).not.toMatch(/7\.\d[^<]*\)\s*\(/);
+    expect(plHtml).not.toMatch(/7\.\d[^<]*\)\s*\(/);
+    expect(formatCatalogSubheading('7.5', 'Separators (4)', 4, 4)).toBe('7.5 Separators (4)');
+    expect(formatCatalogSubheading('7.5', 'Separators (4)', 2, 4)).toBe('7.5 Separators (2/4)');
+    expect(formatCatalogSubheading('7.3', 'Treatments (7 + 4 unwired)', 4, 11)).toBe(
+      '7.3 Treatments (4/11)'
+    );
   });
 
   it('has unique anchors, valid bibliography references, valid defect issue links, and existing source files', () => {

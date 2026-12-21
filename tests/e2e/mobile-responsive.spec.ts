@@ -128,6 +128,113 @@ async function assertUnclippedVisibleLabels(
   expect(clipped, `Clipped labels in ${label}: ${JSON.stringify(clipped)}`).toEqual([]);
 }
 
+interface RectBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function computeBoxSeparation(a: RectBox, b: RectBox) {
+  const aRight = a.x + a.width;
+  const aBottom = a.y + a.height;
+  const bRight = b.x + b.width;
+  const bBottom = b.y + b.height;
+
+  const intersectX = Math.max(0, Math.min(aRight, bRight) - Math.max(a.x, b.x));
+  const intersectY = Math.max(0, Math.min(aBottom, bBottom) - Math.max(a.y, b.y));
+  const intersectionArea = intersectX * intersectY;
+
+  const gapX = Math.max(0, b.x - aRight, a.x - bRight);
+  const gapY = Math.max(0, b.y - aBottom, a.y - bBottom);
+  const separationPx = Math.max(gapX, gapY);
+
+  return { intersectX, intersectY, intersectionArea, gapX, gapY, separationPx };
+}
+
+async function assertScaleHudNonOverlap(
+  page: Page,
+  label: string,
+  options: { requireOrbitBtn: boolean; expectedLegendRx?: RegExp; minGapPx?: number }
+): Promise<void> {
+  const minGapPx = options.minGapPx ?? 4;
+  await assertNoHorizontalOverflow(page, `${label} (HUD non-overlap)`);
+
+  const frame = page.locator('.canvas-frame');
+  const scaleHud = page.getByTestId('dimension-scale-hud');
+  const legend = page.locator('.viewport-legend');
+  const orbitBtn = page.locator('.studio-touch-orbit-btn');
+
+  await expect(scaleHud, `${label}: dimension-scale-hud must be visible`).toBeVisible();
+  await expect(legend, `${label}: viewport-legend must be visible`).toBeVisible();
+  if (options.expectedLegendRx) {
+    await expect(
+      legend.locator('.legend-toggle'),
+      `${label}: legend-toggle did not render expected localized label`
+    ).toContainText(options.expectedLegendRx);
+  }
+
+  const frameBox = await frame.boundingBox();
+  const scaleBox = await scaleHud.boundingBox();
+  const legendBox = await legend.boundingBox();
+  expect(frameBox, `${label}: canvas-frame bounding box missing`).toBeTruthy();
+  expect(scaleBox, `${label}: dimension-scale-hud bounding box missing`).toBeTruthy();
+  expect(legendBox, `${label}: viewport-legend bounding box missing`).toBeTruthy();
+
+  // Keep both bottom overlays strictly inside the 3D canvas frame horizontally
+  expect(
+    scaleBox!.x,
+    `${label}: dimension-scale-hud overflows left edge of canvas-frame`
+  ).toBeGreaterThanOrEqual(frameBox!.x - 1);
+  expect(
+    scaleBox!.x + scaleBox!.width,
+    `${label}: dimension-scale-hud overflows right edge of canvas-frame`
+  ).toBeLessThanOrEqual(frameBox!.x + frameBox!.width + 1);
+  expect(
+    legendBox!.x + legendBox!.width,
+    `${label}: viewport-legend overflows right edge of canvas-frame`
+  ).toBeLessThanOrEqual(frameBox!.x + frameBox!.width + 1);
+
+  const scaleVsLegend = computeBoxSeparation(scaleBox!, legendBox!);
+  expect(
+    scaleVsLegend.intersectionArea,
+    `${label}: dimension-scale-hud overlapped viewport-legend: scale=${JSON.stringify(scaleBox)}, legend=${JSON.stringify(legendBox)}, sep=${JSON.stringify(scaleVsLegend)}`
+  ).toBe(0);
+  expect(
+    scaleVsLegend.separationPx,
+    `${label}: dimension-scale-hud and viewport-legend separation < ${minGapPx}px: ${JSON.stringify(scaleVsLegend)}`
+  ).toBeGreaterThanOrEqual(minGapPx);
+
+  const orbitVisible = await orbitBtn.isVisible();
+  if (options.requireOrbitBtn) {
+    expect(orbitVisible, `${label}: studio-touch-orbit-btn must be visible on touch/compact viewports`).toBe(true);
+  }
+  if (orbitVisible) {
+    const orbitBox = await orbitBtn.boundingBox();
+    expect(orbitBox, `${label}: studio-touch-orbit-btn bounding box missing`).toBeTruthy();
+
+    const scaleVsOrbit = computeBoxSeparation(scaleBox!, orbitBox!);
+    expect(
+      scaleVsOrbit.intersectionArea,
+      `${label}: dimension-scale-hud overlapped studio-touch-orbit-btn: scale=${JSON.stringify(scaleBox)}, orbit=${JSON.stringify(orbitBox)}, sep=${JSON.stringify(scaleVsOrbit)}`
+    ).toBe(0);
+    expect(
+      scaleVsOrbit.separationPx,
+      `${label}: dimension-scale-hud and studio-touch-orbit-btn separation < ${minGapPx}px: ${JSON.stringify(scaleVsOrbit)}`
+    ).toBeGreaterThanOrEqual(minGapPx);
+
+    const orbitVsLegend = computeBoxSeparation(orbitBox!, legendBox!);
+    expect(
+      orbitVsLegend.intersectionArea,
+      `${label}: studio-touch-orbit-btn overlapped viewport-legend: orbit=${JSON.stringify(orbitBox)}, legend=${JSON.stringify(legendBox)}, sep=${JSON.stringify(orbitVsLegend)}`
+    ).toBe(0);
+    expect(
+      orbitVsLegend.separationPx,
+      `${label}: studio-touch-orbit-btn and viewport-legend separation < ${minGapPx}px: ${JSON.stringify(orbitVsLegend)}`
+    ).toBeGreaterThanOrEqual(minGapPx);
+  }
+}
+
 async function assertMutuallyExclusiveCompactWorkspaces(
   page: Page,
   activeSection: 'reactor' | 'lab' | 'experiment',
@@ -189,6 +296,10 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await expect(diag).toHaveAttribute('data-layout-mode', isTabletLandscape ? 'split' : 'compact');
 
     // Capture initial 3D EN screenshot for every responsive project (#33)
+    await assertScaleHudNonOverlap(page, `${testInfo.project.name} initial 3D EN`, {
+      requireOrbitBtn: !isTabletLandscape,
+      expectedLegendRx: /legend/i,
+    });
     await maybeShot(page, '01-initial-3d-en.png');
 
     // 1. Tablet Landscape (1024×768): 2-column split workbench (canvas & side panel side-by-side)
@@ -218,6 +329,10 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
       await page.getByRole('button', { name: 'PL', exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
       await page.evaluate(() => window.scrollTo(0, 0));
+      await assertScaleHudNonOverlap(page, `${testInfo.project.name} initial 3D PL`, {
+        requireOrbitBtn: false,
+        expectedLegendRx: /legenda/i,
+      });
       await maybeShot(page, '05-initial-3d-pl.png');
       expect(errors).toEqual([]);
       return;
@@ -354,14 +469,14 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
       `${testInfo.project.name} top chrome & workspace nav`
     );
 
-    // 3D Touch Orbit vs Page Scroll toggle works cleanly on coarse-pointer narrow viewports
+    // 3D Touch Orbit vs Page Scroll toggle & Legend toggle keep >= 44px touch targets
     const orbitToggle = page.getByTestId('mobile-3d-orbit-toggle');
     await expect(orbitToggle).toBeVisible();
     const orbitBefore = await orbitToggle.getAttribute('aria-pressed');
     await assertMinTouchTargets(
       page,
-      '[data-testid="mobile-3d-orbit-toggle"]',
-      `${testInfo.project.name} 3D orbit toggle`
+      '[data-testid="mobile-3d-orbit-toggle"], .legend-toggle',
+      `${testInfo.project.name} 3D orbit & legend toggles`
     );
     await orbitToggle.click();
     await expect(orbitToggle).toHaveAttribute(
@@ -492,6 +607,15 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
       '.mobile-workspace-nav button, .top-bar button',
       `${testInfo.project.name} PL Reactor nav`
     );
+    await assertMinTouchTargets(
+      page,
+      '[data-testid="mobile-3d-orbit-toggle"], .legend-toggle',
+      `${testInfo.project.name} PL 3D orbit & legend toggles`
+    );
+    await assertScaleHudNonOverlap(page, `${testInfo.project.name} PL Reactor 3D`, {
+      requireOrbitBtn: true,
+      expectedLegendRx: /legenda/i,
+    });
     await maybeShot(page, '05-initial-3d-pl.png');
 
     await page.getByTestId('mobile-nav-lab').click();
@@ -512,6 +636,11 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await assertNoHorizontalOverflow(
       page,
       `${testInfo.project.name} landscape ${landscapeVp.width}×${landscapeVp.height}`
+    );
+    await assertScaleHudNonOverlap(
+      page,
+      `${testInfo.project.name} landscape ${landscapeVp.width}×${landscapeVp.height} 3D EN`,
+      { requireOrbitBtn: landscapeVp.width <= 899, expectedLegendRx: /legend/i }
     );
     await maybeShot(page, '07-landscape-3d-en.png');
     await page.setViewportSize(vp);

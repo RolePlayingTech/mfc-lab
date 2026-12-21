@@ -3643,6 +3643,20 @@ button:hover:not(:disabled) {
   .val-mapper-row-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .viewport-legend {
+    right: 8px;
+    bottom: 8px;
+    max-width: min(240px, calc(100% - 16px));
+  }
+
+  .viewport-legend .legend-toggle {
+    gap: 7px;
+    padding: 4px 8px;
+    font-size: 0.68rem;
+    letter-spacing: 0.015em;
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 400px) {
@@ -3703,7 +3717,7 @@ button:hover:not(:disabled) {
   }
 }
 
-/* Concise non-clipping topology labels on narrow phones (<= 520px) */
+/* Concise non-clipping topology labels & compact 3D legend on narrow phones (<= 520px) */
 @media (max-width: 520px) {
   .topo-label-full {
     display: none;
@@ -3711,6 +3725,27 @@ button:hover:not(:disabled) {
 
   .topo-label-compact {
     display: inline;
+  }
+
+  .viewport-legend .legend-toggle {
+    gap: 6px;
+    padding: 4px 8px;
+    font-size: 0.66rem;
+    letter-spacing: 0.01em;
+  }
+}
+
+@media (max-width: 400px) {
+  .viewport-legend {
+    right: 6px;
+    bottom: 6px;
+  }
+
+  .viewport-legend .legend-toggle {
+    gap: 5px;
+    padding: 4px 7px;
+    font-size: 0.64rem;
+    letter-spacing: 0.01em;
   }
 }
 

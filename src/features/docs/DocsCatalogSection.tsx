@@ -215,6 +215,25 @@ function fmtOptExp(val: number | null, digits: number, locale: Locale): string {
   return formatExponentialLocale(val, digits, locale);
 }
 
+/**
+ * Formats a catalog subsection heading with ONE clean count:
+ * - Unfiltered (`shown === total`): keeps the localized tab label (e.g. `7.5 Separators (4)`).
+ * - Filtered (`shown !== total`): replaces the trailing parenthetical with `(shown/total)`
+ *   so headings never duplicate counts like `7.5 Separators (4) (4/4)`.
+ */
+export function formatCatalogSubheading(
+  sectionNumber: string,
+  tabLabel: string,
+  shown: number,
+  total: number
+): string {
+  if (shown === total) {
+    return `${sectionNumber} ${tabLabel}`;
+  }
+  const baseLabel = tabLabel.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  return `${sectionNumber} ${baseLabel} (${shown}/${total})`;
+}
+
 export function DocsCatalogSection({
   locale,
   searchQuery,
@@ -289,7 +308,7 @@ export function DocsCatalogSection({
       <div className="docs-subsection" id="cat-group-anodes">
         <div className="docs-subheading-row">
           <h3>
-            7.1 {dt.catalogs.tabs.anodes} ({anodes.length}/{ANODE_MATERIALS.length})
+            {formatCatalogSubheading('7.1', dt.catalogs.tabs.anodes, anodes.length, ANODE_MATERIALS.length)}
           </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-anodes"
@@ -403,7 +422,12 @@ export function DocsCatalogSection({
       <div className="docs-subsection" id="cat-group-cathodes">
         <div className="docs-subheading-row">
           <h3>
-            7.2 {dt.catalogs.tabs.cathodes} ({cathodes.length}/{CATHODE_MATERIALS.length})
+            {formatCatalogSubheading(
+              '7.2',
+              dt.catalogs.tabs.cathodes,
+              cathodes.length,
+              CATHODE_MATERIALS.length
+            )}
           </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-cathodes"
@@ -487,8 +511,12 @@ export function DocsCatalogSection({
       <div className="docs-subsection" id="cat-group-treatments">
         <div className="docs-subheading-row">
           <h3>
-            7.3 {dt.catalogs.tabs.treatments} ({anodeTreatments.length + cathodeTreatments.length}/
-            {ANODE_SURFACE_TREATMENTS.length + CATHODE_LAYER_TREATMENTS.length})
+            {formatCatalogSubheading(
+              '7.3',
+              dt.catalogs.tabs.treatments,
+              anodeTreatments.length + cathodeTreatments.length,
+              ANODE_SURFACE_TREATMENTS.length + CATHODE_LAYER_TREATMENTS.length
+            )}
           </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-treatments"
@@ -586,8 +614,12 @@ export function DocsCatalogSection({
       <div className="docs-subsection" id="cat-group-gdls">
         <div className="docs-subheading-row">
           <h3>
-            7.4 {dt.catalogs.tabs.gdls} ({gdls.length + presets.length}/
-            {GDL_CATALOG.length + CATHODE_ASSEMBLY_PRESETS.length})
+            {formatCatalogSubheading(
+              '7.4',
+              dt.catalogs.tabs.gdls,
+              gdls.length + presets.length,
+              GDL_CATALOG.length + CATHODE_ASSEMBLY_PRESETS.length
+            )}
           </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-gdls"
@@ -705,7 +737,12 @@ export function DocsCatalogSection({
       <div className="docs-subsection" id="cat-group-membranes">
         <div className="docs-subheading-row">
           <h3>
-            7.5 {dt.catalogs.tabs.membranes} ({membranes.length}/{MEMBRANE_MATERIALS.length})
+            {formatCatalogSubheading(
+              '7.5',
+              dt.catalogs.tabs.membranes,
+              membranes.length,
+              MEMBRANE_MATERIALS.length
+            )}
           </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-membranes"
@@ -785,7 +822,12 @@ export function DocsCatalogSection({
       <div className="docs-subsection" id="cat-group-microbes">
         <div className="docs-subheading-row">
           <h3>
-            7.6 {dt.catalogs.tabs.microbes} ({microbes.length}/{MICROBE_CATALOG.length})
+            {formatCatalogSubheading(
+              '7.6',
+              dt.catalogs.tabs.microbes,
+              microbes.length,
+              MICROBE_CATALOG.length
+            )}
           </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-microbes"
@@ -873,7 +915,12 @@ export function DocsCatalogSection({
       <div className="docs-subsection" id="cat-group-corpus">
         <div className="docs-subheading-row">
           <h3>
-            7.7 {dt.catalogs.tabs.corpus} ({corpusRows.length}/{Object.values(CORPUS_RANGES).length})
+            {formatCatalogSubheading(
+              '7.7',
+              dt.catalogs.tabs.corpus,
+              corpusRows.length,
+              Object.values(CORPUS_RANGES).length
+            )}
           </h3>
           <AnchorPermalinkButton
             anchorId="cat-group-corpus"
