@@ -871,11 +871,17 @@ export function inferCsvColumnMapping(headers: readonly string[]): CsvColumnMapp
       continue;
     }
 
-    // Coulombic efficiency
-    if (!ceColumn && /^(ce|coulombic_eff)/.test(norm)) {
+    // Coulombic efficiency (require explicit percent or fraction indicator; flag bare "CE" as UNIT_AMBIGUOUS)
+    if (!ceColumn && /^(?:ce|coulombic_eff)(?:$|[\s_([-])/.test(norm)) {
       ceColumn = h;
-      if (/(pct|%|percent)/.test(norm)) ceUnit = 'percent';
-      else ceUnit = 'fraction';
+      if (/(?:pct|%|percent)/i.test(raw)) {
+        ceUnit = 'percent';
+      } else if (/(?:frac|fraction|ratio|0[\s_-]*1|\[1\]|\(1\)|_1$)/i.test(raw)) {
+        ceUnit = 'fraction';
+      } else {
+        ambiguous.push(h);
+      }
+      continue;
     }
   }
 
@@ -1606,6 +1612,14 @@ export function parseObservationCsv(
     });
   }
   const ceIdx = checkColExists(mapping.ceColumn, 'ceColumn', false);
+  if (ceIdx >= 0 && !mapping.ceUnit) {
+    issues.push({
+      severity: 'error',
+      code: 'UNIT_AMBIGUOUS',
+      column: mapping.ceColumn,
+      message: 'Coulombic efficiency unit (percent or fraction) must be specified explicitly.',
+    });
+  }
   const condIdIdx = checkColExists(mapping.conditionColumn, 'conditionColumn', false);
   const repIdx = checkColExists(mapping.replicateColumn, 'replicateColumn', false);
   const splitIdx = checkColExists(mapping.splitColumn, 'splitColumn', false);

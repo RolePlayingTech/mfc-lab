@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
 import type { ExperimentParameterOverride } from '../../src/data/catalogs/provenance.ts';
+import { L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S } from '../../src/simulation/constants.ts';
 import {
   computeSensitivityTornado,
   diagnoseLimitingMechanism,
@@ -493,5 +494,161 @@ describe('Issue #4 Stage 4B — L2 1D porous anode FVM convergence, balances & 5
         expect(Math.abs(profI - out.currentA) / out.currentA).toBeLessThan(1e-6);
       }
     }
+  });
+
+  it('#57 & #9 P2: preserves porous override provenance status, decomposes L2 anode overpotential exactly, and uses named O2 scavenging constant', () => {
+    expect(L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S).toBe(1.6e-7);
+
+    // 1. User override statuses ('measured', 'fitted', 'literature_range') propagate untouched into porousPropertyProvenance
+    const overrideStatusCfg = makeL2FeltConfig({
+      anodeThicknessM: 0.008,
+      researchOverrides: [
+        {
+          parameterPath: 'anode.porosity',
+          overrideValue: 0.88,
+          unit: '1',
+          status: 'measured',
+          source: 'Gravimetric wet-cell measurement',
+        },
+        {
+          parameterPath: 'anode.tortuosity',
+          overrideValue: 1.7,
+          unit: '1',
+          status: 'fitted',
+          source: 'EIS tortuosity fit',
+        },
+        {
+          parameterPath: 'anode.volumetricAreaM2PerM3',
+          overrideValue: 7500,
+          unit: 'm²/m³',
+          status: 'literature_range',
+          source: 'Micro-CT fiber-mat literature',
+        },
+        {
+          parameterPath: 'anode.effectiveConductivitySPerM',
+          overrideValue: 8.5,
+          unit: 'S/m',
+          status: 'measured',
+          source: '4-point compressed felt probe',
+        },
+        {
+          parameterPath: 'anode.substrateDiffusivityM2PerS',
+          overrideValue: 1.05e-9,
+          unit: 'm²/s',
+          status: 'literature_range',
+          source: 'Aqueous acetate diffusivity table',
+        },
+      ],
+    });
+    const ovSnap = buildSnapshot(
+      createDevelopedReferenceState(overrideStatusCfg),
+      overrideStatusCfg,
+      'reference'
+    );
+    expect(ovSnap.l2Profile?.porousPropertyProvenance).toEqual({
+      porosityStatus: 'measured',
+      tortuosityStatus: 'fitted',
+      volumetricAreaStatus: 'literature_range',
+      effectiveConductivityStatus: 'measured',
+      substrateDiffusivityStatus: 'literature_range',
+    });
+
+    // 2. Exact L2 composite anode overpotential decomposition across all porous regimes & collector geometries
+    const decompConfigs: SimulationConfig[] = [
+      makeL2FeltConfig({ anodeThicknessM: 0.0064, externalResistanceOhm: 100 }),
+      makeL2FeltConfig({
+        anodeThicknessM: 0.024,
+        externalResistanceOhm: 100,
+        researchOverrides: [makeAnodeOverride('anode.effectiveConductivitySPerM', 0.25, 'S/m')],
+      }),
+      makeL2FeltConfig({
+        anodeThicknessM: 0.014,
+        externalResistanceOhm: 100,
+        researchOverrides: [makeAnodeOverride('anode.substrateDiffusivityM2PerS', 1e-10, 'm²/s')],
+      }),
+      makeL2FeltConfig({
+        anodeThicknessM: 0.012,
+        externalResistanceOhm: 100,
+        electrolyteConductivitySPerM: 0.15,
+      }),
+      makeL2FeltConfig({
+        anodeThicknessM: 0.016,
+        anodeCollectorGeometry: 'titanium_core_spine',
+        anodeActiveFaces: 2,
+        externalResistanceOhm: 100,
+      }),
+      makeL2FeltConfig({
+        anodeMaterialId: 'graphite-plate',
+        anodeThicknessM: 0.003,
+        anodeThicknessState: 'dry_nominal',
+        externalResistanceOhm: 100,
+      }),
+      {
+        ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+        fidelity: 'L2',
+        anodeThicknessM: 0.005,
+        externalResistanceOhm: 100,
+      },
+    ];
+
+    for (const cfg of decompConfigs) {
+      const out = evaluateCircuit(createDevelopedReferenceState(cfg), cfg);
+      expect(out.l2Profile?.converged).toBe(true);
+      expect(out.anodeBvActivationLossV).toBeGreaterThanOrEqual(0);
+      expect(out.anodePorousMatrixOhmicLossV).toBeGreaterThanOrEqual(0);
+      expect(out.anodePorousIonicLossV).toBeGreaterThanOrEqual(0);
+      expect(out.anodePoreConcentrationLossV).toBeGreaterThanOrEqual(0);
+
+      const sumSubLosses =
+        out.anodeBvActivationLossV +
+        out.anodePorousMatrixOhmicLossV +
+        out.anodePorousIonicLossV +
+        out.anodePoreConcentrationLossV;
+      expect(Math.abs(sumSubLosses - out.anodeTotalOverpotentialV)).toBeLessThan(1e-6);
+      expect(out.anodeTotalOverpotentialV).toBeCloseTo(out.anodeActivationLossV, 12);
+
+      // CircuitOutputs and LossBreakdown stay 100% synchronized
+      expect(out.lossBreakdown.anodeTotalOverpotentialV).toBe(out.anodeTotalOverpotentialV);
+      expect(out.lossBreakdown.anodeBvActivationLossV).toBe(out.anodeBvActivationLossV);
+      expect(out.lossBreakdown.anodePorousMatrixOhmicLossV).toBe(out.anodePorousMatrixOhmicLossV);
+      expect(out.lossBreakdown.anodePorousIonicLossV).toBe(out.anodePorousIonicLossV);
+      expect(out.lossBreakdown.anodePoreConcentrationLossV).toBe(out.anodePoreConcentrationLossV);
+
+      // Whole-cell Kirchhoff balance holds to < 1e-9 V on converged ok points
+      if (out.solverStatus === 'ok') {
+        expect(Math.abs(out.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-9);
+        const kirchhoffDecomposed =
+          out.reversibleVoltageV -
+          (out.voltageV +
+            sumSubLosses +
+            out.cathodeActivationLossV +
+            out.ohmicLossV +
+            out.concentrationLossV);
+        expect(Math.abs(kirchhoffDecomposed)).toBeLessThan(1e-9);
+      }
+    }
+
+    // Physical mechanism attribution: resistive solid matrix drives matrix ohmic drop; low D_S drives pore conc loss
+    const baselineL2 = evaluateCircuit(createDevelopedReferenceState(decompConfigs[0]), decompConfigs[0]);
+    const resistiveL2 = evaluateCircuit(createDevelopedReferenceState(decompConfigs[1]), decompConfigs[1]);
+    const lowDiffL2 = evaluateCircuit(createDevelopedReferenceState(decompConfigs[2]), decompConfigs[2]);
+    const lowKappaL2 = evaluateCircuit(createDevelopedReferenceState(decompConfigs[3]), decompConfigs[3]);
+    expect(resistiveL2.anodePorousMatrixOhmicLossV).toBeGreaterThan(
+      baselineL2.anodePorousMatrixOhmicLossV * 5
+    );
+    expect(lowDiffL2.anodePoreConcentrationLossV).toBeGreaterThan(
+      baselineL2.anodePoreConcentrationLossV * 2
+    );
+    expect(lowKappaL2.anodePorousIonicLossV).toBeGreaterThan(baselineL2.anodePorousIonicLossV * 2);
+
+    // L1 keeps porous sub-losses strictly 0 and Kirchhoff residual < 1e-9 V
+    const l1Cfg = { ...cloneConfig(AIR_CATHODE_MFC_PRESET), fidelity: 'L1' as const };
+    const l1Out = evaluateCircuit(createDevelopedReferenceState(l1Cfg), l1Cfg);
+    expect(l1Out.anodePorousMatrixOhmicLossV).toBe(0);
+    expect(l1Out.anodePorousIonicLossV).toBe(0);
+    expect(l1Out.anodePoreConcentrationLossV).toBe(0);
+    expect(l1Out.anodeBvActivationLossV).toBe(l1Out.anodeTotalOverpotentialV);
+    expect(l1Out.anodeTotalOverpotentialV).toBe(l1Out.anodeActivationLossV);
+    expect(Math.abs(l1Out.lossBreakdown.voltageBalanceResidualV)).toBeLessThan(1e-9);
   });
 });

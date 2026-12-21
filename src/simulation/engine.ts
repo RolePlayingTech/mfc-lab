@@ -22,6 +22,7 @@ import {
   resolveAnodeThickness,
   resolveAnodeThicknessDomain,
   type ResolvedAnodeMaterial,
+  validateCustomAnodeResolverContract,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe, hasMicrobe } from '../data/catalogs/microbes.ts';
 import {
@@ -35,6 +36,7 @@ import {
   resolveCanonicalOverridePath,
   stripScopedResearchOverrides,
   validateExperimentParameterOverride,
+  type ValueProvenanceStatus,
 } from '../data/catalogs/provenance.ts';
 import {
   agAgClPotentialVsSheV,
@@ -272,6 +274,8 @@ export function computeHalfCellThermodynamics(params: {
   };
 }
 
+export type ActiveOverrideProvenanceStatus = Exclude<ValueProvenanceStatus, 'unknown'>;
+
 export interface ResolvedResearchOverrides {
   readonly cathodeTransferCoefficientAlpha?: number;
   readonly gdlPorosity?: number;
@@ -287,18 +291,37 @@ export interface ResolvedResearchOverrides {
   readonly cathodeLimitingCurrentDensityApm2?: number;
   readonly anodeExchangeCurrentDensityApm2?: number;
   readonly anodePorosity?: number;
+  readonly anodePorosityStatus?: ActiveOverrideProvenanceStatus;
   readonly anodeTortuosity?: number;
+  readonly anodeTortuosityStatus?: ActiveOverrideProvenanceStatus;
   readonly anodeVolumetricAreaM2PerM3?: number;
+  readonly anodeVolumetricAreaStatus?: ActiveOverrideProvenanceStatus;
   readonly anodeEffectiveConductivitySPerM?: number;
+  readonly anodeEffectiveConductivityStatus?: ActiveOverrideProvenanceStatus;
   readonly anodeSubstrateDiffusivityM2PerS?: number;
+  readonly anodeSubstrateDiffusivityStatus?: ActiveOverrideProvenanceStatus;
+  readonly statuses?: Readonly<Partial<Record<ResearchOverridePath, ActiveOverrideProvenanceStatus>>>;
 }
 
 const EMPTY_RESEARCH_OVERRIDES: ResolvedResearchOverrides = Object.freeze({});
+
+function normalizeOverrideStatus(status: unknown): ActiveOverrideProvenanceStatus {
+  if (
+    status === 'measured' ||
+    status === 'literature_range' ||
+    status === 'fitted' ||
+    status === 'illustrative'
+  ) {
+    return status;
+  }
+  return 'illustrative';
+}
 
 export function resolveResearchOverrides(
   overrides?: readonly ExperimentParameterOverride[]
 ): ResolvedResearchOverrides {
   if (!Array.isArray(overrides) || overrides.length === 0) return EMPTY_RESEARCH_OVERRIDES;
+  const statuses: Partial<Record<ResearchOverridePath, ActiveOverrideProvenanceStatus>> = {};
   const resolved: {
     cathodeTransferCoefficientAlpha?: number;
     gdlPorosity?: number;
@@ -314,15 +337,24 @@ export function resolveResearchOverrides(
     cathodeLimitingCurrentDensityApm2?: number;
     anodeExchangeCurrentDensityApm2?: number;
     anodePorosity?: number;
+    anodePorosityStatus?: ActiveOverrideProvenanceStatus;
     anodeTortuosity?: number;
+    anodeTortuosityStatus?: ActiveOverrideProvenanceStatus;
     anodeVolumetricAreaM2PerM3?: number;
+    anodeVolumetricAreaStatus?: ActiveOverrideProvenanceStatus;
     anodeEffectiveConductivitySPerM?: number;
+    anodeEffectiveConductivityStatus?: ActiveOverrideProvenanceStatus;
     anodeSubstrateDiffusivityM2PerS?: number;
-  } = {};
+    anodeSubstrateDiffusivityStatus?: ActiveOverrideProvenanceStatus;
+    statuses?: Readonly<Partial<Record<ResearchOverridePath, ActiveOverrideProvenanceStatus>>>;
+  } = { statuses };
 
   for (const ov of overrides) {
     if (!ov || typeof ov !== 'object' || !Number.isFinite(ov.overrideValue)) continue;
     const canonical = resolveCanonicalOverridePath(ov.parameterPath);
+    if (!canonical) continue;
+    const status = normalizeOverrideStatus(ov.status);
+    statuses[canonical] = status;
     switch (canonical) {
       case 'cathode.transferCoefficientAlpha':
         resolved.cathodeTransferCoefficientAlpha = ov.overrideValue;
@@ -365,18 +397,23 @@ export function resolveResearchOverrides(
         break;
       case 'anode.porosity':
         resolved.anodePorosity = ov.overrideValue;
+        resolved.anodePorosityStatus = status;
         break;
       case 'anode.tortuosity':
         resolved.anodeTortuosity = ov.overrideValue;
+        resolved.anodeTortuosityStatus = status;
         break;
       case 'anode.volumetricAreaM2PerM3':
         resolved.anodeVolumetricAreaM2PerM3 = ov.overrideValue;
+        resolved.anodeVolumetricAreaStatus = status;
         break;
       case 'anode.effectiveConductivitySPerM':
         resolved.anodeEffectiveConductivitySPerM = ov.overrideValue;
+        resolved.anodeEffectiveConductivityStatus = status;
         break;
       case 'anode.substrateDiffusivityM2PerS':
         resolved.anodeSubstrateDiffusivityM2PerS = ov.overrideValue;
+        resolved.anodeSubstrateDiffusivityStatus = status;
         break;
       default:
         break;
@@ -849,7 +886,6 @@ export function buildManifestCatalogProvenance(
         attachmentVelocityMPerS: microbe.attachmentVelocityMPerS.status,
         acclimationLagS: microbe.acclimationLagS.status,
         activityMultiplier: microbe.activityMultiplier.status,
-        ceBonus: microbe.ceBonus.status,
         maxSpecificGrowthRatePerS: microbe.maxSpecificGrowthRatePerS.status,
         halfSaturationCodKgPerM3: microbe.halfSaturationCodKgPerM3.status,
       },
@@ -1302,8 +1338,9 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
         fidelity: config.fidelity,
         verifyContentHash: true,
       });
-      if (!customCheck.valid) {
-        errors.push(...customCheck.errors);
+      const resolverCheck = validateCustomAnodeResolverContract(config.customAnodeProfile);
+      if (!customCheck.valid || !resolverCheck.valid) {
+        errors.push(...customCheck.errors, ...resolverCheck.errors);
       } else {
         anodeValidForThicknessCheck = true;
         warnings.push(...customCheck.warnings);
@@ -1450,9 +1487,11 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
       warnings.push('glucose_fermentation_mediated_couple');
     }
     const resolvedOv = resolveResearchOverrides(config.researchOverrides);
-    const porousGeom = computePorousElectrodeGeometry(config, resolvedOv);
-    if (config.topology === 'air-cathode-mfc' && porousGeom.effectiveSurfaceGapM < 0.01) {
-      warnings.push('tight_spacing_oxygen_crossover');
+    if (anodeValidForThicknessCheck) {
+      const porousGeom = computePorousElectrodeGeometry(config, resolvedOv);
+      if (config.topology === 'air-cathode-mfc' && porousGeom.effectiveSurfaceGapM < 0.01) {
+        warnings.push('tight_spacing_oxygen_crossover');
+      }
     }
     if (hasCathodeMaterial(config.cathodeMaterialId) && config.catalystLoadingMgPerCm2 !== null && config.catalystLoadingMgPerCm2 > 0) {
       const cat = getCathodeMaterial(config.cathodeMaterialId);
@@ -2040,6 +2079,11 @@ function evaluateCircuitWithContext(
         electronSupplyBoundA: Number.POSITIVE_INFINITY,
         activationLossV: 0,
         anodeActivationLossV: 0,
+        anodeTotalOverpotentialV: 0,
+        anodeBvActivationLossV: 0,
+        anodePorousMatrixOhmicLossV: 0,
+        anodePorousIonicLossV: 0,
+        anodePoreConcentrationLossV: 0,
         cathodeActivationLossV: 0,
         ohmicLossV: 0,
         concentrationLossV: 0,
@@ -2074,6 +2118,11 @@ function evaluateCircuitWithContext(
           reversibleVoltageV: config.openCircuitVoltageV,
           terminalVoltageV: config.openCircuitVoltageV,
           anodeActivationLossV: 0,
+          anodeTotalOverpotentialV: 0,
+          anodeBvActivationLossV: 0,
+          anodePorousMatrixOhmicLossV: 0,
+          anodePorousIonicLossV: 0,
+          anodePoreConcentrationLossV: 0,
           cathodeActivationLossV: 0,
           ohmicLossV: 0,
           concentrationLossV: 0,
@@ -2104,6 +2153,11 @@ function evaluateCircuitWithContext(
       electronSupplyBoundA: Number.POSITIVE_INFINITY,
       activationLossV: 0,
       anodeActivationLossV: 0,
+      anodeTotalOverpotentialV: 0,
+      anodeBvActivationLossV: 0,
+      anodePorousMatrixOhmicLossV: 0,
+      anodePorousIonicLossV: 0,
+      anodePoreConcentrationLossV: 0,
       cathodeActivationLossV: 0,
       ohmicLossV,
       concentrationLossV: 0,
@@ -2138,6 +2192,11 @@ function evaluateCircuitWithContext(
         reversibleVoltageV: config.openCircuitVoltageV,
         terminalVoltageV: voltageV,
         anodeActivationLossV: 0,
+        anodeTotalOverpotentialV: 0,
+        anodeBvActivationLossV: 0,
+        anodePorousMatrixOhmicLossV: 0,
+        anodePorousIonicLossV: 0,
+        anodePoreConcentrationLossV: 0,
         cathodeActivationLossV: 0,
         ohmicLossV,
         concentrationLossV: 0,
@@ -2360,8 +2419,13 @@ function evaluateCircuitWithContext(
       volumetricPowerDensityWPerM3: l2.powerW / vLiqM3,
       codUptakeRateKgPerM3S: codUptakeRateL2KgPerM3S,
       electronSupplyBoundA: l2.electronSupplyBoundA,
-      activationLossV: l2.anodeTotalOverpotentialV + l2.cathodeActivationLossV,
+      activationLossV: l2.anodeBvActivationLossV + l2.cathodeActivationLossV,
       anodeActivationLossV: l2.anodeTotalOverpotentialV,
+      anodeTotalOverpotentialV: l2.anodeTotalOverpotentialV,
+      anodeBvActivationLossV: l2.anodeBvActivationLossV,
+      anodePorousMatrixOhmicLossV: l2.anodePorousMatrixOhmicLossV,
+      anodePorousIonicLossV: l2.anodePorousIonicLossV,
+      anodePoreConcentrationLossV: l2.anodePoreConcentrationLossV,
       cathodeActivationLossV: l2.cathodeActivationLossV,
       ohmicLossV: l2.externalOhmicLossV,
       concentrationLossV: l2.cathodeConcentrationLossV,
@@ -2396,6 +2460,11 @@ function evaluateCircuitWithContext(
         reversibleVoltageV: eRevL2,
         terminalVoltageV: l2.terminalVoltageV,
         anodeActivationLossV: l2.anodeTotalOverpotentialV,
+        anodeTotalOverpotentialV: l2.anodeTotalOverpotentialV,
+        anodeBvActivationLossV: l2.anodeBvActivationLossV,
+        anodePorousMatrixOhmicLossV: l2.anodePorousMatrixOhmicLossV,
+        anodePorousIonicLossV: l2.anodePorousIonicLossV,
+        anodePoreConcentrationLossV: l2.anodePoreConcentrationLossV,
         cathodeActivationLossV: l2.cathodeActivationLossV,
         ohmicLossV: l2.externalOhmicLossV,
         concentrationLossV: l2.cathodeConcentrationLossV,
@@ -2533,6 +2602,11 @@ function evaluateCircuitWithContext(
       electronSupplyBoundA: o2Zero.iSupplyA,
       activationLossV: 0,
       anodeActivationLossV: 0,
+      anodeTotalOverpotentialV: 0,
+      anodeBvActivationLossV: 0,
+      anodePorousMatrixOhmicLossV: 0,
+      anodePorousIonicLossV: 0,
+      anodePoreConcentrationLossV: 0,
       cathodeActivationLossV: 0,
       ohmicLossV: 0,
       concentrationLossV: 0,
@@ -2567,6 +2641,11 @@ function evaluateCircuitWithContext(
         reversibleVoltageV: eRev,
         terminalVoltageV: eRev,
         anodeActivationLossV: 0,
+        anodeTotalOverpotentialV: 0,
+        anodeBvActivationLossV: 0,
+        anodePorousMatrixOhmicLossV: 0,
+        anodePorousIonicLossV: 0,
+        anodePoreConcentrationLossV: 0,
         cathodeActivationLossV: 0,
         ohmicLossV: 0,
         concentrationLossV: 0,
@@ -2666,6 +2745,11 @@ function evaluateCircuitWithContext(
       electronSupplyBoundA: o2Zero.iSupplyA,
       activationLossV: 0,
       anodeActivationLossV: 0,
+      anodeTotalOverpotentialV: 0,
+      anodeBvActivationLossV: 0,
+      anodePorousMatrixOhmicLossV: 0,
+      anodePorousIonicLossV: 0,
+      anodePoreConcentrationLossV: 0,
       cathodeActivationLossV: 0,
       ohmicLossV: 0,
       concentrationLossV: 0,
@@ -2700,6 +2784,11 @@ function evaluateCircuitWithContext(
         reversibleVoltageV: eRev,
         terminalVoltageV: 0,
         anodeActivationLossV: 0,
+        anodeTotalOverpotentialV: 0,
+        anodeBvActivationLossV: 0,
+        anodePorousMatrixOhmicLossV: 0,
+        anodePorousIonicLossV: 0,
+        anodePoreConcentrationLossV: 0,
         cathodeActivationLossV: 0,
         ohmicLossV: 0,
         concentrationLossV: 0,
@@ -2936,6 +3025,11 @@ function evaluateCircuitWithContext(
     electronSupplyBoundA: o2Solved.iSupplyA,
     activationLossV: etaAnode + etaCathode,
     anodeActivationLossV: etaAnode,
+    anodeTotalOverpotentialV: etaAnode,
+    anodeBvActivationLossV: etaAnode,
+    anodePorousMatrixOhmicLossV: 0,
+    anodePorousIonicLossV: 0,
+    anodePoreConcentrationLossV: 0,
     cathodeActivationLossV: etaCathode,
     ohmicLossV: etaOhm,
     concentrationLossV: etaConc,
@@ -2970,6 +3064,11 @@ function evaluateCircuitWithContext(
       reversibleVoltageV: eRev,
       terminalVoltageV: terminalV,
       anodeActivationLossV: etaAnode,
+      anodeTotalOverpotentialV: etaAnode,
+      anodeBvActivationLossV: etaAnode,
+      anodePorousMatrixOhmicLossV: 0,
+      anodePorousIonicLossV: 0,
+      anodePoreConcentrationLossV: 0,
       cathodeActivationLossV: etaCathode,
       ohmicLossV: etaOhm,
       concentrationLossV: etaConc,

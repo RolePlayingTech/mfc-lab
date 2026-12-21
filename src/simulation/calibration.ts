@@ -658,6 +658,41 @@ export function buildGroupEvaluationConfig(
     cfg.gapConvention = 'hold_surface_gap_constant';
   }
 
+  // Synchronize chamber geometry depth/height consistently with overridden anodeVolumeM3 and
+  // electrodeSpacingM so geometry volume matches metadata.volumeM3 and spurious
+  // `electrode_spacing_exceeds_chamber_depth` warnings never fire on external datasets (#9 P2).
+  if (cfg.geometry && Number.isFinite(cfg.anodeVolumeM3) && cfg.anodeVolumeM3 > 0) {
+    const volM3 = Math.max(1e-9, cfg.anodeVolumeM3);
+    const refAreaM2 = Math.max(1e-6, cfg.anodeAreaM2);
+    const spacingM = Number.isFinite(cfg.electrodeSpacingM) && cfg.electrodeSpacingM > 0
+      ? cfg.electrodeSpacingM
+      : 0.02;
+    const axialM = Math.max(spacingM, volM3 / refAreaM2);
+    const crossSectionM2 = volM3 / axialM;
+    if (cfg.geometry.shape === 'cylindrical') {
+      const diameterM = 2 * Math.sqrt(crossSectionM2 / Math.PI);
+      cfg.geometry = {
+        shape: 'cylindrical',
+        widthM: diameterM,
+        heightM: axialM,
+        depthM: diameterM,
+      };
+    } else {
+      const prevAspect =
+        cfg.geometry.widthM > 0 && cfg.geometry.heightM > 0
+          ? Math.max(0.25, Math.min(4, cfg.geometry.widthM / cfg.geometry.heightM))
+          : 1;
+      const widthM = Math.sqrt(crossSectionM2 * prevAspect);
+      const heightM = crossSectionM2 / widthM;
+      cfg.geometry = {
+        shape: 'rectangular',
+        widthM,
+        heightM,
+        depthM: axialM,
+      };
+    }
+  }
+
   if (group?.temperatureK !== undefined) {
     cfg.temperatureK = group.temperatureK;
   } else if (metadata.temperatureK !== undefined) {

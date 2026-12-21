@@ -29,6 +29,7 @@ import {
   GasLiquidTransport,
   getSubstrateThermodynamics,
   Kinetics,
+  L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S,
   PHYSICAL_CONSTANTS,
 } from './constants.ts';
 import type {
@@ -63,10 +64,15 @@ const SUBSTRATE_DIFFUSIVITY_25C_M2_PER_S: Readonly<
 
 export interface PorousAnodeOverrideValues {
   readonly anodePorosity?: number;
+  readonly anodePorosityStatus?: Exclude<ValueProvenanceStatus, 'unknown'>;
   readonly anodeTortuosity?: number;
+  readonly anodeTortuosityStatus?: Exclude<ValueProvenanceStatus, 'unknown'>;
   readonly anodeVolumetricAreaM2PerM3?: number;
+  readonly anodeVolumetricAreaStatus?: Exclude<ValueProvenanceStatus, 'unknown'>;
   readonly anodeEffectiveConductivitySPerM?: number;
+  readonly anodeEffectiveConductivityStatus?: Exclude<ValueProvenanceStatus, 'unknown'>;
   readonly anodeSubstrateDiffusivityM2PerS?: number;
+  readonly anodeSubstrateDiffusivityStatus?: Exclude<ValueProvenanceStatus, 'unknown'>;
 }
 
 export interface ResolvedAnodePorousProperties {
@@ -139,7 +145,7 @@ export function resolveAnodePorousProperties(
   const baselinePorosity = catalogPorosity !== null ? catalogPorosity : defaults.porosity;
   const porosityStatus: ValueProvenanceStatus =
     overrides.anodePorosity !== undefined
-      ? 'illustrative'
+      ? (overrides.anodePorosityStatus ?? 'illustrative')
       : catalogPorosity !== null
         ? anode.porosity.status
         : 'illustrative';
@@ -148,7 +154,7 @@ export function resolveAnodePorousProperties(
     resolvedMat.customTortuosity !== null ? resolvedMat.customTortuosity : defaults.tortuosity;
   const tortuosityStatus: ValueProvenanceStatus =
     overrides.anodeTortuosity !== undefined
-      ? 'illustrative'
+      ? (overrides.anodeTortuosityStatus ?? 'illustrative')
       : resolvedMat.customTortuosityStatus ?? 'illustrative';
 
   const catalogVolArea = anode.volumetricSurfaceAreaM2PerM3.value;
@@ -157,7 +163,7 @@ export function resolveAnodePorousProperties(
     treatmentAreaFactor;
   const volumetricAreaStatus: ValueProvenanceStatus =
     overrides.anodeVolumetricAreaM2PerM3 !== undefined
-      ? 'illustrative'
+      ? (overrides.anodeVolumetricAreaStatus ?? 'illustrative')
       : catalogVolArea !== null && treatmentAreaFactor === 1
         ? anode.volumetricSurfaceAreaM2PerM3.status
         : 'illustrative';
@@ -168,7 +174,7 @@ export function resolveAnodePorousProperties(
     treatmentResistanceFactor;
   const effectiveConductivityStatus: ValueProvenanceStatus =
     overrides.anodeEffectiveConductivitySPerM !== undefined
-      ? 'illustrative'
+      ? (overrides.anodeEffectiveConductivityStatus ?? 'illustrative')
       : catalogSigmaEff !== null && treatmentResistanceFactor === 1
         ? anode.effectivePorousConductivitySPerM.status
         : 'illustrative';
@@ -184,7 +190,7 @@ export function resolveAnodePorousProperties(
   const baselineSubstrateDiffusivityM2PerS = subDiffInfo.value * diffTempFactor;
   const substrateDiffusivityStatus: ValueProvenanceStatus =
     overrides.anodeSubstrateDiffusivityM2PerS !== undefined
-      ? 'illustrative'
+      ? (overrides.anodeSubstrateDiffusivityStatus ?? 'illustrative')
       : subDiffInfo.status;
 
   let porosity = overrides.anodePorosity ?? baselinePorosity;
@@ -542,6 +548,10 @@ export interface L2SolveResult {
   readonly anodeOperatingPotentialSheV: number;
   readonly cathodeOperatingPotentialSheV: number;
   readonly anodeTotalOverpotentialV: number;
+  readonly anodeBvActivationLossV: number;
+  readonly anodePorousMatrixOhmicLossV: number;
+  readonly anodePorousIonicLossV: number;
+  readonly anodePoreConcentrationLossV: number;
   readonly cathodeActivationLossV: number;
   readonly cathodeConcentrationLossV: number;
   readonly externalOhmicLossV: number;
@@ -750,7 +760,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const rO2MaxProj =
     input.isAbiotic || aerScavengeFactor <= 0 || sBulk <= 1e-12
       ? 0
-      : 1.6e-7 *
+      : L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S *
         aerScavengeFactor *
         Math.max(0.1, Math.min(1.5, input.activeBiofilmRatio + 0.15)) *
         Math.max(0.05, input.tempFactor) *
@@ -1483,6 +1493,10 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       anodeOperatingPotentialSheV: input.anodeEquilibriumPotentialSheV,
       cathodeOperatingPotentialSheV: input.cathodeEquilibriumPotentialSheV,
       anodeTotalOverpotentialV: 0,
+      anodeBvActivationLossV: 0,
+      anodePorousMatrixOhmicLossV: 0,
+      anodePorousIonicLossV: 0,
+      anodePoreConcentrationLossV: 0,
       cathodeActivationLossV: 0,
       cathodeConcentrationLossV: 0,
       externalOhmicLossV: 0,
@@ -1515,6 +1529,10 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       anodeOperatingPotentialSheV: input.anodeEquilibriumPotentialSheV,
       cathodeOperatingPotentialSheV: input.cathodeEquilibriumPotentialSheV,
       anodeTotalOverpotentialV: 0,
+      anodeBvActivationLossV: 0,
+      anodePorousMatrixOhmicLossV: 0,
+      anodePorousIonicLossV: 0,
+      anodePoreConcentrationLossV: 0,
       cathodeActivationLossV: 0,
       cathodeConcentrationLossV: 0,
       externalOhmicLossV: 0,
@@ -1874,6 +1892,84 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     0,
     anodeOperatingPotentialSheV - input.anodeEquilibriumPotentialSheV
   );
+
+  // Exact current-weighted (Joule-power-normalized, P_loss,k / I) decomposition of the
+  // composite L2 porous-anode overpotential into 4 non-negative physical mechanisms (#57):
+  //   anodeTotalOverpotentialV === anodeBvActivationLossV + anodePorousMatrixOhmicLossV
+  //                              + anodePorousIonicLossV + anodePoreConcentrationLossV
+  let anodeBvActivationLossV = 0;
+  let anodePorousMatrixOhmicLossV = 0;
+  let anodePorousIonicLossV = 0;
+  let anodePoreConcentrationLossV = 0;
+
+  if (solvedI > 1e-15 && anodeTotalOverpotentialV > 0) {
+    let sumIv = 0;
+    let sumSolid = 0;
+    let sumIonic = 0;
+    let sumBv = 0;
+    let sumConc = 0;
+    const eAnEqBulk = input.anodeEquilibriumPotentialSheV;
+
+    for (let i = 0; i < N; i++) {
+      const iv = ws.cellRates[16 * i + 0];
+      if (iv <= 0) continue;
+      const idx = 4 * i;
+      const sPos = u[idx + 0] > 0 ? u[idx + 0] : 0;
+      const psRaw = u[idx + 2];
+      const plRaw = u[idx + 3];
+      const inhO2 = ws.cellRates[16 * i + 4];
+
+      const dPhiS = 0 - psRaw;
+      const dPhiL = plRaw - best.philL;
+      const etaPlusConcI = psRaw - plRaw - eAnEqBulk;
+
+      let etaBvI: number;
+      let etaConcPoreI: number;
+      if (sPos >= sBulk - 1e-15 || sBulk <= sNernstFloor) {
+        etaConcPoreI = 0;
+        etaBvI = etaPlusConcI;
+      } else {
+        const sNernst = sPos > sNernstFloor ? sPos : sNernstFloor;
+        const eAnEqI =
+          eAnEqConst -
+          rtOverNF * Math.log(sNernst / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3);
+        const etaLocalI = psRaw - plRaw - eAnEqI;
+        const jCapBulk = ivMaxCell[i] * monodSBulk;
+        const iUninh = iv / Math.max(1e-15, inhO2);
+        const denomBulk = jCapBulk - iUninh;
+        if (denomBulk > 1e-18 * jCapBulk && i0VolCell[i] > 0) {
+          const rawBvBulk = (iUninh * jCapBulk) / denomBulk;
+          const etaKinBulk =
+            anodeActScale *
+            Kinetics.invertAsymmetricButlerVolmer(
+              rawBvBulk,
+              i0VolCell[i],
+              alphaA,
+              T,
+              etaLocalI * invAnodeActScale
+            );
+          etaBvI = Math.min(Math.max(0, etaKinBulk), Math.max(0, etaLocalI));
+        } else {
+          etaBvI = Math.max(0, etaLocalI);
+        }
+        etaConcPoreI = etaPlusConcI - etaBvI;
+      }
+
+      sumIv += iv;
+      sumSolid += iv * dPhiS;
+      sumIonic += iv * dPhiL;
+      sumBv += iv * etaBvI;
+      sumConc += iv * etaConcPoreI;
+    }
+
+    if (sumIv > 1e-18) {
+      anodePorousMatrixOhmicLossV = Math.max(0, sumSolid / sumIv);
+      anodePorousIonicLossV = Math.max(0, sumIonic / sumIv);
+      anodeBvActivationLossV = Math.max(0, sumBv / sumIv);
+      anodePoreConcentrationLossV = Math.max(0, sumConc / sumIv);
+    }
+  }
+
   const voltageBalanceResidualV =
     eRev - (terminalVoltageV + anodeTotalOverpotentialV + etaC + externalOhmicLossV + etaConcC);
 
@@ -1916,6 +2012,10 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     anodeOperatingPotentialSheV,
     cathodeOperatingPotentialSheV,
     anodeTotalOverpotentialV,
+    anodeBvActivationLossV,
+    anodePorousMatrixOhmicLossV,
+    anodePorousIonicLossV,
+    anodePoreConcentrationLossV,
     cathodeActivationLossV: etaC,
     cathodeConcentrationLossV: etaConcC,
     externalOhmicLossV,

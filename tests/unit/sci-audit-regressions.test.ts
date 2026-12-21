@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createPublishedBenchmarkConditionConfig,
   generateSyntheticPolarizationFixture,
   getPublishedBenchmarkById,
+  PUBLISHED_LITERATURE_BENCHMARKS,
 } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import {
   ANODE_MATERIALS,
@@ -26,6 +28,7 @@ import {
   cloneConfig,
   computeCathodeO2Transport,
   computeEffectiveElectrolyteConductivitySPerM,
+  computeGeometryVolumeM3,
   computeOhmicBreakdown,
   computePorousElectrodeGeometry,
   createDevelopedReferenceState,
@@ -718,5 +721,65 @@ describe('Board #6 P1: Single-resolver anode thickness, strict override path val
     expect(cathodeCmp.sideA.config.researchOverrides?.map((o) => o.parameterPath)).toEqual([
       'anode.exchangeCurrentDensityApm2',
     ]);
+  });
+
+  it('#57 & #9 P2: emits zero fixed_anode_thickness_reference_applied warnings on all published benchmarks and syncs chamber geometry in buildGroupEvaluationConfig', () => {
+    // 1. All published benchmark conditions match their material fixed reference thickness (0.35 mm cloth, 0.19 mm paper)
+    const cheng = getPublishedBenchmarkById('cheng2006_ptfe_dl')!;
+    const liu = getPublishedBenchmarkById('liu2004_pem_vs_membraneless')!;
+    for (const cond of cheng.conditions) {
+      expect(cond.configPatch.anodeThicknessM).toBeCloseTo(0.00035, 9);
+    }
+    for (const cond of liu.conditions) {
+      expect(cond.configPatch.anodeThicknessM).toBeCloseTo(0.00019, 9);
+    }
+    for (const bm of PUBLISHED_LITERATURE_BENCHMARKS) {
+      for (const cond of bm.conditions) {
+        for (const fidelity of ['L0', 'L1', 'L2'] as const) {
+          const cfg = createPublishedBenchmarkConditionConfig(cond, fidelity);
+          const check = validateConfig(cfg);
+          expect(check.valid).toBe(true);
+          expect(check.warnings).not.toContain('fixed_anode_thickness_reference_applied');
+        }
+      }
+    }
+
+    // 2. buildGroupEvaluationConfig synchronizes geometry depth/height consistently with metadata.volumeM3 & spacing
+    for (const shape of ['rectangular', 'cylindrical'] as const) {
+      const compactBase: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        anodeVolumeM3: 2.8e-5,
+        geometry: { shape, widthM: 0.03, heightM: 0.03, depthM: 0.03 },
+      };
+      const largerExternalMeta: ObservationMetadata = {
+        datasetId: `external-geom-sync-${shape}`,
+        schemaVersion: 1,
+        title: 'External 500 mL Dataset',
+        kind: 'polarization',
+        provenance: 'user_local_experimental',
+        privacyScope: 'local_only',
+        topology: 'air-cathode-mfc',
+        areaBasis: 'anode_projected',
+        anodeAreaM2: 2.5e-3,
+        cathodeAreaM2: 2.5e-3,
+        volumeM3: 5.0e-4,
+        referenceElectrode: 'none',
+        temperatureK: 298.15,
+        ph: 7.0,
+        electrodeSpacingM: 0.08,
+        stabilizationProtocol: '20 min',
+        sweepDirection: 'high_to_low_R',
+      };
+      const evalCfg = buildGroupEvaluationConfig(compactBase, largerExternalMeta);
+      expect(computeGeometryVolumeM3(evalCfg.geometry)).toBeCloseTo(largerExternalMeta.volumeM3, 12);
+      const axialM =
+        evalCfg.geometry.shape === 'cylindrical'
+          ? evalCfg.geometry.heightM
+          : evalCfg.geometry.depthM;
+      expect(axialM).toBeGreaterThanOrEqual(largerExternalMeta.electrodeSpacingM! - 1e-12);
+      const val = validateConfig(evalCfg);
+      expect(val.valid).toBe(true);
+      expect(val.warnings).not.toContain('electrode_spacing_exceeds_chamber_depth');
+    }
   });
 });

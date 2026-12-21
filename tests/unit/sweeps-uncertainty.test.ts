@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createCustomAnodeProfile,
   ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES,
+  makeCustomQuantity,
 } from '../../src/data/catalogs/customMaterials.ts';
 import {
   getAnodeMaterial,
@@ -26,6 +27,7 @@ import {
   SWEEP_2D_PRESETS,
 } from '../../src/simulation/sweeps.ts';
 import {
+  buildUncertaintySampleConfig,
   computeSpearmanRankCorrelation,
   createMulberry32,
   extractSourcedUncertaintyParameters,
@@ -34,6 +36,7 @@ import {
   UNCERTAINTY_MANDATORY_DISCLOSURE_EN,
   UNCERTAINTY_MANDATORY_DISCLOSURE_PL,
 } from '../../src/simulation/uncertainty.ts';
+import { createDevelopedReferenceState, evaluateCircuit } from '../../src/simulation/engine.ts';
 import type { ComputeWorkerCommand, ComputeWorkerMessage } from '../../src/worker/compute.worker.ts';
 
 describe('Issue #10 — 1D/2D Parameter Sweeps, Controlled Matrix, Sourced Uncertainty & Compute Worker', () => {
@@ -434,6 +437,86 @@ describe('Issue #10 — 1D/2D Parameter Sweeps, Controlled Matrix, Sourced Uncer
     });
     expect(l0Unc.ok).toBe(false);
     expect(l0Unc.unavailableReason).toBe('l0_no_catalog_parameters');
+  });
+
+  it('#9 P2: samples ranged custom-anode parameters (σ_eff, τ_a, i_0,a) in L2, excludes porous ones honestly in L1, and preserves exact provenance status on sampled overrides', () => {
+    const baseDraft = ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('en');
+    const customRev = createCustomAnodeProfile({
+      ...baseDraft,
+      name: 'Ranged Measured Biochar',
+      isIllustrativeTemplate: false,
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        exchangeCurrentDensityApm2: makeCustomQuantity({
+          value: 0.0012,
+          unit: 'A/m²',
+          status: 'illustrative',
+          basis: 'projected_area',
+          source: 'Lab CV estimate',
+          range: [0.0006, 0.0024],
+        }),
+        tortuosity: makeCustomQuantity({
+          value: 2.1,
+          unit: '1',
+          status: 'fitted',
+          basis: 'porous_void_fraction',
+          source: 'EIS tortuosity fit',
+          range: [1.6, 2.8],
+        }),
+        effectiveSolidConductivitySPerM: makeCustomQuantity({
+          value: 8.0,
+          unit: 'S/m',
+          status: 'measured',
+          basis: 'effective_porous_wet',
+          source: '4-point compressed wet probe',
+          range: [4.0, 12.0],
+        }),
+      },
+    });
+
+    const l2CustomCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L2' as const,
+      anodeMaterialId: customRev.profileId,
+      customAnodeProfile: customRev,
+      anodeThicknessM: 0.005,
+    };
+
+    const auditL2 = extractSourcedUncertaintyParameters(l2CustomCfg);
+    const sampledL2Ids = auditL2.sampled.map((p) => p.id);
+    expect(sampledL2Ids).toContain('anode.effectivePorousConductivitySPerM');
+    expect(sampledL2Ids).toContain('anode.tortuosity');
+    expect(sampledL2Ids).toContain('anode.exchangeCurrentDensityApm2');
+
+    // buildUncertaintySampleConfig stamps exact provenance statuses (NEVER hardcoded 'literature_range'!)
+    const draw = auditL2.sampled.map((p) => p.nominal);
+    const sampleCfg = buildUncertaintySampleConfig(l2CustomCfg, auditL2.sampled, draw);
+    const sigmaOv = sampleCfg.researchOverrides?.find(
+      (o) => o.parameterPath === 'anode.effectiveConductivitySPerM'
+    );
+    const tortOv = sampleCfg.researchOverrides?.find((o) => o.parameterPath === 'anode.tortuosity');
+    const i0Ov = sampleCfg.researchOverrides?.find(
+      (o) => o.parameterPath === 'anode.exchangeCurrentDensityApm2'
+    );
+    const gdlPorOv = sampleCfg.researchOverrides?.find((o) => o.parameterPath === 'gdl.porosity');
+    expect(sigmaOv?.status).toBe('measured');
+    expect(tortOv?.status).toBe('fitted');
+    expect(i0Ov?.status).toBe('illustrative');
+    expect(gdlPorOv?.status).toBe('illustrative');
+
+    // Evaluating L2 on the sampled config preserves exact statuses into porousPropertyProvenance
+    const out = evaluateCircuit(createDevelopedReferenceState(sampleCfg), sampleCfg);
+    expect(out.l2Profile?.porousPropertyProvenance.effectiveConductivityStatus).toBe('measured');
+    expect(out.l2Profile?.porousPropertyProvenance.tortuosityStatus).toBe('fitted');
+
+    // In L1, porous ranged parameters appear in excludedParameters with 'inactive_at_current_fidelity' (never silently dropped!)
+    const l1CustomCfg = { ...l2CustomCfg, fidelity: 'L1' as const };
+    const auditL1 = extractSourcedUncertaintyParameters(l1CustomCfg);
+    expect(auditL1.sampled.map((p) => p.id)).toContain('anode.exchangeCurrentDensityApm2');
+    const sigmaEx = auditL1.excluded.find((p) => p.id === 'anode.effectivePorousConductivitySPerM');
+    const tortEx = auditL1.excluded.find((p) => p.id === 'anode.tortuosity');
+    expect(sigmaEx?.reason).toBe('inactive_at_current_fidelity');
+    expect(tortEx?.reason).toBe('inactive_at_current_fidelity');
   });
 
   it('executes chunked compute.worker.ts jobs with progress and aborts immediately on cancelJob', async () => {

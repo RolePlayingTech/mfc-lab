@@ -10,10 +10,12 @@
  * - Growth temperature and pH envelopes, oxygen-tolerance physiology, and documented
  *   substrate utilization capabilities come from primary organism literature (`literature_range`).
  * - Reduced-order L1 colonization, detachment, acclimation, competing-pathway, and scalar
- *   scaling proxies (`activityMultiplier`, `ceBonus`, `attachmentVelocityMPerS`,
+ *   scaling proxies (`activityMultiplier`, `attachmentVelocityMPerS`,
  *   `detachmentCoeffPerM2S`, `acclimationLagS`, `competingNonEetRatePerS`,
  *   `aerobicHeterotrophFraction`, `oxygenInhibitionKiMolPerM3`) are explicitly tagged
  *   `illustrative` and MUST NOT be interpreted as calibrated strain rankings.
+ * - Legacy `ceBonus` is deprecated informational metadata (`contextOnly: true`) and is NEVER
+ *   read by any solver equation (CE emerges strictly from 3-pathway COD closure).
  * - Unmeasured strain-specific kinetic constants (`maxSpecificGrowthRatePerS`,
  *   `halfSaturationCodKgPerM3`) and unmeasured redox midpoint potentials remain explicitly
  *   `unknown` (`value: null`) until calibrated against substrate-matched datasets (Issue #9).
@@ -74,7 +76,10 @@ export interface MicrobeProfileRecord {
   readonly midpointPotentialSheV: ProvenancedQuantity<'V vs SHE'>;
   /** Illustrative L1 specific electrogenic uptake scaling proxy [1] (NOT calibrated strain kinetics). */
   readonly activityMultiplier: ProvenancedQuantity<'1'>;
-  /** Illustrative L1 effective CE scaling proxy [1] (NOT calibrated strain kinetics). */
+  /**
+   * @deprecated Legacy unwired metadata (`contextOnly: true`) retained only for schema backward
+   * compatibility; NEVER read by L0, L1, or L2 solvers (CE emerges from 3-pathway COD closure).
+   */
   readonly ceBonus: ProvenancedQuantity<'1'>;
   /** Illustrative L1 suspended-to-anode attachment velocity k_att [m/s]. */
   readonly attachmentVelocityMPerS: ProvenancedQuantity<'m/s'>;
@@ -284,12 +289,13 @@ function makeMicrobeRecord(r: RawMicrobeInput): MicrobeProfileRecord {
         Math.min(1.15, Number((r.ceBonus + 0.1).toFixed(2))),
       ],
       basis: 'kinetic_apparent',
-      conditions: 'Reduced-order L1 Coulombic scaling descriptor (superseded by 3-pathway COD closure)',
-      method: 'Qualitative electrogen-strength bucket mapping (uncalibrated)',
+      conditions: 'Deprecated legacy descriptor — unwired and superseded by 3-pathway COD closure',
+      method: 'Legacy qualitative electrogen-strength bucket mapping (unused by solver)',
       status: 'illustrative',
-      source: `MFC Lab L1 reduced mapping (${MESS_MICROBES_SRC} electrogenStrength descriptor)`,
+      source: `MFC Lab legacy metadata (${MESS_MICROBES_SRC} electrogenStrength descriptor)`,
       license: MESS_MICROBES_LIC,
-      note: 'Illustrative descriptor — CE now emerges from coupled electrogenic, aerobic O2, and non-EET COD pathways.',
+      contextOnly: true,
+      note: 'Deprecated / unwired metadata — NEVER read by L0, L1, or L2 solver equations. Coulombic efficiency emerges strictly from coupled electrogenic, aerobic O2, and competing non-EET COD pathways.',
     },
     attachmentVelocityMPerS: {
       value: kAtt,
@@ -757,7 +763,7 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
   }),
   makeMicrobeRecord({
     id: 'shewanella_oneidensis_mr4',
-    scientificName: 'Shewanella oneidensis MR-4',
+    scientificName: 'Shewanella sp. MR-4',
     inoculumType: 'pure_culture',
     oxygenTolerance: 'facultative_anaerobe',
     strainIdentifier: 'MR-4',
@@ -774,10 +780,11 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     activityMultiplier: 0.92,
     ceBonus: 0.95,
     substrateCompatibility: { acetate: 0.15, lactate: 1.0, glucose: 0.25, wastewater: 0.45 },
-    substrateNotes: 'facultative lactate-oxidizing strain; limited anaerobic acetate/glucose uptake',
+    substrateNotes:
+      'Black Sea marine facultative isolate (Shewanella sp. MR-4; catalog ID shewanella_oneidensis_mr4 retained for manifest compatibility); lactate-oxidizing iron/manganese reducer with limited anaerobic acetate/glucose uptake; strain-specific MFC kinetics remain illustrative/uncalibrated',
     competingNonEetRatePerS: 4.5e-7,
     reference:
-      'Bretschger O, et al. (2007). Current production and metal oxide reduction by Shewanella oneidensis MR-1 wild type and mutants. Appl Environ Microbiol 73:7003-7012.',
+      'Dollhopf ME, Nealson KH, Simon DM, Luther GW (2000). Kinetics of Fe(III) and Mn(IV) reduction by the Black Sea strain of Shewanella putrefaciens using in situ solid state voltammetric Au/Hg electrodes. Mar Chem 70(1-3):171-180 (10.1016/S0304-4203(00)00030-9); isolation: Tebo BM, Rosson RA, Nealson KH (1991), Black Sea Oceanography, NATO ASI Series C 351:173-185.',
   }),
 ] as const;
 

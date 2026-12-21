@@ -66,12 +66,19 @@ describe('Issue #23 — separator catalogue thickness contract', () => {
     expect(NAFION_L_REF).toBeCloseTo(183e-6, 12);
   });
 
-  it('uses the published Kim et al. (2007) Nafion 117 O2 mass-transfer coefficient', () => {
-    // k_O = 1.3e-4 cm/s = 1.3e-6 m/s; D_O = 2.4e-6 cm²/s over 0.019 cm gives the same k within 2 %.
+  it('uses the published Kim et al. (2007) Nafion 117 and Ultrex CMI-7000 O2 mass-transfer coefficients', () => {
+    // Nafion 117: k_O = 1.3e-4 cm/s = 1.3e-6 m/s; D_O = 2.4e-6 cm²/s over 0.019 cm gives the same k within 2 %.
     expect(NAFION_K_REF).toBeCloseTo(1.3e-6, 12);
     expect(NAFION.oxygenPermeabilityMPerS.status).toBe('measured');
     const kFromD = 2.4e-10 / 1.9e-4;
     expect(Math.abs(kFromD - NAFION_K_REF) / NAFION_K_REF).toBeLessThan(0.03);
+
+    // Ultrex CMI-7000 (#56): Kim et al. (2007) Table 1 k_O = 0.94e-4 cm/s = 0.94e-6 m/s (D_O = 4.3e-6 cm²/s, L = 0.046 cm)
+    const ultrex = getMembraneMaterial('ultrex-cmi7000');
+    expect(ultrex.oxygenPermeabilityMPerS.value).toBeCloseTo(0.94e-6, 12);
+    expect(ultrex.oxygenPermeabilityMPerS.status).toBe('measured');
+    const kUltrexFromD = 4.3e-10 / 4.6e-4;
+    expect(Math.abs(kUltrexFromD - ultrex.oxygenPermeabilityMPerS.value!) / ultrex.oxygenPermeabilityMPerS.value!).toBeLessThan(0.02);
   });
 });
 
