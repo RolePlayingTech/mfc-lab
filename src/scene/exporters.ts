@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ReactorTopology } from '../simulation/types.ts';
 import { SCENE_COPY } from './sceneCopy.ts';
 
 const REVOKE_DELAY_MS = 2000;
@@ -10,6 +11,9 @@ export const AIR_CATHODE_SCENE_UNITS_PER_METER = 20;
 export const DUAL_CHAMBER_SCENE_UNITS_PER_METER = 18;
 
 export type ExportLengthUnit = 'mm' | 'm';
+export type HardwareExportFormat = 'stl' | 'obj';
+export type StlExporterModule = typeof import('three/examples/jsm/exporters/STLExporter.js');
+export type ObjExporterModule = typeof import('three/examples/jsm/exporters/OBJExporter.js');
 
 export interface HardwareExportOptions {
   /** Output physical coordinate units (defaults to 'mm' for universal STL/OBJ viewer compatibility). */
@@ -20,6 +24,24 @@ export interface HardwareExportOptions {
   readonly binary?: boolean;
   /** Optional filename hint used only for topology/scale inference when scene nodes are unnamed. */
   readonly filenameHint?: string;
+  /** Optional lazy exporter loader override (defaults to dynamic Three.js STLExporter import). */
+  readonly loadStlExporter?: () => Promise<StlExporterModule>;
+  /** Optional lazy exporter loader override (defaults to dynamic Three.js OBJExporter import). */
+  readonly loadObjExporter?: () => Promise<ObjExporterModule>;
+  /** Optional download sink override (defaults to browser Blob URL download). */
+  readonly downloadHandler?: (filename: string, data: string | BlobPart, mime: string) => void;
+  /** Optional cancellation check evaluated right before triggering download. */
+  readonly isCancelled?: () => boolean;
+}
+
+export interface FrozenHardwareExportSnapshot {
+  readonly format: HardwareExportFormat;
+  readonly filename: string;
+  readonly topology: ReactorTopology;
+  readonly units: ExportLengthUnit;
+  readonly assembly: ExtractedHardwareAssembly;
+  /** Disposes all temporary cloned geometries, export material, and group children (idempotent). */
+  readonly dispose: () => void;
 }
 
 export interface HardwareExportStats {
@@ -168,7 +190,8 @@ function resolveExportScaleMetadata(
   options?: HardwareExportOptions
 ): { sceneUnitsPerMeter: number; topologyName: string } {
   let detectedScale: number | null = null;
-  let detectedTopology = root.name?.trim() || '';
+  let detectedReactorTopology = '';
+  const fallbackRootName = root.name?.trim() || '';
 
   const inspect = (node: THREE.Object3D): void => {
     if (!node.visible || node.userData?.excludeFromCadExport === true) return;
@@ -178,10 +201,10 @@ function resolveExportScaleMetadata(
     }
     const lowerName = (node.name ?? '').toLowerCase();
     if (lowerName.includes('dual_chamber') || lowerName.includes('hcell')) {
-      if (!detectedTopology) detectedTopology = node.name;
+      if (!detectedReactorTopology) detectedReactorTopology = node.name;
       if (detectedScale === null) detectedScale = DUAL_CHAMBER_SCENE_UNITS_PER_METER;
     } else if (lowerName.includes('air_cathode')) {
-      if (!detectedTopology) detectedTopology = node.name;
+      if (!detectedReactorTopology) detectedReactorTopology = node.name;
       if (detectedScale === null) detectedScale = AIR_CATHODE_SCENE_UNITS_PER_METER;
     }
     for (const child of node.children) {
@@ -194,10 +217,10 @@ function resolveExportScaleMetadata(
   if (detectedScale === null) {
     if (hint.includes('dual-chamber') || hint.includes('dual_chamber') || hint.includes('hcell')) {
       detectedScale = DUAL_CHAMBER_SCENE_UNITS_PER_METER;
-      if (!detectedTopology) detectedTopology = 'dual_chamber_hcell_reactor';
+      if (!detectedReactorTopology) detectedReactorTopology = 'dual_chamber_hcell_reactor';
     } else if (hint.includes('air-cathode') || hint.includes('air_cathode')) {
       detectedScale = AIR_CATHODE_SCENE_UNITS_PER_METER;
-      if (!detectedTopology) detectedTopology = 'air_cathode_mfc_reactor';
+      if (!detectedReactorTopology) detectedReactorTopology = 'air_cathode_mfc_reactor';
     }
   }
 
@@ -207,7 +230,9 @@ function resolveExportScaleMetadata(
       ? explicitScale
       : (detectedScale ?? AIR_CATHODE_SCENE_UNITS_PER_METER);
 
-  const topologyName = sanitizeObjName(detectedTopology || 'reactor_hardware');
+  const topologyName = sanitizeObjName(
+    detectedReactorTopology || fallbackRootName || 'reactor_hardware'
+  );
   return { sceneUnitsPerMeter, topologyName };
 }
 
@@ -557,44 +582,146 @@ function writeBinaryStlHeader(view: DataView, headerText: string): void {
   }
 }
 
+const defaultLoadStlExporter = (): Promise<StlExporterModule> =>
+  import('three/examples/jsm/exporters/STLExporter.js');
+
+const defaultLoadObjExporter = (): Promise<ObjExporterModule> =>
+  import('three/examples/jsm/exporters/OBJExporter.js');
+
+function assertTopologyMatchesExtractedScene(
+  expectedTopology: ReactorTopology,
+  extractedTopologyName: string
+): void {
+  const lower = extractedTopologyName.toLowerCase();
+  const looksLikeDualChamber = lower.includes('dual_chamber') || lower.includes('hcell');
+  const looksLikeAirCathode = lower.includes('air_cathode');
+  if (expectedTopology === 'air-cathode-mfc' && looksLikeDualChamber && !looksLikeAirCathode) {
+    throw new Error(
+      `Export topology mismatch: expected air-cathode-mfc hardware but scene graph resolved "${extractedTopologyName}".`
+    );
+  }
+  if (expectedTopology === 'dual-chamber-hcell' && looksLikeAirCathode && !looksLikeDualChamber) {
+    throw new Error(
+      `Export topology mismatch: expected dual-chamber-hcell hardware but scene graph resolved "${extractedTopologyName}".`
+    );
+  }
+}
+
+/**
+ * Synchronously captures and freezes an immutable hardware-only geometry snapshot + metadata
+ * (format, filename, topology, scale, units) BEFORE any async exporter chunk import (#51).
+ * Subsequent topology or geometry mutations on `root` cannot alter the frozen snapshot.
+ */
+export function freezeHardwareExportSnapshot(
+  root: THREE.Object3D,
+  params: {
+    readonly format: HardwareExportFormat;
+    readonly topology: ReactorTopology;
+    readonly filename?: string;
+    readonly units?: ExportLengthUnit;
+    readonly sceneUnitsPerMeter?: number;
+  }
+): FrozenHardwareExportSnapshot {
+  const units: ExportLengthUnit = params.units ?? 'mm';
+  const filename = params.filename ?? `mfc-lab-${params.topology}.${params.format}`;
+  const sceneUnitsPerMeter =
+    params.sceneUnitsPerMeter ??
+    (params.topology === 'dual-chamber-hcell'
+      ? DUAL_CHAMBER_SCENE_UNITS_PER_METER
+      : AIR_CATHODE_SCENE_UNITS_PER_METER);
+
+  const assembly = extractHardwareExportAssembly(root, {
+    units,
+    filenameHint: filename,
+    sceneUnitsPerMeter,
+  });
+
+  try {
+    assertTopologyMatchesExtractedScene(params.topology, assembly.stats.topologyName);
+  } catch (err) {
+    assembly.dispose();
+    throw err;
+  }
+
+  return {
+    format: params.format,
+    filename,
+    topology: params.topology,
+    units,
+    assembly,
+    dispose: assembly.dispose,
+  };
+}
+
+/**
+ * Serializes a pre-frozen hardware assembly into binary (default) or ASCII STL.
+ * Caller owns `assembly.dispose()`.
+ */
+export async function serializeFrozenHardwareToSTL(
+  assembly: ExtractedHardwareAssembly,
+  options?: HardwareExportOptions
+): Promise<SerializedStlResult> {
+  const loadStl = options?.loadStlExporter ?? defaultLoadStlExporter;
+  const { STLExporter } = await loadStl();
+  const binary = options?.binary !== false;
+
+  const exporter = new STLExporter();
+  if (binary) {
+    const view = exporter.parse(assembly.group, { binary: true });
+    const header = buildBinaryStlHeaderText(assembly.stats);
+    writeBinaryStlHeader(view, header);
+    let buffer: ArrayBuffer;
+    if (
+      view.buffer instanceof ArrayBuffer &&
+      view.byteOffset === 0 &&
+      view.byteLength === view.buffer.byteLength
+    ) {
+      buffer = view.buffer;
+    } else {
+      const copy = new Uint8Array(view.byteLength);
+      copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+      buffer = copy.buffer;
+    }
+    return { data: buffer, stats: assembly.stats, header };
+  }
+
+  const solidName = buildAsciiStlSolidName(assembly.stats);
+  const rawAscii = exporter.parse(assembly.group, { binary: false });
+  const ascii = rawAscii
+    .replace(/^solid exported\b/, `solid ${solidName}`)
+    .replace(/endsolid exported\s*$/, `endsolid ${solidName}\n`);
+  return { data: ascii, stats: assembly.stats, header: solidName };
+}
+
+/**
+ * Serializes a pre-frozen hardware assembly into Wavefront OBJ with explicit units & schematic header.
+ * Caller owns `assembly.dispose()`.
+ */
+export async function serializeFrozenHardwareToOBJ(
+  assembly: ExtractedHardwareAssembly,
+  options?: HardwareExportOptions
+): Promise<SerializedObjResult> {
+  const loadObj = options?.loadObjExporter ?? defaultLoadObjExporter;
+  const { OBJExporter } = await loadObj();
+  const exporter = new OBJExporter();
+  const header = buildObjMetadataHeader(assembly.stats);
+  const body = exporter.parse(assembly.group);
+  const data = body.length > 0 ? `${header}\n${body}` : `${header}\n`;
+  return { data, stats: assembly.stats, header };
+}
+
 /**
  * Serializes strictly reactor hardware into binary (default) or ASCII STL without mutating the live scene.
+ * Synchronously extracts/freezes hardware geometry BEFORE awaiting dynamic STLExporter import (#51)
+ * and always disposes temporary resources in `finally`.
  */
 export async function serializeHardwareToSTL(
   root: THREE.Object3D,
   options?: HardwareExportOptions
 ): Promise<SerializedStlResult> {
-  const { STLExporter } = await import('three/examples/jsm/exporters/STLExporter.js');
   const assembly = extractHardwareExportAssembly(root, options);
-  const binary = options?.binary !== false;
-
   try {
-    const exporter = new STLExporter();
-    if (binary) {
-      const view = exporter.parse(assembly.group, { binary: true });
-      const header = buildBinaryStlHeaderText(assembly.stats);
-      writeBinaryStlHeader(view, header);
-      let buffer: ArrayBuffer;
-      if (
-        view.buffer instanceof ArrayBuffer &&
-        view.byteOffset === 0 &&
-        view.byteLength === view.buffer.byteLength
-      ) {
-        buffer = view.buffer;
-      } else {
-        const copy = new Uint8Array(view.byteLength);
-        copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
-        buffer = copy.buffer;
-      }
-      return { data: buffer, stats: assembly.stats, header };
-    }
-
-    const solidName = buildAsciiStlSolidName(assembly.stats);
-    const rawAscii = exporter.parse(assembly.group, { binary: false });
-    const ascii = rawAscii
-      .replace(/^solid exported\b/, `solid ${solidName}`)
-      .replace(/endsolid exported\s*$/, `endsolid ${solidName}\n`);
-    return { data: ascii, stats: assembly.stats, header: solidName };
+    return await serializeFrozenHardwareToSTL(assembly, options);
   } finally {
     assembly.dispose();
   }
@@ -603,27 +730,55 @@ export async function serializeHardwareToSTL(
 /**
  * Serializes strictly reactor hardware into Wavefront OBJ with explicit units & schematic header
  * without mutating the live scene.
+ * Synchronously extracts/freezes hardware geometry BEFORE awaiting dynamic OBJExporter import (#51)
+ * and always disposes temporary resources in `finally`.
  */
 export async function serializeHardwareToOBJ(
   root: THREE.Object3D,
   options?: HardwareExportOptions
 ): Promise<SerializedObjResult> {
-  const { OBJExporter } = await import('three/examples/jsm/exporters/OBJExporter.js');
   const assembly = extractHardwareExportAssembly(root, options);
-
   try {
-    const exporter = new OBJExporter();
-    const header = buildObjMetadataHeader(assembly.stats);
-    const body = exporter.parse(assembly.group);
-    const data = body.length > 0 ? `${header}\n${body}` : `${header}\n`;
-    return { data, stats: assembly.stats, header };
+    return await serializeFrozenHardwareToOBJ(assembly, options);
   } finally {
     assembly.dispose();
   }
 }
 
 /**
+ * Exports a pre-frozen hardware snapshot (STL or OBJ), honoring cancellation before download
+ * and ALWAYS disposing temporary cloned geometries/materials/group children in `finally` (#51).
+ */
+export async function exportFrozenHardwareSnapshot(
+  frozen: FrozenHardwareExportSnapshot,
+  options?: HardwareExportOptions
+): Promise<{ readonly exported: boolean; readonly stats: HardwareExportStats }> {
+  const download = options?.downloadHandler ?? triggerDownload;
+  try {
+    if (frozen.format === 'stl') {
+      const result = await serializeFrozenHardwareToSTL(frozen.assembly, options);
+      if (options?.isCancelled?.()) {
+        return { exported: false, stats: result.stats };
+      }
+      const mime = options?.binary === false ? 'text/plain;charset=utf-8' : 'application/sla';
+      download(frozen.filename, result.data, mime);
+      return { exported: true, stats: result.stats };
+    }
+
+    const result = await serializeFrozenHardwareToOBJ(frozen.assembly, options);
+    if (options?.isCancelled?.()) {
+      return { exported: false, stats: result.stats };
+    }
+    download(frozen.filename, result.data, 'text/plain;charset=utf-8');
+    return { exported: true, stats: result.stats };
+  } finally {
+    frozen.dispose();
+  }
+}
+
+/**
  * Dynamically loads Three.js STLExporter on demand and downloads strictly reactor hardware as STL.
+ * Freezes geometry synchronously before dynamic import.
  */
 export async function exportObjectToSTL(
   root: THREE.Object3D,
@@ -635,12 +790,14 @@ export async function exportObjectToSTL(
     filenameHint: options?.filenameHint ?? filename,
   });
   const mime = options?.binary === false ? 'text/plain;charset=utf-8' : 'application/sla';
-  triggerDownload(filename, result.data, mime);
+  const download = options?.downloadHandler ?? triggerDownload;
+  download(filename, result.data, mime);
   return result.stats;
 }
 
 /**
  * Dynamically loads Three.js OBJExporter on demand and downloads strictly reactor hardware as OBJ.
+ * Freezes geometry synchronously before dynamic import.
  */
 export async function exportObjectToOBJ(
   root: THREE.Object3D,
@@ -651,6 +808,252 @@ export async function exportObjectToOBJ(
     ...options,
     filenameHint: options?.filenameHint ?? filename,
   });
-  triggerDownload(filename, result.data, 'text/plain;charset=utf-8');
+  const download = options?.downloadHandler ?? triggerDownload;
+  download(filename, result.data, 'text/plain;charset=utf-8');
   return result.stats;
+}
+
+export interface LockedHardwareExportResult {
+  readonly status: 'exported' | 'cancelled' | 'error';
+  readonly exportId: number;
+  readonly filename: string;
+  readonly stats?: HardwareExportStats;
+  readonly errorMessage?: string;
+}
+
+export interface HardwareExportController {
+  /** True while an assembled or canonical-remount export is currently locked in flight. */
+  isInFlight(): boolean;
+  /** Cancels any active export token and releases the lock (e.g. unmount or WebGL context loss). */
+  cancelAll(): void;
+  /**
+   * Synchronously acquires the export lock, freezes `root` + metadata BEFORE awaiting dynamic
+   * exporter import, serializes & downloads, disposes in `finally`, and surfaces failures via `onError`.
+   * Returns `null` immediately when another export is already in flight (concurrent click lock).
+   */
+  startAssembledExport(params: {
+    readonly format: HardwareExportFormat;
+    readonly topology: ReactorTopology;
+    readonly root: THREE.Object3D;
+    readonly filename?: string;
+    readonly units?: ExportLengthUnit;
+    readonly sceneUnitsPerMeter?: number;
+    readonly options?: HardwareExportOptions;
+    readonly isMounted?: () => boolean;
+    readonly onClearError?: () => void;
+    readonly onError?: (format: HardwareExportFormat, detail: string) => void;
+    readonly onSettled?: (exportId: number) => void;
+  }): { readonly exportId: number; readonly promise: Promise<LockedHardwareExportResult> } | null;
+  /**
+   * Acquires the export lock for a cutaway/exploded canonical remount and returns its monotonic ID.
+   * Returns `null` when another export is already in flight.
+   */
+  beginCanonicalRemountExport(onClearError?: () => void): number | null;
+  /**
+   * Synchronously freezes the canonical remount `group` BEFORE awaiting dynamic exporter import,
+   * serializes & downloads, disposes in `finally`, surfaces errors via `onError`, and releases the lock.
+   */
+  runCanonicalRemountExport(params: {
+    readonly exportId: number;
+    readonly format: HardwareExportFormat;
+    readonly topology: ReactorTopology;
+    readonly filename: string;
+    readonly sceneUnitsPerMeter: number;
+    readonly group: THREE.Object3D | null;
+    readonly units?: ExportLengthUnit;
+    readonly options?: HardwareExportOptions;
+    readonly isActive?: () => boolean;
+    readonly onError?: (format: HardwareExportFormat, detail: string) => void;
+    readonly onSettled?: (exportId: number) => void;
+  }): Promise<LockedHardwareExportResult>;
+}
+
+/**
+ * Pure concurrency & frozen-geometry export coordinator shared across BOTH assembled and
+ * cutaway/exploded canonical-remount paths in `StudioScene` (#51).
+ */
+export function createHardwareExportController(): HardwareExportController {
+  let nextExportId = 1;
+  let activeExportId: number | null = null;
+  let nextRunToken = 1;
+  let activeRunToken = 0;
+
+  const releaseIfActive = (
+    exportId: number,
+    runToken: number,
+    onSettled?: (id: number) => void
+  ): void => {
+    if (activeExportId === exportId && activeRunToken === runToken) {
+      activeExportId = null;
+      onSettled?.(exportId);
+    }
+  };
+
+  const executeFrozen = (params: {
+    readonly exportId: number;
+    readonly format: HardwareExportFormat;
+    readonly topology: ReactorTopology;
+    readonly filename: string;
+    readonly sceneUnitsPerMeter: number;
+    readonly root: THREE.Object3D | null;
+    readonly units: ExportLengthUnit;
+    readonly options?: HardwareExportOptions;
+    readonly isActive?: () => boolean;
+    readonly onError?: (format: HardwareExportFormat, detail: string) => void;
+    readonly onSettled?: (exportId: number) => void;
+  }): Promise<LockedHardwareExportResult> => {
+    const {
+      exportId,
+      format,
+      topology,
+      filename,
+      sceneUnitsPerMeter,
+      root,
+      units,
+      options,
+      isActive,
+      onError,
+      onSettled,
+    } = params;
+
+    const runToken = nextRunToken++;
+    activeRunToken = runToken;
+
+    let frozen: FrozenHardwareExportSnapshot;
+    try {
+      if (!root) {
+        throw new Error('Reactor 3D hardware group is unavailable for export.');
+      }
+      frozen = freezeHardwareExportSnapshot(root, {
+        format,
+        topology,
+        filename,
+        units,
+        sceneUnitsPerMeter,
+      });
+      if (frozen.assembly.stats.triangleCount === 0) {
+        frozen.dispose();
+        throw new Error('No exportable reactor hardware triangles found in scene.');
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      if ((isActive?.() ?? true) && activeExportId === exportId && activeRunToken === runToken) {
+        onError?.(format, detail);
+      }
+      releaseIfActive(exportId, runToken, onSettled);
+      return Promise.resolve({
+        status: 'error',
+        exportId,
+        filename,
+        errorMessage: detail,
+      });
+    }
+
+    const isCancelled = (): boolean =>
+      activeExportId !== exportId ||
+      activeRunToken !== runToken ||
+      !(isActive?.() ?? true) ||
+      Boolean(options?.isCancelled?.());
+
+    return (async (): Promise<LockedHardwareExportResult> => {
+      try {
+        const res = await exportFrozenHardwareSnapshot(frozen, {
+          ...options,
+          units,
+          isCancelled,
+        });
+        return {
+          status: res.exported ? 'exported' : 'cancelled',
+          exportId,
+          filename,
+          stats: res.stats,
+        };
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        if ((isActive?.() ?? true) && activeExportId === exportId && activeRunToken === runToken) {
+          onError?.(format, detail);
+        }
+        return {
+          status: 'error',
+          exportId,
+          filename,
+          errorMessage: detail,
+        };
+      } finally {
+        frozen.dispose();
+        releaseIfActive(exportId, runToken, onSettled);
+      }
+    })();
+  };
+
+  return {
+    isInFlight(): boolean {
+      return activeExportId !== null;
+    },
+
+    cancelAll(): void {
+      activeExportId = null;
+      activeRunToken = nextRunToken++;
+    },
+
+    startAssembledExport(params) {
+      if (activeExportId !== null) return null;
+      params.onClearError?.();
+      const exportId = nextExportId++;
+      activeExportId = exportId;
+      const filename = params.filename ?? `mfc-lab-${params.topology}.${params.format}`;
+      const sceneUnitsPerMeter =
+        params.sceneUnitsPerMeter ??
+        (params.topology === 'dual-chamber-hcell'
+          ? DUAL_CHAMBER_SCENE_UNITS_PER_METER
+          : AIR_CATHODE_SCENE_UNITS_PER_METER);
+
+      const promise = executeFrozen({
+        exportId,
+        format: params.format,
+        topology: params.topology,
+        filename,
+        sceneUnitsPerMeter,
+        root: params.root,
+        units: params.units ?? 'mm',
+        options: params.options,
+        isActive: params.isMounted,
+        onError: params.onError,
+        onSettled: params.onSettled,
+      });
+
+      return { exportId, promise };
+    },
+
+    beginCanonicalRemountExport(onClearError) {
+      if (activeExportId !== null) return null;
+      onClearError?.();
+      const exportId = nextExportId++;
+      activeExportId = exportId;
+      return exportId;
+    },
+
+    runCanonicalRemountExport(params) {
+      if (activeExportId !== params.exportId) {
+        return Promise.resolve({
+          status: 'cancelled',
+          exportId: params.exportId,
+          filename: params.filename,
+        });
+      }
+      return executeFrozen({
+        exportId: params.exportId,
+        format: params.format,
+        topology: params.topology,
+        filename: params.filename,
+        sceneUnitsPerMeter: params.sceneUnitsPerMeter,
+        root: params.group,
+        units: params.units ?? 'mm',
+        options: params.options,
+        isActive: params.isActive,
+        onError: params.onError,
+        onSettled: params.onSettled,
+      });
+    },
+  };
 }

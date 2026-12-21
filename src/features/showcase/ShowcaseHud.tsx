@@ -1,4 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
+import {
+  resolveAnodeThickness,
+  resolveAnodeThicknessDomain,
+} from '../../data/catalogs/materials.ts';
 import { getMicrobe } from '../../data/catalogs/microbes.ts';
 import type { Locale } from '../../i18n/types.ts';
 import {
@@ -253,19 +257,30 @@ export function ShowcaseHud({
     ? 1500
     : Math.min(1500, Math.max(10, Math.round(controlConfig.externalResistanceOhm)));
 
+  const controlThicknessDomain = resolveAnodeThicknessDomain(
+    controlConfig.anodeMaterialId,
+    controlConfig.customAnodeProfile
+  );
+  const controlResolvedThickness = resolveAnodeThickness(controlConfig);
+  const resolvedThickness = resolveAnodeThickness(config);
   const isAdjustablePorousAnode =
-    controlConfig.anodeMaterialId === 'carbon-felt' ||
-    controlConfig.anodeMaterialId === 'graphite-brush';
-  const ch5SliderMinMm = controlConfig.anodeMaterialId === 'graphite-brush' ? 5 : 2;
-  const ch5SliderMaxMm = controlConfig.anodeMaterialId === 'graphite-brush' ? 25 : 20;
-  const controlThicknessMm = controlConfig.anodeThicknessM * 1000;
-  const resolvedThicknessMm = config.anodeThicknessM * 1000;
+    controlThicknessDomain.adjustable && controlThicknessDomain.adjustableRangeM !== null;
+  const ch5SliderMinMm =
+    controlThicknessDomain.adjustableRangeM !== null
+      ? Number((controlThicknessDomain.adjustableRangeM[0] * 1000).toFixed(2))
+      : Number((controlThicknessDomain.referenceThicknessM * 1000).toFixed(2));
+  const ch5SliderMaxMm =
+    controlThicknessDomain.adjustableRangeM !== null
+      ? Number((controlThicknessDomain.adjustableRangeM[1] * 1000).toFixed(2))
+      : Number((controlThicknessDomain.referenceThicknessM * 1000).toFixed(2));
+  const controlThicknessMm = controlResolvedThickness.effectiveThicknessM * 1000;
+  const resolvedThicknessMm = resolvedThickness.effectiveThicknessM * 1000;
 
   const activeMicrobe = getMicrobe(config.microbeId);
   const l2Meta = useMemo(() => {
     if (config.fidelity !== 'L2' || !snapshot.l2Profile) return null;
-    return extractL2FieldMeta(snapshot.l2Profile, activeL2Field as ActiveL2FieldKey);
-  }, [config.fidelity, snapshot.l2Profile, activeL2Field]);
+    return extractL2FieldMeta(snapshot.l2Profile, activeL2Field as ActiveL2FieldKey, locale);
+  }, [config.fidelity, snapshot.l2Profile, activeL2Field, locale]);
 
   const losses = snapshot.outputs.lossBreakdown;
   const revV = Math.max(losses.reversibleVoltageV, 1e-4);
@@ -553,8 +568,12 @@ export function ShowcaseHud({
             <div className="sc-parts-list-box">
               <div className="sc-mini-label">
                 {ui.anatomyPartsTitle} · L_a{' '}
-                {formatLocaleFixed(config.anodeThicknessM * 1000, 1, locale)} mm · d{' '}
-                {formatLocaleFixed(config.electrodeSpacingM * 100, 1, locale)} cm
+                {formatLocaleFixed(
+                  resolvedThicknessMm,
+                  resolvedThicknessMm < 1 ? 2 : 1,
+                  locale
+                )}{' '}
+                mm · d {formatLocaleFixed(config.electrodeSpacingM * 100, 1, locale)} cm
               </div>
               <ul className="sc-parts-list">
                 {(config.topology === 'air-cathode-mfc'
@@ -734,7 +753,12 @@ export function ShowcaseHud({
                 <div className="sc-slider-header">
                   <label htmlFor="sc-thickness-slider">{ui.l2ThicknessLabel}</label>
                   <strong data-testid="showcase-thickness-readout">
-                    {formatLocaleFixed(controlThicknessMm, 1, locale)} mm
+                    {formatLocaleFixed(
+                      controlThicknessMm,
+                      controlThicknessMm < 1 ? 2 : 1,
+                      locale
+                    )}{' '}
+                    mm
                   </strong>
                 </div>
                 <input
@@ -743,9 +767,11 @@ export function ShowcaseHud({
                   type="range"
                   min={ch5SliderMinMm}
                   max={ch5SliderMaxMm}
-                  step={0.2}
+                  step={0.1}
                   value={Number(
-                    Math.min(ch5SliderMaxMm, Math.max(ch5SliderMinMm, controlThicknessMm)).toFixed(1)
+                    Math.min(ch5SliderMaxMm, Math.max(ch5SliderMinMm, controlThicknessMm)).toFixed(
+                      controlThicknessMm < 1 ? 2 : 1
+                    )
                   )}
                   onChange={(e) => onAnodeThicknessMmChange(Number(e.target.value))}
                 />
@@ -758,7 +784,12 @@ export function ShowcaseHud({
                 <div className="sc-slider-header">
                   <span>{ui.l2ThicknessLabel}</span>
                   <strong data-testid="showcase-thickness-readout">
-                    {formatLocaleFixed(controlThicknessMm, 2, locale)} mm
+                    {formatLocaleFixed(
+                      controlThicknessMm,
+                      controlThicknessMm < 1 ? 2 : 1,
+                      locale
+                    )}{' '}
+                    mm
                   </strong>
                 </div>
                 <div className="sc-micro-note">

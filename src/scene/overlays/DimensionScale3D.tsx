@@ -2,8 +2,14 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Locale } from '../../i18n/types.ts';
-import { formatLocaleFixed, SCENE_COPY } from '../sceneCopy.ts';
+import type {
+  MacroClampedDimensionKey,
+  MacroGeometryScaleStatus,
+} from '../reactors/sharedHardware.tsx';
+import { formatLocaleFixed, SCENE_COPY, type SceneCopyStrings } from '../sceneCopy.ts';
 import type { CameraPreset } from '../types.ts';
+
+export type ScaleBarMode = 'physical' | 'nominal' | 'schematic-micro';
 
 export type ScaleBarUnavailableReason =
   | 'invalid_viewport'
@@ -23,6 +29,10 @@ export interface ScaleBarMetrics {
   readonly pxPerSceneUnit?: number;
   /** Explicit flag separating schematic magnified micro-fields from physical reactor scale. */
   readonly isSchematicMicro?: boolean;
+  /** Explicit scale honesty mode: 'physical' ONLY when un-clamped macro; 'nominal' when clamped/exploded; 'schematic-micro' in micro views (#53). */
+  readonly scaleMode?: ScaleBarMode;
+  /** Active macro layout clamp/distortion breakdown propagated from sharedHardware (#53). */
+  readonly macroScaleStatus?: MacroGeometryScaleStatus;
   /** Diagnostic reason when `available === false`. */
   readonly unavailableReason?: ScaleBarUnavailableReason;
 }
@@ -45,6 +55,8 @@ export interface ScaleBarComputeInput {
   readonly locale?: Locale;
   /** Optional override when rendering a dedicated schematic micro-EET scene instead of reactor hardware. */
   readonly isSchematicMicroEet?: boolean;
+  /** Active macro layout clamp/distortion status from computeAirCathodeLayout / computeDualChamberLayout (#53). */
+  readonly macroScaleStatus?: MacroGeometryScaleStatus;
   /** Optional minimum/maximum pixel bounds for the bar (defaults preserve responsive 1-2-5 coverage). */
   readonly minBarPx?: number;
   readonly maxBarPx?: number;
@@ -354,9 +366,61 @@ export function selectDynamicScaleCandidate(
   return best;
 }
 
+function resolveMacroDimensionLabel(
+  key: MacroClampedDimensionKey,
+  copy: SceneCopyStrings
+): string {
+  switch (key) {
+    case 'chamberWidth':
+      return copy.scaleDimChamberWidth;
+    case 'chamberHeight':
+      return copy.scaleDimChamberHeight;
+    case 'chamberDepth':
+      return copy.scaleDimChamberDepth;
+    case 'anodeArea':
+      return copy.scaleDimAnodeArea;
+    case 'cathodeArea':
+      return copy.scaleDimCathodeArea;
+    case 'anodeThickness':
+      return copy.scaleDimAnodeThickness;
+    case 'electrodeSpacing':
+      return copy.scaleDimElectrodeSpacing;
+  }
+}
+
+/**
+ * Formats an honest localized tag and explanatory notice when macro display geometry
+ * is clamped/compressed/floored or axially exploded while physical dimensions remain nominal (#53).
+ */
+export function formatNominalMacroScaleDisclosure(
+  status: MacroGeometryScaleStatus | undefined,
+  locale: Locale
+): { readonly tag: string; readonly notice: string } {
+  const copy = SCENE_COPY[locale];
+  if (!status || status.isExactMetric) {
+    return { tag: '', notice: '' };
+  }
+  if (status.isClamped && status.clampedDimensions.length > 0) {
+    const dims = status.clampedDimensions
+      .map((dim) => resolveMacroDimensionLabel(dim, copy))
+      .join(', ');
+    const notice = status.isExploded
+      ? `${copy.scaleNominalNoticePrefix} (${dims}) · ${copy.scaleNominalExplodedNotice}`
+      : `${copy.scaleNominalNoticePrefix} (${dims}) · ${copy.scaleNominalNoticeSuffix}`;
+    return {
+      tag: copy.scaleNominalTag,
+      notice,
+    };
+  }
+  return {
+    tag: copy.scaleNominalExplodedTag,
+    notice: copy.scaleNominalExplodedNotice,
+  };
+}
+
 /**
  * Pure scale-bar computation combining live OrbitControls target, exact view-plane depth,
- * responsive viewport width budget, and dynamic 1-2-5 physical length selection.
+ * responsive viewport width budget, active macro clamp/distortion status, and dynamic 1-2-5 selection.
  */
 export function computeScaleBarMetrics(
   input: ScaleBarComputeInput,
@@ -364,6 +428,11 @@ export function computeScaleBarMetrics(
 ): ScaleBarMetrics {
   const locale = input.locale ?? 'en';
   const isMicro = input.cameraPreset === 'microscope' || input.isSchematicMicroEet === true;
+  const scaleMode: ScaleBarMode = isMicro
+    ? 'schematic-micro'
+    : input.macroScaleStatus && !input.macroScaleStatus.isExactMetric
+      ? 'nominal'
+      : 'physical';
 
   const unavailable = (
     reason: ScaleBarUnavailableReason,
@@ -376,6 +445,8 @@ export function computeScaleBarMetrics(
     physicalLengthM: null,
     pxPerSceneUnit,
     isSchematicMicro: isMicro,
+    scaleMode,
+    macroScaleStatus: input.macroScaleStatus,
     unavailableReason: reason,
   });
 
@@ -437,6 +508,8 @@ export function computeScaleBarMetrics(
       physicalLengthM: candidate.value * 1e-6,
       pxPerSceneUnit: proj.pxPerSceneUnit,
       isSchematicMicro: true,
+      scaleMode: 'schematic-micro',
+      macroScaleStatus: input.macroScaleStatus,
     };
   }
 
@@ -464,16 +537,18 @@ export function computeScaleBarMetrics(
     physicalLengthM: candidate.value,
     pxPerSceneUnit: proj.pxPerSceneUnit,
     isSchematicMicro: false,
+    scaleMode,
+    macroScaleStatus: input.macroScaleStatus,
   };
 }
 
 /**
  * Lightweight R3F camera probe inside `<Canvas>` that computes the live physical-to-pixel
  * scale bar width from active `OrbitControls` target (when available), camera FOV/zoom,
- * and viewport dimensions.
+ * active macro geometry clamp status, and viewport dimensions.
  *
  * Strictly throttled/epsilon-gated (only notifies when bar pixel width shifts by >= 2 px,
- * availability changes, or selected physical length changes) with zero per-frame allocations.
+ * availability/clamp status changes, or selected physical length changes) with zero per-frame allocations.
  */
 export function CameraScaleProbe({
   reactorScaleUnitsPerM,
@@ -483,6 +558,7 @@ export function CameraScaleProbe({
   onScaleChange,
   locale = 'en',
   isSchematicMicroEet = false,
+  macroScaleStatus,
 }: {
   reactorScaleUnitsPerM: number;
   targetVec: [number, number, number];
@@ -491,6 +567,7 @@ export function CameraScaleProbe({
   onScaleChange: (metrics: ScaleBarMetrics) => void;
   locale?: Locale;
   isSchematicMicroEet?: boolean;
+  macroScaleStatus?: MacroGeometryScaleStatus;
 }) {
   const controls = useThree((s) => s.controls);
   const invalidate = useThree((s) => s.invalidate);
@@ -500,6 +577,8 @@ export function CameraScaleProbe({
     label: string;
     px: number;
     isMicro: boolean;
+    scaleMode: ScaleBarMode;
+    clampedSig: string;
     physicalLengthM: number | null;
     reason: ScaleBarUnavailableReason | undefined;
   }>({
@@ -507,6 +586,8 @@ export function CameraScaleProbe({
     label: '',
     px: -1,
     isMicro: false,
+    scaleMode: 'physical',
+    clampedSig: '',
     physicalLengthM: null,
     reason: undefined,
   });
@@ -514,7 +595,15 @@ export function CameraScaleProbe({
   // Trigger a single demand frame when OrbitControls attaches or scale inputs change
   useEffect(() => {
     invalidate();
-  }, [controls, reactorScaleUnitsPerM, cameraPreset, biofilmThicknessUm, isSchematicMicroEet, invalidate]);
+  }, [
+    controls,
+    reactorScaleUnitsPerM,
+    cameraPreset,
+    biofilmThicknessUm,
+    isSchematicMicroEet,
+    macroScaleStatus,
+    invalidate,
+  ]);
 
   useFrame((state) => {
     const scratch = (scratchRef.current ??= createScaleBarScratch());
@@ -531,18 +620,25 @@ export function CameraScaleProbe({
         biofilmThicknessUm,
         locale,
         isSchematicMicroEet,
+        macroScaleStatus,
       },
       scratch
     );
 
     const nextAvailable = next.available !== false;
     const nextPhysicalM = next.physicalLengthM ?? null;
+    const nextScaleMode = next.scaleMode ?? (next.isMicro ? 'schematic-micro' : 'physical');
+    const nextClampedSig = macroScaleStatus
+      ? `${macroScaleStatus.isExactMetric ? '1' : '0'}|${macroScaleStatus.isExploded ? '1' : '0'}|${macroScaleStatus.clampedDimensions.join(',')}`
+      : '';
     const prev = lastReported.current;
 
     if (
       prev.available !== nextAvailable ||
       prev.label !== next.label ||
       prev.isMicro !== next.isMicro ||
+      prev.scaleMode !== nextScaleMode ||
+      prev.clampedSig !== nextClampedSig ||
       prev.physicalLengthM !== nextPhysicalM ||
       prev.reason !== next.unavailableReason ||
       Math.abs(prev.px - next.barWidthPx) >= 2
@@ -552,6 +648,8 @@ export function CameraScaleProbe({
         label: next.label,
         px: next.barWidthPx,
         isMicro: next.isMicro,
+        scaleMode: nextScaleMode,
+        clampedSig: nextClampedSig,
         physicalLengthM: nextPhysicalM,
         reason: next.unavailableReason,
       };
@@ -563,9 +661,12 @@ export function CameraScaleProbe({
 }
 
 /**
- * On-canvas Physical Dimension & Scale Bar Overlay (`µm`/`mm`/`cm`/`m` in physical views,
- * explicitly tagged schematic magnified `µm` in Microscope view, and honest unavailable state
- * at extreme zoom/degenerate projection without independent bar clamping).
+ * On-canvas Dimension & Scale Bar Overlay:
+ * - `data-scale-mode="physical"` ONLY when macro display proportions are exact 1:1 (un-clamped & non-exploded).
+ * - `data-scale-mode="nominal"` with explicit localized EN/PL disclosure whenever any macro dimension
+ *   is clamped/compressed/floored or axially exploded while physical dimensions remain nominal (#53).
+ * - `data-scale-mode="schematic-micro"` in Microscope / Micro-EET views.
+ * - Honest unavailable state at extreme zoom/degenerate projection without independent bar clamping.
  */
 export function DimensionScaleHud({
   metrics,
@@ -574,6 +675,7 @@ export function DimensionScaleHud({
   biofilmThicknessUm,
   biofilmCoverage,
   locale,
+  macroScaleStatus,
 }: {
   metrics: ScaleBarMetrics;
   anodeThicknessMm: number;
@@ -581,9 +683,29 @@ export function DimensionScaleHud({
   biofilmThicknessUm: number;
   biofilmCoverage: number;
   locale: Locale;
+  macroScaleStatus?: MacroGeometryScaleStatus;
 }) {
   const copy = SCENE_COPY[locale];
   const isSchematicMicro = metrics.isSchematicMicro ?? metrics.isMicro;
+  const effectiveMacroStatus = macroScaleStatus ?? metrics.macroScaleStatus;
+  const scaleMode: ScaleBarMode = isSchematicMicro
+    ? 'schematic-micro'
+    : effectiveMacroStatus
+      ? effectiveMacroStatus.isExactMetric
+        ? 'physical'
+        : 'nominal'
+      : (metrics.scaleMode ?? 'physical');
+  const isNominalMacro = scaleMode === 'nominal';
+  const isMacroClamped = effectiveMacroStatus ? effectiveMacroStatus.isClamped : isNominalMacro;
+  const clampedDimensions = effectiveMacroStatus?.clampedDimensions ?? [];
+  const nominalDisclosure = isNominalMacro
+    ? formatNominalMacroScaleDisclosure(effectiveMacroStatus, locale)
+    : { tag: '', notice: '' };
+  const nominalTag = nominalDisclosure.tag || copy.scaleNominalTag;
+  const nominalNotice =
+    nominalDisclosure.notice ||
+    `${copy.scaleNominalNoticePrefix} · ${copy.scaleNominalNoticeSuffix}`;
+
   const isAvailable =
     metrics.available !== false &&
     Number.isFinite(metrics.barWidthPx) &&
@@ -602,13 +724,23 @@ export function DimensionScaleHud({
       ? formatLocaleFixed(biofilmThicknessUm, 1, locale)
       : formatLocaleFixed(biofilmThicknessUm, 0, locale);
 
+  const anodeThicknessDigits = anodeThicknessMm < 1 ? 2 : 1;
+
+  const ariaLabel = isSchematicMicro
+    ? copy.scaleMicroAria
+    : isNominalMacro
+      ? copy.scaleNominalAria
+      : copy.scaleAria;
+
   return (
     <div
       className="studio-scale-hud"
       data-testid="dimension-scale-hud"
-      data-scale-mode={isSchematicMicro ? 'schematic-micro' : 'physical'}
+      data-scale-mode={scaleMode}
       data-scale-available={isAvailable ? 'true' : 'false'}
-      aria-label={isSchematicMicro ? copy.scaleMicroAria : copy.scaleAria}
+      data-scale-clamped={isMacroClamped ? 'true' : 'false'}
+      data-clamped-dimensions={clampedDimensions.join(',')}
+      aria-label={ariaLabel}
     >
       <div className="studio-scale-bar-row">
         {isAvailable ? (
@@ -622,6 +754,15 @@ export function DimensionScaleHud({
             {isSchematicMicro && (
               <span className="studio-scale-micro-tag" title={copy.scaleMicroNotice}>
                 {copy.microInterfaceTag}
+              </span>
+            )}
+            {isNominalMacro && (
+              <span
+                className="studio-scale-micro-tag"
+                data-testid="scale-nominal-tag"
+                title={nominalNotice}
+              >
+                {nominalTag}
               </span>
             )}
           </>
@@ -638,9 +779,15 @@ export function DimensionScaleHud({
         </div>
       )}
 
+      {isNominalMacro && (
+        <div className="studio-scale-dims" data-testid="scale-nominal-notice">
+          <span>{nominalNotice}</span>
+        </div>
+      )}
+
       <div className="studio-scale-dims">
         <span>
-          L<sub>a</sub> {formatLocaleFixed(anodeThicknessMm, 1, locale)} mm
+          L<sub>a</sub> {formatLocaleFixed(anodeThicknessMm, anodeThicknessDigits, locale)} mm
         </span>
         <span className="studio-scale-sep">·</span>
         <span>

@@ -26,6 +26,19 @@ export interface SceneCopyStrings {
   readonly l2AnoxicLabel: string;
   readonly l2ComputedTag: string;
   readonly scaleAria: string;
+  readonly scaleNominalAria: string;
+  readonly scaleNominalTag: string;
+  readonly scaleNominalExplodedTag: string;
+  readonly scaleNominalNoticePrefix: string;
+  readonly scaleNominalNoticeSuffix: string;
+  readonly scaleNominalExplodedNotice: string;
+  readonly scaleDimChamberWidth: string;
+  readonly scaleDimChamberHeight: string;
+  readonly scaleDimChamberDepth: string;
+  readonly scaleDimAnodeArea: string;
+  readonly scaleDimCathodeArea: string;
+  readonly scaleDimAnodeThickness: string;
+  readonly scaleDimElectrodeSpacing: string;
   readonly scaleMicroAria: string;
   readonly microInterfaceTag: string;
   readonly scaleMicroNotice: string;
@@ -34,6 +47,11 @@ export interface SceneCopyStrings {
   readonly exportHardwareTitle: string;
   readonly exportSchematicDisclaimer: string;
   readonly exportUnitsLabel: string;
+  readonly exportErrorStl: string;
+  readonly exportErrorObj: string;
+  readonly exportErrorContextLost: string;
+  readonly exportRetryBtn: string;
+  readonly exportDismissBtn: string;
   readonly touchOrbitEnable: string;
   readonly touchScrollEnable: string;
   readonly touchOrbitAria: string;
@@ -164,6 +182,20 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     l2AnoxicLabel: 'Anoxic',
     l2ComputedTag: 'L2 computed',
     scaleAria: 'Physical reactor scale bar',
+    scaleNominalAria: 'Nominal macro reactor scale bar (displayed geometry proportions clamped)',
+    scaleNominalTag: 'Nominal (clamped)',
+    scaleNominalExplodedTag: 'Nominal (exploded)',
+    scaleNominalNoticePrefix: 'Macro proportions clamped/schematic',
+    scaleNominalNoticeSuffix: 'physical dimensions remain nominal',
+    scaleNominalExplodedNotice:
+      'Exploded axial separation is schematic · physical dimensions remain nominal',
+    scaleDimChamberWidth: 'chamber width',
+    scaleDimChamberHeight: 'chamber height',
+    scaleDimChamberDepth: 'chamber depth',
+    scaleDimAnodeArea: 'anode area',
+    scaleDimCathodeArea: 'cathode area',
+    scaleDimAnodeThickness: 'anode thickness',
+    scaleDimElectrodeSpacing: 'electrode spacing',
     scaleMicroAria: 'Schematic magnified micro-field scale bar (not physical reactor scale)',
     microInterfaceTag: 'Schematic micro',
     scaleMicroNotice: 'Schematic magnified micro-field · not physical reactor scale',
@@ -172,6 +204,12 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     exportHardwareTitle: 'Visual / schematic reactor hardware export',
     exportSchematicDisclaimer: 'Visual / schematic reactor geometry — not fabrication-grade CAD',
     exportUnitsLabel: 'Export units',
+    exportErrorStl: 'STL export failed — could not load exporter or serialize reactor hardware.',
+    exportErrorObj: 'OBJ export failed — could not load exporter or serialize reactor hardware.',
+    exportErrorContextLost:
+      '3D WebGL context unavailable — restore 3D view before exporting hardware.',
+    exportRetryBtn: 'Retry export',
+    exportDismissBtn: 'Dismiss export error',
     touchOrbitEnable: 'Orbit 3D',
     touchScrollEnable: 'Scroll page',
     touchOrbitAria: 'Toggle 3D touch orbit vs page scroll',
@@ -216,6 +254,20 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     l2AnoxicLabel: 'Beztlenowa',
     l2ComputedTag: 'Obliczone L2',
     scaleAria: 'Skala fizyczna reaktora',
+    scaleNominalAria: 'Nominalna skala makro reaktora (wyświetlane proporcje geometrii są ograniczone)',
+    scaleNominalTag: 'Nominalna (ograniczona)',
+    scaleNominalExplodedTag: 'Nominalna (widok rozłożony)',
+    scaleNominalNoticePrefix: 'Proporcje makro ograniczone/schematyczne',
+    scaleNominalNoticeSuffix: 'wymiary fizyczne pozostają nominalne',
+    scaleNominalExplodedNotice:
+      'Rozłożony odstęp osiowy jest schematyczny · wymiary fizyczne pozostają nominalne',
+    scaleDimChamberWidth: 'szerokość komory',
+    scaleDimChamberHeight: 'wysokość komory',
+    scaleDimChamberDepth: 'głębokość komory',
+    scaleDimAnodeArea: 'powierzchnia anody',
+    scaleDimCathodeArea: 'powierzchnia katody',
+    scaleDimAnodeThickness: 'grubość anody',
+    scaleDimElectrodeSpacing: 'odstęp elektrod',
     scaleMicroAria: 'Schematyczna skala powiększonego mikro-pola (nie skala fizyczna reaktora)',
     microInterfaceTag: 'Schemat mikro',
     scaleMicroNotice: 'Schematyczne powiększone mikro-pole · nie skala fizyczna reaktora',
@@ -225,6 +277,14 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     exportSchematicDisclaimer:
       'Wizualna / schematyczna geometria reaktora — nie jest to dokumentacja CAD do produkcji',
     exportUnitsLabel: 'Jednostki eksportu',
+    exportErrorStl:
+      'Eksport STL nie powiódł się — nie udało się załadować eksportera lub zapisać geometrii aparatury.',
+    exportErrorObj:
+      'Eksport OBJ nie powiódł się — nie udało się załadować eksportera lub zapisać geometrii aparatury.',
+    exportErrorContextLost:
+      'Kontekst WebGL 3D jest niedostępny — przywróć widok 3D przed eksportem geometrii.',
+    exportRetryBtn: 'Ponów eksport',
+    exportDismissBtn: 'Zamknij komunikat błędu eksportu',
     touchOrbitEnable: 'Obracaj 3D',
     touchScrollEnable: 'Przewijaj',
     touchOrbitAria: 'Przełącz obracanie 3D i przewijanie strony',

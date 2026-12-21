@@ -1,16 +1,19 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AIR_CATHODE_MFC_PRESET,
   DUAL_CHAMBER_HCELL_PRESET,
 } from '../../src/data/presets.ts';
 import {
   AIR_CATHODE_SCENE_UNITS_PER_METER,
+  createHardwareExportController,
   DUAL_CHAMBER_SCENE_UNITS_PER_METER,
   extractHardwareExportAssembly,
+  type ObjExporterModule,
   serializeHardwareToOBJ,
   serializeHardwareToSTL,
+  type StlExporterModule,
 } from '../../src/scene/exporters.ts';
 import {
   computePixelsPerSceneUnit,
@@ -24,6 +27,7 @@ import {
   resolveLiveOrbitTarget,
   selectDynamicScaleCandidate,
 } from '../../src/scene/overlays/DimensionScale3D.tsx';
+import { extractL2FieldMeta } from '../../src/scene/overlays/l2Colormaps.ts';
 import {
   computeBrushBristleMatrices,
   computeBrushBristleSpecs,
@@ -36,6 +40,12 @@ import {
   DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M,
 } from '../../src/scene/reactors/sharedHardware.tsx';
 import { formatLocaleFixed, SCENE_COPY } from '../../src/scene/sceneCopy.ts';
+import { ExportErrorBanner } from '../../src/scene/StudioScene.tsx';
+import {
+  buildSnapshot,
+  cloneConfig,
+  createDevelopedReferenceState,
+} from '../../src/simulation/engine.ts';
 
 interface ParsedStlTriangle {
   readonly normal: THREE.Vector3;
@@ -1021,5 +1031,714 @@ describe('Issue #41 — Dynamic DimensionScale3D math at pan/zoom/resize extreme
     expect(unavailableHtml).toContain('data-testid="scale-unavailable-label"');
     expect(unavailableHtml).toContain(SCENE_COPY.en.scaleUnavailable);
     expect(unavailableHtml).not.toContain('studio-scale-track');
+  });
+});
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+  readonly reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function buildDistinctTopologyHardwareGroup(topology: 'air-cathode-mfc' | 'dual-chamber-hcell'): {
+  group: THREE.Group;
+  dispose: () => void;
+} {
+  const wrapper = new THREE.Group();
+  const root = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial();
+  const geos: THREE.BufferGeometry[] = [];
+
+  if (topology === 'air-cathode-mfc') {
+    root.name = 'air_cathode_mfc_reactor';
+    root.userData = { reactorScaleUnitsPerM: AIR_CATHODE_SCENE_SCALE_UNITS_PER_M };
+    const bodyGeo = new THREE.BoxGeometry(1.1, 1.5, 1.5);
+    geos.push(bodyGeo);
+    const body = new THREE.Mesh(bodyGeo, mat);
+    body.name = 'air_cathode_chamber_body';
+    root.add(body);
+  } else {
+    root.name = 'dual_chamber_hcell_reactor';
+    root.userData = { reactorScaleUnitsPerM: DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M };
+    const leftGeo = new THREE.BoxGeometry(1.4, 1.44, 1.44);
+    const rightGeo = new THREE.BoxGeometry(1.4, 1.44, 1.44);
+    const bridgeGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.4, 12);
+    geos.push(leftGeo, rightGeo, bridgeGeo);
+    const left = new THREE.Mesh(leftGeo, mat);
+    left.name = 'hcell_anode_chamber';
+    left.position.set(-0.82, 0, 0);
+    const right = new THREE.Mesh(rightGeo, mat);
+    right.name = 'hcell_cathode_chamber';
+    right.position.set(0.82, 0, 0);
+    const bridge = new THREE.Mesh(bridgeGeo, mat);
+    bridge.name = 'hcell_membrane_bridge';
+    root.add(left, right, bridge);
+  }
+
+  wrapper.add(root);
+  return {
+    group: wrapper,
+    dispose: () => {
+      for (const g of geos) g.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+describe('Issue #51 — Freeze STL/OBJ hardware geometry BEFORE async exporter import, lock concurrency, dispose resources, and surface errors', () => {
+  it('freezes assembled STL & OBJ geometry before delayed dynamic import so mid-import topology/geometry switches never mismatch filename and geometry', async () => {
+    const realStlMod: StlExporterModule = await import(
+      'three/examples/jsm/exporters/STLExporter.js'
+    );
+    const realObjMod: ObjExporterModule = await import(
+      'three/examples/jsm/exporters/OBJExporter.js'
+    );
+
+    for (const format of ['stl', 'obj'] as const) {
+      const air = buildDistinctTopologyHardwareGroup('air-cathode-mfc');
+      const hcell = buildDistinctTopologyHardwareGroup('dual-chamber-hcell');
+      const liveContainer = new THREE.Group();
+      liveContainer.add(air.group);
+
+      const controller = createHardwareExportController();
+      const deferredStl = createDeferred<StlExporterModule>();
+      const deferredObj = createDeferred<ObjExporterModule>();
+      const downloads: Array<{ filename: string; data: string | BlobPart; mime: string }> = [];
+      const errors: Array<{ format: string; detail: string }> = [];
+
+      const geoDisposeSpy = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+      const matDisposeSpy = vi.spyOn(THREE.MeshBasicMaterial.prototype, 'dispose');
+
+      const started = controller.startAssembledExport({
+        format,
+        topology: 'air-cathode-mfc',
+        root: liveContainer,
+        units: 'mm',
+        options: {
+          loadStlExporter: () => deferredStl.promise,
+          loadObjExporter: () => deferredObj.promise,
+          downloadHandler: (filename, data, mime) => {
+            downloads.push({ filename, data, mime });
+          },
+        },
+        onError: (fmt, detail) => errors.push({ format: fmt, detail }),
+      });
+
+      expect(started).not.toBeNull();
+      expect(controller.isInFlight()).toBe(true);
+
+      // Concurrent click during in-flight import MUST be locked & ignored
+      const concurrentSame = controller.startAssembledExport({
+        format,
+        topology: 'dual-chamber-hcell',
+        root: liveContainer,
+      });
+      const concurrentOther = controller.startAssembledExport({
+        format: format === 'stl' ? 'obj' : 'stl',
+        topology: 'dual-chamber-hcell',
+        root: liveContainer,
+      });
+      expect(concurrentSame).toBeNull();
+      expect(concurrentOther).toBeNull();
+
+      // Mutate live scene mid-import: swap entire reactor to Dual-Chamber H-Cell & dispose old Air-Cathode
+      liveContainer.clear();
+      air.dispose();
+      liveContainer.add(hcell.group);
+
+      const disposalsBeforeResolve = geoDisposeSpy.mock.calls.length;
+      const matDisposalsBeforeResolve = matDisposeSpy.mock.calls.length;
+
+      // Resolve delayed exporter chunk now
+      if (format === 'stl') deferredStl.resolve(realStlMod);
+      else deferredObj.resolve(realObjMod);
+
+      const result = await started!.promise;
+      expect(result.status).toBe('exported');
+      expect(controller.isInFlight()).toBe(false);
+      expect(errors).toEqual([]);
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0].filename).toBe(`mfc-lab-air-cathode-mfc.${format}`);
+
+      // Verify exported artifact is strictly the pre-switch Air-Cathode geometry (12 triangles, 20 u/m),
+      // NOT the post-switch H-Cell geometry (2 boxes + cylinder = 72 triangles, 18 u/m)!
+      if (format === 'stl') {
+        const parsed = parseBinaryStl(downloads[0].data as ArrayBuffer);
+        expect(parsed.triangleCount).toBe(12);
+        expect(parsed.header).toContain('scale=20u/m');
+        const sizeMm = parsed.bounds.getSize(new THREE.Vector3());
+        expect(sizeMm.x).toBeCloseTo(1.1 * 50, 2);
+        expect(sizeMm.y).toBeCloseTo(1.5 * 50, 2);
+      } else {
+        const parsed = parseObj(downloads[0].data as string);
+        expect(parsed.totalFaces).toBe(12);
+        expect(parsed.comments.join('\n')).toContain('air_cathode_mfc_reactor');
+        expect(parsed.objects.map((o) => o.name)).toContain('air_cathode_chamber_body');
+        expect(parsed.objects.map((o) => o.name)).not.toContain('hcell_anode_chamber');
+      }
+
+      // Temporary cloned geometry + export material were disposed in finally
+      expect(geoDisposeSpy.mock.calls.length).toBeGreaterThan(disposalsBeforeResolve);
+      expect(matDisposeSpy.mock.calls.length).toBeGreaterThan(matDisposalsBeforeResolve);
+
+      geoDisposeSpy.mockRestore();
+      matDisposeSpy.mockRestore();
+      hcell.dispose();
+    }
+  });
+
+  it('freezes cutaway/exploded canonical-remount STL & OBJ geometry before delayed import and honors concurrent locking', async () => {
+    const realStlMod: StlExporterModule = await import(
+      'three/examples/jsm/exporters/STLExporter.js'
+    );
+    const realObjMod: ObjExporterModule = await import(
+      'three/examples/jsm/exporters/OBJExporter.js'
+    );
+
+    for (const format of ['stl', 'obj'] as const) {
+      const hcell = buildDistinctTopologyHardwareGroup('dual-chamber-hcell');
+      const air = buildDistinctTopologyHardwareGroup('air-cathode-mfc');
+      const canonicalMount = new THREE.Group();
+      canonicalMount.name = 'canonical_hardware_export_mount';
+      canonicalMount.add(hcell.group);
+
+      const controller = createHardwareExportController();
+      const exportId = controller.beginCanonicalRemountExport();
+      expect(exportId).not.toBeNull();
+      expect(controller.isInFlight()).toBe(true);
+      // Concurrent export clicks rejected while canonical remount is in flight
+      expect(controller.beginCanonicalRemountExport()).toBeNull();
+      expect(
+        controller.startAssembledExport({
+          format,
+          topology: 'air-cathode-mfc',
+          root: air.group,
+        })
+      ).toBeNull();
+
+      const deferredStl = createDeferred<StlExporterModule>();
+      const deferredObj = createDeferred<ObjExporterModule>();
+      const downloads: Array<{ filename: string; data: string | BlobPart }> = [];
+      let settledId: number | null = null;
+
+      const exportPromise = controller.runCanonicalRemountExport({
+        exportId: exportId!,
+        format,
+        topology: 'dual-chamber-hcell',
+        filename: `mfc-lab-dual-chamber-hcell.${format}`,
+        sceneUnitsPerMeter: DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M,
+        group: canonicalMount,
+        units: 'mm',
+        options: {
+          loadStlExporter: () => deferredStl.promise,
+          loadObjExporter: () => deferredObj.promise,
+          downloadHandler: (filename, data) => downloads.push({ filename, data }),
+        },
+        onSettled: (id) => {
+          settledId = id;
+        },
+      });
+
+      // Mutate/clear canonical mount mid-import to prove geometry was ALREADY frozen before await!
+      canonicalMount.clear();
+      hcell.dispose();
+      canonicalMount.add(air.group);
+
+      if (format === 'stl') deferredStl.resolve(realStlMod);
+      else deferredObj.resolve(realObjMod);
+
+      const result = await exportPromise;
+      expect(result.status).toBe('exported');
+      expect(settledId).toBe(exportId);
+      expect(controller.isInFlight()).toBe(false);
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0].filename).toBe(`mfc-lab-dual-chamber-hcell.${format}`);
+
+      if (format === 'stl') {
+        const parsed = parseBinaryStl(downloads[0].data as ArrayBuffer);
+        expect(parsed.header).toContain('scale=18u/m');
+        expect(parsed.triangleCount).toBeGreaterThan(24);
+      } else {
+        const parsed = parseObj(downloads[0].data as string);
+        expect(parsed.comments.join('\n')).toContain('dual_chamber_hcell_reactor');
+        expect(parsed.objects.map((o) => o.name)).toContain('hcell_anode_chamber');
+        expect(parsed.objects.map((o) => o.name)).not.toContain('air_cathode_chamber_body');
+      }
+
+      air.dispose();
+    }
+
+    // React StrictMode double-effect invocation safety: superseded first mount cleans up without
+    // unlocking or cancelling the active second effect invocation.
+    const hcellStrict = buildDistinctTopologyHardwareGroup('dual-chamber-hcell');
+    const strictController = createHardwareExportController();
+    const strictId = strictController.beginCanonicalRemountExport();
+    expect(strictId).not.toBeNull();
+    const deferredFirst = createDeferred<StlExporterModule>();
+    const deferredSecond = createDeferred<StlExporterModule>();
+    const strictDownloads: string[] = [];
+    let firstActive = true;
+    let settledCount = 0;
+
+    const firstRun = strictController.runCanonicalRemountExport({
+      exportId: strictId!,
+      format: 'stl',
+      topology: 'dual-chamber-hcell',
+      filename: 'mfc-lab-dual-chamber-hcell.stl',
+      sceneUnitsPerMeter: DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M,
+      group: hcellStrict.group,
+      options: {
+        loadStlExporter: () => deferredFirst.promise,
+        downloadHandler: (filename) => strictDownloads.push(filename),
+      },
+      isActive: () => firstActive,
+      onSettled: () => {
+        settledCount++;
+      },
+    });
+    firstActive = false; // Simulate StrictMode cleanup
+    const secondRun = strictController.runCanonicalRemountExport({
+      exportId: strictId!,
+      format: 'stl',
+      topology: 'dual-chamber-hcell',
+      filename: 'mfc-lab-dual-chamber-hcell.stl',
+      sceneUnitsPerMeter: DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M,
+      group: hcellStrict.group,
+      options: {
+        loadStlExporter: () => deferredSecond.promise,
+        downloadHandler: (filename) => strictDownloads.push(filename),
+      },
+      isActive: () => true,
+      onSettled: () => {
+        settledCount++;
+      },
+    });
+
+    deferredFirst.resolve(realStlMod);
+    const firstRes = await firstRun;
+    expect(firstRes.status).toBe('cancelled');
+    expect(strictController.isInFlight()).toBe(true);
+    expect(settledCount).toBe(0);
+
+    deferredSecond.resolve(realStlMod);
+    const secondRes = await secondRun;
+    expect(secondRes.status).toBe('exported');
+    expect(strictController.isInFlight()).toBe(false);
+    expect(settledCount).toBe(1);
+    expect(strictDownloads).toEqual(['mfc-lab-dual-chamber-hcell.stl']);
+    hcellStrict.dispose();
+  });
+
+  it('freezes geometry before dynamic import inside serializeHardwareToSTL / serializeHardwareToOBJ and disposes resources on import failure', async () => {
+    const air = buildDistinctTopologyHardwareGroup('air-cathode-mfc');
+    const deferredStl = createDeferred<StlExporterModule>();
+    const deferredObj = createDeferred<ObjExporterModule>();
+    const geoDisposeSpy = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    const matDisposeSpy = vi.spyOn(THREE.MeshBasicMaterial.prototype, 'dispose');
+
+    const stlPromise = serializeHardwareToSTL(air.group, {
+      units: 'mm',
+      loadStlExporter: () => deferredStl.promise,
+    });
+    const objPromise = serializeHardwareToOBJ(air.group, {
+      units: 'mm',
+      loadObjExporter: () => deferredObj.promise,
+    });
+
+    // Destroy live scene right after calling serialize before dynamic import settles
+    air.group.clear();
+    air.dispose();
+
+    const disposalsBeforeFail = geoDisposeSpy.mock.calls.length;
+    const matDisposalsBeforeFail = matDisposeSpy.mock.calls.length;
+
+    deferredStl.reject(new Error('Simulated STL chunk load failure'));
+    deferredObj.reject(new Error('Simulated OBJ chunk load failure'));
+
+    await expect(stlPromise).rejects.toThrow('Simulated STL chunk load failure');
+    await expect(objPromise).rejects.toThrow('Simulated OBJ chunk load failure');
+
+    // Temporary geometries + materials MUST still be disposed in finally on failure
+    expect(geoDisposeSpy.mock.calls.length).toBeGreaterThanOrEqual(disposalsBeforeFail + 2);
+    expect(matDisposeSpy.mock.calls.length).toBeGreaterThanOrEqual(matDisposalsBeforeFail + 2);
+
+    geoDisposeSpy.mockRestore();
+    matDisposeSpy.mockRestore();
+  });
+
+  it('surfaces actionable localized EN/PL errors on exporter import failure, rejects topology mismatch, and releases lock for retry', async () => {
+    const air = buildDistinctTopologyHardwareGroup('air-cathode-mfc');
+    const hcell = buildDistinctTopologyHardwareGroup('dual-chamber-hcell');
+    const controller = createHardwareExportController();
+    const errors: Array<{ format: string; detail: string }> = [];
+
+    // 1. Cross-topology mismatch is rejected immediately before download
+    const mismatch = controller.startAssembledExport({
+      format: 'stl',
+      topology: 'air-cathode-mfc',
+      root: hcell.group,
+      onError: (format, detail) => errors.push({ format, detail }),
+    });
+    expect(mismatch).not.toBeNull();
+    const mismatchRes = await mismatch!.promise;
+    expect(mismatchRes.status).toBe('error');
+    expect(controller.isInFlight()).toBe(false);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].detail).toContain('topology mismatch');
+
+    // 2. Async exporter import failure invokes onError & unlocks cleanly for retry
+    const failed = controller.startAssembledExport({
+      format: 'obj',
+      topology: 'air-cathode-mfc',
+      root: air.group,
+      options: {
+        loadObjExporter: () => Promise.reject(new Error('Network offline while fetching OBJExporter')),
+      },
+      onError: (format, detail) => errors.push({ format, detail }),
+    });
+    expect(failed).not.toBeNull();
+    const failedRes = await failed!.promise;
+    expect(failedRes.status).toBe('error');
+    expect(controller.isInFlight()).toBe(false);
+    expect(errors).toHaveLength(2);
+    expect(errors[1].format).toBe('obj');
+    expect(errors[1].detail).toContain('OBJExporter');
+
+    // 3. Actionable localized EN/PL error banner markup
+    for (const locale of ['en', 'pl'] as const) {
+      const stlErrHtml = renderToStaticMarkup(
+        ExportErrorBanner({
+          error: { format: 'stl', reason: 'export_failed', detail: 'ChunkLoadError' },
+          locale,
+          onRetry: () => {},
+          onDismiss: () => {},
+        })
+      );
+      expect(stlErrHtml).toContain('role="alert"');
+      expect(stlErrHtml).toContain('data-testid="scene-export-error"');
+      expect(stlErrHtml).toContain('data-testid="scene-export-retry-btn"');
+      expect(stlErrHtml).toContain('data-testid="scene-export-dismiss-btn"');
+      expect(stlErrHtml).toContain(SCENE_COPY[locale].exportErrorStl);
+      expect(stlErrHtml).toContain(SCENE_COPY[locale].exportRetryBtn);
+
+      const objErrHtml = renderToStaticMarkup(
+        ExportErrorBanner({
+          error: { format: 'obj', reason: 'export_failed', detail: 'ChunkLoadError' },
+          locale,
+          onRetry: () => {},
+          onDismiss: () => {},
+        })
+      );
+      expect(objErrHtml).toContain(SCENE_COPY[locale].exportErrorObj);
+
+      const ctxErrHtml = renderToStaticMarkup(
+        ExportErrorBanner({
+          error: { format: 'stl', reason: 'context_lost', detail: 'WebGL lost' },
+          locale,
+          onDismiss: () => {},
+        })
+      );
+      expect(ctxErrHtml).toContain(SCENE_COPY[locale].exportErrorContextLost);
+      expect(ctxErrHtml).not.toContain('data-testid="scene-export-retry-btn"');
+    }
+
+    air.dispose();
+    hcell.dispose();
+  });
+});
+
+describe('Issue #53 — Honest nominal/clamped macro 3D scale bar across Air-Cathode & H-Cell in EN & PL', () => {
+  it('marks un-clamped Air-Cathode and H-Cell macro layouts as exact physical scale', () => {
+    const exactAirCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.01,
+      electrodeSpacingM: 0.02,
+      geometry: { shape: 'rectangular' as const, widthM: 0.075, heightM: 0.075, depthM: 0.055 },
+    };
+    const exactHCellCfg = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.01,
+      electrodeSpacingM: 0.04,
+      geometry: { shape: 'rectangular' as const, widthM: 0.08, heightM: 0.08, depthM: 0.078 },
+    };
+
+    const airLayout = computeAirCathodeLayout(exactAirCfg, 'overview');
+    const hcellLayout = computeDualChamberLayout(exactHCellCfg, 'overview');
+
+    expect(airLayout.scaleStatus.isExactMetric).toBe(true);
+    expect(airLayout.scaleStatus.isClamped).toBe(false);
+    expect(airLayout.scaleStatus.isExploded).toBe(false);
+    expect(airLayout.scaleStatus.clampedDimensions).toEqual([]);
+
+    expect(hcellLayout.scaleStatus.isExactMetric).toBe(true);
+    expect(hcellLayout.scaleStatus.isClamped).toBe(false);
+    expect(hcellLayout.scaleStatus.isExploded).toBe(false);
+    expect(hcellLayout.scaleStatus.clampedDimensions).toEqual([]);
+
+    const cam = new THREE.PerspectiveCamera(39, 1280 / 720, 0.1, 100);
+    cam.position.set(0, 0, 4.2);
+    cam.lookAt(0, 0, 0);
+
+    for (const [layout, cfg] of [
+      [airLayout, exactAirCfg],
+      [hcellLayout, exactHCellCfg],
+    ] as const) {
+      const metrics = computeScaleBarMetrics({
+        camera: cam,
+        controls: { target: new THREE.Vector3(0, 0, 0) },
+        fallbackTargetVec: [0, 0, 0],
+        viewportWidthPx: 1280,
+        viewportHeightPx: 720,
+        reactorScaleUnitsPerM: layout.scale,
+        cameraPreset: 'overview',
+        biofilmThicknessUm: 65,
+        macroScaleStatus: layout.scaleStatus,
+      });
+      expect(metrics.available).toBe(true);
+      expect(metrics.scaleMode).toBe('physical');
+
+      const html = renderToStaticMarkup(
+        DimensionScaleHud({
+          metrics,
+          anodeThicknessMm: cfg.anodeThicknessM * 1000,
+          spacingCm: cfg.electrodeSpacingM * 100,
+          biofilmThicknessUm: 65,
+          biofilmCoverage: 0.65,
+          locale: 'en',
+          macroScaleStatus: layout.scaleStatus,
+        })
+      );
+      expect(html).toContain('data-scale-mode="physical"');
+      expect(html).toContain('data-scale-clamped="false"');
+      expect(html).not.toContain('data-testid="scale-nominal-notice"');
+    }
+  });
+
+  it('discloses nominal/clamped macro scale for extreme allowed dimensions (14 cm width & 0.19 mm carbon paper) on both topologies in EN & PL across zoom levels', () => {
+    const camDistances = [1.2, 4.2, 8.5];
+
+    const extremeCases = [
+      {
+        label: 'Air-Cathode 14 cm width',
+        topology: 'air-cathode-mfc' as const,
+        config: {
+          ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+          anodeMaterialId: 'carbon-felt',
+          anodeThicknessM: 0.01,
+          geometry: { shape: 'rectangular' as const, widthM: 0.14, heightM: 0.075, depthM: 0.055 },
+        },
+        expectedClampedDim: 'chamberWidth' as const,
+        expectedDirection: 'compressed' as const,
+        expectedEnDimLabel: SCENE_COPY.en.scaleDimChamberWidth,
+        expectedPlDimLabel: SCENE_COPY.pl.scaleDimChamberWidth,
+        expectedLaEn: '10.0 mm',
+        expectedLaPl: '10,0 mm',
+      },
+      {
+        label: 'H-Cell 14 cm width',
+        topology: 'dual-chamber-hcell' as const,
+        config: {
+          ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+          anodeMaterialId: 'carbon-felt',
+          anodeThicknessM: 0.01,
+          geometry: { shape: 'rectangular' as const, widthM: 0.14, heightM: 0.08, depthM: 0.078 },
+        },
+        expectedClampedDim: 'chamberWidth' as const,
+        expectedDirection: 'compressed' as const,
+        expectedEnDimLabel: SCENE_COPY.en.scaleDimChamberWidth,
+        expectedPlDimLabel: SCENE_COPY.pl.scaleDimChamberWidth,
+        expectedLaEn: '10.0 mm',
+        expectedLaPl: '10,0 mm',
+      },
+      {
+        label: 'Air-Cathode 0.19 mm carbon paper',
+        topology: 'air-cathode-mfc' as const,
+        config: {
+          ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+          anodeMaterialId: 'carbon-paper',
+          anodeThicknessM: 0.00019,
+          geometry: { shape: 'rectangular' as const, widthM: 0.075, heightM: 0.075, depthM: 0.055 },
+        },
+        expectedClampedDim: 'anodeThickness' as const,
+        expectedDirection: 'magnified' as const,
+        expectedEnDimLabel: SCENE_COPY.en.scaleDimAnodeThickness,
+        expectedPlDimLabel: SCENE_COPY.pl.scaleDimAnodeThickness,
+        expectedLaEn: '0.19 mm',
+        expectedLaPl: '0,19 mm',
+      },
+      {
+        label: 'H-Cell 0.19 mm carbon paper',
+        topology: 'dual-chamber-hcell' as const,
+        config: {
+          ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+          anodeMaterialId: 'carbon-paper',
+          anodeThicknessM: 0.00019,
+          geometry: { shape: 'rectangular' as const, widthM: 0.08, heightM: 0.08, depthM: 0.078 },
+        },
+        expectedClampedDim: 'anodeThickness' as const,
+        expectedDirection: 'magnified' as const,
+        expectedEnDimLabel: SCENE_COPY.en.scaleDimAnodeThickness,
+        expectedPlDimLabel: SCENE_COPY.pl.scaleDimAnodeThickness,
+        expectedLaEn: '0.19 mm',
+        expectedLaPl: '0,19 mm',
+      },
+    ];
+
+    for (const tc of extremeCases) {
+      const layout =
+        tc.topology === 'air-cathode-mfc'
+          ? computeAirCathodeLayout(tc.config, 'overview')
+          : computeDualChamberLayout(tc.config, 'overview');
+
+      expect(layout.scaleStatus.isExactMetric, tc.label).toBe(false);
+      expect(layout.scaleStatus.isClamped, tc.label).toBe(true);
+      expect(layout.scaleStatus.clampedDimensions, tc.label).toContain(tc.expectedClampedDim);
+      const dimDetail = layout.scaleStatus.dimensions.find((d) => d.key === tc.expectedClampedDim);
+      expect(dimDetail?.direction, tc.label).toBe(tc.expectedDirection);
+
+      for (const dist of camDistances) {
+        const cam = new THREE.PerspectiveCamera(39, 1280 / 720, 0.05, 100);
+        cam.position.set(0, 0, dist);
+        cam.lookAt(0, 0, 0);
+
+        for (const locale of ['en', 'pl'] as const) {
+          const metrics = computeScaleBarMetrics({
+            camera: cam,
+            controls: { target: new THREE.Vector3(0, 0, 0) },
+            fallbackTargetVec: [0, 0, 0],
+            viewportWidthPx: 1280,
+            viewportHeightPx: 720,
+            reactorScaleUnitsPerM: layout.scale,
+            cameraPreset: 'overview',
+            biofilmThicknessUm: 65,
+            locale,
+            macroScaleStatus: layout.scaleStatus,
+          });
+          expect(metrics.available, `${tc.label} d=${dist}`).toBe(true);
+          expect(metrics.scaleMode, `${tc.label} d=${dist}`).toBe('nominal');
+
+          const html = renderToStaticMarkup(
+            DimensionScaleHud({
+              metrics,
+              anodeThicknessMm: tc.config.anodeThicknessM * 1000,
+              spacingCm: tc.config.electrodeSpacingM * 100,
+              biofilmThicknessUm: 65,
+              biofilmCoverage: 0.65,
+              locale,
+              macroScaleStatus: layout.scaleStatus,
+            })
+          );
+          expect(html).toContain('data-scale-mode="nominal"');
+          expect(html).not.toContain('data-scale-mode="physical"');
+          expect(html).toContain('data-scale-clamped="true"');
+          expect(html).toContain(`data-clamped-dimensions="${layout.scaleStatus.clampedDimensions.join(',')}"`);
+          expect(html).toContain('data-testid="scale-nominal-tag"');
+          expect(html).toContain('data-testid="scale-nominal-notice"');
+          expect(html).toContain(SCENE_COPY[locale].scaleNominalTag);
+          expect(html).toContain(
+            locale === 'pl' ? tc.expectedPlDimLabel : tc.expectedEnDimLabel
+          );
+          expect(html).toContain(locale === 'pl' ? tc.expectedLaPl : tc.expectedLaEn);
+          expect(html).toContain(SCENE_COPY[locale].scaleNominalAria);
+        }
+      }
+    }
+
+    // Exploded view on otherwise exact-metric geometry also discloses nominal (exploded) scale
+    const exactFeltAir = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.01,
+    };
+    const explodedLayout = computeAirCathodeLayout(exactFeltAir, 'exploded');
+    expect(explodedLayout.scaleStatus.isClamped).toBe(false);
+    expect(explodedLayout.scaleStatus.isExploded).toBe(true);
+    expect(explodedLayout.scaleStatus.isExactMetric).toBe(false);
+
+    for (const locale of ['en', 'pl'] as const) {
+      const explodedHtml = renderToStaticMarkup(
+        DimensionScaleHud({
+          metrics: {
+            available: true,
+            label: '2 cm',
+            barWidthPx: 80,
+            physicalLengthM: 0.02,
+            isMicro: false,
+            scaleMode: 'nominal',
+            macroScaleStatus: explodedLayout.scaleStatus,
+          },
+          anodeThicknessMm: 10,
+          spacingCm: 2.0,
+          biofilmThicknessUm: 65,
+          biofilmCoverage: 0.65,
+          locale,
+          macroScaleStatus: explodedLayout.scaleStatus,
+        })
+      );
+      expect(explodedHtml).toContain('data-scale-mode="nominal"');
+      expect(explodedHtml).toContain(SCENE_COPY[locale].scaleNominalExplodedTag);
+      expect(explodedHtml).toContain(SCENE_COPY[locale].scaleNominalExplodedNotice);
+    }
+  });
+});
+
+describe('Polish decimal formatting parity in l2Colormaps', () => {
+  it('formats all L2 colormap fields with Polish comma decimals in pl and dot decimals in en', () => {
+    const cfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L2' as const,
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.01,
+    };
+    const snap = buildSnapshot(createDevelopedReferenceState(cfg), cfg, 'reference');
+    expect(snap.l2Profile).not.toBeNull();
+    const profile = snap.l2Profile!;
+
+    const o2Pl = extractL2FieldMeta(profile, 'oxygen', 'pl');
+    const o2En = extractL2FieldMeta(profile, 'oxygen', 'en');
+    expect(o2Pl.formatValue(0)).toBe('0,00');
+    expect(o2Pl.formatValue(1)).toBe('1,00');
+    expect(o2Pl.formatValue(0.0045)).toBe('4,5e-3');
+    expect(o2En.formatValue(0)).toBe('0.00');
+    expect(o2En.formatValue(1)).toBe('1.00');
+    expect(o2En.formatValue(0.0045)).toBe('4.5e-3');
+    // Locale override argument works on the returned formatter too
+    expect(o2En.formatValue(1.25, 'pl')).toBe('1,25');
+
+    const curPl = extractL2FieldMeta(profile, 'current', 'pl');
+    expect(curPl.formatValue(42.3)).toBe('42,3');
+    expect(curPl.formatValue(142.3)).toBe('142');
+    expect(curPl.formatValue(42.3, 'en')).toBe('42.3');
+
+    const phiSPl = extractL2FieldMeta(profile, 'phi_s', 'pl');
+    expect(phiSPl.formatValue(-312.4)).toBe('-312,4');
+    expect(phiSPl.formatValue(-312.4, 'en')).toBe('-312.4');
+
+    const phiLPl = extractL2FieldMeta(profile, 'phi_l', 'pl');
+    expect(phiLPl.formatValue(-1.25)).toBe('-1,25');
+    expect(phiLPl.formatValue(-1.25, 'en')).toBe('-1.25');
+
+    const subPl = extractL2FieldMeta(profile, 'substrate', 'pl');
+    expect(subPl.formatValue(980.4)).toBe('980');
+    expect(subPl.formatValue(Number.NaN)).toBe('—');
+
+    // Actual computed L2 profile extrema in PL must never contain dot decimals
+    for (const field of ['substrate', 'oxygen', 'current', 'phi_s', 'phi_l'] as const) {
+      const metaPl = extractL2FieldMeta(profile, field, 'pl');
+      expect(metaPl.formatValue(metaPl.min)).not.toMatch(/\d\.\d/);
+      expect(metaPl.formatValue(metaPl.max)).not.toMatch(/\d\.\d/);
+    }
   });
 });
