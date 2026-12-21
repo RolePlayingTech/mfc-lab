@@ -813,5 +813,70 @@ describe('Issues #56, #57 & #50 — Catalog citations, metadata honesty & custom
     const inheritedThick = resolvedOk.inheritedParameters.find((p) => p.key === 'referenceThicknessM');
     expect(inheritedThick?.inheritedValue).toBeCloseTo(0.0064, 9);
     expect(resolvedOk.thicknessDomain.referenceThicknessM).toBeCloseTo(0.0064, 9);
+
+    // Fixture D: L1 custom anode with fallbackReferenceAnodeId: null + referenceThicknessM: unknown +
+    // adjustableThicknessRangeM [0.2, 1.0] mm (default 5 mm fallback lies outside range) must return
+    // valid: false cleanly in both validateCustomAnodeResolverContract and validateConfig (never throw!)
+    const noFallbackBadRangeRev = createCustomAnodeProfile({
+      ...baseDraft,
+      fallbackReferenceAnodeId: null,
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        referenceThicknessM: makeCustomUnknownQuantity('m', 'wet_uncompressed'),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.0002, 0.001],
+      },
+    });
+    const noFbContract = validateCustomAnodeResolverContract(noFallbackBadRangeRev);
+    expect(noFbContract.valid).toBe(false);
+    expect(noFbContract.errors.join(' ')).toMatch(/0\.005|adjustableThicknessRangeM/i);
+    expect(hasAnodeMaterial(noFallbackBadRangeRev.profileId, noFallbackBadRangeRev)).toBe(false);
+    const noFbL1Cfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      anodeMaterialId: noFallbackBadRangeRev.profileId,
+      customAnodeProfile: noFallbackBadRangeRev,
+      anodeThicknessM: 0.0005,
+    };
+    let noFbValidation: ReturnType<typeof validateConfig> | null = null;
+    expect(() => {
+      noFbValidation = validateConfig(noFbL1Cfg);
+    }).not.toThrow();
+    expect(noFbValidation!.valid).toBe(false);
+    expect(noFbValidation!.errors.join(' ')).toMatch(/0\.005|adjustableThicknessRangeM/i);
+
+    // Fixture E: explicit referenceThicknessM.value (10 mm) outside adjustableThicknessRangeM [0.2, 1.0] mm
+    // is caught by validateCustomAnodeResolverContract standalone and validateConfig without throwing
+    const explicitBadRangeRev = createCustomAnodeProfile({
+      ...baseDraft,
+      fallbackReferenceAnodeId: null,
+      solverParameters: {
+        ...baseDraft.solverParameters,
+        referenceThicknessM: makeCustomQuantity({
+          value: 0.01,
+          unit: 'm',
+          status: 'measured',
+          basis: 'wet_uncompressed',
+          source: 'micrometer',
+        }),
+        thicknessMode: 'adjustable',
+        adjustableThicknessRangeM: [0.0002, 0.001],
+      },
+    });
+    const explicitContract = validateCustomAnodeResolverContract(explicitBadRangeRev);
+    expect(explicitContract.valid).toBe(false);
+    expect(explicitContract.errors.join(' ')).toMatch(/0\.01|adjustableThicknessRangeM/i);
+    const explicitBadCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      anodeMaterialId: explicitBadRangeRev.profileId,
+      customAnodeProfile: explicitBadRangeRev,
+      anodeThicknessM: 0.0005,
+    };
+    let explicitValidation: ReturnType<typeof validateConfig> | null = null;
+    expect(() => {
+      explicitValidation = validateConfig(explicitBadCfg);
+    }).not.toThrow();
+    expect(explicitValidation!.valid).toBe(false);
   });
 });

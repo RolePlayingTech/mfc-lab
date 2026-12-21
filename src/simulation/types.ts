@@ -436,6 +436,7 @@ export interface CircuitOutputs {
   volumetricPowerDensityWPerM3: number;
   codUptakeRateKgPerM3S: number;
   electronSupplyBoundA: number;
+  /** Pure combined Butler-Volmer kinetic activation loss (`anodeBvActivationLossV + cathodeActivationLossV`) [V], distinct from legacy 4-term `anodeActivationLossV` (= `anodeTotalOverpotentialV` in L2). */
   activationLossV: number;
   /** Total anode polarization drop [V] (pure BV in L1; composite `anodeTotalOverpotentialV` in L2 for backward compatibility). */
   anodeActivationLossV: number;

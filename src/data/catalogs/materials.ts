@@ -3070,13 +3070,116 @@ export interface CustomAnodeResolverValidationResult {
   readonly errors: readonly string[];
 }
 
+const DEFAULT_CUSTOM_ANODE_REFERENCE_THICKNESS_M = 0.005;
+
+interface CustomAnodeThicknessResolution {
+  readonly refIsExplicit: boolean;
+  readonly refVal: number;
+  readonly fallbackRec: AnodeMaterialRecord | null;
+  readonly adjustableRangeM: readonly [number, number] | null;
+  readonly rangeError: string | null;
+}
+
+/**
+ * Single internal helper shared by `validateCustomAnodeResolverContract` and
+ * `resolveAnodeThicknessDomain` so validation and resolution can never diverge.
+ */
+function resolveCustomAnodeThicknessParams(
+  profile: CustomAnodeProfileRevision
+): CustomAnodeThicknessResolution {
+  const sp = profile.solverParameters;
+  const fallbackRec =
+    typeof profile.fallbackReferenceAnodeId === 'string' &&
+    ANODE_BY_ID.has(profile.fallbackReferenceAnodeId)
+      ? ANODE_BY_ID.get(profile.fallbackReferenceAnodeId)!
+      : null;
+  const fallbackDomain = fallbackRec ? getBuiltInAnodeThicknessDomain(fallbackRec) : null;
+  const refIsExplicit =
+    Boolean(sp.referenceThicknessM) &&
+    sp.referenceThicknessM.status !== 'unknown' &&
+    typeof sp.referenceThicknessM.value === 'number' &&
+    Number.isFinite(sp.referenceThicknessM.value);
+  const refVal = refIsExplicit
+    ? sp.referenceThicknessM.value!
+    : (fallbackDomain?.referenceThicknessM ?? DEFAULT_CUSTOM_ANODE_REFERENCE_THICKNESS_M);
+
+  if (sp.thicknessMode !== 'adjustable') {
+    return {
+      refIsExplicit,
+      refVal,
+      fallbackRec,
+      adjustableRangeM: null,
+      rangeError: null,
+    };
+  }
+
+  let range: readonly [number, number];
+  if (Array.isArray(sp.adjustableThicknessRangeM) && sp.adjustableThicknessRangeM.length === 2) {
+    const [rawLo, rawHi] = sp.adjustableThicknessRangeM;
+    if (
+      typeof rawLo !== 'number' ||
+      typeof rawHi !== 'number' ||
+      !Number.isFinite(rawLo) ||
+      !Number.isFinite(rawHi) ||
+      rawLo >= rawHi
+    ) {
+      return {
+        refIsExplicit,
+        refVal,
+        fallbackRec,
+        adjustableRangeM: null,
+        rangeError: `solverParameters.adjustableThicknessRangeM [${String(rawLo)}, ${String(rawHi)}] m must be a finite [min, max] range with min < max`,
+      };
+    }
+    range = [
+      Math.max(CUSTOM_ANODE_THICKNESS_MIN_M, rawLo),
+      Math.min(CUSTOM_ANODE_THICKNESS_MAX_M, rawHi),
+    ];
+    if (range[0] >= range[1]) {
+      return {
+        refIsExplicit,
+        refVal,
+        fallbackRec,
+        adjustableRangeM: range,
+        rangeError: `solverParameters.adjustableThicknessRangeM [${rawLo}, ${rawHi}] m does not overlap supported thickness bounds [${CUSTOM_ANODE_THICKNESS_MIN_M}, ${CUSTOM_ANODE_THICKNESS_MAX_M}] m`,
+      };
+    }
+  } else {
+    range = [CUSTOM_ANODE_THICKNESS_MIN_M, CUSTOM_ANODE_THICKNESS_MAX_M];
+  }
+
+  if (refVal < range[0] - 1e-12 || refVal > range[1] + 1e-12) {
+    const rangeError = refIsExplicit
+      ? `solverParameters.referenceThicknessM (${refVal} m, ${(refVal * 1000).toFixed(2)} mm) lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`
+      : fallbackRec
+        ? `solverParameters.referenceThicknessM is unknown and inherits ${refVal} m (${(refVal * 1000).toFixed(2)} mm) from fallback "${fallbackRec.id}", which lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`
+        : `solverParameters.referenceThicknessM is unknown and falls back to default ${refVal} m (${(refVal * 1000).toFixed(2)} mm) with no fallback reference anode, which lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`;
+    return {
+      refIsExplicit,
+      refVal,
+      fallbackRec,
+      adjustableRangeM: range,
+      rangeError,
+    };
+  }
+
+  return {
+    refIsExplicit,
+    refVal,
+    fallbackRec,
+    adjustableRangeM: range,
+    rangeError: null,
+  };
+}
+
 /**
  * Validates resolver-level scientific integrity invariants on a CustomAnodeProfileRevision (#50):
  * 1. Every solver quantity (and informational BET when present) must carry a canonical allowed
  *    physical basis from `CANONICAL_CUSTOM_ANODE_ALLOWED_BASES` (never silently substituted).
- * 2. When `referenceThicknessM` is `unknown` and `thicknessMode === 'adjustable'` with an explicit
- *    `adjustableThicknessRangeM`, the inherited fallback reference thickness must lie inside
- *    `adjustableThicknessRangeM` (never silently clamped to a value contradicting `inheritedValue`).
+ * 2. When `thicknessMode === 'adjustable'`, the resolved reference thickness (explicit value,
+ *    inherited fallback reference thickness, or 5 mm default when no fallback anode is selected)
+ *    must lie inside the effective `adjustableThicknessRangeM` (never silently clamped to a value
+ *    contradicting the explicit or inherited reference).
  */
 export function validateCustomAnodeResolverContract(
   profile: CustomAnodeProfileRevision
@@ -3108,32 +3211,9 @@ export function validateCustomAnodeResolverContract(
     }
   }
 
-  const refIsUnknown =
-    !sp.referenceThicknessM ||
-    sp.referenceThicknessM.status === 'unknown' ||
-    sp.referenceThicknessM.value === null;
-  if (
-    refIsUnknown &&
-    sp.thicknessMode === 'adjustable' &&
-    Array.isArray(sp.adjustableThicknessRangeM) &&
-    sp.adjustableThicknessRangeM.length === 2
-  ) {
-    const [lo, hi] = sp.adjustableThicknessRangeM;
-    if (
-      typeof lo === 'number' &&
-      typeof hi === 'number' &&
-      Number.isFinite(lo) &&
-      Number.isFinite(hi) &&
-      lo < hi &&
-      typeof profile.fallbackReferenceAnodeId === 'string'
-    ) {
-      const fallbackRefM = getBuiltInAnodeReferenceThicknessM(profile.fallbackReferenceAnodeId);
-      if (fallbackRefM !== null && (fallbackRefM < lo - 1e-12 || fallbackRefM > hi + 1e-12)) {
-        errors.push(
-          `solverParameters.referenceThicknessM is unknown and inherits ${fallbackRefM} m (${(fallbackRefM * 1000).toFixed(2)} mm) from fallback "${profile.fallbackReferenceAnodeId}", which lies outside adjustableThicknessRangeM [${lo}, ${hi}] m`
-        );
-      }
-    }
+  const thicknessResolution = resolveCustomAnodeThicknessParams(profile);
+  if (thicknessResolution.rangeError) {
+    errors.push(thicknessResolution.rangeError);
   }
 
   return { valid: errors.length === 0, errors };
@@ -3151,46 +3231,29 @@ export function resolveAnodeThicknessDomain(
   const id = typeof materialOrId === 'string' ? materialOrId : materialOrId.id;
   if (customProfile && customProfile.profileId === id) {
     const sp = customProfile.solverParameters;
-    const fallbackRec =
-      customProfile.fallbackReferenceAnodeId && ANODE_BY_ID.has(customProfile.fallbackReferenceAnodeId)
-        ? ANODE_BY_ID.get(customProfile.fallbackReferenceAnodeId)!
-        : null;
-    const fallbackDomain = fallbackRec ? getBuiltInAnodeThicknessDomain(fallbackRec) : null;
-    const refIsExplicit =
-      sp.referenceThicknessM.status !== 'unknown' && sp.referenceThicknessM.value !== null;
-    const refVal = refIsExplicit
-      ? sp.referenceThicknessM.value!
-      : (fallbackDomain?.referenceThicknessM ?? 0.005);
+    const resolved = resolveCustomAnodeThicknessParams(customProfile);
     const basis = sp.thicknessBasis;
 
     if (sp.thicknessMode === 'fixed') {
       return {
-        referenceThicknessM: refVal,
+        referenceThicknessM: resolved.refVal,
         adjustable: false,
         adjustableRangeM: null,
         fixedState: basis,
         defaultState: basis,
-        basisNote: `Custom fixed thickness (${(refVal * 1000).toFixed(2)} mm, ${basis}).`,
+        basisNote: `Custom fixed thickness (${(resolved.refVal * 1000).toFixed(2)} mm, ${basis}).`,
       };
     }
 
-    const range: readonly [number, number] = sp.adjustableThicknessRangeM
-      ? [
-          Math.max(CUSTOM_ANODE_THICKNESS_MIN_M, sp.adjustableThicknessRangeM[0]),
-          Math.min(CUSTOM_ANODE_THICKNESS_MAX_M, sp.adjustableThicknessRangeM[1]),
-        ]
-      : [CUSTOM_ANODE_THICKNESS_MIN_M, CUSTOM_ANODE_THICKNESS_MAX_M];
-
-    if (refVal < range[0] - 1e-12 || refVal > range[1] + 1e-12) {
+    if (resolved.rangeError || !resolved.adjustableRangeM) {
       throw new Error(
-        refIsExplicit
-          ? `Custom anode "${customProfile.profileId}" referenceThicknessM (${refVal} m) lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`
-          : `Custom anode "${customProfile.profileId}" inherits fallback referenceThicknessM (${refVal} m from "${fallbackRec?.id ?? 'default'}"), which lies outside adjustableThicknessRangeM [${range[0]}, ${range[1]}] m`
+        `Custom anode "${customProfile.profileId}": ${resolved.rangeError ?? 'invalid adjustableThicknessRangeM'}`
       );
     }
 
+    const range = resolved.adjustableRangeM;
     return {
-      referenceThicknessM: refVal,
+      referenceThicknessM: resolved.refVal,
       adjustable: true,
       adjustableRangeM: range,
       fixedState: null,
