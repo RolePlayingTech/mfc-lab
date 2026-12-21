@@ -1503,6 +1503,30 @@ describe('Issue #45 — Local Custom Electrode Material Workbench & #6 P1 Single
     expect(svgXml).toContain(varB.revisionId);
     expect(attrs.get('stroke')).toBe('#0f766e');
 
+    // XML-escaping regression check: special chars in material name / sampleCode cannot inject raw markup
+    const xssVar = createCustomAnodeProfile(
+      {
+        ...ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('en'),
+        name: 'Biochar <A&B> "700C"',
+        sampleCode: 'AP<1>&"2"',
+        isIllustrativeTemplate: false,
+      },
+      { createdAtUtc: '2026-12-20T12:00:00.000Z' }
+    );
+    const xssCmp = computeMatchedMaterialComparison(
+      makeAirConfigWithCustom(xssVar, 'L1'),
+      'anode',
+      'carbon-felt',
+      1,
+      xssVar.profileId,
+      { baseCustomProfile: xssVar }
+    );
+    const xssSvgXml = buildCustomMaterialCompareSvg(mockSvg, xssCmp, xssVar, { locale: 'en' });
+    expect(xssSvgXml).toContain('Biochar &lt;A&amp;B&gt; &quot;700C&quot;');
+    expect(xssSvgXml).toContain('AP&lt;1&gt;&amp;&quot;2&quot;');
+    expect(xssSvgXml).not.toContain('<A&B>');
+    expect(xssSvgXml).not.toContain('AP<1>');
+
     // Compare CSV carries all 5 L2 anode overpotential fields
     const cmpCsv = formatCustomMaterialCompareCsv(cmp, varA);
     for (const col of [

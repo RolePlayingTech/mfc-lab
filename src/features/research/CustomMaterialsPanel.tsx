@@ -376,11 +376,17 @@ export function CustomMaterialsPanel({
     });
     const resolverCheck = validateCustomAnodeResolverContract(revision);
     if (!structCheck.valid || !resolverCheck.valid) {
-      setEditorErrors([...structCheck.errors, ...resolverCheck.errors]);
+      setEditorErrors(Array.from(new Set([...structCheck.errors, ...resolverCheck.errors])));
       return;
     }
 
-    const nextStore = upsertCustomAnodeRevisionInStore(library, revision);
+    let nextStore: CustomAnodeLibraryStore;
+    try {
+      nextStore = upsertCustomAnodeRevisionInStore(library, revision);
+    } catch (err) {
+      setEditorErrors([err instanceof Error ? err.message : String(err)]);
+      return;
+    }
     onUpdateLibrary(nextStore);
     setEditorErrors([]);
     setEditorOpen(false);

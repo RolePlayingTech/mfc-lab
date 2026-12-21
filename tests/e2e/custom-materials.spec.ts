@@ -17,6 +17,13 @@ async function forceNoWebGL(page: Page): Promise<void> {
   });
 }
 
+async function ensureLabSectionVisible(page: Page): Promise<void> {
+  const mobileNavLab = page.getByTestId('mobile-nav-lab');
+  if (await mobileNavLab.isVisible()) {
+    await mobileNavLab.click();
+  }
+}
+
 test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
   test('creates, validates unknown != 0, activates in L1 & L2, compares vs ref, preserves immutable saved-run revisions, exports/imports JSON, and localizes EN/PL', async ({
     page,
@@ -40,6 +47,7 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     await page.goto('/', { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await ensureLabSectionVisible(page);
 
     // 1. Open "My materials" workbench inside Materials section
     const openBtn = page.getByTestId('open-custom-materials-btn');
@@ -199,6 +207,7 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
 
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await ensureLabSectionVisible(page);
 
     const openBtn = page.getByTestId('open-custom-materials-btn');
     await openBtn.click();
@@ -259,6 +268,7 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     // 4. Reload browser without clearing localStorage and verify persistence of BOTH variants
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await ensureLabSectionVisible(page);
     await page.getByTestId('open-custom-materials-btn').click();
     await expect(
       page.locator('[data-testid^="custom-mat-card-"]', { hasText: 'Pomace Variant A' })
@@ -297,10 +307,12 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await forceNoWebGL(page);
     await page.goto('/', { waitUntil: 'networkidle' });
+    await ensureLabSectionVisible(page);
 
     for (const lang of ['en', 'pl'] as const) {
       await page.getByRole('button', { name: lang.toUpperCase(), exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', lang);
+      await ensureLabSectionVisible(page);
 
       const openBtn = page.getByTestId('open-custom-materials-btn');
       if ((await openBtn.getAttribute('aria-expanded')) !== 'true') {
