@@ -79,7 +79,8 @@ export const VALID_CUSTOM_PARAMETER_STATUSES: readonly CustomParameterStatus[] =
 
 /**
  * Exact set of built-in anode IDs in ANODE_MATERIALS (verified by catalog-provenance.test.ts
- * to stay 100% synchronized with `src/data/catalogs/materials.ts` without circular imports).
+ * and custom-materials.test.ts to stay 100% synchronized with `src/data/catalogs/materials.ts`
+ * without circular imports).
  */
 export const BUILT_IN_ANODE_MATERIAL_IDS: readonly string[] = [
   'carbon-cloth',
@@ -102,6 +103,35 @@ export const BUILT_IN_ANODE_MATERIAL_IDS: readonly string[] = [
   'iron-oxide',
   'graphene-oxide',
 ] as const;
+
+/**
+ * Exact reference thickness L_ref [m] per built-in anode ID (verified by unit parity test
+ * to stay 100% synchronized with `getBuiltInAnodeReferenceThicknessM` in `materials.ts`
+ * without introducing a circular ESM TDZ cycle).
+ */
+export const BUILT_IN_ANODE_REFERENCE_THICKNESS_M: Readonly<Record<string, number>> = Object.freeze({
+  'carbon-cloth': 0.00035,
+  'graphite-brush': 0.0064,
+  'carbon-felt': 0.0064,
+  gac: 0.0064,
+  'carbon-paper': 0.00019,
+  'graphite-plate': 0.003,
+  'stainless-mesh': 0.0012,
+  'cnt-mat': 0.0012,
+  'graphene-foam': 0.0064,
+  'nickel-silicide-nanowire': 0.0064,
+  'mxene-tic': 0.0012,
+  biochar: 0.0064,
+  'pedot-pss': 0.0012,
+  'pani-cnt-sponge': 0.0064,
+  'pda-fe3o4-cf': 0.0064,
+  'durian-shell-ppy': 0.0064,
+  'nickel-foam': 0.0064,
+  'iron-oxide': 0.0012,
+  'graphene-oxide': 0.0012,
+});
+
+export const DEFAULT_CUSTOM_ANODE_REFERENCE_THICKNESS_M = 0.005;
 
 const BUILT_IN_ANODE_ID_SET: ReadonlySet<string> = new Set(BUILT_IN_ANODE_MATERIAL_IDS);
 
@@ -256,6 +286,41 @@ export const CUSTOM_ANODE_SOLVER_PARAM_DOMAINS: Readonly<
 export const CUSTOM_ANODE_SOLVER_PARAM_KEYS: readonly CustomAnodeSolverParamKey[] = Object.keys(
   CUSTOM_ANODE_SOLVER_PARAM_DOMAINS
 ) as CustomAnodeSolverParamKey[];
+
+export type CustomAnodeAllowedBasisKey = CustomAnodeSolverParamKey | 'betSpecificAreaM2PerG';
+
+/**
+ * Canonical per-parameter physical basis allowlist (#50), kept 100% synchronized with
+ * `CANONICAL_CUSTOM_ANODE_ALLOWED_BASES` in `src/data/catalogs/materials.ts` (enforced by
+ * automated parity tests in `tests/unit/custom-materials.test.ts` without circular ESM cycles).
+ */
+export const CUSTOM_ANODE_ALLOWED_BASES: Readonly<
+  Record<CustomAnodeAllowedBasisKey, readonly string[]>
+> = Object.freeze({
+  exchangeCurrentDensityApm2: Object.freeze(['projected_area']),
+  transferCoefficientAlpha: Object.freeze(['kinetic_apparent']),
+  bioAccessibleAreaFactor: Object.freeze(['bio_accessible_ratio']),
+  areaSpecificResistanceOhmM2: Object.freeze(['projected_area']),
+  contactResistanceOhmM2: Object.freeze(['projected_area']),
+  porosity: Object.freeze(['porous_void_fraction']),
+  tortuosity: Object.freeze(['porous_void_fraction']),
+  volumetricSurfaceAreaM2PerM3: Object.freeze(['volumetric_electrode']),
+  effectiveSolidConductivitySPerM: Object.freeze(['effective_porous_wet']),
+  referenceThicknessM: Object.freeze([
+    'dry_nominal',
+    'wet_uncompressed',
+    'compressed_in_cell',
+  ]),
+  betSpecificAreaM2PerG: Object.freeze(['BET_N2']),
+});
+
+export function isAllowedCustomAnodeParamBasis(
+  key: CustomAnodeAllowedBasisKey,
+  basis: string
+): boolean {
+  if (typeof basis !== 'string') return false;
+  return CUSTOM_ANODE_ALLOWED_BASES[key].includes(basis.trim());
+}
 
 export interface CustomAnodeSolverParameters {
   readonly exchangeCurrentDensityApm2: CustomAnodeQuantity<'A/m²'>;
@@ -454,12 +519,18 @@ export function computeDeterministicHexHash(payload: unknown): string {
 }
 
 export function computeCustomAnodeContentHash(draft: CustomAnodeProfileDraft): string {
+  const safeName = typeof draft.name === 'string' ? draft.name.trim() : '';
+  const safeSampleCode =
+    typeof draft.sampleCode === 'string' && draft.sampleCode.trim().length > 0
+      ? draft.sampleCode.trim()
+      : undefined;
+  const safeColor = typeof draft.color === 'string' ? draft.color.trim().toLowerCase() : '';
   return computeDeterministicHexHash({
     schemaVersion: CUSTOM_MATERIAL_SCHEMA_VERSION,
-    name: draft.name.trim(),
-    sampleCode: draft.sampleCode?.trim() || undefined,
+    name: safeName,
+    sampleCode: safeSampleCode,
     structureClass: draft.structureClass,
-    color: draft.color.trim().toLowerCase(),
+    color: safeColor,
     isIllustrativeTemplate: Boolean(draft.isIllustrativeTemplate),
     fallbackReferenceAnodeId: draft.fallbackReferenceAnodeId ?? null,
     solverParameters: draft.solverParameters,
@@ -526,13 +597,21 @@ export function cloneCustomAnodeProfile(
  */
 export function createCustomAnodeProfile(
   draft: CustomAnodeProfileDraft,
-  options?: { readonly profileId?: string; readonly createdAtUtc?: string }
+  options?: {
+    readonly profileId?: string;
+    readonly createdAtUtc?: string;
+    readonly archived?: boolean;
+  }
 ): CustomAnodeProfileRevision {
+  const safeSampleCode =
+    typeof draft.sampleCode === 'string' && draft.sampleCode.trim().length > 0
+      ? draft.sampleCode.trim()
+      : undefined;
   const normalizedDraft: CustomAnodeProfileDraft = {
-    name: draft.name.trim(),
-    ...(draft.sampleCode?.trim() ? { sampleCode: draft.sampleCode.trim() } : {}),
+    name: typeof draft.name === 'string' ? draft.name.trim() : '',
+    ...(safeSampleCode ? { sampleCode: safeSampleCode } : {}),
     structureClass: draft.structureClass,
-    color: draft.color.trim().toLowerCase(),
+    color: typeof draft.color === 'string' ? draft.color.trim().toLowerCase() : '',
     ...(draft.isIllustrativeTemplate ? { isIllustrativeTemplate: true } : {}),
     fallbackReferenceAnodeId: draft.fallbackReferenceAnodeId ?? null,
     solverParameters: draft.solverParameters,
@@ -555,7 +634,7 @@ export function createCustomAnodeProfile(
     contentHash,
     parentRevisionId: null,
     createdAtUtc,
-    archived: false,
+    archived: Boolean(options?.archived),
     ...normalizedDraft,
   });
 }
@@ -566,13 +645,17 @@ export function createCustomAnodeProfile(
 export function createCustomAnodeRevision(
   previous: CustomAnodeProfileRevision,
   nextDraft: CustomAnodeProfileDraft,
-  options?: { readonly createdAtUtc?: string }
+  options?: { readonly createdAtUtc?: string; readonly archived?: boolean }
 ): CustomAnodeProfileRevision {
+  const safeSampleCode =
+    typeof nextDraft.sampleCode === 'string' && nextDraft.sampleCode.trim().length > 0
+      ? nextDraft.sampleCode.trim()
+      : undefined;
   const normalizedDraft: CustomAnodeProfileDraft = {
-    name: nextDraft.name.trim(),
-    ...(nextDraft.sampleCode?.trim() ? { sampleCode: nextDraft.sampleCode.trim() } : {}),
+    name: typeof nextDraft.name === 'string' ? nextDraft.name.trim() : '',
+    ...(safeSampleCode ? { sampleCode: safeSampleCode } : {}),
     structureClass: nextDraft.structureClass,
-    color: nextDraft.color.trim().toLowerCase(),
+    color: typeof nextDraft.color === 'string' ? nextDraft.color.trim().toLowerCase() : '',
     ...(nextDraft.isIllustrativeTemplate ? { isIllustrativeTemplate: true } : {}),
     fallbackReferenceAnodeId: nextDraft.fallbackReferenceAnodeId ?? null,
     solverParameters: nextDraft.solverParameters,
@@ -591,7 +674,7 @@ export function createCustomAnodeRevision(
     contentHash,
     parentRevisionId: previous.revisionId,
     createdAtUtc,
-    archived: previous.archived,
+    archived: options?.archived !== undefined ? options.archived : previous.archived,
     ...normalizedDraft,
   });
 }
@@ -602,12 +685,25 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
+function validateOptionalStringField(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+  errors: string[]
+): void {
+  const val = obj[key];
+  if (val !== undefined && typeof val !== 'string') {
+    errors.push(`${label} must be a string when provided (got ${typeof val})`);
+  }
+}
+
 function validateCustomQuantityStrict(
   raw: unknown,
   label: string,
   expectedUnit: string,
   min: number,
-  max: number
+  max: number,
+  allowedBases: readonly string[]
 ): string[] {
   const errors: string[] = [];
   if (!isPlainRecord(raw)) {
@@ -628,7 +724,18 @@ function validateCustomQuantityStrict(
   }
   if (typeof raw.basis !== 'string' || raw.basis.trim().length === 0) {
     errors.push(`${label}.basis must be a non-empty string`);
+  } else if (!allowedBases.includes(raw.basis.trim())) {
+    errors.push(
+      `${label}.basis "${raw.basis}" is incompatible with canonical solver basis [${allowedBases.join(', ')}] (incompatible physical bases are rejected rather than silently reinterpreted)`
+    );
   }
+  if (typeof raw.source !== 'string') {
+    errors.push(`${label}.source must be a string (got ${typeof raw.source})`);
+  }
+  validateOptionalStringField(raw, 'method', `${label}.method`, errors);
+  validateOptionalStringField(raw, 'conditions', `${label}.conditions`, errors);
+  validateOptionalStringField(raw, 'note', `${label}.note`, errors);
+
   if (status === 'unknown') {
     if (raw.value !== null) {
       errors.push(
@@ -646,7 +753,7 @@ function validateCustomQuantityStrict(
         `${label}: value ${raw.value} ${expectedUnit} is outside valid domain [${min}, ${max}] ${expectedUnit}`
       );
     }
-    if (typeof raw.source !== 'string' || raw.source.trim().length === 0) {
+    if (typeof raw.source === 'string' && raw.source.trim().length === 0) {
       errors.push(`${label}.source must be non-empty when status is "${status}"`);
     }
   }
@@ -752,6 +859,13 @@ export function validateCustomAnodeProfile(
   if (typeof raw.name !== 'string' || raw.name.trim().length < 2) {
     errors.push('customAnodeProfile.name must be at least 2 characters');
   }
+  validateOptionalStringField(raw, 'sampleCode', 'customAnodeProfile.sampleCode', errors);
+  validateOptionalStringField(raw, 'synthesisNotes', 'customAnodeProfile.synthesisNotes', errors);
+  if (raw.isIllustrativeTemplate !== undefined && typeof raw.isIllustrativeTemplate !== 'boolean') {
+    errors.push(
+      `customAnodeProfile.isIllustrativeTemplate must be a boolean when provided (got ${typeof raw.isIllustrativeTemplate})`
+    );
+  }
   if (
     typeof raw.structureClass !== 'string' ||
     !VALID_CUSTOM_STRUCTURE_CLASSES.includes(raw.structureClass as CustomAnodeStructureClass)
@@ -783,7 +897,8 @@ export function validateCustomAnodeProfile(
           `solverParameters.${key}`,
           dom.unit,
           dom.min,
-          dom.max
+          dom.max,
+          CUSTOM_ANODE_ALLOWED_BASES[key]
         )
       );
     }
@@ -827,11 +942,37 @@ export function validateCustomAnodeProfile(
           );
         }
         const refQ = sp.referenceThicknessM;
-        if (isPlainRecord(refQ) && typeof refQ.value === 'number' && Number.isFinite(refQ.value)) {
-          if (refQ.value < lo - 1e-12 || refQ.value > hi + 1e-12) {
+        const refIsExplicit =
+          isPlainRecord(refQ) &&
+          refQ.status !== 'unknown' &&
+          typeof refQ.value === 'number' &&
+          Number.isFinite(refQ.value);
+        if (refIsExplicit) {
+          const explicitVal = refQ.value as number;
+          if (explicitVal < lo - 1e-12 || explicitVal > hi + 1e-12) {
             errors.push(
-              `solverParameters.referenceThicknessM (${refQ.value} m) must lie inside adjustableThicknessRangeM [${lo}, ${hi}] m`
+              `solverParameters.referenceThicknessM (${explicitVal} m) must lie inside adjustableThicknessRangeM [${lo}, ${hi}] m`
             );
+          }
+        } else if (isPlainRecord(refQ)) {
+          // Enforce identical fallback thickness contract as `validateCustomAnodeResolverContract` (#50):
+          // unknown referenceThicknessM inherits built-in reference (or 5 mm default when fallback is null)
+          // and must lie inside adjustableThicknessRangeM rather than silently clamping with a contradicting disclosure.
+          const hasValidFallback = typeof fallbackId === 'string' && isBuiltInAnodeId(fallbackId);
+          const resolvedFallbackM = hasValidFallback
+            ? (BUILT_IN_ANODE_REFERENCE_THICKNESS_M[fallbackId] ??
+              DEFAULT_CUSTOM_ANODE_REFERENCE_THICKNESS_M)
+            : DEFAULT_CUSTOM_ANODE_REFERENCE_THICKNESS_M;
+          if (resolvedFallbackM < lo - 1e-12 || resolvedFallbackM > hi + 1e-12) {
+            if (hasValidFallback) {
+              errors.push(
+                `solverParameters.referenceThicknessM is unknown and inherits ${resolvedFallbackM} m (${(resolvedFallbackM * 1000).toFixed(2)} mm) from fallback "${fallbackId}", which lies outside adjustableThicknessRangeM [${lo}, ${hi}] m`
+              );
+            } else if (fallbackId === null) {
+              errors.push(
+                `solverParameters.referenceThicknessM is unknown and falls back to default ${resolvedFallbackM} m (${(resolvedFallbackM * 1000).toFixed(2)} mm) with no fallback reference anode, which lies outside adjustableThicknessRangeM [${lo}, ${hi}] m`
+              );
+            }
           }
         }
       }
@@ -865,6 +1006,20 @@ export function validateCustomAnodeProfile(
     errors.push('customAnodeProfile.characterization must be an object');
   } else {
     const ch = raw.characterization;
+    for (const strKey of [
+      'precursor',
+      'batchId',
+      'variantLabel',
+      'pyrolysisAtmosphere',
+      'activationTreatment',
+      'elementalComposition',
+      'measurementConditions',
+      'sourceCitationOrLink',
+      'labNotes',
+      'synthesisNotes',
+    ] as const) {
+      validateOptionalStringField(ch, strKey, `characterization.${strKey}`, errors);
+    }
     if (ch.betSpecificAreaM2PerG !== undefined) {
       errors.push(
         ...validateCustomQuantityStrict(
@@ -872,7 +1027,8 @@ export function validateCustomAnodeProfile(
           'characterization.betSpecificAreaM2PerG',
           'm²/g',
           0,
-          5000
+          5000,
+          CUSTOM_ANODE_ALLOWED_BASES.betSpecificAreaM2PerG
         )
       );
     }
@@ -1445,11 +1601,13 @@ export function loadCustomAnodeLibrary(
       if (!isCustomAnodeId(profileId) || !isPlainRecord(rawHist)) continue;
       if (!Array.isArray(rawHist.revisions) || rawHist.revisions.length === 0) continue;
       const validRevs: CustomAnodeProfileRevision[] = [];
+      const seenRevNumbers = new Set<number>();
       for (const rev of rawHist.revisions) {
         const check = validateCustomAnodeProfile(rev, { fidelity: 'L0', verifyContentHash: true });
         if (check.valid) {
           const typedRev = rev as CustomAnodeProfileRevision;
-          if (typedRev.profileId === profileId) {
+          if (typedRev.profileId === profileId && !seenRevNumbers.has(typedRev.revisionNumber)) {
+            seenRevNumbers.add(typedRev.revisionNumber);
             validRevs.push(cloneCustomAnodeProfile(typedRev));
           }
         }
@@ -1457,11 +1615,16 @@ export function loadCustomAnodeLibrary(
       if (validRevs.length === 0) continue;
       validRevs.sort((a, b) => a.revisionNumber - b.revisionNumber);
       const latest = validRevs[validRevs.length - 1];
+      const resolvedArchived =
+        typeof rawHist.archived === 'boolean' ? rawHist.archived : latest.archived;
+      const syncedRevs = validRevs.map((r) =>
+        r.archived === resolvedArchived ? r : cloneCustomAnodeProfile({ ...r, archived: resolvedArchived })
+      );
       cleanProfiles[profileId] = {
         profileId,
-        archived: typeof rawHist.archived === 'boolean' ? rawHist.archived : latest.archived,
+        archived: resolvedArchived,
         latestRevisionId: latest.revisionId,
-        revisions: validRevs,
+        revisions: syncedRevs,
       };
     }
     return {
@@ -1492,6 +1655,8 @@ export function saveCustomAnodeLibrary(
 
 /**
  * Pure immutable insert/append of a revision into the library store (never mutates existing revisions).
+ * Rejects conflicting branches sharing `(profileId, revisionNumber)` or `(profileId, revisionId)`
+ * with distinct `contentHash`/`revisionId` (#50).
  */
 export function upsertCustomAnodeRevisionInStore(
   store: CustomAnodeLibraryStore,
@@ -1515,13 +1680,31 @@ export function upsertCustomAnodeRevisionInStore(
     };
   }
 
-  const alreadyHasSame = existing.revisions.some(
-    (r) => r.revisionId === revClone.revisionId && r.contentHash === revClone.contentHash
+  const exactMatch = existing.revisions.find(
+    (r) =>
+      r.revisionId === revClone.revisionId &&
+      r.contentHash === revClone.contentHash &&
+      r.revisionNumber === revClone.revisionNumber
   );
-  const nextRevs = alreadyHasSame
-    ? [...existing.revisions]
-    : [...existing.revisions, revClone].sort((a, b) => a.revisionNumber - b.revisionNumber);
+  if (exactMatch) {
+    return store;
+  }
+
+  const conflictingRev = existing.revisions.find(
+    (r) => r.revisionId === revClone.revisionId || r.revisionNumber === revClone.revisionNumber
+  );
+  if (conflictingRev) {
+    throw new Error(
+      `Revision identity conflict on "${revision.profileId}": rev ${revClone.revisionNumber} (${revClone.revisionId}, hash ${revClone.contentHash}) collides with existing immutable revision rev ${conflictingRev.revisionNumber} (${conflictingRev.revisionId}, hash ${conflictingRev.contentHash})`
+    );
+  }
+
+  const nextRevs = [...existing.revisions, revClone].sort(
+    (a, b) => a.revisionNumber - b.revisionNumber
+  );
   const latest = nextRevs[nextRevs.length - 1];
+  const nextArchived =
+    latest.revisionId === revClone.revisionId ? revClone.archived : existing.archived;
 
   return {
     schemaVersion: CUSTOM_MATERIAL_SCHEMA_VERSION,
@@ -1529,16 +1712,20 @@ export function upsertCustomAnodeRevisionInStore(
       ...store.profiles,
       [revision.profileId]: {
         profileId: revision.profileId,
-        archived: existing.archived,
+        archived: nextArchived,
         latestRevisionId: latest.revisionId,
-        revisions: nextRevs,
+        revisions: nextRevs.map((r) =>
+          r.archived === nextArchived ? r : cloneCustomAnodeProfile({ ...r, archived: nextArchived })
+        ),
       },
     },
   };
 }
 
 /**
- * Pure immutable archive/unarchive toggle in the library (never mutates historical revisions or saved runs).
+ * Pure immutable archive/unarchive toggle in the library (never mutates historical saved runs;
+ * persists `archived` on stored library revisions so JSON/CSV export -> empty-store re-import
+ * preserves archive state cleanly without changing deterministic `contentHash`, #50).
  */
 export function setCustomAnodeArchivedInStore(
   store: CustomAnodeLibraryStore,
@@ -1554,9 +1741,32 @@ export function setCustomAnodeArchivedInStore(
       [profileId]: {
         ...existing,
         archived,
+        revisions: existing.revisions.map((r) =>
+          r.archived === archived ? r : cloneCustomAnodeProfile({ ...r, archived })
+        ),
       },
     },
   };
+}
+
+/**
+ * Collects all immutable revisions across every profile in the store for lossless JSON backup,
+ * synchronizing each exported revision's `archived` flag with its store profile status (#50).
+ */
+export function getAllCustomAnodeRevisionsForExport(
+  store: CustomAnodeLibraryStore
+): CustomAnodeProfileRevision[] {
+  const out: CustomAnodeProfileRevision[] = [];
+  for (const hist of Object.values(store.profiles)) {
+    for (const rev of hist.revisions) {
+      out.push(
+        rev.archived === hist.archived
+          ? cloneCustomAnodeProfile(rev)
+          : cloneCustomAnodeProfile({ ...rev, archived: hist.archived })
+      );
+    }
+  }
+  return out;
 }
 
 export function getLatestCustomAnodeRevisions(
@@ -1700,11 +1910,12 @@ export function importCustomAnodesJson(
   const imported: CustomAnodeProfileRevision[] = [];
   let skippedDuplicates = 0;
 
-  const seenInFile = new Map<string, string>();
+  const seenByRevId = new Map<string, { revisionNumber: number; contentHash: string }>();
+  const seenByRevNumber = new Map<string, { revisionId: string; contentHash: string }>();
 
   for (let i = 0; i < rawList.length; i++) {
     const item = rawList[i];
-    // Validate structure, SI units, physical bounds, and immutable contentHash
+    // Validate structure, metadata types, physical bases, fallback thickness, SI units, physical bounds, and contentHash
     const check = validateCustomAnodeProfile(item, {
       fidelity: 'L0',
       verifyContentHash: true,
@@ -1715,26 +1926,46 @@ export function importCustomAnodesJson(
     }
 
     const rev = cloneCustomAnodeProfile(item as CustomAnodeProfileRevision);
-    const key = `${rev.profileId}@${rev.revisionId}`;
-    const prevHashInFile = seenInFile.get(key);
-    if (prevHashInFile !== undefined) {
-      if (prevHashInFile !== rev.contentHash) {
-        errors.push(`profile[${i}]: conflicting contentHash for duplicate identity ${key}`);
+    const idKey = `${rev.profileId}@${rev.revisionId}`;
+    const numKey = `${rev.profileId}#${rev.revisionNumber}`;
+
+    const prevById = seenByRevId.get(idKey);
+    if (prevById !== undefined) {
+      if (prevById.contentHash !== rev.contentHash || prevById.revisionNumber !== rev.revisionNumber) {
+        errors.push(`profile[${i}]: conflicting contentHash or revisionNumber for duplicate identity ${idKey}`);
       } else {
         skippedDuplicates += 1;
       }
       continue;
     }
-    seenInFile.set(key, rev.contentHash);
 
-    // Check against existing local library for exact revision identity collision
+    const prevByNum = seenByRevNumber.get(numKey);
+    if (prevByNum !== undefined) {
+      if (prevByNum.revisionId !== rev.revisionId || prevByNum.contentHash !== rev.contentHash) {
+        errors.push(
+          `profile[${i}]: conflicting duplicate revisionNumber ${rev.revisionNumber} on "${rev.profileId}" (existing ${prevByNum.revisionId} vs ${rev.revisionId})`
+        );
+      } else {
+        skippedDuplicates += 1;
+      }
+      continue;
+    }
+
+    seenByRevId.set(idKey, { revisionNumber: rev.revisionNumber, contentHash: rev.contentHash });
+    seenByRevNumber.set(numKey, { revisionId: rev.revisionId, contentHash: rev.contentHash });
+
+    // Check against existing local library for exact revision identity or revisionNumber collision
     const existingHist = existingStore?.profiles[rev.profileId];
     if (existingHist) {
       const match = existingHist.revisions.find(
         (r) => r.revisionId === rev.revisionId || r.revisionNumber === rev.revisionNumber
       );
       if (match) {
-        if (match.contentHash === rev.contentHash && match.revisionId === rev.revisionId) {
+        if (
+          match.contentHash === rev.contentHash &&
+          match.revisionId === rev.revisionId &&
+          match.revisionNumber === rev.revisionNumber
+        ) {
           skippedDuplicates += 1;
           continue;
         }
@@ -1757,8 +1988,8 @@ export function importCustomAnodesJson(
 
   return {
     ok: errors.length === 0,
-    imported,
-    skippedDuplicates,
+    imported: errors.length === 0 ? imported : [],
+    skippedDuplicates: errors.length === 0 ? skippedDuplicates : 0,
     errors,
     warnings,
   };
@@ -1770,6 +2001,8 @@ const CSV_COLUMNS = [
   'sample_code',
   'structure_class',
   'color',
+  'is_illustrative_template',
+  'archived',
   'fallback_reference_anode_id',
   'exchange_current_A_m2',
   'exchange_current_status',
@@ -1803,11 +2036,134 @@ const CSV_COLUMNS = [
   'pyrolysis_atmosphere_info_only',
   'activation_treatment_info_only',
   'bet_m2_g_info_only',
+  'bet_status',
   'raman_id_ig_info_only',
   'elemental_composition_info_only',
   'contact_angle_deg_info_only',
+  'bulk_density_kg_m3_info_only',
+  'measurement_conditions_info_only',
+  'source_citation_info_only',
   'notes_info_only',
+  'quantity_provenance_json',
 ] as const;
+
+interface CsvQuantityMetaRecord {
+  readonly source?: string;
+  readonly method?: string;
+  readonly conditions?: string;
+  readonly uncertainty?: number;
+  readonly range?: readonly [number, number];
+  readonly note?: string;
+}
+
+function serializeCsvQuantityProvenance(rev: CustomAnodeProfileRevision): string {
+  const map: Record<string, CsvQuantityMetaRecord> = {};
+  const collect = (key: string, q: CustomAnodeQuantity | undefined) => {
+    if (!q) return;
+    const entry: {
+      source?: string;
+      method?: string;
+      conditions?: string;
+      uncertainty?: number;
+      range?: readonly [number, number];
+      note?: string;
+    } = {};
+    if (q.source && q.source.trim().length > 0) entry.source = q.source;
+    if (q.method && q.method.trim().length > 0) entry.method = q.method;
+    if (q.conditions && q.conditions.trim().length > 0) entry.conditions = q.conditions;
+    if (q.uncertainty !== undefined) entry.uncertainty = q.uncertainty;
+    if (q.range !== undefined) entry.range = [q.range[0], q.range[1]];
+    if (q.note && q.note.trim().length > 0) entry.note = q.note;
+    if (Object.keys(entry).length > 0) {
+      map[key] = entry;
+    }
+  };
+  for (const key of CUSTOM_ANODE_SOLVER_PARAM_KEYS) {
+    collect(key, rev.solverParameters[key]);
+  }
+  collect('betSpecificAreaM2PerG', rev.characterization.betSpecificAreaM2PerG);
+  return Object.keys(map).length > 0 ? JSON.stringify(map) : '';
+}
+
+function parseCsvQuantityProvenanceJson(
+  rawCell: string,
+  rowLabel: string,
+  errors: string[]
+): Readonly<Record<string, CsvQuantityMetaRecord>> | null {
+  const trimmed = rawCell.trim();
+  if (trimmed.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    errors.push(`${rowLabel}.quantity_provenance_json: malformed JSON`);
+    return null;
+  }
+  if (!isPlainRecord(parsed)) {
+    errors.push(`${rowLabel}.quantity_provenance_json: must be a JSON object`);
+    return null;
+  }
+  const out: Record<string, CsvQuantityMetaRecord> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (!isPlainRecord(v)) {
+      errors.push(`${rowLabel}.quantity_provenance_json.${k}: must be an object`);
+      continue;
+    }
+    const meta: {
+      source?: string;
+      method?: string;
+      conditions?: string;
+      uncertainty?: number;
+      range?: readonly [number, number];
+      note?: string;
+    } = {};
+    for (const sKey of ['source', 'method', 'conditions', 'note'] as const) {
+      if (v[sKey] !== undefined) {
+        if (typeof v[sKey] !== 'string') {
+          errors.push(`${rowLabel}.quantity_provenance_json.${k}.${sKey}: must be a string`);
+        } else {
+          meta[sKey] = v[sKey] as string;
+        }
+      }
+    }
+    if (v.uncertainty !== undefined) {
+      if (typeof v.uncertainty !== 'number' || !Number.isFinite(v.uncertainty) || v.uncertainty < 0) {
+        errors.push(`${rowLabel}.quantity_provenance_json.${k}.uncertainty: must be a finite number >= 0`);
+      } else {
+        meta.uncertainty = v.uncertainty;
+      }
+    }
+    if (v.range !== undefined) {
+      if (
+        !Array.isArray(v.range) ||
+        v.range.length !== 2 ||
+        typeof v.range[0] !== 'number' ||
+        typeof v.range[1] !== 'number' ||
+        !Number.isFinite(v.range[0]) ||
+        !Number.isFinite(v.range[1]) ||
+        v.range[0] > v.range[1]
+      ) {
+        errors.push(`${rowLabel}.quantity_provenance_json.${k}.range: must be a valid [min, max] pair`);
+      } else {
+        meta.range = [v.range[0], v.range[1]];
+      }
+    }
+    out[k] = meta;
+  }
+  return out;
+}
+
+function parseCsvOptionalBoolean(
+  rawVal: string | undefined,
+  label: string,
+  errors: string[]
+): boolean {
+  const s = (rawVal ?? '').trim().toLowerCase();
+  if (s.length === 0 || s === 'false' || s === '0') return false;
+  if (s === 'true' || s === '1') return true;
+  errors.push(`${label}: invalid boolean "${(rawVal ?? '').trim()}" (expected true or false)`);
+  return false;
+}
 
 function csvEscape(val: string | number | null | undefined): string {
   if (val === null || val === undefined) return '';
@@ -1881,6 +2237,8 @@ export function exportCustomAnodesCsv(revisions: readonly CustomAnodeProfileRevi
       rev.sampleCode ?? '',
       rev.structureClass,
       rev.color,
+      rev.isIllustrativeTemplate ? 'true' : 'false',
+      rev.archived ? 'true' : 'false',
       rev.fallbackReferenceAnodeId ?? '',
       fmtVal(sp.exchangeCurrentDensityApm2),
       sp.exchangeCurrentDensityApm2.status,
@@ -1916,11 +2274,16 @@ export function exportCustomAnodesCsv(revisions: readonly CustomAnodeProfileRevi
       ch.pyrolysisTempC ?? '',
       ch.pyrolysisAtmosphere ?? '',
       ch.activationTreatment ?? '',
-      ch.betSpecificAreaM2PerG ? fmtVal(ch.betSpecificAreaM2PerG) : '',
+      ch.betSpecificAreaM2PerG ? fmtVal(ch.betSpecificAreaM2PerG) : 'unknown',
+      ch.betSpecificAreaM2PerG?.status ?? 'unknown',
       ch.ramanIdIgRatio ?? '',
       ch.elementalComposition ?? '',
       ch.wettabilityContactAngleDeg ?? '',
+      ch.bulkDensityKgPerM3 ?? '',
+      ch.measurementConditions ?? '',
+      ch.sourceCitationOrLink ?? '',
       ch.labNotes ?? '',
+      serializeCsvQuantityProvenance(rev),
     ];
     lines.push(rowValues.map(csvEscape).join(','));
   }
@@ -1932,35 +2295,40 @@ function parseCsvQuantityCell<TUnit extends string>(
   rawStatus: string | undefined,
   unit: TUnit,
   basis: string,
-  source: string,
+  fallbackSource: string,
   scaleToSi: number,
   label: string,
-  errors: string[]
+  errors: string[],
+  metaOverride?: CsvQuantityMetaRecord
 ): CustomAnodeQuantity<TUnit> {
   const valStr = (rawVal ?? '').trim();
   const statusStr = (rawStatus ?? '').trim().toLowerCase();
+  const isEmptyOrUnknownVal = valStr.length === 0 || valStr.toLowerCase() === 'unknown';
 
-  if (valStr.length === 0 || valStr.toLowerCase() === 'unknown' || statusStr === 'unknown') {
-    if (
-      valStr.length > 0 &&
-      valStr.toLowerCase() !== 'unknown' &&
-      statusStr === 'unknown'
-    ) {
-      errors.push(`${label}: status is "unknown" but numeric cell "${valStr}" is non-empty`);
+  if (isEmptyOrUnknownVal) {
+    if (statusStr.length > 0 && statusStr !== 'unknown') {
+      errors.push(
+        `${label}: status is "${(rawStatus ?? '').trim()}" but numeric value cell is ${valStr.length === 0 ? 'empty' : '"unknown"'} (missing value cannot carry non-unknown provenance)`
+      );
     }
-    return makeCustomUnknownQuantity(unit, basis);
+    return makeCustomUnknownQuantity(unit, basis, metaOverride?.note);
+  }
+
+  if (statusStr === 'unknown') {
+    errors.push(`${label}: status is "unknown" but numeric cell "${valStr}" is non-empty`);
+    return makeCustomUnknownQuantity(unit, basis, metaOverride?.note);
   }
 
   const num = Number(valStr.replace(',', '.'));
   if (!Number.isFinite(num)) {
     errors.push(`${label}: invalid numeric value "${valStr}"`);
-    return makeCustomUnknownQuantity(unit, basis);
+    return makeCustomUnknownQuantity(unit, basis, metaOverride?.note);
   }
   if (statusStr.length === 0) {
     errors.push(
       `${label}: missing provenance status for numeric value "${valStr}" (must explicitly specify measured, fitted, assumed, or illustrative; never silently assumed measured)`
     );
-    return makeCustomUnknownQuantity(unit, basis);
+    return makeCustomUnknownQuantity(unit, basis, metaOverride?.note);
   }
   if (
     statusStr !== 'measured' &&
@@ -1971,16 +2339,27 @@ function parseCsvQuantityCell<TUnit extends string>(
     errors.push(
       `${label}: invalid provenance status "${(rawStatus ?? '').trim()}" (must be measured, fitted, assumed, illustrative, or unknown)`
     );
-    return makeCustomUnknownQuantity(unit, basis);
+    return makeCustomUnknownQuantity(unit, basis, metaOverride?.note);
   }
   const status: Exclude<CustomParameterStatus, 'unknown'> = statusStr;
+  const resolvedSource =
+    metaOverride?.source && metaOverride.source.trim().length > 0
+      ? metaOverride.source.trim()
+      : fallbackSource.trim().length > 0
+        ? fallbackSource.trim()
+        : 'CSV import';
 
   return makeCustomQuantity({
     value: num * scaleToSi,
     unit,
     status,
     basis,
-    source: source.trim().length > 0 ? source.trim() : 'CSV import',
+    source: resolvedSource,
+    ...(metaOverride?.method ? { method: metaOverride.method } : {}),
+    ...(metaOverride?.conditions ? { conditions: metaOverride.conditions } : {}),
+    ...(metaOverride?.uncertainty !== undefined ? { uncertainty: metaOverride.uncertainty } : {}),
+    ...(metaOverride?.range ? { range: metaOverride.range } : {}),
+    ...(metaOverride?.note ? { note: metaOverride.note } : {}),
   });
 }
 
@@ -2126,7 +2505,15 @@ export function importCustomAnodesCsv(
   const errors: string[] = [];
   const warnings: string[] = [];
   const imported: CustomAnodeProfileRevision[] = [];
+  const seenProfileIdsInCsv = new Map<string, string>();
   let skippedDuplicates = 0;
+
+  const hasPerQuantityProvenanceCol = colIdx.has('quantity_provenance_json');
+  if (!hasPerQuantityProvenanceCol) {
+    warnings.push(
+      'CSV lacks per-quantity provenance metadata column (quantity_provenance_json); row-level source_ref was applied. Use JSON export/import for exact lossless revision history and per-quantity method/uncertainty/range round-trip.'
+    );
+  }
 
   for (let r = 1; r < rows.length; r++) {
     const row = rows[r];
@@ -2136,9 +2523,22 @@ export function importCustomAnodesCsv(
     const name = getCell(row, 'name').trim();
     const rawStructure = getCell(row, 'structure_class').trim() as CustomAnodeStructureClass;
     const rawColor = getCell(row, 'color').trim() || '#2c241d';
+    const isIllustrativeTemplate = parseCsvOptionalBoolean(
+      getCell(row, 'is_illustrative_template'),
+      `${rowLabel}.is_illustrative_template`,
+      rowErrors
+    );
+    const archivedFlag = parseCsvOptionalBoolean(
+      getCell(row, 'archived'),
+      `${rowLabel}.archived`,
+      rowErrors
+    );
     const rawFallback = getCell(row, 'fallback_reference_anode_id').trim();
     const fallbackReferenceAnodeId = rawFallback.length > 0 ? rawFallback : null;
     const rawSource = getCell(row, 'source_ref').trim() || 'CSV import';
+    const qtyMetaMap = hasPerQuantityProvenanceCol
+      ? parseCsvQuantityProvenanceJson(getCell(row, 'quantity_provenance_json'), rowLabel, rowErrors)
+      : null;
 
     const rawThickMode = (getCell(row, 'thickness_mode').trim() || 'adjustable') as CustomAnodeThicknessMode;
     const rawThickBasis = (getCell(row, 'thickness_basis').trim() || 'wet_uncompressed') as CustomAnodeThicknessBasis;
@@ -2160,26 +2560,24 @@ export function importCustomAnodesCsv(
           : [0.0005, 0.02]
         : null;
 
-    const betRaw = getCell(row, 'bet_m2_g_info_only').trim();
-    const betQty =
-      betRaw.length > 0
-        ? parseCsvQuantityCell(
-            betRaw,
-            'measured',
-            'm²/g',
-            'BET_N2',
-            rawSource,
-            1,
-            `${rowLabel}.bet_m2_g_info_only`,
-            rowErrors
-          )
-        : makeCustomUnknownQuantity('m²/g', 'BET_N2');
+    const betQty = parseCsvQuantityCell(
+      getCell(row, 'bet_m2_g_info_only'),
+      getCell(row, 'bet_status'),
+      'm²/g',
+      'BET_N2',
+      rawSource,
+      1,
+      `${rowLabel}.bet_m2_g_info_only`,
+      rowErrors,
+      qtyMetaMap?.betSpecificAreaM2PerG
+    );
 
     const draft: CustomAnodeProfileDraft = {
       name,
       sampleCode: getCell(row, 'sample_code').trim() || undefined,
       structureClass: rawStructure,
       color: rawColor,
+      ...(isIllustrativeTemplate ? { isIllustrativeTemplate: true } : {}),
       fallbackReferenceAnodeId,
       solverParameters: {
         exchangeCurrentDensityApm2: parseCsvQuantityCell(
@@ -2190,7 +2588,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.exchange_current_A_m2`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.exchangeCurrentDensityApm2
         ),
         transferCoefficientAlpha: parseCsvQuantityCell(
           getCell(row, 'transfer_coeff_alpha_1'),
@@ -2200,7 +2599,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.transfer_coeff_alpha_1`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.transferCoefficientAlpha
         ),
         bioAccessibleAreaFactor: parseCsvQuantityCell(
           getCell(row, 'bio_accessible_factor_1'),
@@ -2210,7 +2610,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.bio_accessible_factor_1`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.bioAccessibleAreaFactor
         ),
         areaSpecificResistanceOhmM2: parseCsvQuantityCell(
           getCell(row, 'asr_ohm_m2'),
@@ -2220,7 +2621,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.asr_ohm_m2`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.areaSpecificResistanceOhmM2
         ),
         contactResistanceOhmM2: parseCsvQuantityCell(
           getCell(row, 'contact_asr_ohm_m2'),
@@ -2230,7 +2632,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.contact_asr_ohm_m2`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.contactResistanceOhmM2
         ),
         porosity: parseCsvQuantityCell(
           getCell(row, 'porosity_1'),
@@ -2240,7 +2643,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.porosity_1`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.porosity
         ),
         tortuosity: parseCsvQuantityCell(
           getCell(row, 'tortuosity_1'),
@@ -2250,7 +2654,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.tortuosity_1`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.tortuosity
         ),
         volumetricSurfaceAreaM2PerM3: parseCsvQuantityCell(
           getCell(row, 'volumetric_area_m2_m3'),
@@ -2260,7 +2665,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.volumetric_area_m2_m3`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.volumetricSurfaceAreaM2PerM3
         ),
         effectiveSolidConductivitySPerM: parseCsvQuantityCell(
           getCell(row, 'effective_conductivity_S_m'),
@@ -2270,7 +2676,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1,
           `${rowLabel}.effective_conductivity_S_m`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.effectiveSolidConductivitySPerM
         ),
         referenceThicknessM: parseCsvQuantityCell(
           getCell(row, 'reference_thickness_mm'),
@@ -2280,7 +2687,8 @@ export function importCustomAnodesCsv(
           rawSource,
           1e-3,
           `${rowLabel}.reference_thickness_mm`,
-          rowErrors
+          rowErrors,
+          qtyMetaMap?.referenceThicknessM
         ),
         thicknessMode: rawThickMode,
         thicknessBasis: rawThickBasis,
@@ -2309,6 +2717,13 @@ export function importCustomAnodesCsv(
           `${rowLabel}.contact_angle_deg_info_only`,
           rowErrors
         ),
+        bulkDensityKgPerM3: parseOptionalFiniteNumber(
+          getCell(row, 'bulk_density_kg_m3_info_only'),
+          `${rowLabel}.bulk_density_kg_m3_info_only`,
+          rowErrors
+        ),
+        measurementConditions: getCell(row, 'measurement_conditions_info_only').trim() || undefined,
+        sourceCitationOrLink: getCell(row, 'source_citation_info_only').trim() || undefined,
         labNotes: getCell(row, 'notes_info_only').trim() || undefined,
       },
     };
@@ -2334,10 +2749,11 @@ export function importCustomAnodesCsv(
         skippedDuplicates += 1;
         continue;
       }
-      rev = createCustomAnodeRevision(latestExisting, draft);
+      rev = createCustomAnodeRevision(latestExisting, draft, { archived: archivedFlag });
     } else {
       rev = createCustomAnodeProfile(draft, {
         profileId: rawProfileId && isCustomAnodeId(rawProfileId) ? rawProfileId : undefined,
+        archived: archivedFlag,
       });
     }
 
@@ -2346,6 +2762,19 @@ export function importCustomAnodesCsv(
       errors.push(...check.errors.map((e) => `${rowLabel}: ${e}`));
       continue;
     }
+
+    const prevHashForProfile = seenProfileIdsInCsv.get(rev.profileId);
+    if (prevHashForProfile !== undefined) {
+      if (prevHashForProfile === rev.contentHash) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      errors.push(
+        `${rowLabel}: duplicate profile_id "${rev.profileId}" with conflicting parameters in CSV file`
+      );
+      continue;
+    }
+    seenProfileIdsInCsv.set(rev.profileId, rev.contentHash);
 
     const l2Check = validateCustomAnodeProfile(rev, { fidelity: 'L2', verifyContentHash: false });
     if (l2Check.missingUnknownParams.length > 0) {
@@ -2359,8 +2788,8 @@ export function importCustomAnodesCsv(
 
   return {
     ok: errors.length === 0,
-    imported,
-    skippedDuplicates,
+    imported: errors.length === 0 ? imported : [],
+    skippedDuplicates: errors.length === 0 ? skippedDuplicates : 0,
     errors,
     warnings,
   };

@@ -55,14 +55,22 @@ import {
   type MatchedMaterialCompareResult,
   type ModelFidelity,
   type SavedRun,
+  type SimulationConfig,
+  type SimulationSnapshot,
   SUBSTRATE_TYPES,
 } from '../../simulation/types.ts';
+import { serializeSimulationJson } from '../../simulation/serialization.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
+import {
+  buildL2AnodeOverpotentialJsonPayload,
+  formatL2AnodeOverpotentialCsv,
+} from '../shared/exportUtils.ts';
 import { CorpusRangeHint } from './CorpusRangeHint.tsx';
 import { CUSTOM_MATERIALS_I18N } from './customMaterialsI18n.ts';
 import type { MatchedOverlayAxis } from './MatchedMaterialOverlayCard.tsx';
 import { ProvenanceDrawer } from './ProvenanceDrawer.tsx';
+import { downloadBlobSafe } from './researchI18n.ts';
 import { SeparatorSelector } from './SeparatorSelector.tsx';
 import {
   INITIAL_VALIDATION_SESSION_STATE,
@@ -160,6 +168,199 @@ function removeResearchOverride(
     (ov) => resolveCanonicalOverridePath(ov.parameterPath) !== path
   );
   return next.length > 0 ? next : undefined;
+}
+
+export interface L2AnodeOverpotentialCardProps {
+  readonly snapshot: SimulationSnapshot;
+  readonly config: SimulationConfig;
+  readonly t: TranslationDictionary;
+  readonly locale: Locale;
+}
+
+/**
+ * Displays the exact `#57` 4-mechanism Joule-power-weighted decomposition of the L2
+ * composite porous-anode overpotential (`anodeTotalOverpotentialV` = BV activation +
+ * solid-matrix drop Δφ_s + pore ionic drop Δφ_l + pore concentration loss) with
+ * accessible tabular data and reproducible SI CSV/JSON export.
+ */
+export function L2AnodeOverpotentialCard({
+  snapshot,
+  config,
+  t,
+  locale,
+}: L2AnodeOverpotentialCardProps) {
+  if (config.fidelity !== 'L2' || !snapshot.l2Profile) return null;
+  const lb = snapshot.outputs.lossBreakdown;
+  const ll = t.research.lossLabels;
+  const totalAnodeV = lb.anodeTotalOverpotentialV;
+  const denomAnode = Math.max(1e-9, totalAnodeV);
+  const denomEmf = Math.max(1e-6, lb.reversibleVoltageV);
+  const items = [
+    {
+      key: 'anodeBvActivationLossV',
+      label: ll.anodeBvActivation,
+      valueV: lb.anodeBvActivationLossV,
+      color: '#f59e0b',
+    },
+    {
+      key: 'anodePorousMatrixOhmicLossV',
+      label: ll.anodePorousMatrixOhmic,
+      valueV: lb.anodePorousMatrixOhmicLossV,
+      color: '#dc2626',
+    },
+    {
+      key: 'anodePorousIonicLossV',
+      label: ll.anodePorousIonic,
+      valueV: lb.anodePorousIonicLossV,
+      color: '#2563eb',
+    },
+    {
+      key: 'anodePoreConcentrationLossV',
+      label: ll.anodePoreConcentration,
+      valueV: lb.anodePoreConcentrationLossV,
+      color: '#7c3aed',
+    },
+  ] as const;
+  const sum4V = items.reduce((acc, item) => acc + item.valueV, 0);
+  const closureResidualMv = Math.abs(totalAnodeV - sum4V) * 1000;
+
+  return (
+    <section className="card" data-testid="l2-anode-overpotential-card">
+      <div className="row-between">
+        <h3>{ll.l2AnodeDecompositionTitle}</h3>
+        <span className="prov-chip" data-testid="l2-anode-total-overpotential">
+          η<sub>an,tot</sub> = {formatFixedLocale(totalAnodeV * 1000, 1, locale)}{' '}
+          {t.units.millivolts}
+        </span>
+      </div>
+      <p className="catalog-note" style={{ margin: '2px 0 8px' }}>
+        {ll.l2AnodeDecompositionNote}
+      </p>
+
+      <div className="loss-breakdown">
+        <div
+          className="stacked-bar"
+          role="group"
+          aria-label={ll.l2AnodeDecompositionTitle}
+        >
+          {items.map((item) => {
+            const pct = totalAnodeV > 1e-9 ? Math.max(0, (item.valueV / denomAnode) * 100) : 0;
+            if (pct < 0.4) return null;
+            return (
+              <span
+                key={item.key}
+                className="stacked-segment"
+                style={{ width: `${pct}%`, background: item.color }}
+                title={`${item.label}: ${formatFixedLocale(item.valueV * 1000, 2, locale)} ${t.units.millivolts} (${formatFixedLocale(pct, 1, locale)}%)`}
+              />
+            );
+          })}
+        </div>
+
+        <div className="loss-grid">
+          {items.map((item) => {
+            const shareAnodePct =
+              totalAnodeV > 1e-9 ? (item.valueV / denomAnode) * 100 : 0;
+            return (
+              <div
+                key={item.key}
+                className="loss-row"
+                data-testid={`l2-anode-loss-${item.key}`}
+              >
+                <span className="legend-item">
+                  <i className="dot" style={{ background: item.color }} />
+                  {item.label}
+                </span>
+                <strong>
+                  {formatFixedLocale(item.valueV * 1000, 2, locale)} {t.units.millivolts} (
+                  {formatFixedLocale(shareAnodePct, 1, locale)}%)
+                </strong>
+              </div>
+            );
+          })}
+        </div>
+
+        <table className="compare-table" style={{ marginTop: 6 }}>
+          <thead>
+            <tr>
+              <th scope="col">{ll.l2AnodeDecompositionTitle}</th>
+              <th scope="col">{t.units.millivolts}</th>
+              <th scope="col">{ll.l2AnodeShareOfAnodeCol}</th>
+              <th scope="col">% E_emf</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <tr key={item.key}>
+                <td>{item.label}</td>
+                <td>{formatFixedLocale(item.valueV * 1000, 2, locale)}</td>
+                <td>
+                  {formatFixedLocale(
+                    totalAnodeV > 1e-9 ? (item.valueV / denomAnode) * 100 : 0,
+                    1,
+                    locale
+                  )}
+                  %
+                </td>
+                <td>{formatFixedLocale((item.valueV / denomEmf) * 100, 1, locale)}%</td>
+              </tr>
+            ))}
+            <tr>
+              <td>
+                <strong>{ll.anodeTotalOverpotential}</strong>
+              </td>
+              <td>
+                <strong>{formatFixedLocale(totalAnodeV * 1000, 2, locale)}</strong>
+              </td>
+              <td>
+                <strong>{totalAnodeV > 1e-9 ? formatFixedLocale(100, 1, locale) : formatFixedLocale(0, 1, locale)}%</strong>
+              </td>
+              <td>
+                <strong>{formatFixedLocale((totalAnodeV / denomEmf) * 100, 1, locale)}%</strong>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div className="row-between" style={{ marginTop: 6, flexWrap: 'wrap', gap: 6 }}>
+          <small className="catalog-note" style={{ margin: 0 }}>
+            {ll.l2AnodeClosureResidual}: {formatExponentialLocale(closureResidualMv, 1, locale)}{' '}
+            {t.units.millivolts}
+          </small>
+          <div className="custom-mat-io-row">
+            <button
+              type="button"
+              className="btn-small"
+              data-testid="export-l2-anode-losses-csv"
+              onClick={() =>
+                downloadBlobSafe(
+                  `mfc-lab-${config.topology}-l2-anode-overpotential.csv`,
+                  formatL2AnodeOverpotentialCsv(snapshot, config),
+                  'text/csv'
+                )
+              }
+            >
+              {ll.l2AnodeExportCsv}
+            </button>
+            <button
+              type="button"
+              className="btn-small"
+              data-testid="export-l2-anode-losses-json"
+              onClick={() =>
+                downloadBlobSafe(
+                  `mfc-lab-${config.topology}-l2-anode-overpotential.json`,
+                  serializeSimulationJson(buildL2AnodeOverpotentialJsonPayload(snapshot, config), 2),
+                  'application/json'
+                )
+              }
+            >
+              {ll.l2AnodeExportJson}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 export function ResearchPanel({
@@ -2046,11 +2247,6 @@ export function ResearchPanel({
                     quantity: microbe.activityMultiplier,
                   },
                   {
-                    key: 'ceBonus',
-                    label: t.research.provenanceInspector.fields.l1CeFactor,
-                    quantity: microbe.ceBonus,
-                  },
-                  {
                     key: 'maxSpecificGrowthRatePerS',
                     label: t.research.provenanceInspector.fields.muMax,
                     quantity: microbe.maxSpecificGrowthRatePerS,
@@ -2704,29 +2900,37 @@ export function ResearchPanel({
       )}
 
       {activeTab === 'analyze' && (
-        <Suspense
-          fallback={
-            <div className="research-tab-loading" role="status">
-              {t.research.loadingTabLabel}
-            </div>
-          }
-        >
-          <LazyResearchAnalyzeTab
-            sim={sim}
+        <>
+          <L2AnodeOverpotentialCard
+            snapshot={snapshot}
+            config={config}
             t={t}
             locale={locale}
-            refScale={refScale}
-            onRefScaleChange={setRefScale}
-            compareAxis={compareAxis}
-            compareMaterialId={compareMaterialId}
-            activeMatchedCompare={activeMatchedCompare}
-            matchedCompareLoading={matchedCompareLoading}
-            matchedCompareError={matchedCompareError}
-            onCompareAxisChange={handleCompareAxisChange}
-            onCompareMaterialChange={handleCompareMaterialChange}
-            onScrollToExperiment={onScrollToExperiment}
           />
-        </Suspense>
+          <Suspense
+            fallback={
+              <div className="research-tab-loading" role="status">
+                {t.research.loadingTabLabel}
+              </div>
+            }
+          >
+            <LazyResearchAnalyzeTab
+              sim={sim}
+              t={t}
+              locale={locale}
+              refScale={refScale}
+              onRefScaleChange={setRefScale}
+              compareAxis={compareAxis}
+              compareMaterialId={compareMaterialId}
+              activeMatchedCompare={activeMatchedCompare}
+              matchedCompareLoading={matchedCompareLoading}
+              matchedCompareError={matchedCompareError}
+              onCompareAxisChange={handleCompareAxisChange}
+              onCompareMaterialChange={handleCompareMaterialChange}
+              onScrollToExperiment={onScrollToExperiment}
+            />
+          </Suspense>
+        </>
       )}
 
       {activeTab === 'validate' && (
