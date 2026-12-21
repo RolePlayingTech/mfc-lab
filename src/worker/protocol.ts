@@ -139,6 +139,11 @@ export type WorkerCommand =
   | {
       type: 'expSetDuration';
       durationDays: ExperimentDurationDays;
+      /**
+       * Policy when shortening duration below logged intervention timestamps (`ev.timeS > maxTimeS`).
+       * Defaults to `'reject'` so logged interventions are never silently dropped or left invalid.
+       */
+      futureInterventionsPolicy?: 'reject' | 'prune_future_interventions';
       requestId?: number;
     }
   | {
@@ -186,6 +191,7 @@ export type WorkerCommand =
   | {
       type: 'runExperimentalCalibration';
       dataset: ObservationDataset;
+      baseConfig?: SimulationConfig;
       tier: CalibrationTier;
       splitStrategy: SplitStrategy;
       autoDropJLimO2?: boolean;

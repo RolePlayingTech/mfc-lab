@@ -1,8 +1,11 @@
 import { createElement } from 'react';
 import ReactReconciler from 'react-reconciler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateSyntheticPolarizationFixture } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
+import { runBoundedCalibration } from '../../src/simulation/calibration.ts';
 import { cloneConfig } from '../../src/simulation/engine.ts';
+import { parseObservationCsv } from '../../src/simulation/experimentalData.ts';
 import {
   buildProtocolManifest,
   replayProtocolDeterministic,
@@ -1096,6 +1099,301 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
       expect(hook.current().workerHealth).toBe('healthy');
       expect(hook.current().referenceStatus).toBe('ready');
       expect(hook.current().canSaveReference).toBe(true);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it('Issue #54: stages expLoadProtocolManifest ACK before expSeek, never marks healthy prematurely, preserves experiment on failed restore, and survives repeated restart/failure', async () => {
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      const w1 = spawnedSimWorkers[0];
+      await w1.ready();
+      w1.drainAll(hook.act);
+
+      // Build Day 6 experiment with Day 3 intervention (150 -> 360 Ω), then diverge Band 1 to 480 Ω
+      hook.act(() => {
+        hook.current().expSeek(3 * 86400);
+      });
+      w1.drainAll(hook.act);
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 360 });
+        hook.current().expApplyIntervention('Day 3 load step');
+      });
+      w1.drainAll(hook.act);
+      hook.act(() => {
+        hook.current().expSeek(6 * 86400);
+      });
+      w1.drainAll(hook.act);
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 480 });
+      });
+      w1.drainAll(hook.act);
+
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+      expect(hook.current().experiment.initialConfig.externalResistanceOhm).toBe(150);
+
+      // Fatal crash on w1
+      w1.emitFatalError('Simulated worker OOM', hook.act);
+      expect(hook.current().workerHealth).toBe('fatal');
+
+      // --- Restart #1: expLoadProtocolManifest FAILS ---
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      const w2 = spawnedSimWorkers[1];
+      await w2.ready();
+
+      // Verify staging: ONLY init and expLoadProtocolManifest are queued; expSeek is NOT queued yet!
+      expect(w2.queue.map((c) => c.type)).toEqual(['init', 'expLoadProtocolManifest']);
+      expect(hook.current().workerHealth).toBe('degraded');
+
+      // Step 1: process `init` only -> referenceResult arrives, BUT workerHealth MUST NOT flip to 'healthy' before load ACK!
+      w2.stepOne(hook.act);
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().workerHealth).toBe('degraded');
+      expect(hook.current().canSaveReference).toBe(false);
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(w2.queue.map((c) => c.type)).toEqual(['expLoadProtocolManifest']);
+
+      // Fail `expLoadProtocolManifest` on w2 -> expSeek MUST NEVER be sent!
+      w2.failNextMatchingCmd = {
+        predicate: (cmd) => cmd.type === 'expLoadProtocolManifest',
+        message: 'Backup manifest rejected by worker',
+      };
+      w2.stepOne(hook.act);
+
+      expect(w2.queue).toEqual([]); // expSeek was NEVER dispatched!
+      expect(hook.current().workerHealth).toBe('degraded');
+      expect(hook.current().canSaveReference).toBe(false);
+      expect(hook.current().error).toContain('Experiment recovery failed');
+      expect(hook.current().error).toContain('Backup manifest rejected by worker');
+      // Preserved experiment MUST be 100% intact (NOT overwritten with 0-event liveConfig 480 Ω!)
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+      expect(hook.current().experiment.initialConfig.externalResistanceOhm).toBe(150);
+
+      // Stray Band 2 seek/step, stray snapshot, or Band 1 edit MUST NOT overwrite experimentRef or clear recovery error!
+      hook.act(() => {
+        hook.current().expSeek(2 * 86400);
+        hook.current().updateLiveConfig({ externalResistanceOhm: 510 });
+      });
+      w2.drainAll(hook.act);
+      w2.injectLateMessage(
+        {
+          type: 'experimentSnapshot',
+          experiment: {
+            ...hook.current().experiment,
+            events: [],
+            config: { ...cloneConfig(AIR_CATHODE_MFC_PRESET), externalResistanceOhm: 510 },
+            generation: 999,
+          },
+          requestId: 999,
+        },
+        hook.act
+      );
+      expect(hook.current().workerHealth).toBe('degraded');
+      expect(hook.current().error).toContain('Experiment recovery failed');
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+      expect(hook.current().experiment.initialConfig.externalResistanceOhm).toBe(150);
+
+      // --- Restart #2: expLoadProtocolManifest SUCCEEDS, then stage-2 expSeek FAILS ---
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      const w3 = spawnedSimWorkers[2];
+      await w3.ready();
+      expect(w3.queue.map((c) => c.type)).toEqual(['init', 'expLoadProtocolManifest']);
+
+      w3.stepOne(hook.act); // init
+      expect(hook.current().workerHealth).toBe('degraded');
+      w3.stepOne(hook.act); // expLoadProtocolManifest ACK -> NOW expSeek is queued!
+      expect(w3.queue.map((c) => c.type)).toEqual(['expSeek']);
+      expect(hook.current().workerHealth).toBe('degraded');
+      // Preserved experiment still at Day 6 (never flashes t=0 between load and seek!)
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+
+      w3.failNextMatchingCmd = {
+        predicate: (cmd) => cmd.type === 'expSeek',
+        message: 'Transient seek failure',
+      };
+      w3.stepOne(hook.act);
+      expect(hook.current().workerHealth).toBe('degraded');
+      expect(hook.current().error).toContain('expSeek failed');
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+
+      // --- Restart #3: full staged recovery succeeds deterministically ---
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      const w4 = spawnedSimWorkers[3];
+      await w4.ready();
+      expect(w4.queue.map((c) => c.type)).toEqual(['init', 'expLoadProtocolManifest']);
+
+      w4.stepOne(hook.act); // init
+      expect(hook.current().workerHealth).toBe('degraded');
+      w4.stepOne(hook.act); // expLoadProtocolManifest ACK -> queues expSeek
+      expect(w4.queue.map((c) => c.type)).toEqual(['expSeek']);
+      expect(hook.current().workerHealth).toBe('degraded');
+      w4.stepOne(hook.act); // expSeek ACK -> validated restore complete!
+
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().canSaveReference).toBe(true);
+      expect(hook.current().error).toBeNull();
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(510);
+      expect(hook.current().experiment.snapshot.state.timeS).toBeCloseTo(6 * 86400, 6);
+      expect(hook.current().experiment.events.length).toBe(1);
+      expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
+      expect(hook.current().experiment.initialConfig.externalResistanceOhm).toBe(150);
+    } finally {
+      hook.unmount();
+    }
+  });
+});
+
+describe('Issue #52 — useSimulationWorker immutable calibration baseConfig dispatch & unexpected cancel settlement', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('forwards exact frozen baseConfig (immune to liveConfig drift), settles on unexpected cancelled reply, and ignores superseded job replies', async () => {
+    const simWorkers: DelayedSimWorker[] = [];
+    const calWorkers: MockComputeWorkerInstance[] = [];
+
+    class RoutingMockWorker {
+      constructor(url: URL | string) {
+        const href = String(url);
+        if (href.includes('compute.worker')) {
+          const cw = new MockComputeWorkerInstance();
+          calWorkers.push(cw);
+          return cw;
+        }
+        const sw = new DelayedSimWorker();
+        simWorkers.push(sw);
+        return sw;
+      }
+    }
+    vi.stubGlobal('Worker', RoutingMockWorker);
+
+    const fixture = generateSyntheticPolarizationFixture({
+      seed: 20261260,
+      noiseMv: 2.5,
+      includeSecondSpacingCondition: false,
+    });
+    const ds = parseObservationCsv(fixture.csvText, fixture.mapping, fixture.metadata);
+    const frozenBase = { ...cloneConfig(fixture.baseConfig), ph: 6.6 };
+
+    const hook = mountHook(() => useSimulationWorker(fixture.baseConfig));
+    try {
+      await simWorkers[0].ready();
+      simWorkers[0].drainAll(hook.act);
+
+      // Mutate liveConfig to pH 7.4 right before dispatching calibration with frozen baseConfig pH 6.6
+      hook.act(() => {
+        hook.current().updateLiveConfig({ ph: 7.4 });
+      });
+
+      const errors1: string[] = [];
+      const results1: unknown[] = [];
+      let job1Id = 0;
+      hook.act(() => {
+        job1Id = hook.current().runExperimentalCalibration(
+          {
+            dataset: ds,
+            baseConfig: frozenBase,
+            tier: 'tier_1a_whole_cell',
+            splitStrategy: 'alternating_loads',
+          },
+          (report) => results1.push(report),
+          (msg) => errors1.push(msg)
+        );
+      });
+
+      expect(calWorkers.length).toBe(1);
+      const sentCmd1 = calWorkers[0].sent[0];
+      expect(sentCmd1.type).toBe('runExperimentalCalibration');
+      if (sentCmd1.type === 'runExperimentalCalibration') {
+        // Worker MUST receive frozen baseConfig (pH 6.6), NEVER drifted liveConfig (pH 7.4)!
+        expect(sentCmd1.baseConfig.ph).toBeCloseTo(6.6, 8);
+      }
+
+      // Unexpected worker-side 'cancelled' reply on active job MUST notify onError so UI settles cleanly!
+      hook.act(() => {
+        calWorkers[0].onmessage?.({
+          data: { type: 'cancelled', jobId: job1Id },
+        } as MessageEvent<ComputeWorkerMessage>);
+      });
+      expect(errors1.length).toBe(1);
+      expect(errors1[0]).toMatch(/cancelled/i);
+      expect(results1.length).toBe(0);
+      expect(calWorkers[0].terminated).toBe(true);
+
+      // Superseded older job replies MUST be ignored cleanly when a newer calibration job is active
+      const errors2: string[] = [];
+      const results2: unknown[] = [];
+      let job2Id = 0;
+      let job3Id = 0;
+      const errors3: string[] = [];
+      const results3: unknown[] = [];
+
+      hook.act(() => {
+        job2Id = hook.current().runExperimentalCalibration(
+          {
+            dataset: ds,
+            baseConfig: frozenBase,
+            tier: 'tier_1a_whole_cell',
+            splitStrategy: 'alternating_loads',
+          },
+          (r) => results2.push(r),
+          (m) => errors2.push(m)
+        );
+        job3Id = hook.current().runExperimentalCalibration(
+          {
+            dataset: ds,
+            baseConfig: frozenBase,
+            tier: 'tier_1a_whole_cell',
+            splitStrategy: 'alternating_loads',
+          },
+          (r) => results3.push(r),
+          (m) => errors3.push(m)
+        );
+      });
+
+      expect(calWorkers.length).toBe(3);
+      expect(calWorkers[1].terminated).toBe(true);
+
+      // Late cancelled/error messages from superseded job2 on old or new worker must be ignored
+      hook.act(() => {
+        calWorkers[1].onmessage?.({
+          data: { type: 'cancelled', jobId: job2Id },
+        } as MessageEvent<ComputeWorkerMessage>);
+        calWorkers[2].onmessage?.({
+          data: { type: 'cancelled', jobId: job2Id },
+        } as MessageEvent<ComputeWorkerMessage>);
+      });
+      expect(errors2).toEqual([]);
+      expect(errors3).toEqual([]);
+      expect(calWorkers[2].terminated).toBe(false);
+
+      // Job 3 resolves cleanly
+      const validReport = runBoundedCalibration(ds, frozenBase, {
+        tier: 'tier_1a_whole_cell',
+        splitStrategy: 'alternating_loads',
+      });
+      hook.act(() => {
+        calWorkers[2].onmessage?.({
+          data: { type: 'calibrationResult', jobId: job3Id, report: validReport },
+        } as MessageEvent<ComputeWorkerMessage>);
+      });
+      expect(results3.length).toBe(1);
+      expect(errors3).toEqual([]);
     } finally {
       hook.unmount();
     }

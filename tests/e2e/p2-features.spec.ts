@@ -290,4 +290,79 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
     }
     expect(errors).toEqual([]);
   });
+
+  test('Issue #54: shortening 30d -> 7d past Day 8 intervention requires confirmation, prunes cleanly, and round-trips valid manifest', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await forceNoWebGL(page);
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+
+    // 1. Seek Band 2 to Day 8 (30d default), change R to 360 Ω, log intervention at Day 8
+    const seekSlider = page.getByTestId('exp-seek-slider');
+    await seekSlider.fill('8');
+    await expect(page.getByTestId('exp-clock')).toContainText('8d', { timeout: 10_000 });
+
+    const rSlider = page.getByLabel('External load resistance');
+    await rSlider.fill('360');
+    await expect(page.getByTestId('config-drift-banner')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('drift-apply-intervention').click();
+    await expect(page.getByTestId('exp-events-list')).toContainText('E1', { timeout: 10_000 });
+
+    // 2. Click 7d duration -> confirmation banner MUST appear; canceling preserves 30d & E1 intact
+    await page.locator('#dynamic-experiment button[data-duration="7"]').click();
+    await expect(page.getByTestId('exp-duration-shorten-confirm')).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('exp-duration-cancel-prune').click();
+    await expect(page.getByTestId('exp-duration-shorten-confirm')).toHaveCount(0);
+    await expect(page.getByTestId('exp-events-list')).toContainText('E1');
+    await expect(page.getByTestId('exp-clock')).toContainText('/ 30');
+
+    // 3. Click 7d again and confirm pruning -> shortens to 7d, prunes Day 8 E1, replays to Day 7 at initial 150 Ω
+    await page.locator('#dynamic-experiment button[data-duration="7"]').click();
+    await expect(page.getByTestId('exp-duration-shorten-confirm')).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('exp-duration-confirm-prune').click();
+    await expect(page.getByTestId('exp-clock')).toContainText('7d 0.0h', { timeout: 10_000 });
+    await expect(page.getByTestId('exp-events-list')).toHaveCount(0, { timeout: 10_000 });
+
+    // 4. Export v0.8 Protocol JSON -> verify durationDays=7, interventions=[], initialConfig=150 Ω, finalConfig=150 Ω
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('exp-export-protocol-v08').click(),
+    ]);
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+    const manifestText = Buffer.concat(chunks).toString('utf8');
+    const manifest = JSON.parse(manifestText) as {
+      schemaVersion: string;
+      durationDays: number;
+      initialConfig: { externalResistanceOhm: number };
+      finalConfig: { externalResistanceOhm: number };
+      interventions: unknown[];
+    };
+    expect(manifest.schemaVersion).toBe('0.8.0');
+    expect(manifest.durationDays).toBe(7);
+    expect(manifest.interventions).toEqual([]);
+    expect(manifest.initialConfig.externalResistanceOhm).toBe(150);
+    expect(manifest.finalConfig.externalResistanceOhm).toBe(150);
+
+    // 5. Re-import exported manifest cleanly into Band 2 -> zero validation errors
+    const importInput = page.getByTestId('exp-import-protocol-input');
+    await importInput.setInputFiles({
+      name: 'shortened-7d-protocol.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(manifestText, 'utf8'),
+    });
+    await expect(page.getByTestId('protocol-import-summary')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('protocol-import-error')).toHaveCount(0);
+    await page.getByTestId('protocol-import-load-band2').click();
+    await expect(page.getByTestId('protocol-import-notice')).toBeVisible({ timeout: 10_000 });
+    expect(errors).toEqual([]);
+  });
 });
