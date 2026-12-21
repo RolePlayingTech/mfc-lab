@@ -533,12 +533,14 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
+  max-width: 100%;
   gap: 6px;
 }
 
 .docs-permalink-fallback {
-  min-width: 180px;
-  max-width: 280px;
+  min-width: 0;
+  width: min(240px, 100%);
+  max-width: 100%;
   min-height: 28px;
   padding: 2px 8px;
   border-radius: 6px;
@@ -1091,7 +1093,9 @@
   .docs-topbar,
   .docs-toc,
   .docs-filter-bar,
+  .docs-filter-cleared-notice,
   .docs-anchor-btn,
+  .docs-permalink-fallback,
   .docs-subnav-pills,
   .docs-skip-link {
     display: none !important;

@@ -842,9 +842,29 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
       topologyFilter: 'all',
     });
     expect(l0Hit.catalogShown).toBe(0);
+    expect(l0Hit.filteredGlossary).toHaveLength(0);
+    expect(l0Hit.filteredBibliography).toHaveLength(0);
+    expect(l0Hit.filteredDefects).toHaveLength(0);
     expect(l0Hit.filteredEquations.some((e) => e.id === 'eq-l0-circuit')).toBe(true);
     expect(l0Hit.totalShown).toBeGreaterThan(0);
 
+    // Impossible facet combination with empty search MUST yield totalShown === 0 (never masked by glossary/bibliography)
+    const impossibleFacetHit = filterDocsIndex({
+      searchQuery: '',
+      provFilter: 'unknown',
+      verifFilter: 'all',
+      fidelityFilter: 'L0',
+      topologyFilter: 'all',
+    });
+    expect(impossibleFacetHit.filteredEntries).toHaveLength(0);
+    expect(impossibleFacetHit.filteredEquations).toHaveLength(0);
+    expect(impossibleFacetHit.catalogShown).toBe(0);
+    expect(impossibleFacetHit.filteredGlossary).toHaveLength(0);
+    expect(impossibleFacetHit.filteredBibliography).toHaveLength(0);
+    expect(impossibleFacetHit.filteredDefects).toHaveLength(0);
+    expect(impossibleFacetHit.totalShown).toBe(0);
+
+    // Verification facet stays consistent with empty AND non-empty queries
     const unverifiedHit = filterDocsIndex({
       searchQuery: '',
       provFilter: 'all',
@@ -854,6 +874,19 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     });
     expect(unverifiedHit.catalogResult.anodes.some((a) => a.id === 'pedot-pss')).toBe(true);
     expect(unverifiedHit.filteredBibliography.some((b) => b.id === 'zhao2017_unverified')).toBe(true);
+    expect(unverifiedHit.filteredGlossary).toHaveLength(0);
+    expect(unverifiedHit.filteredDefects).toHaveLength(0);
+
+    const openDefectsHit = filterDocsIndex({
+      searchQuery: '',
+      provFilter: 'all',
+      verifFilter: 'known_implementation_defect',
+      fidelityFilter: 'all',
+      topologyFilter: 'all',
+    });
+    expect(openDefectsHit.filteredDefects.every((d) => d.resolutionState === 'open')).toBe(true);
+    expect(openDefectsHit.filteredDefects.length).toBeGreaterThan(0);
+    expect(openDefectsHit.filteredGlossary).toHaveLength(0);
 
     // Canonical locale-aware permalink builder
     expect(

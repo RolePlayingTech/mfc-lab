@@ -191,15 +191,17 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
     expect(new URL(page.url()).pathname).toBe('/docs/');
 
-    // 2. Non-trailing-slash /docs loads Docs cleanly
+    // 2. Non-trailing-slash /docs loads Docs cleanly and normalizes URL to /docs/
     await page.goto('/docs', { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
+    await expect(page).toHaveURL(/\/docs\/(?:\?|#|$)/);
     expect(new URL(page.url()).pathname).toBe('/docs/');
 
     // 3. Legacy /?mode=docs&lang=pl#eq-l2-fvm normalizes cleanly to /docs/?lang=pl#eq-l2-fvm
     await page.goto('/?mode=docs&lang=pl#eq-l2-fvm', { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('scientific-docs-page')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('scientific-docs-page')).toHaveAttribute('data-locale', 'pl');
+    await expect(page).toHaveURL(/\/docs\/(?:\?|#|$)/);
     const normalizedUrl = new URL(page.url());
     expect(normalizedUrl.pathname).toBe('/docs/');
     expect(normalizedUrl.searchParams.get('mode')).toBeNull();

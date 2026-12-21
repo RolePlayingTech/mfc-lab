@@ -260,21 +260,17 @@ export function filterDocsIndex(criteria: DocsCatalogFilterCriteria) {
     }).map((bm) => bm.id)
   );
 
-  const hasNonQueryFacet =
-    provFilter !== 'all' ||
-    verifFilter !== 'all' ||
-    fidelityFilter !== 'all' ||
-    topologyFilter !== 'all';
+  const hasNonVerifFacet =
+    provFilter !== 'all' || fidelityFilter !== 'all' || topologyFilter !== 'all';
+  const hasAnyFacet = hasNonVerifFacet || verifFilter !== 'all';
 
   const filteredDefects = DOC_DEFECTS.filter((def) => {
+    if (hasNonVerifFacet) return false;
     if (verifFilter !== 'all') {
       const matchesDefectVerif =
         (def.resolutionState === 'open' && verifFilter === 'known_implementation_defect') ||
         (def.resolutionState === 'resolved' && verifFilter === 'source_verified');
       if (!matchesDefectVerif) return false;
-    }
-    if (provFilter !== 'all' || fidelityFilter !== 'all' || topologyFilter !== 'all') {
-      if (!query) return false;
     }
     if (!query) return true;
     return [
@@ -294,8 +290,7 @@ export function filterDocsIndex(criteria: DocsCatalogFilterCriteria) {
   });
 
   const filteredGlossary = DOC_GLOSSARY.filter((term) => {
-    if (hasNonQueryFacet && !query) return true;
-    if (hasNonQueryFacet) return false;
+    if (hasAnyFacet) return false;
     if (!query) return true;
     return [
       term.id,
@@ -311,11 +306,8 @@ export function filterDocsIndex(criteria: DocsCatalogFilterCriteria) {
   });
 
   const filteredBibliography = DOC_BIBLIOGRAPHY.filter((cit) => {
+    if (hasNonVerifFacet) return false;
     if (verifFilter !== 'all' && cit.verification !== verifFilter) return false;
-    if (provFilter !== 'all' || fidelityFilter !== 'all' || topologyFilter !== 'all') {
-      if (!query && verifFilter === 'all') return true;
-      if (provFilter !== 'all' || fidelityFilter !== 'all' || topologyFilter !== 'all') return false;
-    }
     if (!query) return true;
     return [
       cit.id,
