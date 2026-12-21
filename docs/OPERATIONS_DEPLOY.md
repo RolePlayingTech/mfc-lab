@@ -294,7 +294,7 @@ const browser = await chromium.launch({
 try {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
-  const consoleErrors = [], pageErrors = [], externalReqs = [];
+  const consoleErrors = [], pageErrors = [], externalReqs = [], allCsp = [];
   let workerStatus = null;
   await page.addInitScript(() => {
     window.__csp = [];
@@ -302,6 +302,14 @@ try {
       window.__csp.push({ directive: e.effectiveDirective, blockedURI: e.blockedURI })
     );
   });
+  const drainCsp = async (route) => {
+    const items = await page.evaluate(() => {
+      const cur = Array.isArray(window.__csp) ? window.__csp.slice() : [];
+      window.__csp = [];
+      return cur;
+    });
+    for (const item of items) allCsp.push({ route, ...item });
+  };
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
   page.on('pageerror', (e) => pageErrors.push(e.message));
   page.on('request', (r) => {
@@ -341,20 +349,24 @@ try {
   await page.waitForFunction(() => window.innerWidth === 390, { timeout: 5_000 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.ok(overflow <= 1, 'Horizontal overflow on 390x844: ' + overflow + 'px');
+  await drainCsp('/');
 
   // Direct /docs/ route & legacy /?mode=docs verification under strict CSP
   const docsRes = await page.goto(`${origin}/docs/`, { waitUntil: 'networkidle', timeout: 30_000 });
   assert.equal(docsRes?.status(), 200, 'Expected /docs/ HTTP 200');
-  await page.waitForSelector('main, article, h1', { timeout: 15_000 });
+  await page.waitForSelector('[data-testid="scientific-docs-page"]', { timeout: 15_000 });
+  assert.ok((await page.locator('#sec-overview').count()) > 0, 'Expected #sec-overview on /docs/');
   const docsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.ok(docsOverflow <= 1, 'Horizontal overflow on /docs/ 390x844: ' + docsOverflow + 'px');
+  await drainCsp('/docs/');
 
   const legacyDocsRes = await page.goto(`${origin}/?mode=docs`, { waitUntil: 'networkidle', timeout: 30_000 });
   assert.equal(legacyDocsRes?.status(), 200, 'Expected /?mode=docs HTTP 200');
-  await page.waitForSelector('main, article, h1', { timeout: 15_000 });
+  await page.waitForSelector('[data-testid="scientific-docs-page"]', { timeout: 15_000 });
+  assert.ok((await page.locator('#sec-overview').count()) > 0, 'Expected #sec-overview on /?mode=docs');
+  await drainCsp('/?mode=docs');
 
-  const csp = await page.evaluate(() => window.__csp ?? []);
-  assert.deepEqual(csp, [], 'CSP violations: ' + JSON.stringify(csp));
+  assert.deepEqual(allCsp, [], 'CSP violations: ' + JSON.stringify(allCsp));
   assert.deepEqual(externalReqs, [], 'External requests: ' + JSON.stringify(externalReqs));
   assert.deepEqual(consoleErrors, [], 'Console errors: ' + JSON.stringify(consoleErrors));
   assert.deepEqual(pageErrors, [], 'Page errors: ' + JSON.stringify(pageErrors));

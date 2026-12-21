@@ -252,6 +252,7 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
     const externalRequests = [];
     const consoleErrors = [];
     const pageErrors = [];
+    const allCspViolations = [];
     let workerStatus = null;
 
     await page.addInitScript(() => {
@@ -263,6 +264,17 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
         });
       });
     });
+
+    const drainCspViolations = async (routeLabel) => {
+      const batch = await page.evaluate(() => {
+        const items = Array.isArray(window.__cspViolations) ? window.__cspViolations.slice() : [];
+        window.__cspViolations = [];
+        return items;
+      });
+      for (const item of batch) {
+        allCspViolations.push({ route: routeLabel, ...item });
+      }
+    };
 
     context.on('request', (req) => {
       const u = req.url();
@@ -318,21 +330,35 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
     await page.waitForTimeout(200);
     assert.ok((await page.locator('.fallback-2d-svg').count()) > 0, '2D fallback did not render');
 
+    // Collect CSP violations on `/` BEFORE navigating away (addInitScript resets window.__cspViolations on goto)
+    await drainCspViolations('/');
+
     // Verify public /docs/ direct entry and legacy /?mode=docs under strict CSP when docs route is built
     if (hasDocsIndex) {
       const docsUrl = new URL('docs/', baseUrl).href;
       const docsRes = await page.goto(docsUrl, { waitUntil: 'networkidle', timeout: 30_000 });
       assert.equal(docsRes?.status(), 200, `Direct navigation to ${docsUrl} returned ${docsRes?.status()}`);
-      await page.waitForSelector('main, article, h1', { timeout: 25_000 });
+      await page.waitForSelector('[data-testid="scientific-docs-page"]', { timeout: 25_000 });
+      const docsHeading = (
+        await page.locator('[data-testid="scientific-docs-page"] h1').first().textContent()
+      )?.trim();
+      assert.ok(docsHeading && docsHeading.length > 0, 'Expected rendered heading on /docs/');
+      assert.ok((await page.locator('#sec-overview').count()) > 0, 'Expected #sec-overview section on /docs/');
+      await drainCspViolations('/docs/');
 
       const legacyDocsUrl = new URL('?mode=docs', baseUrl).href;
       const legacyRes = await page.goto(legacyDocsUrl, { waitUntil: 'networkidle', timeout: 30_000 });
       assert.equal(legacyRes?.status(), 200, `Legacy navigation to ${legacyDocsUrl} returned ${legacyRes?.status()}`);
-      await page.waitForSelector('main, article, h1', { timeout: 25_000 });
+      await page.waitForSelector('[data-testid="scientific-docs-page"]', { timeout: 25_000 });
+      const legacyHeading = (
+        await page.locator('[data-testid="scientific-docs-page"] h1').first().textContent()
+      )?.trim();
+      assert.ok(legacyHeading && legacyHeading.length > 0, 'Expected rendered heading on /?mode=docs');
+      assert.ok((await page.locator('#sec-overview').count()) > 0, 'Expected #sec-overview section on /?mode=docs');
+      await drainCspViolations('/?mode=docs');
     }
 
-    const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
-    assert.deepEqual(cspViolations, [], `Unexpected CSP violations: ${JSON.stringify(cspViolations)}`);
+    assert.deepEqual(allCspViolations, [], `Unexpected CSP violations: ${JSON.stringify(allCspViolations)}`);
     assert.deepEqual(externalRequests, [], `Unexpected external requests: ${JSON.stringify(externalRequests)}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${JSON.stringify(consoleErrors)}`);
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${JSON.stringify(pageErrors)}`);

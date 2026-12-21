@@ -1865,6 +1865,7 @@ export async function deployRelease(opts, deps = {}) {
       // Validate promoted release directory with the exact same known-good contract
       const promotedCheck = inspectKnownGoodReleaseDir(opts.serveRoot, releaseDir);
       if (!promotedCheck.ok) {
+        fs.rmSync(releaseDir, { recursive: true, force: true });
         throw new Error(`Promoted release failed integrity validation: ${promotedCheck.reason}`);
       }
     } catch (err) {
