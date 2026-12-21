@@ -1139,5 +1139,19 @@ describe('Issue #11 — Reproducible Protocol Manifests (v0.8), Event-Boundary I
     expect(htmlPl).toContain('data-duration="7" data-requires-prune-confirm="true"');
     expect(htmlPl).toContain('Dzień 8,0');
     expect(htmlPl).not.toContain('data-duration="14" data-requires-prune-confirm="true"');
+
+    // When workerHealth is 'degraded', duration buttons MUST be disabled so blocked clicks never emit a false shortened notice
+    const degradedHtml = renderToStaticMarkup(
+      createElement(DynamicExperimentSection, {
+        sim: { ...fakeSim, workerHealth: 'degraded' } as unknown as SimulationController,
+        t: dictionaries.en,
+        locale: 'en',
+        sceneSource: 'reference',
+        onSceneSourceChange: () => {},
+        savedRuns: [],
+        onSaveExperimentTrajectory: () => {},
+      })
+    );
+    expect(degradedHtml).toMatch(/disabled=""[^>]*data-duration="7"/);
   });
 });

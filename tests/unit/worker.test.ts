@@ -1229,7 +1229,7 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
       expect(hook.current().experiment.events.length).toBe(1);
       expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
 
-      // --- Restart #3: full staged recovery succeeds deterministically ---
+      // --- Restart #3: mid-recovery expReset / expLoadProtocolManifest MUST be blocked during awaiting_load_ack & awaiting_seek_ack ---
       hook.act(() => {
         hook.current().restartWorker();
       });
@@ -1237,11 +1237,38 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
       await w4.ready();
       expect(w4.queue.map((c) => c.type)).toEqual(['init', 'expLoadProtocolManifest']);
 
+      const dummyManifest = buildProtocolManifest({
+        kind: 'experiment_protocol',
+        initialConfig: AIR_CATHODE_MFC_PRESET,
+        finalConfig: AIR_CATHODE_MFC_PRESET,
+        initialCondition: 'fresh',
+        durationDays: 7,
+        interventions: [],
+        latestSnapshot: hook.current().experiment.snapshot,
+        history: hook.current().experiment.history,
+      });
+
       w4.stepOne(hook.act); // init
       expect(hook.current().workerHealth).toBe('degraded');
+      // Attempt expReset & expLoadProtocolManifest while in awaiting_load_ack -> MUST NOT queue!
+      hook.act(() => {
+        hook.current().expReset({ syncFromLive: false });
+        hook.current().expLoadProtocolManifest(dummyManifest);
+      });
+      expect(w4.queue.map((c) => c.type)).toEqual(['expLoadProtocolManifest']);
+      expect(hook.current().error).toContain('Experiment recovery is still in progress');
+
       w4.stepOne(hook.act); // expLoadProtocolManifest ACK -> queues expSeek
       expect(w4.queue.map((c) => c.type)).toEqual(['expSeek']);
       expect(hook.current().workerHealth).toBe('degraded');
+      // Attempt expReset & expLoadProtocolManifest while in awaiting_seek_ack -> MUST NOT queue!
+      hook.act(() => {
+        hook.current().expReset({ syncFromLive: false });
+        hook.current().expLoadProtocolManifest(dummyManifest);
+      });
+      expect(w4.queue.map((c) => c.type)).toEqual(['expSeek']);
+      expect(hook.current().error).toContain('Experiment recovery is still in progress');
+
       w4.stepOne(hook.act); // expSeek ACK -> validated restore complete!
 
       expect(hook.current().workerHealth).toBe('healthy');
@@ -1252,6 +1279,33 @@ describe('Issue #30 & #32 — useSimulationWorker barrier semantics, atomic pair
       expect(hook.current().experiment.events.length).toBe(1);
       expect(hook.current().experiment.config.externalResistanceOhm).toBe(360);
       expect(hook.current().experiment.initialConfig.externalResistanceOhm).toBe(150);
+
+      // --- Restart #4: failed-phase explicit expReset escape hatch MUST exit failed state cleanly ---
+      w4.emitFatalError('Crash before failed-phase escape test', hook.act);
+      hook.act(() => {
+        hook.current().restartWorker();
+      });
+      const w5 = spawnedSimWorkers[4];
+      await w5.ready();
+      w5.stepOne(hook.act); // init
+      w5.failNextMatchingCmd = {
+        predicate: (cmd) => cmd.type === 'expLoadProtocolManifest',
+        message: 'Unrecoverable backup mismatch',
+      };
+      w5.stepOne(hook.act); // fails load -> phase = 'failed'
+      expect(hook.current().workerHealth).toBe('degraded');
+      expect(hook.current().error).toContain('Experiment recovery failed');
+
+      // Explicit user expReset exits failed recovery cleanly and restores healthy status
+      hook.act(() => {
+        hook.current().expReset({ syncFromLive: false });
+      });
+      expect(w5.queue.map((c) => c.type)).toEqual(['expReset']);
+      w5.drainAll(hook.act);
+      expect(hook.current().workerHealth).toBe('healthy');
+      expect(hook.current().error).toBeNull();
+      expect(hook.current().experiment.snapshot.state.timeS).toBe(0);
+      expect(hook.current().experiment.events.length).toBe(0);
     } finally {
       hook.unmount();
     }

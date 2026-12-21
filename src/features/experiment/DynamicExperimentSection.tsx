@@ -314,6 +314,7 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
   const showDismissedDriftPill = configDiff.hasDiff && dismissedDriftSig === driftSignature;
   const canApplyInterventionNow = isExperimentActive && configDiff.canApplyAsIntervention;
   const isWorkerFatal = sim.workerHealth === 'fatal';
+  const isExperimentUnavailable = sim.workerHealth !== 'healthy';
 
   const anodeName =
     t.research.materialLabels.anodes[expCfg.anodeMaterialId]?.name ??
@@ -656,13 +657,14 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
                   type="button"
                   className={durationDays === days ? 'active' : ''}
                   aria-pressed={durationDays === days}
-                  disabled={isWorkerFatal}
+                  disabled={isExperimentUnavailable}
                   data-duration={days}
                   data-requires-prune-confirm={shortenImpact.requiresConfirmation ? 'true' : undefined}
                   title={
                     shortenImpact.requiresConfirmation ? pt.durationShortenTooltipHint : undefined
                   }
                   onClick={() => {
+                    if (isExperimentUnavailable) return;
                     if (days === durationDays) {
                       setPendingShortenDays(null);
                       return;
@@ -736,9 +738,10 @@ export const DynamicExperimentSection = memo(function DynamicExperimentSection({
             <button
               type="button"
               className="btn-primary"
-              disabled={isWorkerFatal}
+              disabled={isExperimentUnavailable}
               data-testid="exp-duration-confirm-prune"
               onClick={() => {
+                if (isExperimentUnavailable) return;
                 const targetDays = pendingShortenImpact.targetDurationDays;
                 const prunedCount = pendingShortenImpact.affectedInterventions.length;
                 setPendingShortenDays(null);

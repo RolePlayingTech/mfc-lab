@@ -971,14 +971,7 @@ export function ValidationCalibrationTab({
       const byName = a.revision.name.localeCompare(b.revision.name);
       return byName !== 0 ? byName : b.revision.revisionNumber - a.revision.revisionNumber;
     });
-  }, [
-    config.anodeMaterialId,
-    config.customAnodeProfile?.profileId,
-    config.customAnodeProfile?.revisionId,
-    config.customAnodeProfile?.contentHash,
-    datasetMaterialBinding?.profileId,
-    datasetMaterialBinding?.revisionId,
-  ]);
+  }, [config.customAnodeProfile]);
 
   const datasetMaterialCheck = useMemo(
     () => checkDatasetMaterialApplicability(config, datasetMaterialBinding),
@@ -2036,13 +2029,23 @@ export function ValidationCalibrationTab({
                           value={datasetMaterialBinding.sampleCode ?? ''}
                           onChange={(e) => {
                             const rawSample = e.target.value;
-                            const { sampleCode: _old, ...rest } = datasetMaterialBinding;
-                            updateMaterialBinding(
-                              Object.freeze({
-                                ...rest,
-                                ...(rawSample.trim().length > 0 ? { sampleCode: rawSample } : {}),
-                              })
-                            );
+                            const next: {
+                              profileId: string;
+                              revisionId: string;
+                              revisionNumber: number;
+                              contentHash: string;
+                              profileName: string;
+                              sampleCode?: string;
+                              batchId?: string;
+                              variantLabel?: string;
+                              boundAtUtc: string;
+                            } = { ...datasetMaterialBinding };
+                            if (rawSample.trim().length > 0) {
+                              next.sampleCode = rawSample;
+                            } else {
+                              delete next.sampleCode;
+                            }
+                            updateMaterialBinding(Object.freeze(next));
                           }}
                         />
                       </label>
@@ -2055,13 +2058,23 @@ export function ValidationCalibrationTab({
                           value={datasetMaterialBinding.batchId ?? ''}
                           onChange={(e) => {
                             const rawBatch = e.target.value;
-                            const { batchId: _old, ...rest } = datasetMaterialBinding;
-                            updateMaterialBinding(
-                              Object.freeze({
-                                ...rest,
-                                ...(rawBatch.trim().length > 0 ? { batchId: rawBatch } : {}),
-                              })
-                            );
+                            const next: {
+                              profileId: string;
+                              revisionId: string;
+                              revisionNumber: number;
+                              contentHash: string;
+                              profileName: string;
+                              sampleCode?: string;
+                              batchId?: string;
+                              variantLabel?: string;
+                              boundAtUtc: string;
+                            } = { ...datasetMaterialBinding };
+                            if (rawBatch.trim().length > 0) {
+                              next.batchId = rawBatch;
+                            } else {
+                              delete next.batchId;
+                            }
+                            updateMaterialBinding(Object.freeze(next));
                           }}
                         />
                       </label>
@@ -2092,7 +2105,8 @@ export function ValidationCalibrationTab({
                     <strong>
                       {datasetMaterialCheck.activeProfileName
                         ? `${datasetMaterialCheck.activeProfileName} (rev #${datasetMaterialCheck.activeRevisionNumber}, ${datasetMaterialCheck.activeContentHash?.slice(0, 8) ?? ''})`
-                        : datasetMaterialCheck.activeAnodeMaterialId}
+                        : (t.research.materialLabels.anodes[datasetMaterialCheck.activeAnodeMaterialId]?.name ??
+                          datasetMaterialCheck.activeAnodeMaterialId)}
                     </strong>
                     .
                   </div>
@@ -2789,22 +2803,63 @@ export function ValidationCalibrationTab({
                       : calibrationReport.splitStrategyUsed === 'holdout_condition'
                         ? tv.splitHoldoutCondLabel
                         : tv.splitAlternatingLabel}
-                    {(calibrationSourceSnapshot?.baseConfig.customAnodeProfile ||
-                      calibrationSourceSnapshot?.datasetMaterialBinding) && (
-                      <>
-                        {' · '}
-                        {vl.reportCustomMaterialLabel}:{' '}
-                        {calibrationSourceSnapshot.baseConfig.customAnodeProfile
-                          ? `${calibrationSourceSnapshot.baseConfig.customAnodeProfile.name} (rev #${calibrationSourceSnapshot.baseConfig.customAnodeProfile.revisionNumber})`
-                          : `${calibrationSourceSnapshot.datasetMaterialBinding!.profileName} (rev #${calibrationSourceSnapshot.datasetMaterialBinding!.revisionNumber})`}
-                        {calibrationSourceSnapshot.datasetMaterialBinding?.sampleCode
-                          ? ` [${calibrationSourceSnapshot.datasetMaterialBinding.sampleCode}]`
-                          : ''}
-                        {calibrationSourceSnapshot.datasetMaterialBinding?.batchId
-                          ? ` (${calibrationSourceSnapshot.datasetMaterialBinding.batchId})`
-                          : ''}
-                      </>
-                    )}
+                    {(() => {
+                      const snapCustom =
+                        calibrationSourceSnapshot?.baseConfig.customAnodeProfile ?? null;
+                      const snapBinding =
+                        calibrationSourceSnapshot?.datasetMaterialBinding ?? null;
+                      const snapAnodeId =
+                        calibrationSourceSnapshot?.baseConfig.anodeMaterialId ?? null;
+                      if (!snapCustom && !snapBinding) return null;
+
+                      const bindingMatchesCalibrated = Boolean(
+                        snapCustom &&
+                          snapBinding &&
+                          snapCustom.profileId === snapBinding.profileId &&
+                          snapCustom.revisionId === snapBinding.revisionId &&
+                          snapCustom.contentHash === snapBinding.contentHash
+                      );
+
+                      if (snapCustom && bindingMatchesCalibrated && snapBinding) {
+                        return (
+                          <>
+                            {' · '}
+                            {vl.reportCustomMaterialLabel}: {snapCustom.name} (rev #
+                            {snapCustom.revisionNumber})
+                            {snapBinding.sampleCode ? ` [${snapBinding.sampleCode}]` : ''}
+                            {snapBinding.batchId ? ` (${snapBinding.batchId})` : ''}
+                          </>
+                        );
+                      }
+
+                      const calibratedAnodeDisplay = snapCustom
+                        ? `${snapCustom.name} (rev #${snapCustom.revisionNumber})${
+                            snapCustom.sampleCode ? ` [${snapCustom.sampleCode}]` : ''
+                          }`
+                        : snapAnodeId
+                          ? (t.research.materialLabels.anodes[snapAnodeId]?.name ?? snapAnodeId)
+                          : null;
+
+                      return (
+                        <>
+                          {calibratedAnodeDisplay && (
+                            <>
+                              {' · '}
+                              {vl.reportActiveAnodeLabel}: {calibratedAnodeDisplay}
+                            </>
+                          )}
+                          {snapBinding && (
+                            <>
+                              {' · '}
+                              {vl.reportDatasetBoundMaterialLabel}: {snapBinding.profileName} (rev #
+                              {snapBinding.revisionNumber})
+                              {snapBinding.sampleCode ? ` [${snapBinding.sampleCode}]` : ''}
+                              {snapBinding.batchId ? ` (${snapBinding.batchId})` : ''}
+                            </>
+                          )}
+                        </>
+                      );
+                    })()}
                   </small>
                 </div>
                 {/* Fisher Identifiability Gate Badge */}
@@ -3051,8 +3106,17 @@ export function ValidationCalibrationTab({
                               data-testid="applicability-material-violation"
                             >
                               {vl.domainMaterialViolationPrefix}{' '}
-                              {calibrationMaterialCheck.calibratedLabel} {vl.domainMaterialViolationVs}{' '}
-                              {calibrationMaterialCheck.activeLabel}
+                              {calibrationMaterialCheck.calibratedLabel
+                                ? (t.research.materialLabels.anodes[
+                                    calibrationMaterialCheck.calibratedLabel
+                                  ]?.name ?? calibrationMaterialCheck.calibratedLabel)
+                                : ''}{' '}
+                              {vl.domainMaterialViolationVs}{' '}
+                              {calibrationMaterialCheck.activeLabel
+                                ? (t.research.materialLabels.anodes[
+                                    calibrationMaterialCheck.activeLabel
+                                  ]?.name ?? calibrationMaterialCheck.activeLabel)
+                                : ''}
                             </li>
                           )}
                         </ul>

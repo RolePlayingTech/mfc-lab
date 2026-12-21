@@ -329,6 +329,7 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
     await page.getByTestId('exp-duration-confirm-prune').click();
     await expect(page.getByTestId('exp-clock')).toContainText('7d 0.0h', { timeout: 10_000 });
     await expect(page.getByTestId('exp-events-list')).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId('protocol-import-notice')).toContainText(/pruning of 1/i);
 
     // 4. Export v0.8 Protocol JSON -> verify durationDays=7, interventions=[], initialConfig=150 Ω, finalConfig=150 Ω
     const [download] = await Promise.all([
@@ -362,7 +363,9 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
     await expect(page.getByTestId('protocol-import-summary')).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('protocol-import-error')).toHaveCount(0);
     await page.getByTestId('protocol-import-load-band2').click();
-    await expect(page.getByTestId('protocol-import-notice')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('protocol-import-notice')).toContainText(/loaded into Band 2/i, {
+      timeout: 10_000,
+    });
     expect(errors).toEqual([]);
   });
 });

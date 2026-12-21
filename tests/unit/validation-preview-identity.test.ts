@@ -954,8 +954,11 @@ describe('Issue #52: Calibration identity mismatch/missing key settlement, froze
         onInvalidated: (reason, detail) => invalidations.push({ reason, detail }),
       }
     );
-    const { inputIdentityKey: _omitted, ...reportWithoutIdentity } = realReport;
-    pendingOnResult?.(reportWithoutIdentity as CalibrationReport);
+    const reportWithoutIdentity: CalibrationReport = {
+      ...realReport,
+      inputIdentityKey: undefined,
+    };
+    pendingOnResult?.(reportWithoutIdentity);
     expect(coord.isActive()).toBe(false);
     expect(completed.length).toBe(0);
     expect(invalidations.length).toBe(2);
@@ -1102,9 +1105,12 @@ describe('Issue #52: Calibration identity mismatch/missing key settlement, froze
         (retryBtn1.props.onClick as () => void)();
       });
       expect(calCalls).toBe(2);
-      const { inputIdentityKey: _missing, ...missingKeyReport } = validReport;
+      const missingKeyReport: CalibrationReport = {
+        ...validReport,
+        inputIdentityKey: undefined,
+      };
       act(() => {
-        currentOnResult?.(missingKeyReport as CalibrationReport);
+        currentOnResult?.(missingKeyReport);
       });
       expect(findByTestId(container.children, 'run-calibration-btn')!.props.disabled).toBe(false);
       expect(collectText(findByTestId(container.children, 'calibration-error-banner'))).toContain(
@@ -1210,6 +1216,9 @@ describe('Issue #45: Dataset-to-custom-material-revision binding, stale invalida
       ...cloneConfig(AIR_CATHODE_MFC_PRESET),
       anodeMaterialId: otherProfile.profileId,
       customAnodeProfile: otherProfile,
+      anodeThicknessM:
+        otherProfile.solverParameters.referenceThicknessM.value ??
+        AIR_CATHODE_MFC_PRESET.anodeThicknessM,
     };
     const cfgBuiltin = cloneConfig(AIR_CATHODE_MFC_PRESET);
 
@@ -1360,5 +1369,91 @@ describe('Issue #45: Dataset-to-custom-material-revision binding, stale invalida
       expect(html).toMatch(/data-testid="export-calibration-report-btn"[^>]*disabled=""/);
       expect(html).toContain('data-testid="export-historical-snapshot-btn"');
     }
+
+    // 5. Provenance separation when calibrated anode differs from dataset-bound custom material:
+    //    (a) Calibrated under Custom B while dataset is bound to Custom A [AP-700-A1] (B2026-04)
+    const reportOther = runBoundedCalibration(ds, cfgOther, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(reportOther.ok).toBe(true);
+    const crossCustomSnapshot: CalibrationSourceSnapshot = {
+      inputIdentityKey: reportOther.inputIdentityKey!,
+      configSignature: reportOther.calibratedConfigSignature!,
+      datasetIdentityKey: reportOther.datasetIdentityKey!,
+      baseConfig: cfgOther,
+      dataset: ds,
+      mapping: fixture.mapping,
+      splitStrategy: 'alternating_loads',
+      tier: 'tier_1a_whole_cell',
+      datasetMaterialBinding: bindingRev1,
+      dispatchedAt: reportOther.createdAt,
+    };
+    const htmlCrossEn = renderToStaticMarkup(
+      createElement(ValidationCalibrationTab, {
+        sim: { ...fakeSim, liveConfig: cfgOther } as unknown as SimulationController,
+        t: dictionaries.en,
+        locale: 'en',
+        session: {
+          ...session,
+          calibrationReport: reportOther,
+          calibrationSourceSnapshot: crossCustomSnapshot,
+        },
+        onSessionChange: () => {},
+      })
+    );
+    expect(htmlCrossEn).toContain(
+      `${VALIDATION_LOCAL_I18N.en.reportActiveAnodeLabel}: ${otherProfile.name} (rev #${otherProfile.revisionNumber})`
+    );
+    expect(htmlCrossEn).toContain(
+      `${VALIDATION_LOCAL_I18N.en.reportDatasetBoundMaterialLabel}: ${bindingRev1.profileName} (rev #${bindingRev1.revisionNumber}) [AP-700-A1] (B2026-04)`
+    );
+    // Must NEVER conflate Custom B name with Custom A's sample code
+    expect(htmlCrossEn).not.toContain(`${otherProfile.name} (rev #${otherProfile.revisionNumber}) [AP-700-A1]`);
+
+    //    (b) Calibrated under built-in Carbon Cloth while dataset is bound to Custom A [AP-700-A1] (B2026-04)
+    const reportBuiltin = runBoundedCalibration(ds, cfgBuiltin, {
+      tier: 'tier_1a_whole_cell',
+      splitStrategy: 'alternating_loads',
+    });
+    expect(reportBuiltin.ok).toBe(true);
+    const builtinWithBindingSnapshot: CalibrationSourceSnapshot = {
+      inputIdentityKey: reportBuiltin.inputIdentityKey!,
+      configSignature: reportBuiltin.calibratedConfigSignature!,
+      datasetIdentityKey: reportBuiltin.datasetIdentityKey!,
+      baseConfig: cfgBuiltin,
+      dataset: ds,
+      mapping: fixture.mapping,
+      splitStrategy: 'alternating_loads',
+      tier: 'tier_1a_whole_cell',
+      datasetMaterialBinding: bindingRev1,
+      dispatchedAt: reportBuiltin.createdAt,
+    };
+    const htmlBuiltinPl = renderToStaticMarkup(
+      createElement(ValidationCalibrationTab, {
+        sim: { ...fakeSim, liveConfig: cfgBuiltin } as unknown as SimulationController,
+        t: dictionaries.pl,
+        locale: 'pl',
+        session: {
+          ...session,
+          calibrationReport: reportBuiltin,
+          calibrationSourceSnapshot: builtinWithBindingSnapshot,
+        },
+        onSessionChange: () => {},
+      })
+    );
+    expect(htmlBuiltinPl).toContain(
+      `${VALIDATION_LOCAL_I18N.pl.reportActiveAnodeLabel}: ${dictionaries.pl.research.materialLabels.anodes[cfgBuiltin.anodeMaterialId].name}`
+    );
+    expect(htmlBuiltinPl).toContain(
+      `${VALIDATION_LOCAL_I18N.pl.reportDatasetBoundMaterialLabel}: ${bindingRev1.profileName} (rev #${bindingRev1.revisionNumber}) [AP-700-A1] (B2026-04)`
+    );
+    expect(htmlBuiltinPl).not.toContain(
+      `${VALIDATION_LOCAL_I18N.pl.reportCustomMaterialLabel}: ${bindingRev1.profileName}`
+    );
+    // Localized Polish anode name (no raw catalog slug leak in applicability violation!)
+    expect(htmlBuiltinPl).toContain(
+      `wobec aktywnej ${dictionaries.pl.research.materialLabels.anodes[cfgBuiltin.anodeMaterialId].name}`
+    );
   });
 });

@@ -272,6 +272,8 @@ export interface ValidationLocalDictionary {
   readonly domainMaterialViolationPrefix: string;
   readonly domainMaterialViolationVs: string;
   readonly reportCustomMaterialLabel: string;
+  readonly reportActiveAnodeLabel: string;
+  readonly reportDatasetBoundMaterialLabel: string;
   readonly noCustomLibraryHint: string;
 }
 
@@ -308,6 +310,8 @@ export const VALIDATION_LOCAL_I18N: Readonly<Record<Locale, ValidationLocalDicti
     domainMaterialViolationPrefix: 'Anode material / revision mismatch:',
     domainMaterialViolationVs: 'vs active',
     reportCustomMaterialLabel: 'Custom anode',
+    reportActiveAnodeLabel: 'Calibrated anode',
+    reportDatasetBoundMaterialLabel: 'Dataset-bound custom anode',
     noCustomLibraryHint:
       'Create or select a custom anode profile in "My materials" to bind local datasets to an exact material revision, sample code, and batch.',
   },
@@ -343,6 +347,8 @@ export const VALIDATION_LOCAL_I18N: Readonly<Record<Locale, ValidationLocalDicti
     domainMaterialViolationPrefix: 'Niezgodność materiału / rewizji anody:',
     domainMaterialViolationVs: 'wobec aktywnej',
     reportCustomMaterialLabel: 'Własna anoda',
+    reportActiveAnodeLabel: 'Skalibrowana anoda',
+    reportDatasetBoundMaterialLabel: 'Anoda powiązana ze zbiorem',
     noCustomLibraryHint:
       'Utwórz lub wybierz własny profil anody w zakładce „Moje materiały”, aby powiązać lokalny zbiór danych z dokładną rewizją materiału, kodem próbki i partią.',
   },

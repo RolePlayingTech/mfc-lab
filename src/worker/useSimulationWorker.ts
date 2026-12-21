@@ -904,7 +904,8 @@ export function useSimulationWorker(
               ) {
                 setWorkerHealth('healthy');
               }
-              clearErrorIfScoped(msg.requestId);
+              errorReqIdRef.current = null;
+              setError(null);
               return;
             }
             if (rec.phase === 'awaiting_seek_ack') {
@@ -925,7 +926,8 @@ export function useSimulationWorker(
               ) {
                 setWorkerHealth('healthy');
               }
-              clearErrorIfScoped(msg.requestId);
+              errorReqIdRef.current = null;
+              setError(null);
               return;
             }
           }
@@ -1460,8 +1462,14 @@ export function useSimulationWorker(
       speedMultiplier?: number;
       autoPlay?: boolean;
     }) => {
+      const rec = recoveryStateRef.current;
+      // Block mid-recovery races while staged load/seek ACK is in flight (#54)
+      if (rec && rec.phase !== 'failed') {
+        ensureExperimentReady();
+        return;
+      }
       // Explicit user reset intentionally starts a new Band 2 run and exits recovery-failed state
-      if (recoveryStateRef.current?.phase === 'failed') {
+      if (rec?.phase === 'failed') {
         recoveryStateRef.current = null;
         if (errorReqIdRef.current === Number.POSITIVE_INFINITY) {
           errorReqIdRef.current = nextRequestIdRef.current;
@@ -1478,7 +1486,7 @@ export function useSimulationWorker(
       }
       post({ type: 'expReset', ...options });
     },
-    [flushPendingLiveConfigNow, post]
+    [ensureExperimentReady, flushPendingLiveConfigNow, post]
   );
 
   const expReplayProtocol = useCallback(
@@ -1494,8 +1502,14 @@ export function useSimulationWorker(
       manifest: ExperimentProtocolManifest,
       options?: { replayToEnd?: boolean; autoPlay?: boolean }
     ) => {
+      const rec = recoveryStateRef.current;
+      // Block mid-recovery races while staged load/seek ACK is in flight (#54)
+      if (rec && rec.phase !== 'failed') {
+        ensureExperimentReady();
+        return;
+      }
       // Explicit user manifest load intentionally replaces Band 2 and exits recovery-failed state
-      if (recoveryStateRef.current?.phase === 'failed') {
+      if (rec?.phase === 'failed') {
         recoveryStateRef.current = null;
         if (errorReqIdRef.current === Number.POSITIVE_INFINITY) {
           errorReqIdRef.current = nextRequestIdRef.current;
@@ -1508,7 +1522,7 @@ export function useSimulationWorker(
         autoPlay: options?.autoPlay,
       });
     },
-    [post]
+    [ensureExperimentReady, post]
   );
 
   const expApplyIntervention = useCallback(
