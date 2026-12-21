@@ -319,6 +319,83 @@ test('static smoke supports Nginx-exact /docs 301->/docs/, --require-docs, SEO f
   assert.match(externalDocsCss.stderr, /External asset reference rejected/);
 });
 
+test('static smoke handles multi-entry vendor-react + main-*.js + docs/index.html and gates enforce --require-docs', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mfc-static-multi-entry-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const assets = path.join(tmp, 'assets');
+  fs.mkdirSync(assets);
+  fs.mkdirSync(path.join(tmp, 'docs'), { recursive: true });
+  const repo = fileURLToPath(new URL('../..', import.meta.url));
+  const smoke = path.join(repo, 'scripts', 'smoke-static.mjs');
+  const header = fs.readFileSync(path.join(repo, 'public', '_headers'), 'utf8');
+
+  const multiScripts =
+    '<script type="module" crossorigin src="/assets/vendor-react-11111111.js"></script>' +
+    '<script type="module" crossorigin src="/assets/main-22222222.js"></script>' +
+    '<link rel="stylesheet" crossorigin href="/assets/main-22222222.css">';
+  fs.writeFileSync(
+    path.join(tmp, 'index.html'),
+    '<link rel="canonical" href="https://mfc-lab.roleplayingtech.com/"><link rel="icon" href="/favicon.svg">' +
+      multiScripts
+  );
+  fs.writeFileSync(
+    path.join(tmp, 'docs', 'index.html'),
+    '<link rel="canonical" href="https://mfc-lab.roleplayingtech.com/docs/"><link rel="icon" href="/favicon.svg">' +
+      multiScripts
+  );
+  fs.writeFileSync(path.join(tmp, 'favicon.svg'), '<svg/>');
+  fs.writeFileSync(path.join(tmp, '_headers'), header);
+  fs.writeFileSync(path.join(tmp, 'robots.txt'), 'User-agent: *\nAllow: /\n');
+  fs.writeFileSync(
+    path.join(tmp, 'sitemap.xml'),
+    '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>'
+  );
+  fs.writeFileSync(path.join(assets, 'vendor-react-11111111.js'), 'export const react=1;');
+  fs.writeFileSync(path.join(assets, 'main-22222222.js'), 'const worker="simulation.worker-bbbbbbbb.js";');
+  fs.writeFileSync(path.join(assets, 'main-22222222.css'), 'body{}');
+  fs.writeFileSync(path.join(assets, 'simulation.worker-bbbbbbbb.js'), 'const ok=true;');
+  for (const id of ['cccccccc', 'dddddddd', 'eeeeeeee']) {
+    fs.writeFileSync(path.join(assets, `chunk-${id}.js`), 'const ok=true;');
+  }
+  fs.writeFileSync(path.join(assets, 'main-22222222.js.map'), '{}');
+
+  const res = execute(process.execPath, [smoke, '--dir', tmp, '--require-docs'], repo);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.entryJs, 'main-22222222.js', 'must select main-*.js ahead of vendor-react-*.js');
+  assert.equal(parsed.docsEntryJs, 'main-22222222.js', 'docs/index.html must share verified main-*.js entry');
+  assert.equal(parsed.docsVerified, true);
+
+  // Non-vendor fallback: custom app-*.js after vendor-react-*.js must still skip vendor-*
+  fs.writeFileSync(path.join(assets, 'app-33333333.js'), 'const worker="simulation.worker-bbbbbbbb.js";');
+  const fallbackScripts =
+    '<script type="module" crossorigin src="/assets/vendor-react-11111111.js"></script>' +
+    '<script type="module" crossorigin src="/assets/app-33333333.js"></script>' +
+    '<link rel="stylesheet" crossorigin href="/assets/main-22222222.css">';
+  fs.writeFileSync(path.join(tmp, 'index.html'), '<link rel="icon" href="/favicon.svg">' + fallbackScripts);
+  fs.writeFileSync(path.join(tmp, 'docs', 'index.html'), '<link rel="icon" href="/favicon.svg">' + fallbackScripts);
+  const resFallback = execute(process.execPath, [smoke, '--dir', tmp, '--require-docs'], repo);
+  assert.equal(resFallback.status, 0, resFallback.stdout + resFallback.stderr);
+  const parsedFallback = JSON.parse(resFallback.stdout);
+  assert.equal(parsedFallback.entryJs, 'app-33333333.js');
+  assert.equal(parsedFallback.docsEntryJs, 'app-33333333.js');
+
+  // docs/index.html without any script entry JS must fail closed
+  fs.writeFileSync(
+    path.join(tmp, 'docs', 'index.html'),
+    '<link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/assets/main-22222222.css">'
+  );
+  const missingDocsScript = execute(process.execPath, [smoke, '--dir', tmp, '--require-docs'], repo);
+  assert.notEqual(missingDocsScript.status, 0);
+  assert.match(missingDocsScript.stderr, /docs\/index\.html must reference a primary entry JS chunk/);
+
+  // Canonical gate config (package.json + scripts/run-gates.mjs) must permanently enforce --require-docs
+  const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
+  assert.match(pkg.scripts['smoke:static'], /--require-docs/);
+  const runGatesSrc = fs.readFileSync(path.join(repo, 'scripts', 'run-gates.mjs'), 'utf8');
+  assert.match(runGatesSrc, /scripts\/smoke-static\.mjs['"],\s*['"]--browser['"],\s*['"]--require-docs['"]/);
+});
+
 test('perf runner rejects invalid renderer instead of silently running zero profiles', () => {
   const repo = fileURLToPath(new URL('../..', import.meta.url));
   for (const args of [['--renderer'], ['--renderer', 'typo']]) {

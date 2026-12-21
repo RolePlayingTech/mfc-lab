@@ -254,8 +254,8 @@ curl -sI "$BASE/?mode=docs" | head -n 8
 curl -sI "$BASE/robots.txt" | head -n 8
 curl -sI "$BASE/sitemap.xml" | head -n 8
 
-# 5. Extract active hashed entry JS asset from live HTML and verify immutable cache + gzip
-ENTRY_JS=$(curl -s "$BASE/" | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' | head -n 1)
+# 5. Extract active hashed entry JS asset from live HTML (multi-entry main-*.js or legacy index-*.js) and verify immutable cache + gzip
+ENTRY_JS=$(curl -s "$BASE/" | grep -oE '/assets/(main|index)-[A-Za-z0-9_-]+\.js' | head -n 1)
 echo "ENTRY_JS=$ENTRY_JS"
 curl -sI -H 'Accept-Encoding: gzip' "${BASE}${ENTRY_JS}"
 
@@ -462,7 +462,7 @@ Run a low-risk rollback drill after a new production release lands (note: a fres
 - [`scripts/run-gates.mjs`](../scripts/run-gates.mjs) — Local mandatory quality-gate runner with Node engine guard, low-core worker cap, and browser/device coverage disclosure
 - [`scripts/mfc-lab-deploy.mjs`](../scripts/mfc-lab-deploy.mjs) — Exact-SHA fail-closed deployment script (isolated worktree build, `release-info.json`, live HTTP/CSP/worker verification, automatic atomic rollback)
 - [`scripts/mfc-lab-rollback.mjs`](../scripts/mfc-lab-rollback.mjs) — Fail-closed atomic rollback script (`--to previous|<release-id>`, target integrity validation, post-rollback HTTP verification)
-- [`scripts/smoke-static.mjs`](../scripts/smoke-static.mjs) — Standalone static HTTP + strict-CSP browser smoke verifier
+- [`scripts/smoke-static.mjs`](../scripts/smoke-static.mjs) — Standalone static HTTP + strict-CSP browser smoke verifier (enforced with `--require-docs` in `npm run smoke:static` and `scripts/run-gates.mjs`)
 - [`scripts/perf-baseline.mjs`](../scripts/perf-baseline.mjs) — Fail-closed WebGL2 renderer & multi-context resource-leak baseline harness (`--renderer hardware`/`both` fail closed without verified hardware GPU; `--renderer swiftshader` for software-only hosts)
 - [`tests/harness/deploy-script.test.mjs`](../tests/harness/deploy-script.test.mjs) — Dependency-free end-to-end negative & positive tests for deploy & rollback tooling
 - [`tests/harness/perf-baseline.test.mjs`](../tests/harness/perf-baseline.test.mjs) — Deterministic fixture tests for fail-closed renderer classification and retired-context / sustained-growth leak detection

@@ -401,14 +401,23 @@ export function validateReleaseManifest(parsed, expectedManifest = null, expecte
   return { ok: errors.length === 0, errors };
 }
 
+function selectPrimaryEntryJsRef(scriptRefs) {
+  return (
+    scriptRefs.find((r) => /(?:^|\/)assets\/(?:main|index)-[A-Za-z0-9_-]+\.js(?:[?#].*)?$/.test(r)) ??
+    scriptRefs.find((r) => {
+      const m = r.match(/(?:^|\/)assets\/([^"'/?#]+)\.js(?:[?#].*)?$/);
+      return Boolean(m && !m[1].startsWith('vendor-'));
+    }) ??
+    scriptRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.js(?:[?#].*)?$/.test(r)) ??
+    null
+  );
+}
+
 function collectReleaseAssets(targetReal, indexHtml) {
   const rootEntries = extractHtmlAssetRefs(indexHtml);
   const rootScriptRefs = rootEntries.filter((r) => r.kind === 'script').map((r) => r.ref);
   const rootCssRefs = rootEntries.filter((r) => r.kind === 'stylesheet').map((r) => r.ref);
-  const entryJsRef =
-    rootScriptRefs.find((r) => /(?:^|\/)assets\/index-[A-Za-z0-9_-]+\.js(?:[?#].*)?$/.test(r)) ??
-    rootScriptRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.js(?:[?#].*)?$/.test(r)) ??
-    null;
+  const entryJsRef = selectPrimaryEntryJsRef(rootScriptRefs);
   const entryCssRef =
     rootCssRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.css(?:[?#].*)?$/.test(r)) ?? null;
 
@@ -438,6 +447,11 @@ function collectReleaseAssets(targetReal, indexHtml) {
   const candEntryCss = cleanBase(entryCssRef);
   const entryJsFile = candEntryJs && assetFiles.includes(candEntryJs) ? candEntryJs : null;
   const entryCssFile = candEntryCss && assetFiles.includes(candEntryCss) ? candEntryCss : null;
+  const scriptFileSet = new Set();
+  for (const ref of rootScriptRefs) {
+    const base = cleanBase(ref);
+    if (base && base.endsWith('.js') && assetFiles.includes(base)) scriptFileSet.add(base);
+  }
   const workerFiles = [...workerSet].sort();
 
   const hasFavicon =
@@ -452,17 +466,19 @@ function collectReleaseAssets(targetReal, indexHtml) {
     const docsEntries = extractHtmlAssetRefs(docsHtml);
     const docsScriptRefs = docsEntries.filter((r) => r.kind === 'script').map((r) => r.ref);
     const docsCssRefs = docsEntries.filter((r) => r.kind === 'stylesheet').map((r) => r.ref);
-    const dJsRef =
-      docsScriptRefs.find((r) => /(?:^|\/)assets\/index-[A-Za-z0-9_-]+\.js(?:[?#].*)?$/.test(r)) ??
-      docsScriptRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.js(?:[?#].*)?$/.test(r)) ??
-      null;
+    const dJsRef = selectPrimaryEntryJsRef(docsScriptRefs);
     const dCssRef =
       docsCssRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.css(?:[?#].*)?$/.test(r)) ?? null;
     const candDocsJs = cleanBase(dJsRef);
     const candDocsCss = cleanBase(dCssRef);
     docsEntryJsFile = candDocsJs && assetFiles.includes(candDocsJs) ? candDocsJs : null;
     docsEntryCssFile = candDocsCss && assetFiles.includes(candDocsCss) ? candDocsCss : null;
+    for (const ref of docsScriptRefs) {
+      const base = cleanBase(ref);
+      if (base && base.endsWith('.js') && assetFiles.includes(base)) scriptFileSet.add(base);
+    }
   }
+  const scriptFiles = [...scriptFileSet].sort();
   const hasRobotsTxt =
     fs.existsSync(path.join(targetReal, 'robots.txt')) &&
     fs.statSync(path.join(targetReal, 'robots.txt')).isFile();
@@ -473,6 +489,7 @@ function collectReleaseAssets(targetReal, indexHtml) {
   return {
     entryJsFile,
     entryCssFile,
+    scriptFiles,
     workerFiles,
     hasFavicon,
     hasDocsIndex,
@@ -825,7 +842,7 @@ export async function verifyPostRollbackHttp({
 
   const jsTargets = [
     ...new Set(
-      [assets.entryJsFile, assets.docsEntryJsFile, ...assets.workerFiles].filter(Boolean)
+      [assets.entryJsFile, assets.docsEntryJsFile, ...(assets.scriptFiles ?? []), ...assets.workerFiles].filter(Boolean)
     ),
   ];
 

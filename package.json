@@ -18,7 +18,7 @@
     "test:e2e": "playwright test",
     "test:e2e:mobile": "playwright test --project=tablet-landscape --project=tablet-portrait --project=mobile-portrait --project=mobile-compact",
     "test:e2e:xbrowser": "playwright test --project=firefox --project=webkit",
-    "smoke:static": "node scripts/smoke-static.mjs",
+    "smoke:static": "node scripts/smoke-static.mjs --require-docs",
     "perf:baseline": "node scripts/perf-baseline.mjs",
     "perf:baseline:sw": "node scripts/perf-baseline.mjs --renderer swiftshader",
     "verify": "npm run typecheck && npm run lint && npm run test:ci && npm run test:harness && npm run build",

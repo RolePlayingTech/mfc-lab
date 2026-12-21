@@ -910,6 +910,18 @@ function precompressAssets(releaseDir) {
   return compressed;
 }
 
+function selectPrimaryEntryJsRef(scriptRefs) {
+  return (
+    scriptRefs.find((r) => /(?:^|\/)assets\/(?:main|index)-[A-Za-z0-9_-]+\.js(?:[?#].*)?$/.test(r)) ??
+    scriptRefs.find((r) => {
+      const m = r.match(/(?:^|\/)assets\/([^"'/?#]+)\.js(?:[?#].*)?$/);
+      return Boolean(m && !m[1].startsWith('vendor-'));
+    }) ??
+    scriptRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.js(?:[?#].*)?$/.test(r)) ??
+    null
+  );
+}
+
 export function collectReleaseAssets(releaseDir) {
   const indexPath = path.join(releaseDir, 'index.html');
   if (!fs.existsSync(indexPath)) {
@@ -920,10 +932,7 @@ export function collectReleaseAssets(releaseDir) {
   const rootScriptRefs = rootAssetEntries.filter((r) => r.kind === 'script').map((r) => r.ref);
   const rootCssRefs = rootAssetEntries.filter((r) => r.kind === 'stylesheet').map((r) => r.ref);
 
-  const entryJsRef =
-    rootScriptRefs.find((r) => /(?:^|\/)assets\/index-[A-Za-z0-9_-]+\.js(?:[?#].*)?$/.test(r)) ??
-    rootScriptRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.js(?:[?#].*)?$/.test(r)) ??
-    null;
+  const entryJsRef = selectPrimaryEntryJsRef(rootScriptRefs);
   const entryCssRef =
     rootCssRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.css(?:[?#].*)?$/.test(r)) ?? null;
 
@@ -955,6 +964,11 @@ export function collectReleaseAssets(releaseDir) {
   const entryJsFile = candidateEntryJs && assetFiles.includes(candidateEntryJs) ? candidateEntryJs : null;
   const candidateEntryCss = cleanBase(entryCssRef);
   const entryCssFile = candidateEntryCss && assetFiles.includes(candidateEntryCss) ? candidateEntryCss : null;
+  const scriptFileSet = new Set();
+  for (const ref of rootScriptRefs) {
+    const base = cleanBase(ref);
+    if (base && base.endsWith('.js') && assetFiles.includes(base)) scriptFileSet.add(base);
+  }
   const workerFiles = [...workerSet].sort();
   const hasFavicon = fs.existsSync(path.join(releaseDir, 'favicon.svg')) && fs.statSync(path.join(releaseDir, 'favicon.svg')).isFile();
   const docsIndexPath = path.join(releaseDir, 'docs', 'index.html');
@@ -966,17 +980,19 @@ export function collectReleaseAssets(releaseDir) {
     const docsEntries = extractHtmlAssetRefs(docsHtml);
     const docsScriptRefs = docsEntries.filter((r) => r.kind === 'script').map((r) => r.ref);
     const docsCssRefs = docsEntries.filter((r) => r.kind === 'stylesheet').map((r) => r.ref);
-    const dJsRef =
-      docsScriptRefs.find((r) => /(?:^|\/)assets\/index-[A-Za-z0-9_-]+\.js(?:[?#].*)?$/.test(r)) ??
-      docsScriptRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.js(?:[?#].*)?$/.test(r)) ??
-      null;
+    const dJsRef = selectPrimaryEntryJsRef(docsScriptRefs);
     const dCssRef =
       docsCssRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.css(?:[?#].*)?$/.test(r)) ?? null;
     const candDocsJs = cleanBase(dJsRef);
     const candDocsCss = cleanBase(dCssRef);
     docsEntryJsFile = candDocsJs && assetFiles.includes(candDocsJs) ? candDocsJs : null;
     docsEntryCssFile = candDocsCss && assetFiles.includes(candDocsCss) ? candDocsCss : null;
+    for (const ref of docsScriptRefs) {
+      const base = cleanBase(ref);
+      if (base && base.endsWith('.js') && assetFiles.includes(base)) scriptFileSet.add(base);
+    }
   }
+  const scriptFiles = [...scriptFileSet].sort();
   const hasRobotsTxt =
     fs.existsSync(path.join(releaseDir, 'robots.txt')) && fs.statSync(path.join(releaseDir, 'robots.txt')).isFile();
   const hasSitemapXml =
@@ -985,6 +1001,7 @@ export function collectReleaseAssets(releaseDir) {
   return {
     entryJsFile,
     entryCssFile,
+    scriptFiles,
     workerFiles,
     hasFavicon,
     hasDocsIndex,
@@ -1203,7 +1220,7 @@ export async function verifyServedDeployment({
     }
   }
 
-  // 3. Verify hashed entry JS asset (+ distinct docs entry JS if any) & Web Worker JS assets
+  // 3. Verify hashed entry JS asset (+ any additional HTML script chunks such as vendor-react) & Web Worker JS assets
   const jsTargets = [];
   const seenJs = new Set();
   if (assets.entryJsFile) {
@@ -1213,6 +1230,12 @@ export async function verifyServedDeployment({
   if (assets.docsEntryJsFile && !seenJs.has(assets.docsEntryJsFile)) {
     jsTargets.push({ kind: 'docs-entry-js', rel: `assets/${assets.docsEntryJsFile}` });
     seenJs.add(assets.docsEntryJsFile);
+  }
+  for (const sf of assets.scriptFiles ?? []) {
+    if (!seenJs.has(sf)) {
+      jsTargets.push({ kind: 'script-js', rel: `assets/${sf}` });
+      seenJs.add(sf);
+    }
   }
   for (const wf of assets.workerFiles) {
     if (!seenJs.has(wf)) {

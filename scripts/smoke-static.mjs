@@ -73,6 +73,27 @@ function getTagAttr(tagText, attrName) {
   return m ? (m[1] ?? m[2] ?? '').trim() : null;
 }
 
+function extractHtmlScriptRefs(html) {
+  const refs = [];
+  for (const m of html.matchAll(/<script\b[^>]*>/gi)) {
+    const src = getTagAttr(m[0], 'src');
+    if (src) refs.push(src);
+  }
+  return refs;
+}
+
+function selectPrimaryEntryJsRef(scriptRefs) {
+  return (
+    scriptRefs.find((r) => /(?:^|\/)assets\/(?:main|index)-[A-Za-z0-9_-]+\.js(?:[?#].*)?$/.test(r)) ??
+    scriptRefs.find((r) => {
+      const m = r.match(/(?:^|\/)assets\/([^"'/?#]+)\.js(?:[?#].*)?$/);
+      return Boolean(m && !m[1].startsWith('vendor-'));
+    }) ??
+    scriptRefs.find((r) => /(?:^|\/)assets\/[^"'?#]+\.js(?:[?#].*)?$/.test(r)) ??
+    null
+  );
+}
+
 function extractHtmlResourceRefs(html) {
   const refs = new Set();
   for (const m of html.matchAll(/<(?:script|img|iframe|source|audio|video|embed)\b[^>]*>/gi)) {
@@ -250,6 +271,7 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
     const page = await context.newPage();
     const origin = new URL(baseUrl).origin;
     const externalRequests = [];
+    const failedResponses = [];
     const consoleErrors = [];
     const pageErrors = [];
     const allCspViolations = [];
@@ -285,6 +307,9 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
     page.on('response', (res) => {
       if (res.url().includes('simulation.worker-')) {
         workerStatus = res.status();
+      }
+      if (res.status() >= 400) {
+        failedResponses.push({ url: res.url(), status: res.status() });
       }
     });
     page.on('console', (msg) => {
@@ -359,6 +384,7 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
     }
 
     assert.deepEqual(allCspViolations, [], `Unexpected CSP violations: ${JSON.stringify(allCspViolations)}`);
+    assert.deepEqual(failedResponses, [], `Unexpected HTTP >= 400 responses: ${JSON.stringify(failedResponses)}`);
     assert.deepEqual(externalRequests, [], `Unexpected external requests: ${JSON.stringify(externalRequests)}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${JSON.stringify(consoleErrors)}`);
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${JSON.stringify(pageErrors)}`);
@@ -407,6 +433,9 @@ async function main() {
     const checkedAssets = [];
     const checkedAssetPaths = new Set();
     const discoveredWorkers = new Set();
+    const rootScriptRefs = extractHtmlScriptRefs(html);
+    const primaryEntryJsRef = selectPrimaryEntryJsRef(rootScriptRefs);
+    const expectedEntryJsUrl = primaryEntryJsRef ? new URL(primaryEntryJsRef, baseUrl).href : null;
     let entryJsUrl = null;
 
     for (const ref of refs) {
@@ -421,7 +450,7 @@ async function main() {
         assert.match(cache, /immutable/, `Expected immutable Cache-Control for hashed JS ${ref}`);
         const text = await res.text();
         assertCleanBundleText(ref, text);
-        if (!entryJsUrl && ref.includes('index-')) entryJsUrl = assetUrl;
+        if (expectedEntryJsUrl && assetUrl === expectedEntryJsUrl) entryJsUrl = assetUrl;
         for (const wm of text.matchAll(/simulation\.worker-[A-Za-z0-9_-]+\.js/g)) {
           discoveredWorkers.add(wm[0]);
         }
@@ -482,6 +511,7 @@ async function main() {
     // 3c. Verify static /docs/ route (Nginx try_files 301 on /docs -> /docs/, 200 on /docs/, 404 on unknown)
     const docsIndexOnDisk = path.join(distDir, 'docs', 'index.html');
     const hasDocsIndex = fs.existsSync(docsIndexOnDisk) && fs.statSync(docsIndexOnDisk).isFile();
+    let docsEntryJsUrl = null;
     if (requireDocs) {
       assert.ok(hasDocsIndex, `Missing ${docsIndexOnDisk} (--require-docs enforced)`);
     }
@@ -513,6 +543,13 @@ async function main() {
       const docsHtml = await docsRes.text();
       const docsRefs = extractHtmlResourceRefs(docsHtml);
       assert.ok(docsRefs.size >= 1, 'Expected JS/CSS/icon references in docs/index.html');
+      const docsScriptRefs = extractHtmlScriptRefs(docsHtml);
+      const docsEntryJsRef = selectPrimaryEntryJsRef(docsScriptRefs);
+      assert.ok(
+        docsEntryJsRef,
+        'docs/index.html must reference a primary entry JS chunk (main-*.js or index-*.js)'
+      );
+      const expectedDocsEntryJsUrl = new URL(docsEntryJsRef, docsUrl).href;
       for (const forbiddenLazy of ['vendor-three', 'vendor-r3f', 'StudioScene', 'STLExporter', 'OBJExporter']) {
         assert.equal(
           docsHtml.includes(forbiddenLazy),
@@ -524,7 +561,23 @@ async function main() {
         const assetUrl = new URL(ref, docsUrl).href;
         const aRes = await fetchLocal(assetUrl);
         assert.equal(aRes.status, 200, `docs/index.html asset ${ref} (${assetUrl}) returned HTTP ${aRes.status}`);
+        assert.equal(aRes.headers.get('content-security-policy'), STRICT_CSP);
+        const ctype = aRes.headers.get('content-type') ?? '';
+        const cache = aRes.headers.get('cache-control') ?? '';
+        if (ref.endsWith('.js')) {
+          assert.equal(ctype, 'text/javascript; charset=utf-8', `Wrong JS MIME for docs asset ${ref}: ${ctype}`);
+          assert.match(cache, /immutable/, `Expected immutable Cache-Control for docs hashed JS ${ref}`);
+          const text = await aRes.text();
+          assertCleanBundleText(`docs:${ref}`, text);
+          if (assetUrl === expectedDocsEntryJsUrl) docsEntryJsUrl = assetUrl;
+        } else if (ref.endsWith('.css')) {
+          assert.equal(ctype, 'text/css; charset=utf-8', `Wrong CSS MIME for docs asset ${ref}: ${ctype}`);
+          assert.match(cache, /immutable/, `Expected immutable Cache-Control for docs hashed CSS ${ref}`);
+        } else if (ref.endsWith('.svg')) {
+          assert.equal(ctype, 'image/svg+xml', `Wrong SVG MIME for docs asset ${ref}: ${ctype}`);
+        }
       }
+      assert.ok(docsEntryJsUrl, `docs/index.html entry JS chunk "${docsEntryJsRef}" was not verified`);
 
       const legacyDocsRes = await fetchLocal(new URL('?mode=docs', baseUrl).href);
       assert.equal(legacyDocsRes.status, 200, `GET ?mode=docs returned ${legacyDocsRes.status}`);
@@ -581,7 +634,7 @@ async function main() {
     // 4. Verify source maps, _headers, and unknown routes are NOT publicly served (404) and path traversal is rejected
     const missingRouteRes = await fetchLocal(new URL('nonexistent-route-check', baseUrl).href);
     assert.equal(missingRouteRes.status, 404, `Expected 404 for unknown route, got ${missingRouteRes.status}`);
-    assert.ok(entryJsUrl, 'Entry index-*.js chunk not found');
+    assert.ok(entryJsUrl, 'Primary entry JS chunk (main-*.js or index-*.js) not found');
     const mapFiles = new Set([
       ...diskJsFiles.map((name) => `${name}.map`),
       ...fs.readdirSync(assetsDir).filter((name) => name.toLowerCase().endsWith('.map')),
@@ -651,6 +704,8 @@ async function main() {
           status: 'ok',
           distDir: path.relative(process.cwd(), distDir) || '.',
           basePath,
+          entryJs: path.basename(new URL(entryJsUrl).pathname),
+          docsEntryJs: docsEntryJsUrl ? path.basename(new URL(docsEntryJsUrl).pathname) : null,
           docsVerified: hasDocsIndex,
           browserVerified: runBrowser,
           cspVerified: STRICT_CSP,

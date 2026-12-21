@@ -13,6 +13,7 @@ import {
   CANONICAL_GLOBAL_HEADERS,
   CANONICAL_STRICT_CSP,
   RELEASE_INFO_SCHEMA,
+  collectReleaseAssets,
   deployRelease,
   inspectKnownGoodReleaseDir,
   parseDeployArgs,
@@ -434,20 +435,26 @@ async function createDeployFixture(t) {
       const dist = path.join(cwd, 'dist');
       const assets = path.join(dist, 'assets');
       fs.mkdirSync(assets, { recursive: true });
+      const multiEntry = process.env.MFC_DEPLOY_MULTI_ENTRY === '1';
+      const entryBase = multiEntry ? 'main' : 'index';
+      const scriptTags = multiEntry
+        ? '<script type="module" crossorigin src="/assets/vendor-react-' + short + '.js"></script>' +
+          '<script type="module" crossorigin src="/assets/main-' + short + '.js"></script>'
+        : '<script type="module" src="/assets/index-' + short + '.js"></script>';
       fs.writeFileSync(
         path.join(dist, 'index.html'),
         '<!doctype html><html><head><link rel="canonical" href="https://mfc-lab.roleplayingtech.com/"><link rel="icon" href="/favicon.svg">' +
-          '<link rel="stylesheet" href="/assets/index-' + short + '.css">' +
-          '<script type="module" src="/assets/index-' + short + '.js"></script>' +
+          '<link rel="stylesheet" href="/assets/' + entryBase + '-' + short + '.css">' +
+          scriptTags +
           '</head><body><div data-built-sha="' + sha + '" data-ver="' + ver + '"></div></body></html>'
       );
-      if (process.env.MFC_DEPLOY_EMIT_DOCS === '1') {
+      if (process.env.MFC_DEPLOY_EMIT_DOCS === '1' || multiEntry) {
         fs.mkdirSync(path.join(dist, 'docs'), { recursive: true });
         fs.writeFileSync(
           path.join(dist, 'docs', 'index.html'),
           '<!doctype html><html><head><link rel="canonical" href="https://mfc-lab.roleplayingtech.com/docs/"><link rel="icon" href="/favicon.svg">' +
-            '<link rel="stylesheet" href="/assets/index-' + short + '.css">' +
-            '<script type="module" src="/assets/index-' + short + '.js"></script>' +
+            '<link rel="stylesheet" href="/assets/' + entryBase + '-' + short + '.css">' +
+            scriptTags +
             '</head><body><main><h1>MFC Lab Scientific Reference</h1></main></body></html>'
         );
         fs.writeFileSync(
@@ -464,16 +471,26 @@ async function createDeployFixture(t) {
       fs.writeFileSync(path.join(dist, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
       fs.copyFileSync(path.join(cwd, 'public', '_headers'), path.join(dist, '_headers'));
       const pad = '/* padding */'.repeat(140);
+      if (multiEntry) {
+        fs.writeFileSync(
+          path.join(assets, 'vendor-react-' + short + '.js'),
+          'export const reactRuntime = true;\\n' + pad + '\\n'
+        );
+        fs.writeFileSync(
+          path.join(assets, 'vendor-react-' + short + '.js.map'),
+          '{"version":3,"file":"vendor-react-' + short + '.js"}'
+        );
+      }
       fs.writeFileSync(
-        path.join(assets, 'index-' + short + '.js'),
+        path.join(assets, entryBase + '-' + short + '.js'),
         'export const worker="simulation.worker-' + short + '.js";\\n' + pad + '\\n'
       );
       fs.writeFileSync(
-        path.join(assets, 'index-' + short + '.js.map'),
-        '{"version":3,"file":"index-' + short + '.js"}'
+        path.join(assets, entryBase + '-' + short + '.js.map'),
+        '{"version":3,"file":"' + entryBase + '-' + short + '.js"}'
       );
       fs.writeFileSync(
-        path.join(assets, 'index-' + short + '.css'),
+        path.join(assets, entryBase + '-' + short + '.css'),
         'body{margin:0}\\n' + '/* css */'.repeat(150) + '\\n'
       );
       fs.writeFileSync(
@@ -1883,4 +1900,116 @@ test('#48 + #55 full disposable drill: deploy legacy v1 -> deploy /docs/ v2 -> f
   const rbCorruptOut = JSON.parse(rbFromCorrupt.stdout);
   assert.equal(rbCorruptOut.previousUpdated, false);
   assert.equal(path.basename(fs.realpathSync(path.join(f.serveRoot, 'current'))), out2.releaseId);
+});
+
+test('multi-entry Vite main-*.js + vendor-react-*.js + docs/index.html selects main-*.js ahead of vendor-react-*.js across deploy and rollback', async (t) => {
+  const f = await createDeployFixture(t);
+
+  // 1. Deploy legacy single-entry index-*.js release without /docs/
+  const summary1 = f.writeSummary('run-legacy/summary.json', makeValidSummary(f.sha1, { stamp: '2026-12-21T02-55-00-000Z' }));
+  const r1 = await f.runDeploy([
+    '--sha',
+    f.sha1,
+    '--summary',
+    summary1,
+    '--repo',
+    f.repo,
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--link-node-modules',
+    f.linkedModules,
+  ]);
+  assert.equal(r1.status, 0, r1.stdout + r1.stderr);
+  const out1 = JSON.parse(r1.stdout);
+  const v1Dir = fs.realpathSync(path.join(f.serveRoot, 'current'));
+  const v1Assets = collectReleaseAssets(v1Dir);
+  assert.equal(v1Assets.entryJsFile, `index-${f.sha1.slice(0, 8)}.js`);
+  assert.equal(v1Assets.hasDocsIndex, false);
+
+  // 2. Deploy multi-entry Vite release where <script src="/assets/vendor-react-*.js"> precedes <script src="/assets/main-*.js">
+  const sha2 = f.commitAndPush('release-v2-multi-entry-docs');
+  const short2 = sha2.slice(0, 8);
+  const summary2 = f.writeSummary('run-multi/summary.json', makeValidSummary(sha2, { stamp: '2026-12-21T02-58-00-000Z' }));
+  const r2 = await f.runDeploy(
+    [
+      '--sha',
+      sha2,
+      '--summary',
+      summary2,
+      '--repo',
+      f.repo,
+      '--serve-root',
+      f.serveRoot,
+      '--base-url',
+      f.httpSrv.baseUrl,
+      '--link-node-modules',
+      f.linkedModules,
+    ],
+    { MFC_DEPLOY_MULTI_ENTRY: '1' }
+  );
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  const out2 = JSON.parse(r2.stdout);
+  const v2Dir = fs.realpathSync(path.join(f.serveRoot, 'current'));
+  const v2Assets = collectReleaseAssets(v2Dir);
+  assert.equal(v2Assets.entryJsFile, `main-${short2}.js`, 'must pick main-*.js ahead of vendor-react-*.js');
+  assert.equal(v2Assets.docsEntryJsFile, `main-${short2}.js`, 'docs/index.html must pick main-*.js ahead of vendor-react-*.js');
+  assert.equal(v2Assets.scriptFiles.includes(`vendor-react-${short2}.js`), true);
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === `/assets/main-${short2}.js` && c.kind === 'entry-js' && c.status === 200),
+    true
+  );
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === `/assets/vendor-react-${short2}.js` && c.kind === 'script-js' && c.status === 200),
+    true
+  );
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === `/assets/main-${short2}.js.map` && c.kind === 'negative-404' && c.status === 404),
+    true
+  );
+  assert.equal(
+    out2.verification.checked.some((c) => c.path === '/docs/' && c.status === 200),
+    true
+  );
+
+  // 3. Roll back from multi-entry main-*.js + /docs/ to legacy index-*.js (no /docs/), then back to multi-entry
+  const rbLegacy = await f.runRollback([
+    '--to',
+    'previous',
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--expected-sha',
+    f.sha1,
+  ]);
+  assert.equal(rbLegacy.status, 0, rbLegacy.stdout + rbLegacy.stderr);
+  assert.equal(JSON.parse(rbLegacy.stdout).releaseId, out1.releaseId);
+
+  const rbMulti = await f.runRollback([
+    '--to',
+    'previous',
+    '--serve-root',
+    f.serveRoot,
+    '--base-url',
+    f.httpSrv.baseUrl,
+    '--expected-sha',
+    sha2,
+  ]);
+  assert.equal(rbMulti.status, 0, rbMulti.stdout + rbMulti.stderr);
+  const rbMultiOut = JSON.parse(rbMulti.stdout);
+  assert.equal(rbMultiOut.releaseId, out2.releaseId);
+  assert.equal(
+    rbMultiOut.verification.checked.some((c) => c.path === `/assets/main-${short2}.js` && c.status === 200),
+    true
+  );
+  assert.equal(
+    rbMultiOut.verification.checked.some((c) => c.path === `/assets/vendor-react-${short2}.js` && c.status === 200),
+    true
+  );
+  assert.equal(
+    rbMultiOut.verification.checked.some((c) => c.path === '/docs/' && c.status === 200),
+    true
+  );
 });

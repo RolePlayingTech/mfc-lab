@@ -237,7 +237,7 @@ const steps = [
   // npm verify is the canonical single-worker unit + harness + type/lint/build gate on every host.
   { id: 'verify', command: npm('run', 'verify') },
   { id: 'smoke-static', command: npm('run', 'smoke:static') },
-  { id: 'smoke-static-browser', command: node('scripts/smoke-static.mjs', '--browser'), requiresBrowser: 'chromium' },
+  { id: 'smoke-static-browser', command: node('scripts/smoke-static.mjs', '--browser', '--require-docs'), requiresBrowser: 'chromium' },
   projectStep('e2e-chromium', 'desktop-chromium', 'chromium'),
   ...(!has('--desktop-only') ? MOBILE_TABLET_PROJECTS.map((project) => projectStep(`e2e-${project}`, project, 'chromium')) : []),
   ...(has('--xbrowser') ? [
