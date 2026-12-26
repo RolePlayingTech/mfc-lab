@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { MOBILE_COPY } from '../../app/mobileCopy.ts';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
   type CustomCathodeLibraryStore,
@@ -36,6 +37,7 @@ import {
   resolveAnodeMaterial,
   resolveAnodeThicknessDomain,
   resolveCathodeMaterial,
+  resolveMembraneMaterial,
 } from '../../data/catalogs/materials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import {
@@ -418,6 +420,35 @@ export function ResearchPanel({
   const [customWorkbenchOpen, setCustomWorkbenchOpen] = useState(false);
   const [quickCustomOpen, setQuickCustomOpen] = useState(false);
   const [quickCustomTab, setQuickCustomTab] = useState<CustomComponentTab>('anode');
+  const [openSetupGroups, setOpenSetupGroups] = useState<{
+    fidelity: boolean;
+    materials: boolean;
+    biology: boolean;
+    geometry: boolean;
+  }>({
+    fidelity: true,
+    materials: true,
+    biology: true,
+    geometry: true,
+  });
+  const toggleSetupGroup = (key: 'fidelity' | 'materials' | 'biology' | 'geometry') => {
+    setOpenSetupGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+  const anySetupGroupOpen =
+    openSetupGroups.fidelity ||
+    openSetupGroups.materials ||
+    openSetupGroups.biology ||
+    openSetupGroups.geometry;
+  const handleToggleAllSetupGroups = () => {
+    const next = !anySetupGroupOpen;
+    setOpenSetupGroups({
+      fidelity: next,
+      materials: next,
+      biology: next,
+      geometry: next,
+    });
+  };
+  const mc = MOBILE_COPY[locale];
   const quickCustomAnchorRef = useRef<HTMLDivElement | null>(null);
   const openQuickCustomCreator = (tab: CustomComponentTab) => {
     setQuickCustomTab(tab);
@@ -644,6 +675,8 @@ export function ResearchPanel({
   const resolvedAnode = useMemo(() => resolveAnodeMaterial(config), [config]);
   const anodeMat = resolvedAnode.record;
   const cathodeMat = useMemo(() => resolveCathodeMaterial(config), [config]);
+  const membraneMat = useMemo(() => resolveMembraneMaterial(config), [config]);
+  const membraneLabel = locale === 'pl' ? membraneMat.namePl : membraneMat.name;
   const isCustomCathodeActive =
     isCustomCathodeId(config.cathodeMaterialId) && Boolean(config.customCathodeProfile);
   const anodeDisplay = t.research.materialLabels.anodes[anodeMat.id] ?? {
@@ -899,9 +932,44 @@ export function ResearchPanel({
 
       {activeTab === 'parameters' && (
         <>
+          <div className="setup-groups-bar" data-testid="setup-sections-bar">
+            <span className="setup-groups-label">{mc.setupGroups.barLabel}</span>
+            <button
+              type="button"
+              className="btn-small"
+              data-testid="setup-toggle-all-btn"
+              onClick={handleToggleAllSetupGroups}
+            >
+              {anySetupGroupOpen ? mc.setupGroups.collapseAll : mc.setupGroups.expandAll}
+            </button>
+          </div>
+
           {/* Operating conditions + corpus p10-p90 */}
-          <section className="card">
-            <h3>{t.research.fidelitySelector}</h3>
+          <section className="card" data-testid="setup-card-fidelity">
+            <div className="setup-card-header">
+              <h3>{t.research.fidelitySelector}</h3>
+              <button
+                type="button"
+                className="btn-small setup-section-toggle"
+                data-testid="setup-section-toggle-fidelity"
+                aria-expanded={openSetupGroups.fidelity}
+                onClick={() => toggleSetupGroup('fidelity')}
+              >
+                {openSetupGroups.fidelity ? mc.setupGroups.hideSection : mc.setupGroups.showSection}{' '}
+                {openSetupGroups.fidelity ? '▴' : '▾'}
+              </button>
+            </div>
+            <div className="setup-card-summary" data-testid="setup-section-summary-fidelity">
+              {config.fidelity} ·{' '}
+              {Number.isFinite(config.externalResistanceOhm)
+                ? `${formatFixedLocale(config.externalResistanceOhm, 0, locale)} ${t.units.ohms}`
+                : mc.setupGroups.openCircuitShort}{' '}
+              · {formatFixedLocale(tempC, 0, locale)} {t.units.celsius} · pH{' '}
+              {formatFixedLocale(config.ph, 1, locale)} · {formatFixedLocale(codMgL, 0, locale)}{' '}
+              {t.units.mgPerL}
+            </div>
+            {openSetupGroups.fidelity && (
+              <>
             <div
               className="segmented full-width fidelity-toggle"
               role="group"
@@ -1313,18 +1381,51 @@ export function ResearchPanel({
                 </div>
               </div>
             </div>
+              </>
+            )}
           </section>
 
           {/* Materials catalog (Messai-io/MESS-Materials CC BY 4.0) */}
           <section className="card" data-testid="materials-card">
-            <div className="row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div className="setup-card-header">
               <h3>{t.research.sections.materials}</h3>
+              <button
+                type="button"
+                className="btn-small setup-section-toggle"
+                data-testid="setup-section-toggle-materials"
+                aria-expanded={openSetupGroups.materials}
+                onClick={() => toggleSetupGroup('materials')}
+              >
+                {openSetupGroups.materials ? mc.setupGroups.hideSection : mc.setupGroups.showSection}{' '}
+                {openSetupGroups.materials ? '▴' : '▾'}
+              </button>
+            </div>
+            <div className="setup-card-summary" data-testid="setup-section-summary-materials">
+              {anodeDisplay.name} · {cathodeDisplay.name}
+              {isCoatedCathode &&
+              activeLoading !== null &&
+              !cathodeDisplay.name.includes(
+                `${formatCompactLocaleNumber(activeLoading, locale)} ${t.units.mgPerCm2}`
+              )
+                ? ` (${formatCompactLocaleNumber(activeLoading, locale)} ${t.units.mgPerCm2})`
+                : ''}{' '}
+              · {membraneLabel}
+            </div>
+            <div className="row-between" style={{ gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
               <button
                 type="button"
                 className={`btn-small custom-mat-toggle-btn quick-custom-trigger-btn ${quickCustomOpen ? 'active' : ''}`}
                 data-testid="toggle-quick-custom-material-btn"
                 aria-expanded={quickCustomOpen}
-                onClick={() => setQuickCustomOpen((v) => !v)}
+                onClick={() => {
+                  setQuickCustomOpen((v) => {
+                    const next = !v;
+                    if (next) {
+                      setOpenSetupGroups((prev) => ({ ...prev, materials: true }));
+                    }
+                    return next;
+                  });
+                }}
               >
                 {quickCustomOpen
                   ? locale === 'pl'
@@ -1336,6 +1437,8 @@ export function ResearchPanel({
               </button>
             </div>
 
+            {openSetupGroups.materials && (
+              <>
             <div ref={quickCustomAnchorRef}>
               {quickCustomOpen && (
                 <QuickCustomMaterialPanel
@@ -2290,11 +2393,30 @@ export function ResearchPanel({
                 </div>
               </div>
             </details>
+              </>
+            )}
           </section>
 
           {/* Biology catalog (Messai-io/MESS-Microbes MIT) */}
-          <section className={`card ${isL0 ? 'control-disabled' : ''}`}>
-            <h3>{t.research.sections.biology}</h3>
+          <section className={`card ${isL0 ? 'control-disabled' : ''}`} data-testid="setup-card-biology">
+            <div className="setup-card-header">
+              <h3>{t.research.sections.biology}</h3>
+              <button
+                type="button"
+                className="btn-small setup-section-toggle"
+                data-testid="setup-section-toggle-biology"
+                aria-expanded={openSetupGroups.biology}
+                onClick={() => toggleSetupGroup('biology')}
+              >
+                {openSetupGroups.biology ? mc.setupGroups.hideSection : mc.setupGroups.showSection}{' '}
+                {openSetupGroups.biology ? '▴' : '▾'}
+              </button>
+            </div>
+            <div className="setup-card-summary" data-testid="setup-section-summary-biology">
+              {microbe.scientificName} · {t.parameters.substrates[config.substrateType]}
+            </div>
+            {openSetupGroups.biology && (
+              <>
             <div className="select-field">
               <label htmlFor="select-microbe-species">{t.parameters.microbeSpecies}</label>
               <select
@@ -2495,18 +2617,34 @@ export function ResearchPanel({
                 footerLicense={microbe.license}
               />
             </div>
+              </>
+            )}
           </section>
 
           {/* Chamber + Spacing Parametric Geometry Designer */}
-          <section className="card">
-            <div className="row-between">
+          <section className="card" data-testid="setup-card-geometry">
+            <div className="setup-card-header">
               <h3>{t.research.sections.geometry}</h3>
-              <span className="pill">
-                {formatFixedLocale(volumeMl, 0, locale)} {t.units.milliliters} · A/V{' '}
-                {formatFixedLocale(snapshot.areaToVolumeRatioPerM, 1, locale)} {t.units.perMeter}
-              </span>
+              <button
+                type="button"
+                className="btn-small setup-section-toggle"
+                data-testid="setup-section-toggle-geometry"
+                aria-expanded={openSetupGroups.geometry}
+                onClick={() => toggleSetupGroup('geometry')}
+              >
+                {openSetupGroups.geometry ? mc.setupGroups.hideSection : mc.setupGroups.showSection}{' '}
+                {openSetupGroups.geometry ? '▴' : '▾'}
+              </button>
             </div>
-
+            <div className="setup-card-summary" data-testid="setup-section-summary-geometry">
+              {formatFixedLocale(volumeMl, 0, locale)} {t.units.milliliters} · A/V{' '}
+              {formatFixedLocale(snapshot.areaToVolumeRatioPerM, 1, locale)} {t.units.perMeter} ·{' '}
+              {formatFixedLocale(anodeAreaCm2, 0, locale)} {t.units.squareCm} · d ={' '}
+              {formatFixedLocale(spacingCm, 1, locale)} {t.units.centimeters} · L<sub>a</sub> ={' '}
+              {formatFixedLocale(anodeThicknessMm, 1, locale)} {t.units.millimeters}
+            </div>
+            {openSetupGroups.geometry && (
+              <>
             <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="slider-header">
                 <span>{t.parameters.electrodeSpacing}</span>
@@ -3128,6 +3266,8 @@ export function ResearchPanel({
                   }
                 />
               </label>
+            )}
+              </>
             )}
           </section>
         </>

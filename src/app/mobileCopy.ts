@@ -77,6 +77,24 @@ export interface MobileCopyDictionary {
     readonly splitMode: string;
     readonly canonicalHost: string;
   };
+  readonly desktopLayout: {
+    readonly collapsePanel: string;
+    readonly showPanel: string;
+    readonly collapsePanelAria: string;
+    readonly showPanelAria: string;
+    readonly widePanel: string;
+    readonly standardPanel: string;
+    readonly widePanelAria: string;
+    readonly standardPanelAria: string;
+  };
+  readonly setupGroups: {
+    readonly barLabel: string;
+    readonly collapseAll: string;
+    readonly expandAll: string;
+    readonly showSection: string;
+    readonly hideSection: string;
+    readonly openCircuitShort: string;
+  };
 }
 
 export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
@@ -163,6 +181,24 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
       splitMode: 'split',
       canonicalHost: 'mfc-lab.roleplayingtech.com',
     },
+    desktopLayout: {
+      collapsePanel: 'Hide panel',
+      showPanel: 'Show panel',
+      collapsePanelAria: 'Collapse side workbench panel to expand the 3D reactor view',
+      showPanelAria: 'Expand side workbench panel',
+      widePanel: 'Wide panel',
+      standardPanel: 'Standard panel',
+      widePanelAria: 'Widen the side workbench panel for charts and tables',
+      standardPanelAria: 'Restore standard side workbench panel width',
+    },
+    setupGroups: {
+      barLabel: 'Parameter groups',
+      collapseAll: 'Collapse all',
+      expandAll: 'Expand all',
+      showSection: 'Expand',
+      hideSection: 'Collapse',
+      openCircuitShort: 'OCV',
+    },
   },
   pl: {
     showcasePill: 'Pokaz',
@@ -246,6 +282,24 @@ export const MOBILE_COPY: Readonly<Record<Locale, MobileCopyDictionary>> = {
       compactMode: 'kompaktowy',
       splitMode: 'dzielony',
       canonicalHost: 'mfc-lab.roleplayingtech.com',
+    },
+    desktopLayout: {
+      collapsePanel: 'Ukryj panel',
+      showPanel: 'Pokaż panel',
+      collapsePanelAria: 'Zwiń prawy panel roboczy, aby powiększyć widok reaktora 3D',
+      showPanelAria: 'Rozwiń prawy panel roboczy',
+      widePanel: 'Szerszy panel',
+      standardPanel: 'Domyślny panel',
+      widePanelAria: 'Poszerz prawy panel roboczy dla wykresów i tabel',
+      standardPanelAria: 'Przywróć standardową szerokość prawego panelu roboczego',
+    },
+    setupGroups: {
+      barLabel: 'Grupy parametrów',
+      collapseAll: 'Zwiń wszystkie',
+      expandAll: 'Rozwiń wszystkie',
+      showSection: 'Rozwiń',
+      hideSection: 'Zwiń',
+      openCircuitShort: 'OCV',
     },
   },
 };

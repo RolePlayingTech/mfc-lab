@@ -430,9 +430,22 @@ function LabWorkspace({
   const [use2D, setUse2D] = useState<boolean>(() => !webglSupported);
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityPreference>('auto');
   const [cameraResetCounter, setCameraResetCounter] = useState(0);
+  const [sidePanelCollapsed, setSidePanelCollapsed] = useState(false);
+  const [sidePanelWide, setSidePanelWide] = useState(false);
 
   const isCompactViewport = useIsCompactViewport();
   const isPhoneHeader = useIsPhoneHeader();
+  const isDesktopPanelCollapsed = !isCompactViewport && sidePanelCollapsed;
+  const isDesktopPanelWide = !isCompactViewport && !sidePanelCollapsed && sidePanelWide;
+  const handleSelectReactorPart = useCallback(
+    (part: ReactorPartId) => {
+      setSelectedPart(part);
+      if (!isCompactViewport) {
+        setSidePanelCollapsed(false);
+      }
+    },
+    [isCompactViewport]
+  );
   const viewportSize = useViewportSize();
   const isShowcase = mode === 'showcase';
   const topBarRef = useRef<HTMLElement>(null);
@@ -1109,7 +1122,13 @@ function LabWorkspace({
       )}
 
       {/* Band 1: Primary Live-Reference Laboratory */}
-      <main className="workspace" aria-label={t.reference.badge}>
+      <main
+        className={`workspace${isDesktopPanelCollapsed ? ' side-panel-collapsed' : ''}${isDesktopPanelWide ? ' side-panel-wide' : ''}`}
+        aria-label={t.reference.badge}
+        data-side-panel-state={
+          isDesktopPanelCollapsed ? 'collapsed' : isDesktopPanelWide ? 'wide' : 'default'
+        }
+      >
         <section className="viewport-area">
           {/* Studio Controls Bar (Desktop full bar; Mobile compact 1-line bar + expandable Tools popover) */}
           <div className={`viewport-toolbar${mobileToolsOpen ? ' mobile-tools-open' : ''}`}>
@@ -1233,6 +1252,52 @@ function LabWorkspace({
                 >
                   A/B
                 </button>
+                {!isCompactViewport && (
+                  <div className="desktop-panel-controls" role="group" aria-label={mc.desktopLayout.widePanelAria}>
+                    {!sidePanelCollapsed && (
+                      <button
+                        type="button"
+                        className={`btn-small${sidePanelWide ? ' active' : ''}`}
+                        data-testid="desktop-side-panel-width-btn"
+                        aria-pressed={sidePanelWide}
+                        aria-label={
+                          sidePanelWide
+                            ? mc.desktopLayout.standardPanelAria
+                            : mc.desktopLayout.widePanelAria
+                        }
+                        title={
+                          sidePanelWide
+                            ? mc.desktopLayout.standardPanelAria
+                            : mc.desktopLayout.widePanelAria
+                        }
+                        onClick={() => setSidePanelWide((w) => !w)}
+                      >
+                        {sidePanelWide ? mc.desktopLayout.standardPanel : mc.desktopLayout.widePanel}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`btn-small${sidePanelCollapsed ? ' active' : ''}`}
+                      data-testid="desktop-side-panel-toggle-btn"
+                      aria-expanded={!sidePanelCollapsed}
+                      aria-label={
+                        sidePanelCollapsed
+                          ? mc.desktopLayout.showPanelAria
+                          : mc.desktopLayout.collapsePanelAria
+                      }
+                      title={
+                        sidePanelCollapsed
+                          ? mc.desktopLayout.showPanelAria
+                          : mc.desktopLayout.collapsePanelAria
+                      }
+                      onClick={() => setSidePanelCollapsed((c) => !c)}
+                    >
+                      {sidePanelCollapsed
+                        ? mc.desktopLayout.showPanel
+                        : mc.desktopLayout.collapsePanel}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1251,7 +1316,7 @@ function LabWorkspace({
                 snapshot={sceneSnapshot}
                 studioTheme={studioTheme}
                 selectedPart={selectedPart}
-                onSelectPart={setSelectedPart}
+                onSelectPart={handleSelectReactorPart}
                 t={t}
                 syncStatus={atomicScene.status}
                 syncError={atomicScene.errorMessage}
@@ -1267,7 +1332,7 @@ function LabWorkspace({
                     snapshot={sceneSnapshot}
                     studioTheme={studioTheme}
                     selectedPart={selectedPart}
-                    onSelectPart={setSelectedPart}
+                    onSelectPart={handleSelectReactorPart}
                     t={t}
                     syncStatus={atomicScene.status}
                     syncError={atomicScene.errorMessage}
@@ -1296,7 +1361,7 @@ function LabWorkspace({
                     visualMode={visualMode}
                     studioTheme={studioTheme}
                     selectedPart={selectedPart}
-                    onSelectPart={setSelectedPart}
+                    onSelectPart={handleSelectReactorPart}
                     resetCounter={cameraResetCounter}
                     graphicsQuality={graphicsQuality}
                     onGraphicsQualityChange={setGraphicsQuality}
@@ -1313,7 +1378,7 @@ function LabWorkspace({
                     topology={sceneConfig.topology}
                     membraneMaterialId={sceneConfig.membraneMaterialId}
                     selectedPart={selectedPart}
-                    onSelectPart={setSelectedPart}
+                    onSelectPart={handleSelectReactorPart}
                     t={t}
                   />
                 )}

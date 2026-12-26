@@ -55,7 +55,7 @@ export const ViewportLegend = memo(function ViewportLegend({
   ];
 
   return (
-    <div className="viewport-legend">
+    <div className={`viewport-legend${open ? ' is-open' : ''}`}>
       <button
         type="button"
         className="legend-toggle"

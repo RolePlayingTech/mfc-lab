@@ -364,6 +364,104 @@ button:hover:not(:disabled) {
   border-bottom: 2px solid var(--border);
 }
 
+.workspace.side-panel-wide {
+  grid-template-columns: minmax(0, 1fr) 520px;
+}
+
+.workspace.side-panel-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace.side-panel-collapsed .side-panel {
+  display: none;
+}
+
+.workspace.side-panel-collapsed .viewport-area {
+  border-right: none;
+}
+
+@media (min-width: 1600px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) 460px;
+  }
+
+  .workspace.side-panel-wide {
+    grid-template-columns: minmax(0, 1fr) 580px;
+  }
+
+  .workspace.side-panel-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.desktop-panel-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+}
+
+.desktop-panel-controls .btn-small.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* Collapsible Setup Parameter Group Bar & Live Value Summaries (Issue #33) */
+.setup-groups-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.setup-groups-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.setup-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.setup-card-header h3 {
+  margin: 0;
+}
+
+.setup-section-toggle {
+  flex-shrink: 0;
+  font-size: 0.71rem;
+  padding: 2px 7px;
+  color: var(--muted);
+}
+
+.setup-card-summary {
+  margin-top: 4px;
+  margin-bottom: 6px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .viewport-area {
   display: flex;
   flex-direction: column;
@@ -562,6 +660,10 @@ button:hover:not(:disabled) {
   overflow: hidden;
 }
 
+.viewport-legend.is-open {
+  max-width: min(410px, calc(100% - 24px));
+}
+
 .legend-toggle {
   width: 100%;
   display: flex;
@@ -580,10 +682,24 @@ button:hover:not(:disabled) {
 .legend-list {
   list-style: none;
   margin: 0;
-  padding: 4px 6px 6px;
-  max-height: 380px;
+  padding: 5px 6px 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 6px;
+  max-height: 240px;
   overflow-y: auto;
   border-top: 1px solid var(--border);
+}
+
+@media (max-width: 640px) {
+  .viewport-legend.is-open {
+    max-width: min(260px, calc(100% - 20px));
+  }
+
+  .legend-list {
+    grid-template-columns: minmax(0, 1fr);
+    max-height: 240px;
+  }
 }
 
 .legend-row {
@@ -3057,6 +3173,14 @@ button:hover:not(:disabled) {
     grid-template-columns: minmax(0, 54fr) minmax(350px, 46fr);
   }
 
+  .workspace.side-panel-wide {
+    grid-template-columns: minmax(0, 46fr) minmax(380px, 54fr);
+  }
+
+  .workspace.side-panel-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .live-prediction-bar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -3202,7 +3326,13 @@ button:hover:not(:disabled) {
     color: var(--on-accent);
   }
 
-  .workspace {
+  .desktop-panel-controls {
+    display: none;
+  }
+
+  .workspace,
+  .workspace.side-panel-wide,
+  .workspace.side-panel-collapsed {
     grid-template-columns: minmax(0, 1fr);
     min-height: auto;
     border-bottom: none;
