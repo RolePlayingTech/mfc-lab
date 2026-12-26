@@ -359,9 +359,9 @@ export function AirCathodeAssembly({
   useDisposeGroupOnUnmount(rootGroupRef);
 
   const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
-  const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
+  const cathodeMat = getCathodeMaterial(config.cathodeMaterialId, config.customCathodeProfile);
   const gdl = getGdl(config.gdlId);
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const membrane = getMembraneMaterial(config.membraneMaterialId, config.customMembraneProfile);
   const separatorResolved = useMemo(() => resolveMembraneSeparator(config), [config]);
   const separatorVisualT = separatorSchematicThickness(separatorResolved.effectiveThicknessM);
   const o2Transport = useMemo(() => computeCathodeO2Transport(config), [config]);

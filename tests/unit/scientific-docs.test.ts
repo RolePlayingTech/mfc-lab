@@ -49,6 +49,15 @@ import {
   DOC_THERMO_ENTRIES,
 } from '../../src/features/docs/inventoryData.ts';
 import {
+  MathFormulaBlock,
+  MathInline,
+  parseMathExpression,
+} from '../../src/features/docs/MathFormula.tsx';
+import {
+  filterMethodologyGuides,
+  METHODOLOGY_LEVEL_GUIDES,
+} from '../../src/features/docs/methodologyData.ts';
+import {
   APP_PACKAGE_VERSION,
   filterDocsIndex,
   safeDecodeAnchor,
@@ -210,9 +219,11 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     for (const cfgKey of Object.keys(DUAL_CHAMBER_HCELL_PRESET)) {
       expect(covered.has(`SimulationConfig.${cfgKey}`), `Missing SimulationConfig.${cfgKey}`).toBe(true);
     }
-    // Optional SimulationConfig keys (#9 audit)
+    // Optional SimulationConfig keys (#9 audit + custom cathode/membrane)
     for (const optKey of [
       'customAnodeProfile',
+      'customCathodeProfile',
+      'customMembraneProfile',
       'researchOverrides',
       'cathodeAssemblyPresetId',
       'membraneThicknessM',
@@ -986,6 +997,16 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
         path: `protocol.${p.id}.pl`,
         value: `${p.title.pl} ${p.objective.pl} ${p.controlledVariables.pl} ${p.observablesAndUnits.pl} ${p.acceptanceCriteria.pl}`,
       })),
+      ...METHODOLOGY_LEVEL_GUIDES.flatMap((g) => [
+        {
+          path: `methodology.${g.fidelity}.pl`,
+          value: `${g.badge.pl} ${g.tabLabel.pl} ${g.tabSubtitle.pl} ${g.title.pl} ${g.subtitle.pl} ${g.exampleNote.pl} ${g.includesPhysics.map((i) => i.pl).join(' ')} ${g.approximations.map((a) => a.pl).join(' ')}`,
+        },
+        ...g.steps.map((st) => ({
+          path: `methodology.${st.id}.pl`,
+          value: `${st.title.pl} ${st.shortLabel.pl} ${st.whatIsCalculated.pl} ${st.assumptionsNote.pl} ${st.paramOrigins.map((p) => `${p.name.pl} ${p.value.pl} ${p.originDetail.pl}`).join(' ')}`,
+        })),
+      ]),
     ];
 
     const forbiddenPolish: ReadonlyArray<{ label: string; rx: RegExp }> = [
@@ -1010,5 +1031,138 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     expect(DOC_GLOSSARY.find((g) => g.id === 'gloss-matrix-drop')?.term.pl).toContain(
       'Spadek w matrycy Δφ_s'
     );
+  });
+
+  it('validates step-by-step methodology walkthroughs for L0/L1/L2, Nernst parameter origins, and level-only filtering', () => {
+    expect(METHODOLOGY_LEVEL_GUIDES.map((g) => g.fidelity)).toEqual(['L0', 'L1', 'L2']);
+
+    const defectNums = new Set(DOC_DEFECTS.map((d) => d.issueNumber));
+    const stepIds = new Set<string>();
+    for (const guide of METHODOLOGY_LEVEL_GUIDES) {
+      expect(guide.includesPhysics.length).toBeGreaterThanOrEqual(3);
+      expect(guide.approximations.length).toBeGreaterThanOrEqual(3);
+      expect(guide.steps.length).toBeGreaterThanOrEqual(3);
+      for (const st of guide.steps) {
+        expect(stepIds.has(st.id)).toBe(false);
+        stepIds.add(st.id);
+        expect(st.fidelity).toBe(guide.fidelity);
+        expect(fs.existsSync(path.join(REPO_ROOT, st.codeLocator.file))).toBe(true);
+        expect(st.paramOrigins.length).toBeGreaterThan(0);
+        for (const p of st.paramOrigins) {
+          if (p.citationId) {
+            expect(DOC_BIBLIOGRAPHY_BY_ID.has(p.citationId)).toBe(true);
+          }
+          if (p.defectIssue) {
+            expect(defectNums.has(p.defectIssue)).toBe(true);
+          }
+        }
+      }
+    }
+
+    // L1 Step 1 must walk through the Nernst equation with explicit user/literature/constant/assumption origins
+    const l1Guide = METHODOLOGY_LEVEL_GUIDES.find((g) => g.fidelity === 'L1')!;
+    const nernstStep = l1Guide.steps[0];
+    expect(nernstStep.id).toBe('step-l1-1');
+    expect(nernstStep.title.pl.toLowerCase()).toContain('nernst');
+    const sourceKinds = new Set(nernstStep.paramOrigins.map((p) => p.sourceKind));
+    expect(sourceKinds.has('physical_constant')).toBe(true);
+    expect(sourceKinds.has('user_control')).toBe(true);
+    expect(sourceKinds.has('literature')).toBe(true);
+    expect(sourceKinds.has('model_assumption')).toBe(true);
+
+    // Level-only filtering isolates each modeling tier cleanly
+    expect(filterMethodologyGuides('L0', '').map((g) => g.fidelity)).toEqual(['L0']);
+    expect(filterMethodologyGuides('L1', '').map((g) => g.fidelity)).toEqual(['L1']);
+    expect(filterMethodologyGuides('L2', '').map((g) => g.fidelity)).toEqual(['L2']);
+    expect(filterMethodologyGuides('all', 'nernst').some((g) => g.fidelity === 'L1')).toBe(true);
+  });
+
+  it('renders mathematical formulas with true subscripts, stacked fractions, radical overbars, and CSP-safe HTML', () => {
+    // 1. Subscripts: D_eff,gdl must render <sub> instead of literal underscore
+    const subHtml = renderToStaticMarkup(createElement(MathInline, { text: 'D_eff,gdl', locale: 'pl' }));
+    expect(subHtml).toContain('<sub class="math-sub">');
+    expect(subHtml).toContain('eff,gdl');
+    expect(subHtml).not.toContain('D_eff');
+
+    // 2. Stacked fraction & square root with overbar: R_elec = (f_bridge · d_ac) / (σ_eff(T) · √(A_a · A_c))
+    const ohmicHtml = renderToStaticMarkup(
+      createElement(MathFormulaBlock, {
+        lines: ['R_elec = (f_bridge · d_ac) / (σ_eff(T) · √(A_a · A_c))'],
+        locale: 'pl',
+      })
+    );
+    expect(ohmicHtml).toContain('class="math-frac"');
+    expect(ohmicHtml).toContain('class="math-num"');
+    expect(ohmicHtml).toContain('class="math-den"');
+    expect(ohmicHtml).toContain('class="math-sqrt"');
+    expect(ohmicHtml).toContain('class="math-radicand"');
+    expect(ohmicHtml).toContain('<sub class="math-sub">');
+    expect(ohmicHtml).not.toContain('style=');
+
+    // 3. Nernst equation with stacked degree+subscript (E°_an), stacked fractions & PL decimal commas
+    const nernstHtml = renderToStaticMarkup(
+      createElement(MathFormulaBlock, {
+        lines: [
+          'E_an,eq = E°_an(T) − (m/n)·(ln(10)·R·T/F)·pH_a − (R·T/(n·F))·[ln(Q_ref) + ln(max(S, S_floor)/S_ref)]',
+          'D_eff,gdl = D_O2,air(T) · (ε_gdl / τ_gdl) · (1 − s_w)^2.5',
+          'E_Ag/AgCl(T) = 0.197 − 6.6×10⁻⁴·(T − 298.15)',
+        ],
+        locale: 'pl',
+      })
+    );
+    expect(nernstHtml).toContain('class="math-supsub"');
+    expect(nernstHtml).toContain('Ag/AgCl');
+    expect(nernstHtml).toContain('2,5');
+    expect(nernstHtml).toContain('298,15');
+    expect(nernstHtml).toContain('O₂,air');
+    expect(nernstHtml).not.toContain('style=');
+
+    // 4. Square root containing a stacked fraction: √(p_O2 / p_O2,ref)
+    const sqrtAst = parseMathExpression('√(p_O2 / p_O2,ref)');
+    expect(sqrtAst.kind).toBe('sqrt');
+    if (sqrtAst.kind === 'sqrt') {
+      expect(sqrtAst.radicand.kind).toBe('frac');
+    }
+
+    // 4b. Function-call numerators stay INSIDE the fraction bar (never split `ASR` / `ln` / `max` outside!)
+    const asrFracAst = parseMathExpression('ASR(L) / (f_Arr(T, E_a,mem) · A_mem)');
+    expect(asrFracAst.kind).toBe('frac');
+    if (asrFracAst.kind === 'frac') {
+      expect(asrFracAst.num.kind).toBe('call');
+    }
+    const maxFracAst = parseMathExpression('max(S, S_floor)/S_ref');
+    expect(maxFracAst.kind).toBe('frac');
+    if (maxFracAst.kind === 'frac') {
+      expect(maxFracAst.num.kind).toBe('call');
+    }
+    const lnFracAst = parseMathExpression('ln(10)·R·T/F');
+    expect(lnFracAst.kind).toBe('frac');
+
+    // 4c. Spaces in flex equations (e.g. `where f = ...` and `(dφ_s/dx)² dx`) emit non-collapsing math-space
+    const whereHtml = renderToStaticMarkup(
+      createElement(MathFormulaBlock, {
+        lines: ['where f = F / (R · T)', 'η_ohm,s = (A_a / I) · ∫₀^{L_a} σ_eff · (dφ_s/dx)² dx'],
+        locale: 'pl',
+      })
+    );
+    expect(whereHtml).toContain('class="math-space"');
+
+    // 4d. Inline integral notation `∫₀^{L_a}` renders without raw `{L_a}` braces
+    const intInlineHtml = renderToStaticMarkup(
+      createElement(MathInline, { text: 'profil ∫₀^{L_a} w(x) dx = 1', locale: 'pl' })
+    );
+    expect(intInlineHtml).toContain('class="math-bigop"');
+    expect(intInlineHtml).not.toContain('^{L_a}');
+
+    // 5. Snake_case code identifiers remain untouched in MathInline
+    const codeHtml = renderToStaticMarkup(
+      createElement(MathInline, {
+        text: 'flag fixed_chamber_depth and substrate_depleted_nernst_floor with L_a',
+        locale: 'en',
+      })
+    );
+    expect(codeHtml).toContain('fixed_chamber_depth');
+    expect(codeHtml).toContain('substrate_depleted_nernst_floor');
+    expect(codeHtml).toContain('<sub class="math-sub">');
   });
 });

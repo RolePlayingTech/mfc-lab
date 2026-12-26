@@ -1,3 +1,7 @@
+import {
+  validateCustomCathodeProfile,
+  validateCustomMembraneProfile,
+} from '../data/catalogs/customComponents.ts';
 import { validateCustomAnodeProfile } from '../data/catalogs/customMaterials.ts';
 import { CATALOG_SCHEMA_VERSION } from '../data/catalogs/materials.ts';
 import type {
@@ -1280,6 +1284,30 @@ export function validateAndMigrateProtocolManifest(
           if (!customCheck.valid) {
             errors.push(...customCheck.errors.map((e) => `initialConfig.customAnodeProfile: ${e}`));
             delete sanitizedRaw.customAnodeProfile;
+          }
+        }
+        if (
+          rawInitialCfg.customCathodeProfile !== undefined &&
+          rawInitialCfg.customCathodeProfile !== null
+        ) {
+          const catCheck = validateCustomCathodeProfile(rawInitialCfg.customCathodeProfile, {
+            verifyContentHash: true,
+          });
+          if (!catCheck.valid) {
+            errors.push(...catCheck.errors.map((e) => `initialConfig.customCathodeProfile: ${e}`));
+            delete sanitizedRaw.customCathodeProfile;
+          }
+        }
+        if (
+          rawInitialCfg.customMembraneProfile !== undefined &&
+          rawInitialCfg.customMembraneProfile !== null
+        ) {
+          const memCheck = validateCustomMembraneProfile(rawInitialCfg.customMembraneProfile, {
+            verifyContentHash: true,
+          });
+          if (!memCheck.valid) {
+            errors.push(...memCheck.errors.map((e) => `initialConfig.customMembraneProfile: ${e}`));
+            delete sanitizedRaw.customMembraneProfile;
           }
         }
         if (rawInitialCfg.researchOverrides !== undefined) {

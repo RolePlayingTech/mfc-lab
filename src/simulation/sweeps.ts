@@ -258,7 +258,7 @@ export function resolveSweepParameterDomain(
   parameterId: SweepAxisId
 ): ResolvedSweepAxisDomain {
   if (parameterId === 'membraneThicknessM') {
-    const membrane = getMembraneMaterial(config.membraneMaterialId);
+    const membrane = getMembraneMaterial(config.membraneMaterialId, config.customMembraneProfile);
     const scaling = membrane.thickness.scaling;
     if (membrane.id !== 'membraneless' && scaling) {
       const [lo, hi] = scaling.adjustableRangeM;

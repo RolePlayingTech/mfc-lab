@@ -25,6 +25,17 @@
  */
 
 import {
+  type CustomCathodeProfileDraft,
+  type CustomCathodeProfileRevision,
+  type CustomMembraneProfileDraft,
+  type CustomMembraneProfileRevision,
+  isCustomCathodeId,
+  isCustomMembraneId,
+  toCatalogProvenancedQty,
+  validateCustomCathodeProfile,
+  validateCustomMembraneProfile,
+} from './customComponents.ts';
+import {
   CUSTOM_ANODE_SOLVER_PARAM_KEYS,
   CUSTOM_ANODE_THICKNESS_MAX_M,
   CUSTOM_ANODE_THICKNESS_MIN_M,
@@ -3928,8 +3939,175 @@ export function createCustomAnodeDraftFromBuiltIn(
   };
 }
 
-export function hasCathodeMaterial(id: string): boolean {
-  return CATHODE_BY_ID.has(id);
+const customCathodeRecordCache = new Map<string, CathodeCatalystFormulationRecord>();
+const customMembraneRecordCache = new Map<string, MembraneMaterialRecord>();
+
+function buildCustomCathodeCatalogRecord(
+  profile: CustomCathodeProfileRevision
+): CathodeCatalystFormulationRecord {
+  const sp = profile.solverParameters;
+  const srcNote = `Local custom cathode ${profile.name} (${profile.revisionId}, #${profile.contentHash.slice(0, 8)}).`;
+  const localUnk = <TUnit extends string>(
+    unit: TUnit,
+    basis: QuantityPhysicalBasis,
+    note: string,
+    contextOnly?: boolean
+  ) =>
+    unknownQuantity<TUnit>({
+      unit,
+      basis,
+      conditions: 'Local laboratory custom cathode profile (not provided)',
+      method: 'Not entered',
+      source: srcNote,
+      license: 'Local user profile (browser-only)',
+      ...(contextOnly ? { contextOnly: true } : {}),
+      note,
+    });
+  return Object.freeze({
+    id: profile.profileId,
+    name: profile.name,
+    formulationName: `${profile.name}${profile.sampleCode ? ` [${profile.sampleCode}]` : ''}`,
+    chemistryClass: profile.chemistryClass,
+    supportMaterial: profile.supportMaterial || 'User-defined electrode',
+    preparationMethod: profile.preparationMethod || 'Local laboratory preparation',
+    orrElectronPathway: profile.orrElectronPathway,
+    referenceLoadingMgPerCm2: sp.coated
+      ? toCatalogProvenancedQty<'mg/cm²'>(sp.referenceLoadingMgPerCm2, 'projected_area', srcNote)
+      : localUnk('mg/cm²', 'projected_area', 'Monolithic / uncoated custom cathode (no loading scaling).'),
+    validLoadingRangeMgPerCm2: sp.coated ? sp.validLoadingRangeMgPerCm2 : null,
+    utilizationHalfLoadingMgPerCm2: sp.coated
+      ? toCatalogProvenancedQty<'mg/cm²'>(sp.utilizationHalfLoadingMgPerCm2, 'projected_area', srcNote)
+      : localUnk('mg/cm²', 'projected_area', 'Not applicable to monolithic / uncoated cathode.'),
+    ecsaM2PerG: localUnk('m²/g_cat', 'ECSA_CV', 'Not specified in local custom cathode profile.'),
+    betSpecificAreaM2PerG: localUnk('m²/g', 'BET_N2', 'Informational BET not coupled into solver.'),
+    exchangeCurrentDensityApm2: toCatalogProvenancedQty<'A/m²'>(
+      sp.exchangeCurrentDensityApm2,
+      'projected_area',
+      srcNote
+    ),
+    transferCoefficientAlpha: toCatalogProvenancedQty<'1'>(
+      sp.transferCoefficientAlpha,
+      'kinetic_apparent',
+      srcNote
+    ),
+    areaSpecificResistanceOhmM2: toCatalogProvenancedQty<'Ω·m²'>(
+      sp.areaSpecificResistanceOhmM2,
+      'projected_area',
+      srcNote
+    ),
+    bulkSolidConductivitySPerM: localUnk('S/m', 'bulk_solid', 'Not coupled into L1/L2 cathode solver.'),
+    costPerSquareMeterUsd: localUnk('USD/m²', 'economic_estimate', 'Local custom cathode.'),
+    reportedPeakPowerContextMWPerM2: localUnk(
+      'mW/m²',
+      'context_only_unlike_cells',
+      'Local custom cathode.',
+      true
+    ),
+    color: profile.color || '#64748b',
+    notes: profile.labNotes?.trim() || srcNote,
+    reference: `Local custom cathode (${profile.revisionId})`,
+    license: 'Local user profile (browser-only)',
+    warnings: [],
+  });
+}
+
+function buildCustomMembraneCatalogRecord(
+  profile: CustomMembraneProfileRevision
+): MembraneMaterialRecord {
+  const sp = profile.solverParameters;
+  const srcNote = `Local custom separator ${profile.name} (${profile.revisionId}, #${profile.contentHash.slice(0, 8)}).`;
+  const kRef = sp.oxygenPermeabilityMPerS.status === 'unknown' ? null : sp.oxygenPermeabilityMPerS.value;
+  return Object.freeze({
+    id: profile.profileId,
+    name: profile.name,
+    namePl: profile.name,
+    areaSpecificResistanceOhmM2: toCatalogProvenancedQty<'Ω·m²'>(
+      sp.areaSpecificResistanceOhmM2,
+      'membrane_ionic',
+      srcNote
+    ),
+    oxygenCrossoverFactor: {
+      value: kRef !== null ? Math.min(1, Math.max(0.01, kRef / 2e-5)) : 0.1,
+      unit: '1' as const,
+      basis: 'membrane_ionic' as const,
+      conditions: 'Legacy dimensionless O₂ crossover display index derived from k_O2',
+      method: 'Derived qualitative display proxy; solver uses oxygenPermeabilityMPerS directly',
+      status: 'illustrative' as const,
+      source: srcNote,
+      license: 'Local user profile (browser-only)',
+      note: 'Derived qualitative display index; solver uses oxygenPermeabilityMPerS.',
+    },
+    oxygenPermeabilityMPerS: toCatalogProvenancedQty<'m/s'>(
+      sp.oxygenPermeabilityMPerS,
+      'membrane_ionic',
+      srcNote
+    ),
+    costPerSquareMeterUsd: unknownQuantity<'USD/m²'>({
+      unit: 'USD/m²',
+      basis: 'economic_estimate',
+      conditions: 'Local custom separator (not provided)',
+      method: 'Not entered',
+      source: srcNote,
+      license: 'Local user profile (browser-only)',
+      note: 'Local custom separator.',
+    }),
+    thickness: {
+      reference: toCatalogProvenancedQty<'m'>(sp.referenceThicknessM, 'membrane_ionic', srcNote),
+      state: sp.thicknessState,
+      scaling:
+        sp.thicknessMode === 'adjustable' && sp.adjustableRangeM
+          ? {
+              adjustableRangeM: [sp.adjustableRangeM[0], sp.adjustableRangeM[1]] as const,
+              rangeBasis: `User-documented thickness domain (${sp.thicknessState})`,
+              thicknessIndependentAsrFraction: toCatalogProvenancedQty<'1'>(
+                sp.thicknessIndependentAsrFraction,
+                'membrane_ionic',
+                srcNote
+              ),
+            }
+          : null,
+    },
+    color: profile.color || '#0284c7',
+    reference: `Local custom separator (${profile.revisionId})`,
+    license: 'Local user profile (browser-only)',
+  });
+}
+
+function getCachedCustomCathodeRecord(
+  profile: CustomCathodeProfileRevision
+): CathodeCatalystFormulationRecord {
+  const key = `${profile.profileId}@${profile.revisionId}:${profile.contentHash}`;
+  let cached = customCathodeRecordCache.get(key);
+  if (!cached) {
+    cached = buildCustomCathodeCatalogRecord(profile);
+    if (customCathodeRecordCache.size > 64) customCathodeRecordCache.clear();
+    customCathodeRecordCache.set(key, cached);
+  }
+  return cached;
+}
+
+function getCachedCustomMembraneRecord(
+  profile: CustomMembraneProfileRevision
+): MembraneMaterialRecord {
+  const key = `${profile.profileId}@${profile.revisionId}:${profile.contentHash}`;
+  let cached = customMembraneRecordCache.get(key);
+  if (!cached) {
+    cached = buildCustomMembraneCatalogRecord(profile);
+    if (customMembraneRecordCache.size > 64) customMembraneRecordCache.clear();
+    customMembraneRecordCache.set(key, cached);
+  }
+  return cached;
+}
+
+export function hasCathodeMaterial(
+  id: string,
+  customProfile?: CustomCathodeProfileRevision | null
+): boolean {
+  if (CATHODE_BY_ID.has(id)) return true;
+  if (customProfile && customProfile.profileId === id && isCustomCathodeId(id)) {
+    return validateCustomCathodeProfile(customProfile, { verifyContentHash: true }).valid;
+  }
+  return false;
 }
 
 export const hasCathodeCatalyst = hasCathodeMaterial;
@@ -3942,8 +4120,15 @@ export function isAnodeSurfaceTreatment(id: string): boolean {
   return ANODE_TREATMENT_BY_ID.has(id);
 }
 
-export function hasMembraneMaterial(id: string): boolean {
-  return MEMBRANE_BY_ID.has(id);
+export function hasMembraneMaterial(
+  id: string,
+  customProfile?: CustomMembraneProfileRevision | null
+): boolean {
+  if (MEMBRANE_BY_ID.has(id)) return true;
+  if (customProfile && customProfile.profileId === id && isCustomMembraneId(id)) {
+    return validateCustomMembraneProfile(customProfile, { verifyContentHash: true }).valid;
+  }
+  return false;
 }
 
 export function hasGdl(id: string): boolean {
@@ -3954,8 +4139,21 @@ export function hasCathodeAssemblyPreset(id: string): boolean {
   return ASSEMBLY_PRESET_BY_ID.has(id);
 }
 
-export function getCathodeMaterial(id: string): CathodeCatalystFormulationRecord {
+export function getCathodeMaterial(
+  id: string,
+  customProfile?: CustomCathodeProfileRevision | null
+): CathodeCatalystFormulationRecord {
+  if (customProfile && customProfile.profileId === id) {
+    return getCachedCustomCathodeRecord(customProfile);
+  }
   return CATHODE_BY_ID.get(id) ?? CATHODE_CATALYST_FORMULATIONS[0];
+}
+
+export function resolveCathodeMaterial(config: {
+  readonly cathodeMaterialId: string;
+  readonly customCathodeProfile?: CustomCathodeProfileRevision | null;
+}): CathodeCatalystFormulationRecord {
+  return getCathodeMaterial(config.cathodeMaterialId, config.customCathodeProfile);
 }
 
 export const getCathodeCatalyst = getCathodeMaterial;
@@ -3968,8 +4166,174 @@ export function getAnodeSurfaceTreatment(id: string): AnodeSurfaceTreatmentRecor
   return ANODE_TREATMENT_BY_ID.get(id) ?? ANODE_SURFACE_TREATMENTS[0];
 }
 
-export function getMembraneMaterial(id: string): MembraneMaterialRecord {
+export function getMembraneMaterial(
+  id: string,
+  customProfile?: CustomMembraneProfileRevision | null
+): MembraneMaterialRecord {
+  if (customProfile && customProfile.profileId === id) {
+    return getCachedCustomMembraneRecord(customProfile);
+  }
   return MEMBRANE_BY_ID.get(id) ?? MEMBRANE_MATERIALS[0];
+}
+
+export function resolveMembraneMaterial(config: {
+  readonly membraneMaterialId: string;
+  readonly customMembraneProfile?: CustomMembraneProfileRevision | null;
+}): MembraneMaterialRecord {
+  return getMembraneMaterial(config.membraneMaterialId, config.customMembraneProfile);
+}
+
+export function createCustomCathodeDraftFromBuiltIn(
+  builtInId: string,
+  customName?: string
+): CustomCathodeProfileDraft {
+  const rec = CATHODE_BY_ID.get(builtInId) ?? CATHODE_CATALYST_FORMULATIONS[0];
+  const refLoad = rec.referenceLoadingMgPerCm2.value;
+  const coated = refLoad !== null && refLoad > 0;
+  const halfLoad = rec.utilizationHalfLoadingMgPerCm2.value;
+  return {
+    name: customName?.trim() || `${rec.name} (custom)`,
+    sampleCode: `${rec.id.toUpperCase()}-CUSTOM`,
+    chemistryClass: rec.chemistryClass,
+    orrElectronPathway: rec.orrElectronPathway,
+    supportMaterial: rec.supportMaterial,
+    preparationMethod: rec.preparationMethod,
+    color: rec.color,
+    labNotes: rec.notes,
+    solverParameters: {
+      exchangeCurrentDensityApm2: {
+        value: rec.exchangeCurrentDensityApm2.value ?? 1e-4,
+        unit: 'A/m²',
+        status: 'assumed',
+        basis: 'projected_area',
+        source: `Based on ${rec.name} (${rec.reference})`,
+        method: 'Half-cell ORR polarization / Tafel plot',
+      },
+      transferCoefficientAlpha: {
+        value: rec.transferCoefficientAlpha.value ?? 0.5,
+        unit: '1',
+        status: 'assumed',
+        basis: 'kinetic_apparent',
+        source: `Based on ${rec.name}`,
+        method: 'Tafel slope b = 59.16 / α_c mV/dec at 25 °C',
+      },
+      areaSpecificResistanceOhmM2: {
+        value: rec.areaSpecificResistanceOhmM2.value ?? 0.0008,
+        unit: 'Ω·m²',
+        status: 'assumed',
+        basis: 'projected_area',
+        source: `Based on ${rec.name}`,
+        method: 'High-frequency EIS / 4-point sheet probe',
+      },
+      coated,
+      referenceLoadingMgPerCm2: coated
+        ? {
+            value: refLoad,
+            unit: 'mg/cm²',
+            status: 'assumed',
+            basis: 'projected_area',
+            source: `Based on ${rec.name}`,
+            method: 'Gravimetric coating mass per projected area',
+          }
+        : {
+            value: null,
+            unit: 'mg/cm²',
+            status: 'unknown',
+            basis: 'projected_area',
+            source: 'Uncoated / monolithic cathode',
+          },
+      validLoadingRangeMgPerCm2: coated
+        ? rec.validLoadingRangeMgPerCm2
+          ? [rec.validLoadingRangeMgPerCm2[0], rec.validLoadingRangeMgPerCm2[1]]
+          : [Math.max(0.05, refLoad * 0.2), refLoad * 4]
+        : null,
+      utilizationHalfLoadingMgPerCm2:
+        coated && halfLoad !== null
+          ? {
+              value: halfLoad,
+              unit: 'mg/cm²',
+              status: 'assumed',
+              basis: 'projected_area',
+              source: `Based on ${rec.name}`,
+              method: 'Loading saturation curve',
+            }
+          : {
+              value: null,
+              unit: 'mg/cm²',
+              status: 'unknown',
+              basis: 'projected_area',
+              source: 'Optional half-saturation loading (defaults to 0.3 × L_ref)',
+            },
+    },
+  };
+}
+
+export function createCustomMembraneDraftFromBuiltIn(
+  builtInId: string,
+  customName?: string
+): CustomMembraneProfileDraft {
+  const rawRec = MEMBRANE_BY_ID.get(builtInId);
+  const rec =
+    rawRec && rawRec.id !== 'membraneless'
+      ? rawRec
+      : (MEMBRANE_BY_ID.get('nafion-117') ?? MEMBRANE_MATERIALS[0]);
+  const refThick = rec.thickness.reference.value ?? 1.83e-4;
+  const scaling = rec.thickness.scaling;
+  const kO2 = rec.oxygenPermeabilityMPerS.value;
+  return {
+    name: customName?.trim() || `${rec.name} (custom)`,
+    sampleCode: `${rec.id.toUpperCase()}-CUSTOM`,
+    color: rec.color,
+    labNotes: `Initialized from ${rec.name} (${rec.reference}).`,
+    solverParameters: {
+      referenceThicknessM: {
+        value: refThick,
+        unit: 'm',
+        status: 'assumed',
+        basis: rec.thickness.state === 'as_supplied' ? 'as_supplied' : 'dry_nominal',
+        source: `Based on ${rec.name}`,
+        method: 'Micrometer / caliper',
+      },
+      thicknessState: rec.thickness.state === 'as_supplied' ? 'as_supplied' : 'dry_nominal',
+      thicknessMode: scaling ? 'adjustable' : 'fixed',
+      adjustableRangeM: scaling
+        ? [scaling.adjustableRangeM[0], scaling.adjustableRangeM[1]]
+        : null,
+      thicknessIndependentAsrFraction: {
+        value: scaling?.thicknessIndependentAsrFraction.value ?? 0,
+        unit: '1',
+        status: 'assumed',
+        basis: 'projected_area',
+        source: `Based on ${rec.name}`,
+        method: 'Multi-thickness EIS intercept φ (0 for porous/ceramic, ~0.96 for neutral-pH PEM)',
+      },
+      areaSpecificResistanceOhmM2: {
+        value: rec.areaSpecificResistanceOhmM2.value ?? 0.01,
+        unit: 'Ω·m²',
+        status: 'assumed',
+        basis: 'projected_area',
+        source: `Based on ${rec.name} (${rec.reference})`,
+        method: 'Two-chamber PBS EIS: (R_with − R_without) · A_mem',
+      },
+      oxygenPermeabilityMPerS:
+        kO2 !== null
+          ? {
+              value: kO2,
+              unit: 'm/s',
+              status: 'assumed',
+              basis: 'projected_area',
+              source: `Based on ${rec.name}`,
+              method: 'Dissolved-O₂ probe diffusion cell (Kim et al. 2007)',
+            }
+          : {
+              value: null,
+              unit: 'm/s',
+              status: 'unknown',
+              basis: 'projected_area',
+              source: 'Unmeasured',
+            },
+    },
+  };
 }
 
 export function getGdl(id: string): GasDiffusionLayerRecord {

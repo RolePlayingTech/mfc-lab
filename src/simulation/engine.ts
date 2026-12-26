@@ -1,4 +1,12 @@
 import {
+  cloneCustomCathodeProfile,
+  cloneCustomMembraneProfile,
+  isCustomCathodeId,
+  isCustomMembraneId,
+  validateCustomCathodeProfile,
+  validateCustomMembraneProfile,
+} from '../data/catalogs/customComponents.ts';
+import {
   cloneCustomAnodeProfile,
   isCustomAnodeId,
   validateCustomAnodeProfile,
@@ -9,7 +17,6 @@ import {
   getCathodeMaterial,
   getDefaultGdlForTopology,
   getGdl,
-  getMembraneMaterial,
   getSurfaceTreatment,
   hasBuiltInAnodeMaterial,
   hasCathodeAssemblyPreset,
@@ -21,6 +28,8 @@ import {
   resolveAnodeMaterial,
   resolveAnodeThickness,
   resolveAnodeThicknessDomain,
+  resolveCathodeMaterial,
+  resolveMembraneMaterial,
   type ResolvedAnodeMaterial,
   validateCustomAnodeResolverContract,
 } from '../data/catalogs/materials.ts';
@@ -741,6 +750,20 @@ export function cloneConfig(config: SimulationConfig): SimulationConfig {
             : null,
         }
       : {}),
+    ...(config.customCathodeProfile !== undefined
+      ? {
+          customCathodeProfile: config.customCathodeProfile
+            ? cloneCustomCathodeProfile(config.customCathodeProfile)
+            : null,
+        }
+      : {}),
+    ...(config.customMembraneProfile !== undefined
+      ? {
+          customMembraneProfile: config.customMembraneProfile
+            ? cloneCustomMembraneProfile(config.customMembraneProfile)
+            : null,
+        }
+      : {}),
     ...(Array.isArray(config.researchOverrides)
       ? {
           researchOverrides: config.researchOverrides.map((ov) =>
@@ -774,8 +797,8 @@ export function buildManifestCatalogProvenance(
   const resolvedAnode = resolveAnodeMaterial(config);
   const anode = resolvedAnode.record;
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
-  const cathode = getCathodeMaterial(config.cathodeMaterialId);
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const cathode = resolveCathodeMaterial(config);
+  const membrane = resolveMembraneMaterial(config);
   const microbe = getMicrobe(config.microbeId);
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
 
@@ -949,7 +972,7 @@ function resolveMembraneSeparatorInternal(
   areas: { readonly anodeAreaM2: number; readonly cathodeAreaM2: number },
   asrReferenceOverrideOhmM2?: number
 ): ResolvedMembraneSeparator {
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const membrane = resolveMembraneMaterial(config);
   const present = membrane.id !== 'membraneless';
   const scaling = membrane.thickness.scaling;
   const referenceThicknessM = membrane.thickness.reference.value;
@@ -1044,7 +1067,7 @@ function computeOhmicBreakdownInternal(
   }
 
   const anode = resolvedAnode.record;
-  const cathode = getCathodeMaterial(config.cathodeMaterialId);
+  const cathode = resolveCathodeMaterial(config);
   const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
@@ -1385,18 +1408,79 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
       }
     }
   }
-  if (!hasCathodeMaterial(config.cathodeMaterialId)) {
-    errors.push(`unknown cathodeMaterialId: ${config.cathodeMaterialId}`);
+  if (isCustomCathodeId(config.cathodeMaterialId)) {
+    if (!config.customCathodeProfile) {
+      errors.push(
+        `custom cathodeMaterialId "${config.cathodeMaterialId}" requires an inline customCathodeProfile revision`
+      );
+    } else if (config.customCathodeProfile.profileId !== config.cathodeMaterialId) {
+      errors.push(
+        `customCathodeProfile.profileId "${config.customCathodeProfile.profileId}" does not match cathodeMaterialId "${config.cathodeMaterialId}"`
+      );
+    } else {
+      const catCheck = validateCustomCathodeProfile(config.customCathodeProfile, {
+        verifyContentHash: true,
+      });
+      if (!catCheck.valid) {
+        errors.push(...catCheck.errors);
+      } else {
+        warnings.push(...catCheck.warnings);
+      }
+    }
+  } else {
+    if (!hasCathodeMaterial(config.cathodeMaterialId)) {
+      errors.push(`unknown cathodeMaterialId: ${config.cathodeMaterialId}`);
+    }
+    if (config.customCathodeProfile !== undefined && config.customCathodeProfile !== null) {
+      errors.push(
+        `customCathodeProfile was supplied ("${String(config.customCathodeProfile.profileId)}") while cathodeMaterialId is built-in "${config.cathodeMaterialId}"`
+      );
+    }
   }
   if (!hasSurfaceTreatment(config.surfaceTreatmentId)) {
     errors.push(`unknown surfaceTreatmentId: ${config.surfaceTreatmentId}`);
   } else if (!isAnodeSurfaceTreatment(config.surfaceTreatmentId)) {
     errors.push(`surfaceTreatmentId "${config.surfaceTreatmentId}" is cathode-scoped and cannot be applied to the anode`);
   }
-  if (!hasMembraneMaterial(config.membraneMaterialId)) {
-    errors.push(`unknown membraneMaterialId: ${config.membraneMaterialId}`);
-  } else if (config.membraneThicknessM !== undefined && config.membraneThicknessM !== null) {
-    const scaling = getMembraneMaterial(config.membraneMaterialId).thickness.scaling;
+  let membraneValidForThicknessCheck = false;
+  if (isCustomMembraneId(config.membraneMaterialId)) {
+    if (!config.customMembraneProfile) {
+      errors.push(
+        `custom membraneMaterialId "${config.membraneMaterialId}" requires an inline customMembraneProfile revision`
+      );
+    } else if (config.customMembraneProfile.profileId !== config.membraneMaterialId) {
+      errors.push(
+        `customMembraneProfile.profileId "${config.customMembraneProfile.profileId}" does not match membraneMaterialId "${config.membraneMaterialId}"`
+      );
+    } else {
+      const memCheck = validateCustomMembraneProfile(config.customMembraneProfile, {
+        verifyContentHash: true,
+      });
+      if (!memCheck.valid) {
+        errors.push(...memCheck.errors);
+      } else {
+        membraneValidForThicknessCheck = true;
+        warnings.push(...memCheck.warnings);
+      }
+    }
+  } else {
+    if (!hasMembraneMaterial(config.membraneMaterialId)) {
+      errors.push(`unknown membraneMaterialId: ${config.membraneMaterialId}`);
+    } else {
+      membraneValidForThicknessCheck = true;
+    }
+    if (config.customMembraneProfile !== undefined && config.customMembraneProfile !== null) {
+      errors.push(
+        `customMembraneProfile was supplied ("${String(config.customMembraneProfile.profileId)}") while membraneMaterialId is built-in "${config.membraneMaterialId}"`
+      );
+    }
+  }
+  if (
+    membraneValidForThicknessCheck &&
+    config.membraneThicknessM !== undefined &&
+    config.membraneThicknessM !== null
+  ) {
+    const scaling = resolveMembraneMaterial(config).thickness.scaling;
     const value = config.membraneThicknessM;
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       errors.push('membraneThicknessM must be a finite number [m] or null');
@@ -1493,8 +1577,12 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
         warnings.push('tight_spacing_oxygen_crossover');
       }
     }
-    if (hasCathodeMaterial(config.cathodeMaterialId) && config.catalystLoadingMgPerCm2 !== null && config.catalystLoadingMgPerCm2 > 0) {
-      const cat = getCathodeMaterial(config.cathodeMaterialId);
+    if (
+      hasCathodeMaterial(config.cathodeMaterialId, config.customCathodeProfile) &&
+      config.catalystLoadingMgPerCm2 !== null &&
+      config.catalystLoadingMgPerCm2 > 0
+    ) {
+      const cat = resolveCathodeMaterial(config);
       if (cat.validLoadingRangeMgPerCm2) {
         const [minLoad, maxLoad] = cat.validLoadingRangeMgPerCm2;
         if (config.catalystLoadingMgPerCm2 < minLoad || config.catalystLoadingMgPerCm2 > maxLoad) {
@@ -1780,7 +1868,7 @@ function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Conte
     effectiveConductivity,
     separator
   );
-  const cathode = getCathodeMaterial(config.cathodeMaterialId);
+  const cathode = resolveCathodeMaterial(config);
   const bareCarbon = getCathodeMaterial('plain-carbon');
   const treatment = resolveAnodeTreatment(config.surfaceTreatmentId);
   const microbe = getMicrobe(config.microbeId);

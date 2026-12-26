@@ -1,6 +1,19 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
+  type CustomCathodeLibraryStore,
+  type CustomCathodeProfileRevision,
+  type CustomMembraneLibraryStore,
+  type CustomMembraneProfileRevision,
+  getLatestCustomCathodeRevisions,
+  getLatestCustomMembraneRevisions,
+  isCustomCathodeId,
+  loadCustomCathodeLibrary,
+  loadCustomMembraneLibrary,
+  saveCustomCathodeLibrary,
+  saveCustomMembraneLibrary,
+} from '../../data/catalogs/customComponents.ts';
+import {
   type CustomAnodeLibraryStore,
   type CustomAnodeProfileRevision,
   getLatestCustomAnodeRevisions,
@@ -22,6 +35,7 @@ import {
   hasGdl,
   resolveAnodeMaterial,
   resolveAnodeThicknessDomain,
+  resolveCathodeMaterial,
 } from '../../data/catalogs/materials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import {
@@ -70,6 +84,10 @@ import { CorpusRangeHint } from './CorpusRangeHint.tsx';
 import { CUSTOM_MATERIALS_I18N } from './customMaterialsI18n.ts';
 import type { MatchedOverlayAxis } from './MatchedMaterialOverlayCard.tsx';
 import { ProvenanceDrawer } from './ProvenanceDrawer.tsx';
+import {
+  type CustomComponentTab,
+  QuickCustomMaterialPanel,
+} from './QuickCustomMaterialPanel.tsx';
 import { downloadBlobSafe } from './researchI18n.ts';
 import { SeparatorSelector } from './SeparatorSelector.tsx';
 import {
@@ -391,7 +409,24 @@ export function ResearchPanel({
   const [customAnodeLibrary, setCustomAnodeLibrary] = useState<CustomAnodeLibraryStore>(() =>
     loadCustomAnodeLibrary()
   );
+  const [customCathodeLibrary, setCustomCathodeLibrary] = useState<CustomCathodeLibraryStore>(() =>
+    loadCustomCathodeLibrary()
+  );
+  const [customMembraneLibrary, setCustomMembraneLibrary] = useState<CustomMembraneLibraryStore>(() =>
+    loadCustomMembraneLibrary()
+  );
   const [customWorkbenchOpen, setCustomWorkbenchOpen] = useState(false);
+  const [quickCustomOpen, setQuickCustomOpen] = useState(false);
+  const [quickCustomTab, setQuickCustomTab] = useState<CustomComponentTab>('anode');
+  const quickCustomAnchorRef = useRef<HTMLDivElement | null>(null);
+  const openQuickCustomCreator = (tab: CustomComponentTab) => {
+    setQuickCustomTab(tab);
+    setQuickCustomOpen(true);
+    setCustomWorkbenchOpen(false);
+    requestAnimationFrame(() => {
+      quickCustomAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
   const [refScale, setRefScale] = useState<'SHE' | 'AgAgCl'>('SHE');
   const [compareAxis, setCompareAxis] = useState<MatchedOverlayAxis>('none');
   const [compareMaterialId, setCompareMaterialId] = useState<string>('plain-carbon');
@@ -474,10 +509,32 @@ export function ResearchPanel({
     saveCustomAnodeLibrary(nextStore);
   };
 
+  const handleUpdateCustomCathodeLibrary = (nextStore: CustomCathodeLibraryStore) => {
+    setCustomCathodeLibrary(nextStore);
+    saveCustomCathodeLibrary(nextStore);
+  };
+
+  const handleUpdateCustomMembraneLibrary = (nextStore: CustomMembraneLibraryStore) => {
+    setCustomMembraneLibrary(nextStore);
+    saveCustomMembraneLibrary(nextStore);
+  };
+
   const activeCustomRevisions = useMemo(
     () => getLatestCustomAnodeRevisions(customAnodeLibrary, { includeArchived: false }),
     [customAnodeLibrary]
   );
+  const activeCustomCathodeRevisions = useMemo(
+    () => getLatestCustomCathodeRevisions(customCathodeLibrary, { includeArchived: false }),
+    [customCathodeLibrary]
+  );
+  const activeCustomMembraneRevisions = useMemo(
+    () => getLatestCustomMembraneRevisions(customMembraneLibrary, { includeArchived: false }),
+    [customMembraneLibrary]
+  );
+  const totalCustomMaterialsCount =
+    activeCustomRevisions.length +
+    activeCustomCathodeRevisions.length +
+    activeCustomMembraneRevisions.length;
 
   const customMaterialsDict = CUSTOM_MATERIALS_I18N[locale];
 
@@ -555,7 +612,9 @@ export function ResearchPanel({
 
   const resolvedAnode = useMemo(() => resolveAnodeMaterial(config), [config]);
   const anodeMat = resolvedAnode.record;
-  const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
+  const cathodeMat = useMemo(() => resolveCathodeMaterial(config), [config]);
+  const isCustomCathodeActive =
+    isCustomCathodeId(config.cathodeMaterialId) && Boolean(config.customCathodeProfile);
   const anodeDisplay = t.research.materialLabels.anodes[anodeMat.id] ?? {
     name: anodeMat.name,
     description: anodeMat.notes,
@@ -650,16 +709,46 @@ export function ResearchPanel({
     sim.updateLiveConfig({
       cathodeAssemblyPresetId: preset.id,
       cathodeMaterialId: preset.catalystFormulationId,
+      customCathodeProfile: null,
       catalystLoadingMgPerCm2: preset.catalystLoadingMgPerCm2,
       gdlId: preset.gdlId,
     });
   };
 
+  const handleActivateCustomCathode = (revision: CustomCathodeProfileRevision) => {
+    sim.updateLiveConfig({
+      cathodeAssemblyPresetId: null,
+      cathodeMaterialId: revision.profileId,
+      customCathodeProfile: revision,
+      catalystLoadingMgPerCm2: revision.solverParameters.coated
+        ? revision.solverParameters.referenceLoadingMgPerCm2.value
+        : null,
+    });
+  };
+
+  const handleActivateCustomMembrane = (revision: CustomMembraneProfileRevision) => {
+    sim.updateLiveConfig({
+      membraneMaterialId: revision.profileId,
+      customMembraneProfile: revision,
+      membraneThicknessM: null,
+    });
+  };
+
   const handleCathodeMaterialChange = (nextId: string) => {
+    if (isCustomCathodeId(nextId)) {
+      const match =
+        activeCustomCathodeRevisions.find((r) => r.profileId === nextId) ??
+        (config.customCathodeProfile?.profileId === nextId ? config.customCathodeProfile : null);
+      if (match) {
+        handleActivateCustomCathode(match);
+      }
+      return;
+    }
     const nextCat = getCathodeMaterial(nextId);
     sim.updateLiveConfig({
       cathodeAssemblyPresetId: null,
       cathodeMaterialId: nextId,
+      customCathodeProfile: null,
       catalystLoadingMgPerCm2: nextCat.referenceLoadingMgPerCm2.value,
     });
   };
@@ -1196,8 +1285,61 @@ export function ResearchPanel({
           </section>
 
           {/* Materials catalog (Messai-io/MESS-Materials CC BY 4.0) */}
-          <section className={`card ${isL0 ? 'control-disabled' : ''}`}>
-            <h3>{t.research.sections.materials}</h3>
+          <section className="card" data-testid="materials-card">
+            <div className="row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <h3>{t.research.sections.materials}</h3>
+              <button
+                type="button"
+                className={`btn-small custom-mat-toggle-btn quick-custom-trigger-btn ${quickCustomOpen ? 'active' : ''}`}
+                data-testid="toggle-quick-custom-material-btn"
+                aria-expanded={quickCustomOpen}
+                onClick={() => setQuickCustomOpen((v) => !v)}
+              >
+                {quickCustomOpen
+                  ? locale === 'pl'
+                    ? 'Zamknij kreator materiału'
+                    : 'Close custom creator'
+                  : locale === 'pl'
+                    ? `+ Własny materiał (Anoda / Katoda / Membrana)${totalCustomMaterialsCount > 0 ? ` (${totalCustomMaterialsCount})` : ''}`
+                    : `+ Custom material (Anode / Cathode / Membrane)${totalCustomMaterialsCount > 0 ? ` (${totalCustomMaterialsCount})` : ''}`}
+              </button>
+            </div>
+
+            <div ref={quickCustomAnchorRef}>
+              {quickCustomOpen && (
+                <QuickCustomMaterialPanel
+                  activeTab={quickCustomTab}
+                  onChangeTab={setQuickCustomTab}
+                  config={config}
+                  t={t}
+                  locale={locale}
+                  anodeLibrary={customAnodeLibrary}
+                  cathodeLibrary={customCathodeLibrary}
+                  membraneLibrary={customMembraneLibrary}
+                  onUpdateAnodeLibrary={handleUpdateCustomLibrary}
+                  onUpdateCathodeLibrary={handleUpdateCustomCathodeLibrary}
+                  onUpdateMembraneLibrary={handleUpdateCustomMembraneLibrary}
+                  onActivateCustomAnode={handleActivateCustomAnode}
+                  onActivateCustomCathode={handleActivateCustomCathode}
+                  onActivateCustomMembrane={handleActivateCustomMembrane}
+                  onDeactivateActiveAnode={() => handleAnodeMaterialChange('carbon-felt')}
+                  onDeactivateActiveCathode={() => handleCathodeMaterialChange('pt-c')}
+                  onDeactivateActiveMembrane={() =>
+                    sim.updateLiveConfig({
+                      membraneMaterialId: isHCell ? 'nafion-117' : 'membraneless',
+                      customMembraneProfile: null,
+                      membraneThicknessM: null,
+                    })
+                  }
+                  onSwitchFidelity={handleFidelityChange}
+                  onOpenAdvancedAnodeWorkbench={() => {
+                    setQuickCustomOpen(false);
+                    setCustomWorkbenchOpen(true);
+                  }}
+                  onClose={() => setQuickCustomOpen(false)}
+                />
+              )}
+            </div>
 
             <SeparatorSelector
               config={config}
@@ -1205,21 +1347,22 @@ export function ResearchPanel({
               locale={locale}
               disabled={isL0}
               onUpdate={(patch) => sim.updateLiveConfig(patch)}
+              customMembranes={activeCustomMembraneRevisions}
+              onOpenCustomMembrane={() => openQuickCustomCreator('membrane')}
             />
 
-            <div className="select-field">
+            <div className={`select-field ${isL0 ? 'control-disabled' : ''}`}>
               <div className="custom-mat-toggle-row">
                 <label htmlFor="select-anode-material">{t.parameters.anodeMaterial}</label>
                 <button
                   type="button"
-                  className={`btn-small custom-mat-toggle-btn ${customWorkbenchOpen ? 'active' : ''}`}
-                  data-testid="open-custom-materials-btn"
-                  aria-expanded={customWorkbenchOpen}
-                  onClick={() => setCustomWorkbenchOpen((prev) => !prev)}
+                  className="btn-small custom-mat-toggle-btn"
+                  data-testid="open-custom-anode-btn"
+                  onClick={() => openQuickCustomCreator('anode')}
                 >
-                  {customWorkbenchOpen
-                    ? customMaterialsDict.closeWorkbenchBtn
-                    : `${customMaterialsDict.openWorkbenchBtn} (${activeCustomRevisions.length})`}
+                  {locale === 'pl'
+                    ? `+ Własna anoda${activeCustomRevisions.length > 0 ? ` (${activeCustomRevisions.length})` : ''}`
+                    : `+ Custom anode${activeCustomRevisions.length > 0 ? ` (${activeCustomRevisions.length})` : ''}`}
                 </button>
               </div>
               <select
@@ -1285,6 +1428,20 @@ export function ResearchPanel({
                   {resolvedAnode.inheritedParameters.map((p) => p.key).join(', ')}
                 </div>
               )}
+
+              <button
+                type="button"
+                className="link-button"
+                data-testid="open-custom-materials-btn"
+                aria-expanded={customWorkbenchOpen}
+                onClick={() => setCustomWorkbenchOpen((prev) => !prev)}
+              >
+                {customWorkbenchOpen
+                  ? customMaterialsDict.closeWorkbenchBtn
+                  : locale === 'pl'
+                    ? `Zaawansowany warsztat anody (${customMaterialsDict.openWorkbenchBtn}: ${activeCustomRevisions.length}) →`
+                    : `Advanced anode workbench (${customMaterialsDict.openWorkbenchBtn}: ${activeCustomRevisions.length}) →`}
+              </button>
 
               {customWorkbenchOpen && (
                 <Suspense
@@ -1398,7 +1555,7 @@ export function ResearchPanel({
               />
             </div>
 
-            <div className="select-field">
+            <div className={`select-field ${isL0 ? 'control-disabled' : ''}`}>
               <label htmlFor="select-surface-treatment">{t.parameters.surfaceTreatment}</label>
               <select
                 id="select-surface-treatment"
@@ -1454,8 +1611,20 @@ export function ResearchPanel({
               />
             </div>
 
-            <div className="select-field">
-              <label htmlFor="select-cathode-material">{t.parameters.cathodeMaterial}</label>
+            <div className={`select-field ${isL0 ? 'control-disabled' : ''}`}>
+              <div className="custom-mat-toggle-row">
+                <label htmlFor="select-cathode-material">{t.parameters.cathodeMaterial}</label>
+                <button
+                  type="button"
+                  className="btn-small custom-mat-toggle-btn"
+                  data-testid="open-custom-cathode-btn"
+                  onClick={() => openQuickCustomCreator('cathode')}
+                >
+                  {locale === 'pl'
+                    ? `+ Własna katoda${activeCustomCathodeRevisions.length > 0 ? ` (${activeCustomCathodeRevisions.length})` : ''}`
+                    : `+ Custom cathode${activeCustomCathodeRevisions.length > 0 ? ` (${activeCustomCathodeRevisions.length})` : ''}`}
+                </button>
+              </div>
               <select
                 id="select-cathode-material"
                 data-testid="cathode-catalyst-select"
@@ -1463,12 +1632,46 @@ export function ResearchPanel({
                 value={config.cathodeMaterialId}
                 onChange={(e) => handleCathodeMaterialChange(e.target.value)}
               >
-                {CATHODE_MATERIALS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {t.research.materialLabels.cathodes[m.id]?.name ?? m.name}
-                  </option>
-                ))}
+                {(activeCustomCathodeRevisions.length > 0 || isCustomCathodeActive) && (
+                  <optgroup label={locale === 'pl' ? 'Własne materiały katody' : 'Custom cathode materials'}>
+                    {activeCustomCathodeRevisions.map((rev) => (
+                      <option key={rev.profileId} value={rev.profileId}>
+                        {rev.name} ({rev.revisionId})
+                      </option>
+                    ))}
+                    {isCustomCathodeActive &&
+                      config.customCathodeProfile &&
+                      !activeCustomCathodeRevisions.some(
+                        (r) => r.profileId === config.customCathodeProfile?.profileId
+                      ) && (
+                        <option
+                          key={config.customCathodeProfile.profileId}
+                          value={config.customCathodeProfile.profileId}
+                        >
+                          {config.customCathodeProfile.name} ({config.customCathodeProfile.revisionId})
+                        </option>
+                      )}
+                  </optgroup>
+                )}
+                <optgroup label={t.parameters.cathodeMaterial}>
+                  {CATHODE_MATERIALS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {t.research.materialLabels.cathodes[m.id]?.name ?? m.name}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
+              {isCustomCathodeActive && config.customCathodeProfile && (
+                <div className="custom-mat-badges" style={{ marginTop: 5 }} data-testid="active-custom-cathode-badge">
+                  <span className="prov-status-badge prov-status-measured">
+                    {locale === 'pl' ? 'Własna katoda' : 'Custom cathode'}
+                  </span>
+                  <span className="prov-chip">
+                    rev-{config.customCathodeProfile.revisionNumber} · #
+                    {config.customCathodeProfile.contentHash.slice(0, 6)}
+                  </span>
+                </div>
+              )}
               <small className="catalog-note">
                 {cathodeDisplay.description} — <em>{cathodeMat.reference}</em>
               </small>
@@ -1646,7 +1849,7 @@ export function ResearchPanel({
             </div>
 
             {/* Catalogue-first Cathode Assembly Preset */}
-            <div className="select-field">
+            <div className={`select-field ${isL0 ? 'control-disabled' : ''}`}>
               <label htmlFor="select-cathode-preset">{t.parameters.cathodeAssemblyPreset}</label>
               <select
                 id="select-cathode-preset"

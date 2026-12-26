@@ -548,8 +548,325 @@
   .custom-mat-field select,
   .custom-mat-param-inputs input,
   .custom-mat-param-inputs select,
-  .custom-mat-source-input {
+  .custom-mat-source-input,
+  .quick-custom-panel button,
+  .quick-custom-panel input[type="text"],
+  .quick-custom-panel select {
     min-height: 44px;
     min-width: 44px;
+  }
+}
+
+/* Unified Level-Aware Custom Material Creator (Anode / Cathode / Membrane) */
+.quick-custom-trigger-btn {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.quick-custom-panel {
+  margin: 10px 0 14px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface-subtle, var(--surface-2));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quick-custom-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quick-custom-header h4 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.quick-custom-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  margin-top: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.quick-custom-tabs button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.quick-custom-tabs button:hover:not(.active) {
+  background: var(--surface-alt, rgba(15, 23, 42, 0.06));
+}
+
+.quick-custom-tabs button.active {
+  background: var(--accent, #0f766e);
+  color: #ffffff;
+  border-color: var(--accent, #0f766e);
+}
+
+.quick-custom-level-banner {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quick-custom-level-banner p {
+  margin: 0;
+}
+
+.quick-custom-level-l0 {
+  border-left: 3px solid #d97706;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.quick-custom-level-l1 {
+  border-left: 3px solid #0d9488;
+}
+
+.quick-custom-level-l2 {
+  border-left: 3px solid #4338ca;
+}
+
+.quick-custom-level-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quick-custom-level-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.quick-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.quick-custom-template-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quick-custom-template-row label {
+  flex: 1 1 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.quick-custom-subtitle {
+  margin: 2px 0 0;
+}
+
+.quick-error-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.quick-custom-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.quick-custom-inline-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px;
+  gap: 8px;
+  align-items: end;
+}
+
+.quick-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.76rem;
+  min-width: 0;
+}
+
+.quick-field-full {
+  grid-column: 1 / -1;
+}
+
+.quick-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.quick-field > span,
+.quick-field-header > label {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.compact-toggle {
+  flex-shrink: 0;
+  width: auto;
+}
+
+.compact-toggle button {
+  padding: 2px 7px;
+  font-size: 0.72rem;
+  min-height: 24px;
+}
+
+.quick-field input[type="text"],
+.quick-field select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.81rem;
+}
+
+.quick-color-field input[type="color"] {
+  width: 100%;
+  height: 32px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.quick-custom-group-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.quick-param-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  gap: 8px;
+  align-items: start;
+}
+
+.quick-param-row > select {
+  margin-top: 19px;
+  padding: 6px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.76rem;
+}
+
+.quick-custom-l2-box {
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(67, 56, 202, 0.35);
+  background: rgba(67, 56, 202, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.quick-custom-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.btn-primary-small {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-primary-small:hover {
+  filter: brightness(1.06);
+}
+
+.quick-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.quick-saved-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+
+.quick-saved-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+@media (max-width: 540px) {
+  .quick-custom-grid-2,
+  .quick-param-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .quick-param-row > select {
+    margin-top: 0;
   }
 }

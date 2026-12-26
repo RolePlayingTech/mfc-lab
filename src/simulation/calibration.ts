@@ -522,7 +522,7 @@ const CALIBRATION_PARAM_DEFS: Readonly<Record<CalibrationParameterId, Calibratio
     toPhysical: (x) => Math.pow(10, x),
     fromConfig: (cfg) => {
       const ov = resolveResearchOverrides(cfg.researchOverrides);
-      const cat = getCathodeMaterial(cfg.cathodeMaterialId);
+      const cat = getCathodeMaterial(cfg.cathodeMaterialId, cfg.customCathodeProfile);
       const val =
         ov.cathodeExchangeCurrentDensityApm2 ??
         cat.exchangeCurrentDensityApm2.value ??
@@ -1686,7 +1686,7 @@ export function runBoundedCalibration(
 
   // When a coated cathode formulation has zero catalyst loading (L_cat === 0), f_load(0) === 0 so only
   // the uncatalyzed carbon support contributes to ORR; log10(i0_c) has zero Jacobian and must be omitted.
-  const cathodeMat = getCathodeMaterial(baseConfig.cathodeMaterialId);
+  const cathodeMat = getCathodeMaterial(baseConfig.cathodeMaterialId, baseConfig.customCathodeProfile);
   const isZeroLoadingCoated =
     cathodeMat.referenceLoadingMgPerCm2.value !== null &&
     cathodeMat.referenceLoadingMgPerCm2.value > 0 &&
@@ -2296,8 +2296,26 @@ export function buildCalibrationConfigSignature(config: SimulationConfig): strin
         }
       : null,
     cathodeMaterialId: config.cathodeMaterialId,
+    customCathodeProfile: config.customCathodeProfile
+      ? {
+          profileId: config.customCathodeProfile.profileId,
+          revisionId: config.customCathodeProfile.revisionId,
+          revisionNumber: config.customCathodeProfile.revisionNumber,
+          contentHash: config.customCathodeProfile.contentHash,
+          solverParameters: config.customCathodeProfile.solverParameters,
+        }
+      : null,
     surfaceTreatmentId: config.surfaceTreatmentId,
     membraneMaterialId: config.membraneMaterialId,
+    customMembraneProfile: config.customMembraneProfile
+      ? {
+          profileId: config.customMembraneProfile.profileId,
+          revisionId: config.customMembraneProfile.revisionId,
+          revisionNumber: config.customMembraneProfile.revisionNumber,
+          contentHash: config.customMembraneProfile.contentHash,
+          solverParameters: config.customMembraneProfile.solverParameters,
+        }
+      : null,
     membraneThicknessM: canonicalNumberToken(config.membraneThicknessM ?? null),
     microbeId: config.microbeId,
     substrateType: config.substrateType,

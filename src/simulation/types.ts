@@ -1,3 +1,7 @@
+import type {
+  CustomCathodeProfileRevision,
+  CustomMembraneProfileRevision,
+} from '../data/catalogs/customComponents.ts';
 import type { CustomAnodeProfileRevision } from '../data/catalogs/customMaterials.ts';
 import type {
   CatalogSchemaVersion,
@@ -159,8 +163,18 @@ export interface SimulationConfig {
    */
   customAnodeProfile?: CustomAnodeProfileRevision | null;
   cathodeMaterialId: string;
+  /**
+   * Inline immutable custom cathode revision. Required whenever `cathodeMaterialId` starts with
+   * `custom-cathode:` so Web Workers, saved runs, and manifests remain self-contained and immutable.
+   */
+  customCathodeProfile?: CustomCathodeProfileRevision | null;
   surfaceTreatmentId: string;
   membraneMaterialId: string;
+  /**
+   * Inline immutable custom membrane / separator revision. Required whenever `membraneMaterialId`
+   * starts with `custom-membrane:` so all separator laws route through `resolveMembraneSeparator`.
+   */
+  customMembraneProfile?: CustomMembraneProfileRevision | null;
   /**
    * Separator thickness L_mem [m] on the catalogue reference basis (Issue #23). `null`/absent uses
    * the catalogue reference thickness. Only accepted for separators whose catalogue record carries

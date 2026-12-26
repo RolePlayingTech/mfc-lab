@@ -350,9 +350,9 @@ export function extractSourcedUncertaintyParameters(
 
   const resolvedAnode = resolveAnodeMaterial(config);
   const anode = resolvedAnode.record;
-  const cathode = getCathodeMaterial(config.cathodeMaterialId);
+  const cathode = getCathodeMaterial(config.cathodeMaterialId, config.customCathodeProfile);
   const gdl = hasGdl(config.gdlId) ? getGdl(config.gdlId) : getDefaultGdlForTopology(config.topology);
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const membrane = getMembraneMaterial(config.membraneMaterialId, config.customMembraneProfile);
   const microbe = getMicrobe(config.microbeId);
   const isAirCathode = config.topology === 'air-cathode-mfc' && gdl.architecture !== 'submerged-aqueous';
   const isL2 = config.fidelity === 'L2';

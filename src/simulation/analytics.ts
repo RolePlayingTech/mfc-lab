@@ -692,6 +692,36 @@ export function diffExperimentConfig(
     });
   }
 
+  const prevCustomCatSig = experimentConfig.customCathodeProfile
+    ? `${experimentConfig.customCathodeProfile.profileId}@${experimentConfig.customCathodeProfile.revisionId}:${experimentConfig.customCathodeProfile.contentHash}`
+    : 'none';
+  const currCustomCatSig = liveConfig.customCathodeProfile
+    ? `${liveConfig.customCathodeProfile.profileId}@${liveConfig.customCathodeProfile.revisionId}:${liveConfig.customCathodeProfile.contentHash}`
+    : 'none';
+  if (prevCustomCatSig !== currCustomCatSig) {
+    fields.push({
+      key: 'customCathodeProfile',
+      category: 'structural',
+      previousValue: prevCustomCatSig,
+      currentValue: currCustomCatSig,
+    });
+  }
+
+  const prevCustomMemSig = experimentConfig.customMembraneProfile
+    ? `${experimentConfig.customMembraneProfile.profileId}@${experimentConfig.customMembraneProfile.revisionId}:${experimentConfig.customMembraneProfile.contentHash}`
+    : 'none';
+  const currCustomMemSig = liveConfig.customMembraneProfile
+    ? `${liveConfig.customMembraneProfile.profileId}@${liveConfig.customMembraneProfile.revisionId}:${liveConfig.customMembraneProfile.contentHash}`
+    : 'none';
+  if (prevCustomMemSig !== currCustomMemSig) {
+    fields.push({
+      key: 'customMembraneProfile',
+      category: 'structural',
+      previousValue: prevCustomMemSig,
+      currentValue: currCustomMemSig,
+    });
+  }
+
   if (fields.length === 0) {
     return {
       severity: 'none',

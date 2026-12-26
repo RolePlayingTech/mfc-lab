@@ -123,7 +123,7 @@ export function Reactor2DFallback({
   const anodeFillPattern = resolve2DAnodePatternId(anodeMat.id, anodeMat.structureClass);
 
   const gdl = getGdl(config.gdlId);
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const membrane = getMembraneMaterial(config.membraneMaterialId, config.customMembraneProfile);
   // Single-resolver separator thickness (identical law for BOTH Air-Cathode & H-Cell!)
   const resolvedSep = resolveMembraneSeparator(config);
   const separatorWidthPx = resolvedSep.present

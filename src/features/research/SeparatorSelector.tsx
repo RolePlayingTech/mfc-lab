@@ -1,7 +1,11 @@
 import {
-  getMembraneMaterial,
+  type CustomMembraneProfileRevision,
+  isCustomMembraneId,
+} from '../../data/catalogs/customComponents.ts';
+import {
   MEMBRANE_MATERIALS,
   type MembraneMaterialRecord,
+  resolveMembraneMaterial,
 } from '../../data/catalogs/materials.ts';
 import { formatLengthM, formatLocaleNumber } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
@@ -16,6 +20,8 @@ interface SeparatorSelectorProps {
   readonly locale: Locale;
   readonly disabled: boolean;
   readonly onUpdate: (patch: Partial<SimulationConfig>) => void;
+  readonly customMembranes?: readonly CustomMembraneProfileRevision[];
+  readonly onOpenCustomMembrane?: () => void;
 }
 
 /** Slider resolution: 1 µm for dense membranes (< 1 mm), 0.1 mm for porous walls. */
@@ -35,13 +41,23 @@ function optionsForTopology(config: SimulationConfig): readonly MembraneMaterial
  * Catalogue-first separator / membrane selection with reference thickness, basis and — only
  * where the catalogue documents a thickness law — an adjustable thickness (Issue #23).
  */
-export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: SeparatorSelectorProps) {
+export function SeparatorSelector({
+  config,
+  t,
+  locale,
+  disabled,
+  onUpdate,
+  customMembranes = [],
+  onOpenCustomMembrane,
+}: SeparatorSelectorProps) {
   const s = t.parameters.separator;
   const fields = t.research.provenanceInspector.fields;
-  const membrane = getMembraneMaterial(config.membraneMaterialId);
+  const membrane = resolveMembraneMaterial(config);
   const resolved = resolveMembraneSeparator(config);
   const scaling = membrane.thickness.scaling;
   const isHcell = config.topology === 'dual-chamber-hcell';
+  const isCustomMembrane =
+    isCustomMembraneId(config.membraneMaterialId) && Boolean(config.customMembraneProfile);
 
   const topologyNote = isHcell
     ? membrane.id === 'membraneless'
@@ -105,26 +121,89 @@ export function SeparatorSelector({ config, t, locale, disabled, onUpdate }: Sep
   ];
 
   const handleMaterialChange = (membraneMaterialId: string) => {
+    if (isCustomMembraneId(membraneMaterialId)) {
+      const match =
+        customMembranes.find((m) => m.profileId === membraneMaterialId) ??
+        (config.customMembraneProfile?.profileId === membraneMaterialId
+          ? config.customMembraneProfile
+          : null);
+      if (match) {
+        onUpdate({
+          membraneMaterialId: match.profileId,
+          customMembraneProfile: match,
+          membraneThicknessM: null,
+        });
+      }
+      return;
+    }
     // Thickness is material-specific: an explicit reset to the new catalogue reference (shown in
     // the UI) is safer than carrying a Nafion thickness onto a ceramic wall.
-    onUpdate({ membraneMaterialId, membraneThicknessM: null });
+    onUpdate({ membraneMaterialId, customMembraneProfile: null, membraneThicknessM: null });
   };
 
+  const hasCustomOptgroup = customMembranes.length > 0 || isCustomMembrane;
+
   return (
-    <div className="select-field separator-field" data-testid="separator-field">
-      <label htmlFor="select-membrane-type">{t.parameters.membraneType}</label>
+    <div className={`select-field separator-field ${disabled ? 'control-disabled' : ''}`} data-testid="separator-field">
+      <div className="custom-mat-toggle-row">
+        <label htmlFor="select-membrane-type">{t.parameters.membraneType}</label>
+        {onOpenCustomMembrane && (
+          <button
+            type="button"
+            className="btn-small custom-mat-toggle-btn"
+            data-testid="open-custom-membrane-btn"
+            onClick={onOpenCustomMembrane}
+          >
+            {locale === 'pl'
+              ? `+ Własna membrana${customMembranes.length > 0 ? ` (${customMembranes.length})` : ''}`
+              : `+ Custom membrane${customMembranes.length > 0 ? ` (${customMembranes.length})` : ''}`}
+          </button>
+        )}
+      </div>
       <select
         id="select-membrane-type"
         disabled={disabled}
         value={config.membraneMaterialId}
         onChange={(e) => handleMaterialChange(e.target.value)}
       >
-        {optionsForTopology(config).map((m) => (
-          <option key={m.id} value={m.id}>
-            {locale === 'pl' ? m.namePl : m.name}
-          </option>
-        ))}
+        {hasCustomOptgroup && (
+          <optgroup label={locale === 'pl' ? 'Własne membrany / separatory' : 'Custom membranes / separators'}>
+            {customMembranes.map((rev) => (
+              <option key={rev.profileId} value={rev.profileId}>
+                {rev.name} ({rev.revisionId})
+              </option>
+            ))}
+            {isCustomMembrane &&
+              config.customMembraneProfile &&
+              !customMembranes.some((r) => r.profileId === config.customMembraneProfile?.profileId) && (
+                <option
+                  key={config.customMembraneProfile.profileId}
+                  value={config.customMembraneProfile.profileId}
+                >
+                  {config.customMembraneProfile.name} ({config.customMembraneProfile.revisionId})
+                </option>
+              )}
+          </optgroup>
+        )}
+        <optgroup label={t.parameters.membraneType}>
+          {optionsForTopology(config).map((m) => (
+            <option key={m.id} value={m.id}>
+              {locale === 'pl' ? m.namePl : m.name}
+            </option>
+          ))}
+        </optgroup>
       </select>
+      {isCustomMembrane && config.customMembraneProfile && (
+        <div className="custom-mat-badges" style={{ marginTop: 5 }} data-testid="active-custom-membrane-badge">
+          <span className="prov-status-badge prov-status-measured">
+            {locale === 'pl' ? 'Własna membrana' : 'Custom separator'}
+          </span>
+          <span className="prov-chip">
+            rev-{config.customMembraneProfile.revisionNumber} · #
+            {config.customMembraneProfile.contentHash.slice(0, 6)}
+          </span>
+        </div>
+      )}
       <small className="catalog-note" data-testid="separator-topology-note">
         {topologyNote}
       </small>

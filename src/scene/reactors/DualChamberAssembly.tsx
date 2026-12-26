@@ -161,8 +161,8 @@ export function DualChamberAssembly({
   useDisposeGroupOnUnmount(rootGroupRef);
 
   const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
-  const cathodeMat = getCathodeMaterial(config.cathodeMaterialId);
-  const membraneMat = getMembraneMaterial(config.membraneMaterialId);
+  const cathodeMat = getCathodeMaterial(config.cathodeMaterialId, config.customCathodeProfile);
+  const membraneMat = getMembraneMaterial(config.membraneMaterialId, config.customMembraneProfile);
 
   // Single-resolver separator parity with Air-Cathode (AGENTS.md §3)
   const separatorResolved = useMemo(() => resolveMembraneSeparator(config), [config]);

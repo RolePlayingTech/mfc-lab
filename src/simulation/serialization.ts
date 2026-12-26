@@ -1,4 +1,12 @@
 import {
+  cloneCustomCathodeProfile,
+  cloneCustomMembraneProfile,
+  type CustomCathodeProfileRevision,
+  type CustomMembraneProfileRevision,
+  validateCustomCathodeProfile,
+  validateCustomMembraneProfile,
+} from '../data/catalogs/customComponents.ts';
+import {
   cloneCustomAnodeProfile,
   type CustomAnodeProfileRevision,
   validateCustomAnodeProfile,
@@ -381,6 +389,42 @@ export function validateStrictCurrentSimulationConfig(
     }
   }
 
+  let validatedCustomCathodeProfile: CustomCathodeProfileRevision | null | undefined;
+  if (raw.customCathodeProfile !== undefined) {
+    if (raw.customCathodeProfile === null) {
+      validatedCustomCathodeProfile = null;
+    } else {
+      const catCheck = validateCustomCathodeProfile(raw.customCathodeProfile, {
+        verifyContentHash: true,
+      });
+      if (!catCheck.valid) {
+        errors.push(...catCheck.errors.map((e) => `${label}.customCathodeProfile: ${e}`));
+      } else {
+        validatedCustomCathodeProfile = cloneCustomCathodeProfile(
+          raw.customCathodeProfile as CustomCathodeProfileRevision
+        );
+      }
+    }
+  }
+
+  let validatedCustomMembraneProfile: CustomMembraneProfileRevision | null | undefined;
+  if (raw.customMembraneProfile !== undefined) {
+    if (raw.customMembraneProfile === null) {
+      validatedCustomMembraneProfile = null;
+    } else {
+      const memCheck = validateCustomMembraneProfile(raw.customMembraneProfile, {
+        verifyContentHash: true,
+      });
+      if (!memCheck.valid) {
+        errors.push(...memCheck.errors.map((e) => `${label}.customMembraneProfile: ${e}`));
+      } else {
+        validatedCustomMembraneProfile = cloneCustomMembraneProfile(
+          raw.customMembraneProfile as CustomMembraneProfileRevision
+        );
+      }
+    }
+  }
+
   let validatedConfigOverrides: ExperimentParameterOverride[] | undefined;
   if (raw.researchOverrides !== undefined) {
     const ovCheck = validateUntrustedOverrides(raw.researchOverrides, `${label}.researchOverrides`);
@@ -414,8 +458,14 @@ export function validateStrictCurrentSimulationConfig(
       ? { customAnodeProfile: validatedCustomAnodeProfile }
       : {}),
     cathodeMaterialId: raw.cathodeMaterialId as string,
+    ...(validatedCustomCathodeProfile !== undefined
+      ? { customCathodeProfile: validatedCustomCathodeProfile }
+      : {}),
     surfaceTreatmentId: raw.surfaceTreatmentId as string,
     membraneMaterialId: raw.membraneMaterialId as string,
+    ...(validatedCustomMembraneProfile !== undefined
+      ? { customMembraneProfile: validatedCustomMembraneProfile }
+      : {}),
     membraneThicknessM:
       raw.membraneThicknessM === undefined ? null : (raw.membraneThicknessM as number | null),
     microbeId: raw.microbeId as string,
