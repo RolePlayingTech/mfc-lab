@@ -6,6 +6,14 @@ import {
   createCustomCathodeRevision,
   createCustomMembraneProfile,
   createCustomMembraneRevision,
+  createEmptyCustomCathodeLibrary,
+  createEmptyCustomMembraneLibrary,
+  exportCustomCathodeLibraryJson,
+  exportCustomMembraneLibraryJson,
+  parseImportedCustomCathodeJson,
+  parseImportedCustomMembraneJson,
+  upsertCustomCathodeInStore,
+  upsertCustomMembraneInStore,
   validateCustomCathodeProfile,
   validateCustomMembraneProfile,
 } from '../../src/data/catalogs/customComponents.ts';
@@ -16,7 +24,10 @@ import {
   resolveMembraneMaterial,
 } from '../../src/data/catalogs/materials.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
-import { diffExperimentConfig } from '../../src/simulation/analytics.ts';
+import {
+  computeMatchedMaterialComparison,
+  diffExperimentConfig,
+} from '../../src/simulation/analytics.ts';
 import { buildCalibrationConfigSignature } from '../../src/simulation/calibration.ts';
 import {
   buildSnapshot,
@@ -27,6 +38,11 @@ import {
   validateConfig,
 } from '../../src/simulation/engine.ts';
 import { validateStrictCurrentSimulationConfig } from '../../src/simulation/serialization.ts';
+import {
+  evaluateControlledMatrixRow,
+  resolveSweepParameterDomain,
+  runSweep1D,
+} from '../../src/simulation/sweeps.ts';
 import type { SimulationConfig } from '../../src/simulation/types.ts';
 
 describe('Custom Cathode & Custom Membrane / Separator Profiles (L0 / L1 / L2)', () => {
@@ -283,5 +299,188 @@ describe('Custom Cathode & Custom Membrane / Separator Profiles (L0 / L1 / L2)',
     expect(roundTrip.valid).toBe(true);
     expect(roundTrip.config?.customCathodeProfile?.contentHash).toBe(catRev.contentHash);
     expect(roundTrip.config?.customMembraneProfile?.contentHash).toBe(memRev.contentHash);
+  });
+
+  it('supports matched comparison & batch matrix with active custom cathodes and 1D sweeps on custom membranes', () => {
+    const baseCatDraft = createCustomCathodeDraftFromBuiltIn('pt-c', 'Custom MnO2-C');
+    const customCatA = createCustomCathodeProfile({
+      ...baseCatDraft,
+      solverParameters: {
+        ...baseCatDraft.solverParameters,
+        exchangeCurrentDensityApm2: {
+          ...baseCatDraft.solverParameters.exchangeCurrentDensityApm2,
+          value: 5e-4,
+          status: 'measured',
+        },
+        areaSpecificResistanceOhmM2: {
+          ...baseCatDraft.solverParameters.areaSpecificResistanceOhmM2,
+          value: 0.0018,
+          status: 'measured',
+        },
+      },
+    });
+    const customCatB = createCustomCathodeProfile({
+      ...baseCatDraft,
+      name: 'Custom High-Act Fe-N-C',
+      solverParameters: {
+        ...baseCatDraft.solverParameters,
+        exchangeCurrentDensityApm2: {
+          ...baseCatDraft.solverParameters.exchangeCurrentDensityApm2,
+          value: 0.04,
+          status: 'measured',
+        },
+        areaSpecificResistanceOhmM2: {
+          ...baseCatDraft.solverParameters.areaSpecificResistanceOhmM2,
+          value: 0.0005,
+          status: 'measured',
+        },
+      },
+    });
+
+    const cfgWithCustomCat: SimulationConfig = {
+      ...AIR_CATHODE_MFC_PRESET,
+      cathodeAssemblyPresetId: null,
+      cathodeMaterialId: customCatA.profileId,
+      customCathodeProfile: customCatA,
+      catalystLoadingMgPerCm2: customCatA.solverParameters.referenceLoadingMgPerCm2.value,
+    };
+
+    // 1. Matched compare: active custom cathode vs built-in Pt/C must clear stray customCathodeProfile on side B
+    const cmpBuiltIn = computeMatchedMaterialComparison(cfgWithCustomCat, 'cathode', 'pt-c', 7);
+    expect(cmpBuiltIn.sideA.isCustom).toBe(true);
+    expect(cmpBuiltIn.sideA.customRevisionId).toBe(customCatA.revisionId);
+    expect(cmpBuiltIn.sideA.materialName).toBe('Custom MnO2-C');
+    expect(cmpBuiltIn.sideB.materialId).toBe('pt-c');
+    expect(cmpBuiltIn.sideB.config.customCathodeProfile).toBeNull();
+    expect(validateConfig(cmpBuiltIn.sideB.config).valid).toBe(true);
+
+    // 2. Matched compare: custom cathode A vs custom cathode B
+    const cmpCustomB = computeMatchedMaterialComparison(
+      cfgWithCustomCat,
+      'cathode',
+      customCatB.profileId,
+      7,
+      undefined,
+      { compareCustomCathodeProfile: customCatB }
+    );
+    expect(cmpCustomB.sideB.isCustom).toBe(true);
+    expect(cmpCustomB.sideB.materialName).toBe('Custom High-Act Fe-N-C');
+    expect(cmpCustomB.sideB.polarizationAnalysis.fixedLoadPowerDensityMWpm2).toBeGreaterThan(
+      cmpCustomB.sideA.polarizationAnalysis.fixedLoadPowerDensityMWpm2
+    );
+
+    // 3. Controlled batch matrix: built-in candidate must NOT throw stray customCathodeProfile error, and custom B resolves cleanly
+    const rowBuiltIn = evaluateControlledMatrixRow(
+      {
+        baseConfig: cfgWithCustomCat,
+        category: 'cathode',
+        itemIds: ['pt-c', customCatB.profileId],
+        customCathodeProfiles: [customCatA, customCatB],
+      },
+      'pt-c'
+    );
+    expect(rowBuiltIn.evaluatedConfig.customCathodeProfile).toBeNull();
+    expect(validateConfig(rowBuiltIn.evaluatedConfig).valid).toBe(true);
+
+    const rowCustomB = evaluateControlledMatrixRow(
+      {
+        baseConfig: cfgWithCustomCat,
+        category: 'cathode',
+        itemIds: ['pt-c', customCatB.profileId],
+        customCathodeProfiles: [customCatA, customCatB],
+      },
+      customCatB.profileId
+    );
+    expect(rowCustomB.name).toContain('Custom High-Act Fe-N-C');
+    expect(rowCustomB.evaluatedConfig.customCathodeProfile?.contentHash).toBe(customCatB.contentHash);
+
+    // 4. 1D membraneThicknessM sweep over an adjustable custom membrane
+    const memDraft = createCustomMembraneDraftFromBuiltIn('ceramic-terracotta', 'Sweep Ceramic');
+    const customMem = createCustomMembraneProfile({
+      ...memDraft,
+      solverParameters: {
+        ...memDraft.solverParameters,
+        referenceThicknessM: { ...memDraft.solverParameters.referenceThicknessM, value: 0.002 },
+        thicknessMode: 'adjustable',
+        adjustableRangeM: [0.001, 0.005],
+        thicknessIndependentAsrFraction: {
+          ...memDraft.solverParameters.thicknessIndependentAsrFraction,
+          value: 0.0,
+        },
+        areaSpecificResistanceOhmM2: {
+          ...memDraft.solverParameters.areaSpecificResistanceOhmM2,
+          value: 0.01,
+        },
+      },
+    });
+    const cfgMem: SimulationConfig = {
+      ...DUAL_CHAMBER_HCELL_PRESET,
+      membraneMaterialId: customMem.profileId,
+      customMembraneProfile: customMem,
+      membraneThicknessM: 0.002,
+    };
+    const dom = resolveSweepParameterDomain(cfgMem, 'membraneThicknessM');
+    expect(dom.adjustable).toBe(true);
+    expect(dom.displayUnit).toBe('mm');
+    expect(dom.min).toBeCloseTo(0.001, 9);
+    expect(dom.max).toBeCloseTo(0.005, 9);
+
+    const sweep = runSweep1D<'membraneThicknessM'>({
+      baseConfig: cfgMem,
+      parameterId: 'membraneThicknessM',
+      min: 0.001,
+      max: 0.005,
+      steps: 5,
+      spacing: 'linear',
+      mode: 'reference',
+      computePolarization: false,
+    });
+    expect(sweep.points.length).toBe(5);
+    expect(sweep.points[4].ohmicResistanceOhm).toBeGreaterThan(sweep.points[0].ohmicResistanceOhm);
+  });
+
+  it('round-trips validated JSON export/import for custom cathodes & membranes and rejects tampered or malformed bundles', () => {
+    const catRev = createCustomCathodeProfile(
+      createCustomCathodeDraftFromBuiltIn('mno2', 'Exported MnO2 Cathode')
+    );
+    const catStore = upsertCustomCathodeInStore(createEmptyCustomCathodeLibrary(), catRev);
+    const catJson = exportCustomCathodeLibraryJson(catStore);
+    const catImported = parseImportedCustomCathodeJson(catJson);
+    expect(catImported.ok).toBe(true);
+    expect(catImported.revisions).toHaveLength(1);
+    expect(catImported.revisions[0].contentHash).toBe(catRev.contentHash);
+
+    // Reject wrong bundle kind (cross-importing cathode JSON into membrane parser)
+    expect(parseImportedCustomMembraneJson(catJson).ok).toBe(false);
+    // Reject malformed JSON
+    expect(parseImportedCustomCathodeJson('{bad json').ok).toBe(false);
+    // Reject tampered contentHash inside JSON (valid in-domain value, wrong hash)
+    const tamperedCatBundle = JSON.parse(catJson);
+    tamperedCatBundle.profiles[catRev.profileId][0].solverParameters.exchangeCurrentDensityApm2.value = 2.5;
+    const tamperedCatRes = parseImportedCustomCathodeJson(JSON.stringify(tamperedCatBundle));
+    expect(tamperedCatRes.ok).toBe(false);
+    expect(tamperedCatRes.errors.some((e) => e.includes('contentHash'))).toBe(true);
+
+    // Reject out-of-domain value explicitly
+    tamperedCatBundle.profiles[catRev.profileId][0].solverParameters.exchangeCurrentDensityApm2.value = 9.5;
+    expect(parseImportedCustomCathodeJson(JSON.stringify(tamperedCatBundle)).ok).toBe(false);
+
+    // Membrane round-trip + tampered rejection
+    const memRev = createCustomMembraneProfile(
+      createCustomMembraneDraftFromBuiltIn('nafion-117', 'Exported PEM')
+    );
+    const memStore = upsertCustomMembraneInStore(createEmptyCustomMembraneLibrary(), memRev);
+    const memJson = exportCustomMembraneLibraryJson(memStore);
+    const memImported = parseImportedCustomMembraneJson(memJson);
+    expect(memImported.ok).toBe(true);
+    expect(memImported.revisions).toHaveLength(1);
+    expect(memImported.revisions[0].contentHash).toBe(memRev.contentHash);
+
+    expect(parseImportedCustomCathodeJson(memJson).ok).toBe(false);
+    const tamperedMemBundle = JSON.parse(memJson);
+    tamperedMemBundle.profiles[memRev.profileId][0].solverParameters.areaSpecificResistanceOhmM2.value = 0.25;
+    const tamperedMemRes = parseImportedCustomMembraneJson(JSON.stringify(tamperedMemBundle));
+    expect(tamperedMemRes.ok).toBe(false);
+    expect(tamperedMemRes.errors.some((e) => e.includes('contentHash'))).toBe(true);
   });
 });

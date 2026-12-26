@@ -952,7 +952,15 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           cmd.kind,
           cmd.compareMaterialId,
           referenceGeneration,
-          cmd.baseMaterialId
+          cmd.baseMaterialId,
+          {
+            ...(cmd.compareCustomAnodeProfile !== undefined
+              ? { compareCustomProfile: cmd.compareCustomAnodeProfile }
+              : {}),
+            ...(cmd.compareCustomCathodeProfile !== undefined
+              ? { compareCustomCathodeProfile: cmd.compareCustomCathodeProfile }
+              : {}),
+          }
         );
         const msg: WorkerMessage = {
           type: 'matchedMaterialCompareResult',

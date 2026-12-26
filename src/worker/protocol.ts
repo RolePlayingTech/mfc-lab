@@ -1,3 +1,5 @@
+import type { CustomCathodeProfileRevision } from '../data/catalogs/customComponents.ts';
+import type { CustomAnodeProfileRevision } from '../data/catalogs/customMaterials.ts';
 import type {
   CalibrationProgress,
   CalibrationReport,
@@ -185,6 +187,8 @@ export type WorkerCommand =
       kind: MatchedMaterialCompareKind;
       compareMaterialId: string;
       baseMaterialId?: string;
+      compareCustomAnodeProfile?: CustomAnodeProfileRevision | null;
+      compareCustomCathodeProfile?: CustomCathodeProfileRevision | null;
       expectedLiveConfigRevision?: number;
       requestId?: number;
     }

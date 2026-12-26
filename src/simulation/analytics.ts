@@ -1,4 +1,9 @@
 import {
+  cloneCustomCathodeProfile,
+  type CustomCathodeProfileRevision,
+  isCustomCathodeId,
+} from '../data/catalogs/customComponents.ts';
+import {
   cloneCustomAnodeProfile,
   type CustomAnodeProfileRevision,
   isCustomAnodeId,
@@ -9,6 +14,7 @@ import {
   hasCathodeMaterial,
   resolveAnodeMaterial,
   resolveAnodeThicknessDomain,
+  resolveCathodeMaterial,
 } from '../data/catalogs/materials.ts';
 import { getMicrobe } from '../data/catalogs/microbes.ts';
 import { stripScopedResearchOverrides } from '../data/catalogs/provenance.ts';
@@ -1411,6 +1417,24 @@ function applyMatchedAnodeSelection(
   }
 }
 
+function applyMatchedCathodeSelection(
+  cfg: SimulationConfig,
+  materialId: string,
+  customCathodeProfile: CustomCathodeProfileRevision | null
+): void {
+  cfg.cathodeMaterialId = materialId;
+  cfg.cathodeAssemblyPresetId = null;
+  if (isCustomCathodeId(materialId) && customCathodeProfile?.profileId === materialId) {
+    cfg.customCathodeProfile = cloneCustomCathodeProfile(customCathodeProfile);
+  } else if (isCustomCathodeId(materialId) && cfg.customCathodeProfile?.profileId === materialId) {
+    cfg.customCathodeProfile = cloneCustomCathodeProfile(cfg.customCathodeProfile);
+  } else {
+    cfg.customCathodeProfile = null;
+  }
+  const cat = getCathodeMaterial(materialId, cfg.customCathodeProfile);
+  cfg.catalystLoadingMgPerCm2 = cat.referenceLoadingMgPerCm2.value;
+}
+
 function buildMatchedCompareSide(
   cfg: SimulationConfig,
   kind: MatchedMaterialCompareKind
@@ -1422,10 +1446,15 @@ function buildMatchedCompareSide(
   const limitingDiagnosis = diagnoseLimitingMechanism(cfg, refState, snapshot, polarization);
   const materialId = kind === 'anode' ? cfg.anodeMaterialId : cfg.cathodeMaterialId;
   const resolvedAnode = kind === 'anode' ? resolveAnodeMaterial(cfg) : null;
+  const resolvedCathode = kind === 'cathode' ? resolveCathodeMaterial(cfg) : null;
+  const isCustomCathode =
+    kind === 'cathode' &&
+    isCustomCathodeId(materialId) &&
+    cfg.customCathodeProfile?.profileId === materialId;
   const materialName =
     kind === 'anode'
       ? resolvedAnode!.record.name
-      : getCathodeMaterial(materialId).name;
+      : resolvedCathode!.name;
 
   return {
     materialId,
@@ -1440,7 +1469,12 @@ function buildMatchedCompareSide(
               }
             : {}),
         }
-      : {}),
+      : isCustomCathode && cfg.customCathodeProfile
+        ? {
+            isCustom: true,
+            customRevisionId: cfg.customCathodeProfile.revisionId,
+          }
+        : {}),
     catalystLoadingMgPerCm2: kind === 'cathode' ? cfg.catalystLoadingMgPerCm2 : null,
     config: cloneConfig(cfg),
     snapshot,
@@ -1453,13 +1487,15 @@ function buildMatchedCompareSide(
 export interface MatchedCompareCustomOptions {
   readonly baseCustomProfile?: CustomAnodeProfileRevision | null;
   readonly compareCustomProfile?: CustomAnodeProfileRevision | null;
+  readonly baseCustomCathodeProfile?: CustomCathodeProfileRevision | null;
+  readonly compareCustomCathodeProfile?: CustomCathodeProfileRevision | null;
 }
 
 /**
- * Evaluates two anode materials (built-in or custom) OR two cathode catalysts under identical
- * active configuration and frozen developed-biofilm reference state, stripping component-scoped
- * researchOverrides for the varied component (#6 P1) so active overrides never silently corrupt
- * material comparisons.
+ * Evaluates two anode materials (built-in or custom) OR two cathode catalysts (built-in or custom)
+ * under identical active configuration and frozen developed-biofilm reference state, stripping
+ * component-scoped researchOverrides for the varied component (#6 P1) so active overrides never
+ * silently corrupt material comparisons.
  */
 export function computeMatchedMaterialComparison(
   baseConfig: SimulationConfig,
@@ -1479,6 +1515,16 @@ export function computeMatchedMaterialComparison(
       : baseConfig.customAnodeProfile?.profileId === compareMaterialId
         ? baseConfig.customAnodeProfile
         : null;
+  const resolvedBaseCustomCathode =
+    customOptions?.baseCustomCathodeProfile !== undefined
+      ? customOptions.baseCustomCathodeProfile
+      : baseConfig.customCathodeProfile ?? null;
+  const resolvedCompareCustomCathode =
+    customOptions?.compareCustomCathodeProfile !== undefined
+      ? customOptions.compareCustomCathodeProfile
+      : baseConfig.customCathodeProfile?.profileId === compareMaterialId
+        ? baseConfig.customCathodeProfile
+        : null;
 
   if (kind === 'anode') {
     if (!hasAnodeMaterial(compareMaterialId, resolvedCompareCustom)) {
@@ -1488,10 +1534,13 @@ export function computeMatchedMaterialComparison(
       throw new Error(`Unknown baseline anodeMaterialId: ${baseMaterialId}`);
     }
   } else {
-    if (!hasCathodeMaterial(compareMaterialId)) {
+    if (!hasCathodeMaterial(compareMaterialId, resolvedCompareCustomCathode)) {
       throw new Error(`Unknown comparison cathodeMaterialId: ${compareMaterialId}`);
     }
-    if (baseMaterialId !== undefined && !hasCathodeMaterial(baseMaterialId)) {
+    if (
+      baseMaterialId !== undefined &&
+      !hasCathodeMaterial(baseMaterialId, resolvedBaseCustomCathode)
+    ) {
       throw new Error(`Unknown baseline cathodeMaterialId: ${baseMaterialId}`);
     }
   }
@@ -1508,23 +1557,27 @@ export function computeMatchedMaterialComparison(
     if (kind === 'anode') {
       applyMatchedAnodeSelection(configA, baseMaterialId, resolvedBaseCustom);
     } else if (baseMaterialId !== configA.cathodeMaterialId) {
-      configA.cathodeMaterialId = baseMaterialId;
-      configA.cathodeAssemblyPresetId = null;
-      configA.catalystLoadingMgPerCm2 =
-        getCathodeMaterial(baseMaterialId).referenceLoadingMgPerCm2.value;
+      applyMatchedCathodeSelection(configA, baseMaterialId, resolvedBaseCustomCathode);
     }
   } else if (kind === 'anode' && resolvedBaseCustom && configA.anodeMaterialId === resolvedBaseCustom.profileId) {
     applyMatchedAnodeSelection(configA, configA.anodeMaterialId, resolvedBaseCustom);
+  } else if (
+    kind === 'cathode' &&
+    resolvedBaseCustomCathode &&
+    configA.cathodeMaterialId === resolvedBaseCustomCathode.profileId
+  ) {
+    configA.customCathodeProfile = cloneCustomCathodeProfile(resolvedBaseCustomCathode);
   }
 
   const configB = cloneConfig(configA);
   if (kind === 'anode') {
     applyMatchedAnodeSelection(configB, compareMaterialId, resolvedCompareCustom);
-  } else if (compareMaterialId !== configA.cathodeMaterialId) {
-    configB.cathodeMaterialId = compareMaterialId;
-    configB.cathodeAssemblyPresetId = null;
-    configB.catalystLoadingMgPerCm2 =
-      getCathodeMaterial(compareMaterialId).referenceLoadingMgPerCm2.value;
+  } else if (
+    compareMaterialId !== configA.cathodeMaterialId ||
+    (resolvedCompareCustomCathode &&
+      resolvedCompareCustomCathode.contentHash !== configA.customCathodeProfile?.contentHash)
+  ) {
+    applyMatchedCathodeSelection(configB, compareMaterialId, resolvedCompareCustomCathode);
   }
 
   const sideA = buildMatchedCompareSide(configA, kind);

@@ -463,47 +463,6 @@ export function ResearchPanel({
     setCompareMaterialId(nextId);
   };
 
-  useEffect(() => {
-    if (activeTab !== 'analyze' || compareAxis === 'none' || isL0) {
-      latestCompareReqRef.current += 1;
-      return;
-    }
-    let cancelled = false;
-    const reqId = runMatchedMaterialCompare(
-      { kind: compareAxis, compareMaterialId },
-      (res) => {
-        if (!cancelled && reqId === latestCompareReqRef.current) {
-          setMatchedCompareError(null);
-          setMatchedCompareResult(res);
-        }
-      },
-      (errMsg) => {
-        if (!cancelled && reqId === latestCompareReqRef.current) {
-          setMatchedCompareError(errMsg);
-        }
-      }
-    );
-    latestCompareReqRef.current = reqId;
-    return () => {
-      cancelled = true;
-      latestCompareReqRef.current += 1;
-    };
-  }, [activeTab, compareAxis, compareMaterialId, isL0, reference.generation, runMatchedMaterialCompare]);
-
-  const activeMatchedCompare =
-    compareAxis !== 'none' &&
-    !isL0 &&
-    matchedCompareResult !== null &&
-    matchedCompareResult.kind === compareAxis &&
-    matchedCompareResult.sideB.materialId === compareMaterialId
-      ? matchedCompareResult
-      : null;
-  const matchedCompareLoading =
-    activeTab === 'analyze' &&
-    compareAxis !== 'none' &&
-    !isL0 &&
-    matchedCompareError === null &&
-    (activeMatchedCompare === null || activeMatchedCompare.baseGeneration !== reference.generation);
   const handleUpdateCustomLibrary = (nextStore: CustomAnodeLibraryStore) => {
     setCustomAnodeLibrary(nextStore);
     saveCustomAnodeLibrary(nextStore);
@@ -535,6 +494,78 @@ export function ResearchPanel({
     activeCustomRevisions.length +
     activeCustomCathodeRevisions.length +
     activeCustomMembraneRevisions.length;
+
+  useEffect(() => {
+    if (activeTab !== 'analyze' || compareAxis === 'none' || isL0) {
+      latestCompareReqRef.current += 1;
+      return;
+    }
+    let cancelled = false;
+    const compareCustomAnodeProfile =
+      compareAxis === 'anode' && isCustomAnodeId(compareMaterialId)
+        ? (activeCustomRevisions.find((r) => r.profileId === compareMaterialId) ??
+          (config.customAnodeProfile?.profileId === compareMaterialId
+            ? config.customAnodeProfile
+            : null))
+        : undefined;
+    const compareCustomCathodeProfile =
+      compareAxis === 'cathode' && isCustomCathodeId(compareMaterialId)
+        ? (activeCustomCathodeRevisions.find((r) => r.profileId === compareMaterialId) ??
+          (config.customCathodeProfile?.profileId === compareMaterialId
+            ? config.customCathodeProfile
+            : null))
+        : undefined;
+    const reqId = runMatchedMaterialCompare(
+      {
+        kind: compareAxis,
+        compareMaterialId,
+        ...(compareCustomAnodeProfile !== undefined ? { compareCustomAnodeProfile } : {}),
+        ...(compareCustomCathodeProfile !== undefined ? { compareCustomCathodeProfile } : {}),
+      },
+      (res) => {
+        if (!cancelled && reqId === latestCompareReqRef.current) {
+          setMatchedCompareError(null);
+          setMatchedCompareResult(res);
+        }
+      },
+      (errMsg) => {
+        if (!cancelled && reqId === latestCompareReqRef.current) {
+          setMatchedCompareError(errMsg);
+        }
+      }
+    );
+    latestCompareReqRef.current = reqId;
+    return () => {
+      cancelled = true;
+      latestCompareReqRef.current += 1;
+    };
+  }, [
+    activeTab,
+    compareAxis,
+    compareMaterialId,
+    isL0,
+    reference.generation,
+    runMatchedMaterialCompare,
+    activeCustomRevisions,
+    activeCustomCathodeRevisions,
+    config.customAnodeProfile,
+    config.customCathodeProfile,
+  ]);
+
+  const activeMatchedCompare =
+    compareAxis !== 'none' &&
+    !isL0 &&
+    matchedCompareResult !== null &&
+    matchedCompareResult.kind === compareAxis &&
+    matchedCompareResult.sideB.materialId === compareMaterialId
+      ? matchedCompareResult
+      : null;
+  const matchedCompareLoading =
+    activeTab === 'analyze' &&
+    compareAxis !== 'none' &&
+    !isL0 &&
+    matchedCompareError === null &&
+    (activeMatchedCompare === null || activeMatchedCompare.baseGeneration !== reference.generation);
 
   const customMaterialsDict = CUSTOM_MATERIALS_I18N[locale];
 
@@ -3125,6 +3156,8 @@ export function ResearchPanel({
               onRefScaleChange={setRefScale}
               compareAxis={compareAxis}
               compareMaterialId={compareMaterialId}
+              customAnodes={activeCustomRevisions}
+              customCathodes={activeCustomCathodeRevisions}
               activeMatchedCompare={activeMatchedCompare}
               matchedCompareLoading={matchedCompareLoading}
               matchedCompareError={matchedCompareError}
@@ -3167,6 +3200,7 @@ export function ResearchPanel({
             isLiveUpdating={sim.isLiveUpdating}
             saveDisabled={!sim.canSaveReference}
             customAnodeProfiles={activeCustomRevisions}
+            customCathodeProfiles={activeCustomCathodeRevisions}
             runs={runs}
             slotAId={slotAId}
             slotBId={slotBId}

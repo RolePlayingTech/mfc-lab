@@ -28,6 +28,7 @@ import {
   snapshotToHistoryPoint,
   validateConfig,
 } from '../simulation/engine.ts';
+import type { CustomCathodeProfileRevision } from '../data/catalogs/customComponents.ts';
 import type {
   CalibrationProgress,
   CalibrationReport,
@@ -445,6 +446,8 @@ export interface SimulationController {
       kind: MatchedMaterialCompareKind;
       compareMaterialId: string;
       baseMaterialId?: string;
+      compareCustomAnodeProfile?: CustomAnodeProfileRevision | null;
+      compareCustomCathodeProfile?: CustomCathodeProfileRevision | null;
     },
     onResult: (result: MatchedMaterialCompareResult) => void,
     onError?: (message: string) => void
@@ -1573,6 +1576,8 @@ export function useSimulationWorker(
         kind: MatchedMaterialCompareKind;
         compareMaterialId: string;
         baseMaterialId?: string;
+        compareCustomAnodeProfile?: CustomAnodeProfileRevision | null;
+        compareCustomCathodeProfile?: CustomCathodeProfileRevision | null;
       },
       onResult: (result: MatchedMaterialCompareResult) => void,
       onError?: (message: string) => void
@@ -1602,6 +1607,12 @@ export function useSimulationWorker(
           kind: options.kind,
           compareMaterialId: options.compareMaterialId,
           baseMaterialId: options.baseMaterialId,
+          ...(options.compareCustomAnodeProfile !== undefined
+            ? { compareCustomAnodeProfile: options.compareCustomAnodeProfile }
+            : {}),
+          ...(options.compareCustomCathodeProfile !== undefined
+            ? { compareCustomCathodeProfile: options.compareCustomCathodeProfile }
+            : {}),
           expectedLiveConfigRevision: liveConfigRevisionRef.current,
           requestId: reqId,
         },

@@ -1,4 +1,9 @@
 import {
+  cloneCustomCathodeProfile,
+  type CustomCathodeProfileRevision,
+  isCustomCathodeId,
+} from '../data/catalogs/customComponents.ts';
+import {
   cloneCustomAnodeProfile,
   type CustomAnodeProfileRevision,
   isCustomAnodeId,
@@ -983,6 +988,8 @@ export interface ControlledMatrixRequest {
   readonly itemIds: readonly string[];
   /** Optional inline custom anode profiles available when `category === 'anode'` (#45). */
   readonly customAnodeProfiles?: readonly CustomAnodeProfileRevision[];
+  /** Optional inline custom cathode profiles available when `category === 'cathode'` (#45). */
+  readonly customCathodeProfiles?: readonly CustomCathodeProfileRevision[];
   readonly includeDynamic?: boolean;
   readonly dynamicHorizonDays?: SweepDynamicHorizonDays;
   readonly initialCondition?: InoculumConditionId;
@@ -1123,14 +1130,21 @@ export function evaluateControlledMatrixRow(
       break;
     }
     case 'cathode': {
-      if (!hasCathodeMaterial(itemId)) {
+      const customMatch = isCustomCathodeId(itemId)
+        ? (request.customCathodeProfiles?.find((p) => p.profileId === itemId) ??
+          (request.baseConfig.customCathodeProfile?.profileId === itemId
+            ? request.baseConfig.customCathodeProfile
+            : null))
+        : null;
+      if (!hasCathodeMaterial(itemId, customMatch)) {
         throw new Error(`Unknown cathode catalyst id: ${itemId}`);
       }
-      const cat = getCathodeMaterial(itemId);
+      const cat = getCathodeMaterial(itemId, customMatch);
       cfg.cathodeMaterialId = cat.id;
+      cfg.customCathodeProfile = customMatch ? cloneCustomCathodeProfile(customMatch) : null;
       cfg.cathodeAssemblyPresetId = null;
       cfg.catalystLoadingMgPerCm2 = cat.referenceLoadingMgPerCm2.value;
-      name = cat.name;
+      name = customMatch ? `${cat.name} (${customMatch.revisionId})` : cat.name;
       baselineDisclosure =
         cat.referenceLoadingMgPerCm2.value !== null
           ? `Catalog reference loading L_ref=${cat.referenceLoadingMgPerCm2.value} mg/cm² on shared GDL (${cfg.gdlId})`

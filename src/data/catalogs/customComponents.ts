@@ -814,3 +814,182 @@ export function getLatestCustomMembraneRevisions(
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
+
+// ============================================================================
+// VALIDATED LOCAL JSON EXPORT / IMPORT (#45 CONTRACT)
+// ============================================================================
+
+export interface CustomCathodeExportBundle {
+  readonly schemaVersion: typeof CUSTOM_COMPONENT_SCHEMA_VERSION;
+  readonly kind: 'mfc-lab-custom-cathodes';
+  readonly privacyScope: 'local_only';
+  readonly exportedAtUtc: string;
+  readonly profiles: Readonly<Record<string, readonly CustomCathodeProfileRevision[]>>;
+}
+
+export interface CustomMembraneExportBundle {
+  readonly schemaVersion: typeof CUSTOM_COMPONENT_SCHEMA_VERSION;
+  readonly kind: 'mfc-lab-custom-membranes';
+  readonly privacyScope: 'local_only';
+  readonly exportedAtUtc: string;
+  readonly profiles: Readonly<Record<string, readonly CustomMembraneProfileRevision[]>>;
+}
+
+export interface CustomComponentImportResult<T> {
+  readonly ok: boolean;
+  readonly revisions: readonly T[];
+  readonly errors: readonly string[];
+}
+
+export function exportCustomCathodeLibraryJson(store: CustomCathodeLibraryStore): string {
+  const bundle: CustomCathodeExportBundle = {
+    schemaVersion: CUSTOM_COMPONENT_SCHEMA_VERSION,
+    kind: 'mfc-lab-custom-cathodes',
+    privacyScope: 'local_only',
+    exportedAtUtc: new Date().toISOString(),
+    profiles: store.profiles,
+  };
+  return JSON.stringify(bundle, null, 2);
+}
+
+export function exportCustomMembraneLibraryJson(store: CustomMembraneLibraryStore): string {
+  const bundle: CustomMembraneExportBundle = {
+    schemaVersion: CUSTOM_COMPONENT_SCHEMA_VERSION,
+    kind: 'mfc-lab-custom-membranes',
+    privacyScope: 'local_only',
+    exportedAtUtc: new Date().toISOString(),
+    profiles: store.profiles,
+  };
+  return JSON.stringify(bundle, null, 2);
+}
+
+function collectCandidateRevisionsFromJson(
+  parsed: unknown,
+  expectedKind: 'mfc-lab-custom-cathodes' | 'mfc-lab-custom-membranes'
+): { candidates: unknown[]; errors: string[] } {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { candidates: [], errors: ['JSON root must be an object'] };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.kind !== undefined && obj.kind !== expectedKind) {
+    return {
+      candidates: [],
+      errors: [`Unexpected bundle kind "${String(obj.kind)}" (expected "${expectedKind}")`],
+    };
+  }
+  if (obj.schemaVersion !== undefined && obj.schemaVersion !== CUSTOM_COMPONENT_SCHEMA_VERSION) {
+    return {
+      candidates: [],
+      errors: [
+        `Unsupported schemaVersion "${String(obj.schemaVersion)}" (expected "${CUSTOM_COMPONENT_SCHEMA_VERSION}")`,
+      ],
+    };
+  }
+  if (obj.profiles && typeof obj.profiles === 'object' && !Array.isArray(obj.profiles)) {
+    const out: unknown[] = [];
+    for (const list of Object.values(obj.profiles as Record<string, unknown>)) {
+      if (!Array.isArray(list)) {
+        return { candidates: [], errors: ['profiles entries must be arrays of revisions'] };
+      }
+      out.push(...list);
+    }
+    if (out.length === 0) {
+      return { candidates: [], errors: ['No custom profile revisions found in JSON bundle'] };
+    }
+    return { candidates: out, errors: [] };
+  }
+  if (Array.isArray(obj.revisions)) {
+    if (obj.revisions.length === 0) {
+      return { candidates: [], errors: ['revisions array is empty'] };
+    }
+    return { candidates: obj.revisions, errors: [] };
+  }
+  if (typeof obj.profileId === 'string' && typeof obj.revisionId === 'string') {
+    return { candidates: [obj], errors: [] };
+  }
+  return { candidates: [], errors: ['Unrecognized custom material JSON structure'] };
+}
+
+export function parseImportedCustomCathodeJson(
+  rawText: string
+): CustomComponentImportResult<CustomCathodeProfileRevision> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, revisions: [], errors: ['Malformed JSON syntax'] };
+  }
+  const { candidates, errors: shapeErrors } = collectCandidateRevisionsFromJson(
+    parsed,
+    'mfc-lab-custom-cathodes'
+  );
+  if (shapeErrors.length > 0) {
+    return { ok: false, revisions: [], errors: shapeErrors };
+  }
+  const errors: string[] = [];
+  const validRevs: CustomCathodeProfileRevision[] = [];
+  const seenKeys = new Map<string, string>();
+  candidates.forEach((cand, idx) => {
+    const check = validateCustomCathodeProfile(cand, { verifyContentHash: true });
+    if (!check.valid) {
+      errors.push(`Revision #${idx + 1}: ${check.errors.join('; ')}`);
+      return;
+    }
+    const rev = cloneCustomCathodeProfile(cand as CustomCathodeProfileRevision);
+    const revKey = `${rev.profileId}#${rev.revisionNumber}`;
+    const prevHash = seenKeys.get(revKey);
+    if (prevHash !== undefined && prevHash !== rev.contentHash) {
+      errors.push(`Conflicting duplicate revision ${revKey} with mismatched contentHash`);
+      return;
+    }
+    seenKeys.set(revKey, rev.contentHash);
+    validRevs.push(rev);
+  });
+  return {
+    ok: errors.length === 0 && validRevs.length > 0,
+    revisions: errors.length === 0 ? validRevs : [],
+    errors,
+  };
+}
+
+export function parseImportedCustomMembraneJson(
+  rawText: string
+): CustomComponentImportResult<CustomMembraneProfileRevision> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, revisions: [], errors: ['Malformed JSON syntax'] };
+  }
+  const { candidates, errors: shapeErrors } = collectCandidateRevisionsFromJson(
+    parsed,
+    'mfc-lab-custom-membranes'
+  );
+  if (shapeErrors.length > 0) {
+    return { ok: false, revisions: [], errors: shapeErrors };
+  }
+  const errors: string[] = [];
+  const validRevs: CustomMembraneProfileRevision[] = [];
+  const seenKeys = new Map<string, string>();
+  candidates.forEach((cand, idx) => {
+    const check = validateCustomMembraneProfile(cand, { verifyContentHash: true });
+    if (!check.valid) {
+      errors.push(`Revision #${idx + 1}: ${check.errors.join('; ')}`);
+      return;
+    }
+    const rev = cloneCustomMembraneProfile(cand as CustomMembraneProfileRevision);
+    const revKey = `${rev.profileId}#${rev.revisionNumber}`;
+    const prevHash = seenKeys.get(revKey);
+    if (prevHash !== undefined && prevHash !== rev.contentHash) {
+      errors.push(`Conflicting duplicate revision ${revKey} with mismatched contentHash`);
+      return;
+    }
+    seenKeys.set(revKey, rev.contentHash);
+    validRevs.push(rev);
+  });
+  return {
+    ok: errors.length === 0 && validRevs.length > 0,
+    revisions: errors.length === 0 ? validRevs : [],
+    errors,
+  };
+}

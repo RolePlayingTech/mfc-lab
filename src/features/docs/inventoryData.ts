@@ -1,4 +1,8 @@
 import {
+  CUSTOM_CATHODE_DOMAINS,
+  CUSTOM_MEMBRANE_DOMAINS,
+} from '../../data/catalogs/customComponents.ts';
+import {
   RESEARCH_OVERRIDE_SPECS,
   type ResearchOverridePath,
 } from '../../data/catalogs/provenance.ts';
@@ -923,12 +927,12 @@ export const DOC_CORE_INVENTORY_ENTRIES: readonly DocQuantityEntry[] = [
   },
   {
     id: 'param-materials-selection',
-    inventoryKey: 'SimulationConfig.anodeMaterialId|customAnodeProfile|cathodeMaterialId|surfaceTreatmentId|membraneMaterialId|cathodeAssemblyPresetId|gdlId|microbeId',
+    inventoryKey: 'SimulationConfig.anodeMaterialId|customAnodeProfile|cathodeMaterialId|customCathodeProfile|surfaceTreatmentId|membraneMaterialId|customMembraneProfile|cathodeAssemblyPresetId|gdlId|microbeId',
     category: 'control_config',
     sectionId: 'sec-parameters-controls',
     symbol: 'catalog IDs',
     name: { en: 'Catalogue Material, Catalyst, GDL, Separator, Treatment & Microbe Selectors', pl: 'Selektory katalogowe: anoda, katoda, GDL, separator, obróbka i mikroorganizm' },
-    meaning: { en: 'Catalogue-first selection of anode (19 built-in or local custom-anode:* immutable revision), cathode catalyst (12), anode surface treatment (7), separator/membrane (4), GDL (7), cathode assembly preset (5), and microbial profile (16).', pl: 'Katalogowy wybór anody (19 wbudowanych lub lokalna rewizja custom-anode:*), katalizatora katody (12), obróbki powierzchniowej anody (7), separatora/membrany (4), GDL (7), presetu katody (5) i mikroorganizmu (16).' },
+    meaning: { en: 'Catalogue-first selection of anode (19 built-in or local custom-anode:* immutable revision), cathode catalyst (12 built-in or local custom-cathode:* immutable revision), anode surface treatment (7), separator/membrane (4 built-in or local custom-membrane:* immutable revision), GDL (7), cathode assembly preset (5), and microbial profile (16).', pl: 'Katalogowy wybór anody (19 wbudowanych lub lokalna rewizja custom-anode:*), katalizatora katody (12 wbudowanych lub lokalna rewizja custom-cathode:*), obróbki powierzchniowej anody (7), separatora/membrany (4 wbudowane lub lokalna rewizja custom-membrane:*), GDL (7), presetu katody (5) i mikroorganizmu (16).' },
     canonicalUnit: 'catalog ID',
     displayUnits: 'Typed dropdowns + Provenance drawer',
     physicalBasis: { en: 'Single-source typed catalog records in src/data/catalogs/*', pl: 'Jedno źródło typowanych rekordów katalogowych w src/data/catalogs/*' },
@@ -1337,6 +1341,96 @@ export const DOC_CORE_INVENTORY_ENTRIES: readonly DocQuantityEntry[] = [
     sourceLocator: { file: 'src/data/catalogs/materials.ts', symbol: 'CANONICAL_CUSTOM_ANODE_ALLOWED_BASES / validateCustomAnodeResolverContract' },
     citationIds: [],
     relatedDefectIssues: [50],
+  },
+  {
+    id: 'param-custom-cathode-revision',
+    inventoryKey: 'CustomCathodeProfileRevision (inline immutable custom cathode contract)',
+    category: 'control_config',
+    sectionId: 'sec-parameters-controls',
+    symbol: 'customCathodeProfile',
+    name: { en: 'Local Custom Cathode Immutable Revision Schema (#45)', pl: 'Schemat niezmiennej rewizji własnej katody (#45)' },
+    meaning: {
+      en: 'Immutable local-only revision embedded in SimulationConfig whenever cathodeMaterialId starts with "custom-cathode:". Stores SI ORR kinetics (exchangeCurrentDensityApm2 [A/m²], transferCoefficientAlpha α_c ∈ [0.1, 0.9] deriving Tafel slope b_c(T) = ln(10)·R·T/(α_c·F)), projected-area ASR [Ω·m²], optional catalyst coating loading L_ref / L_half [mg/cm²], provenance status, and deterministic FNV-1a contentHash.',
+      pl: 'Niezmienna lokalna rewizja osadzana w SimulationConfig dla cathodeMaterialId zaczynającego się od „custom-cathode:”. Przechowuje kinetykę ORR w SI (i_0,c [A/m²], α_c ∈ [0,1; 0,9] wyznaczające nachylenie Tafela b_c(T) = ln(10)·R·T/(α_c·F)), opór powierzchniowy ASR [Ω·m²], opcjonalne obciążenie powłoki L_ref / L_half [mg/cm²], status pochodzenia oraz deterministyczny hash FNV-1a.',
+    },
+    canonicalUnit: 'JSON revision + SI quantities',
+    displayUnits: 'Lab custom creator (localStorage + validated JSON export/import)',
+    physicalBasis: {
+      en: 'Projected cathode area basis; single resolver resolveCathodeMaterial across L1/L2, sweeps, matched compare, calibration identity, and 3D/2D visuals',
+      pl: 'Baza powierzchni rzutowanej katody; jednolity resolver resolveCathodeMaterial w L1/L2, sweepach, porównaniach, kalibracji i widokach 3D/2D',
+    },
+    nominalOrFormula: {
+      en: 'Schema custom-component-1.0.0; active identically in L1 and L2, strictly inactive in L0 analytic benchmark mode.',
+      pl: 'Schemat custom-component-1.0.0; aktywne identycznie w L1 i L2, ściśle nieaktywne w wzorcu analitycznym L0.',
+    },
+    rangeOrDomain: {
+      en: `i_0,c ∈ [${fmtEn(CUSTOM_CATHODE_DOMAINS.exchangeCurrentDensityApm2.min)}, ${fmtEn(CUSTOM_CATHODE_DOMAINS.exchangeCurrentDensityApm2.max)}] A/m², α_c ∈ [${fmtEn(CUSTOM_CATHODE_DOMAINS.transferCoefficientAlpha.min)}, ${fmtEn(CUSTOM_CATHODE_DOMAINS.transferCoefficientAlpha.max)}], ASR ∈ [${fmtEn(CUSTOM_CATHODE_DOMAINS.areaSpecificResistanceOhmM2.min)}, ${fmtEn(CUSTOM_CATHODE_DOMAINS.areaSpecificResistanceOhmM2.max)}] Ω·m², L_ref ∈ [${fmtEn(CUSTOM_CATHODE_DOMAINS.referenceLoadingMgPerCm2.min)}, ${fmtEn(CUSTOM_CATHODE_DOMAINS.referenceLoadingMgPerCm2.max)}] mg/cm² (when coated); contentHash verified by validateConfig.`,
+      pl: `i_0,c ∈ [${fmtPl(CUSTOM_CATHODE_DOMAINS.exchangeCurrentDensityApm2.min)}; ${fmtPl(CUSTOM_CATHODE_DOMAINS.exchangeCurrentDensityApm2.max)}] A/m², α_c ∈ [${fmtPl(CUSTOM_CATHODE_DOMAINS.transferCoefficientAlpha.min)}; ${fmtPl(CUSTOM_CATHODE_DOMAINS.transferCoefficientAlpha.max)}], ASR ∈ [${fmtPl(CUSTOM_CATHODE_DOMAINS.areaSpecificResistanceOhmM2.min)}; ${fmtPl(CUSTOM_CATHODE_DOMAINS.areaSpecificResistanceOhmM2.max)}] Ω·m², L_ref ∈ [${fmtPl(CUSTOM_CATHODE_DOMAINS.referenceLoadingMgPerCm2.min)}; ${fmtPl(CUSTOM_CATHODE_DOMAINS.referenceLoadingMgPerCm2.max)}] mg/cm² (dla katod powlekanych); contentHash weryfikowany przez validateConfig.`,
+    },
+    effectiveVsNominal: {
+      en: 'Tampered hashes, missing inline profiles, or stray profiles on built-in cathode IDs are rejected explicitly by validateConfig and strict JSON import.',
+      pl: 'Zmodyfikowane hashe, brak osadzonego profilu lub profil dołączony do wbudowanego ID są jawnie odrzucane przez validateConfig oraz import JSON.',
+    },
+    applicability: { topologies: ALL_TOPOS, fidelities: L1_L2, modes: ALL_MODES },
+    provenance: 'assumed_illustrative',
+    verification: 'source_verified',
+    uncertaintyOrSensitivity: {
+      en: 'Directly couples into cathode activation overpotential, Tafel diagnostics, matched comparison, and batch cathode matrix.',
+      pl: 'Sprzęga się bezpośrednio z nadpotencjałem aktywacji katody, diagnostyką Tafela, porównaniem referencyjnym i macierzą katod.',
+    },
+    dependencies: ['param-materials-selection', 'eq-butler-volmer', 'param-catalyst-loading'],
+    limitations: {
+      en: 'Local browser storage only; uses global 4e⁻ ORR stoichiometry until 2e⁻ peroxide thermodynamics are modeled (#27).',
+      pl: 'Wyłącznie lokalna pamięć przeglądarki; używa globalnej stechiometrii 4e⁻ ORR do czasu zamodelowania ścieżki 2e⁻ (#27).',
+    },
+    sourceLocator: { file: 'src/data/catalogs/customComponents.ts', symbol: 'CustomCathodeProfileRevision / validateCustomCathodeProfile' },
+    citationIds: ['bard_faulkner2001'],
+    relatedDefectIssues: [27],
+  },
+  {
+    id: 'param-custom-membrane-revision',
+    inventoryKey: 'CustomMembraneProfileRevision (inline immutable custom separator contract)',
+    category: 'control_config',
+    sectionId: 'sec-parameters-controls',
+    symbol: 'customMembraneProfile',
+    name: { en: 'Local Custom Membrane / Separator Immutable Revision Schema (#45)', pl: 'Schemat niezmiennej rewizji własnej membrany / separatora (#45)' },
+    meaning: {
+      en: 'Immutable local-only separator revision embedded in SimulationConfig whenever membraneMaterialId starts with "custom-membrane:". Stores reference thickness L_ref [m] and measurement basis (dry_nominal / as_supplied), optional adjustable thickness domain and interfacial ASR share φ ∈ [0, 1], ionic ASR at 25 °C [Ω·m²], and oxygen permeability k_O2 [m/s] (or explicit status "unknown" with value: null, never zero).',
+      pl: 'Niezmienna lokalna rewizja separatora osadzana w SimulationConfig dla membraneMaterialId zaczynającego się od „custom-membrane:”. Przechowuje grubość referencyjną L_ref [m] i bazę pomiaru (sucha / jak dostarczona), opcjonalny zakres regulacji grubości i udział oporu międzyfazowego φ ∈ [0; 1], rezystancję jonową ASR w 25 °C [Ω·m²] oraz przenikalność tlenu k_O2 [m/s] (lub jawny status „unknown” z wartością null, nigdy 0).',
+    },
+    canonicalUnit: 'JSON revision + SI quantities',
+    displayUnits: 'Lab custom creator (µm / mm toggle, localStorage + validated JSON export/import)',
+    physicalBasis: {
+      en: 'Routed strictly through single resolver resolveMembraneSeparator (bulk thickness law ASR(L) = ASR_ref·[φ + (1−φ)·L/L_ref], k_O2(L) = k_O2,ref·L_ref/L)',
+      pl: 'Kierowane wyłącznie przez pojedynczy resolver resolveMembraneSeparator (prawo grubości ASR(L) = ASR_ref·[φ + (1−φ)·L/L_ref], k_O2(L) = k_O2,ref·L_ref/L)',
+    },
+    nominalOrFormula: {
+      en: 'Schema custom-component-1.0.0; active in L1 and L2 (both Air-Cathode and H-Cell), strictly inactive in L0.',
+      pl: 'Schemat custom-component-1.0.0; aktywne w L1 i L2 (katoda powietrzna i H-Cell), ściśle nieaktywne w L0.',
+    },
+    rangeOrDomain: {
+      en: `L_ref ∈ [${fmtEn(CUSTOM_MEMBRANE_DOMAINS.referenceThicknessM.min * 1e6)} µm, ${fmtEn(CUSTOM_MEMBRANE_DOMAINS.referenceThicknessM.max * 1e3)} mm], ASR_25C ∈ [${fmtEn(CUSTOM_MEMBRANE_DOMAINS.areaSpecificResistanceOhmM2.min)}, ${fmtEn(CUSTOM_MEMBRANE_DOMAINS.areaSpecificResistanceOhmM2.max)}] Ω·m², k_O2 ∈ [${fmtEn(CUSTOM_MEMBRANE_DOMAINS.oxygenPermeabilityMPerS.min)}, ${fmtEn(CUSTOM_MEMBRANE_DOMAINS.oxygenPermeabilityMPerS.max)}] m/s or null (unknown), φ ∈ [0, 1]; contentHash verified by validateConfig.`,
+      pl: `L_ref ∈ [${fmtPl(CUSTOM_MEMBRANE_DOMAINS.referenceThicknessM.min * 1e6)} µm; ${fmtPl(CUSTOM_MEMBRANE_DOMAINS.referenceThicknessM.max * 1e3)} mm], ASR_25C ∈ [${fmtPl(CUSTOM_MEMBRANE_DOMAINS.areaSpecificResistanceOhmM2.min)}; ${fmtPl(CUSTOM_MEMBRANE_DOMAINS.areaSpecificResistanceOhmM2.max)}] Ω·m², k_O2 ∈ [${fmtPl(CUSTOM_MEMBRANE_DOMAINS.oxygenPermeabilityMPerS.min)}; ${fmtPl(CUSTOM_MEMBRANE_DOMAINS.oxygenPermeabilityMPerS.max)}] m/s lub null (nieznane), φ ∈ [0; 1]; contentHash weryfikowany przez validateConfig.`,
+    },
+    effectiveVsNominal: {
+      en: 'Out-of-domain membraneThicknessM values, tampered contentHash, or stray profiles on built-in separator IDs are rejected by validateConfig. When k_O2 is unknown, resolveMembraneSeparator returns oxygenTransferMPerS = null without silently substituting 0.',
+      pl: 'Wartości membraneThicknessM spoza zakresu, zmieniony hash lub profil dołączony do wbudowanego ID są odrzucane przez validateConfig. Gdy k_O2 ma status unknown, resolveMembraneSeparator zwraca oxygenTransferMPerS = null bez cichego zerowania.',
+    },
+    applicability: { topologies: ALL_TOPOS, fidelities: L1_L2, modes: ALL_MODES },
+    provenance: 'assumed_illustrative',
+    verification: 'source_verified',
+    uncertaintyOrSensitivity: {
+      en: 'Adjustable custom membranes participate directly in 1D/2D membraneThicknessM parameter sweeps respecting their documented range.',
+      pl: 'Własne membrany z udokumentowanym zakresem grubości działają bezpośrednio w analizach wrażliwości 1D/2D membraneThicknessM.',
+    },
+    dependencies: ['param-materials-selection', 'param-membrane-thickness-m', 'eq-separator'],
+    limitations: {
+      en: 'Local browser storage only; transmembrane cation transport and interface pH-splitting remain unmodeled (#26).',
+      pl: 'Wyłącznie lokalna pamięć przeglądarki; transport kationów i rozszczepienie pH na membranie pozostają niemodelowane (#26).',
+    },
+    sourceLocator: { file: 'src/data/catalogs/customComponents.ts', symbol: 'CustomMembraneProfileRevision / validateCustomMembraneProfile' },
+    citationIds: ['kim2007', 'behera2011'],
+    relatedDefectIssues: [26],
   },
   {
     id: 'diag-limiting-regimes',

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type CustomCathodeChemistryClass,
   type CustomCathodeLibraryStore,
@@ -13,9 +13,13 @@ import {
   createCustomCathodeRevision,
   createCustomMembraneProfile,
   createCustomMembraneRevision,
+  exportCustomCathodeLibraryJson,
+  exportCustomMembraneLibraryJson,
   formatCustomCathodeTafelHint,
   getLatestCustomCathodeRevisions,
   getLatestCustomMembraneRevisions,
+  parseImportedCustomCathodeJson,
+  parseImportedCustomMembraneJson,
   setCustomCathodeArchivedInStore,
   setCustomMembraneArchivedInStore,
   upsertCustomCathodeInStore,
@@ -51,6 +55,7 @@ import {
 import { formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ModelFidelity, SimulationConfig } from '../../simulation/types.ts';
+import { downloadBlobSafe, MAX_IMPORT_FILE_BYTES } from './researchI18n.ts';
 
 export type CustomComponentTab = 'anode' | 'cathode' | 'membrane';
 
@@ -614,10 +619,102 @@ export function QuickCustomMaterialPanel({
   const [membraneNotes, setMembraneNotes] = useState<string>('');
 
   const [formErrors, setFormErrors] = useState<readonly string[]>([]);
+  const [ioNotice, setIoNotice] = useState<string | null>(null);
+  const cathodeFileRef = useRef<HTMLInputElement>(null);
+  const membraneFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setFormErrors([]);
+    setIoNotice(null);
   }, [activeTab]);
+
+  const handleExportCathodes = () => {
+    const json = exportCustomCathodeLibraryJson(cathodeLibrary);
+    downloadBlobSafe('mfc-lab-custom-cathodes.json', json, 'application/json');
+    setIoNotice(
+      locale === 'pl'
+        ? 'Wyeksportowano lokalne profile katod do JSON.'
+        : 'Exported local custom cathode profiles to JSON.'
+    );
+  };
+
+  const handleImportCathodes = async (file: File | undefined) => {
+    if (!file) return;
+    setFormErrors([]);
+    setIoNotice(null);
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setFormErrors([
+        locale === 'pl' ? 'Plik JSON przekracza limit rozmiaru.' : 'JSON file exceeds size limit.',
+      ]);
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = parseImportedCustomCathodeJson(text);
+      if (!parsed.ok) {
+        setFormErrors(parsed.errors);
+        return;
+      }
+      let next = cathodeLibrary;
+      for (const rev of parsed.revisions) {
+        next = upsertCustomCathodeInStore(next, rev);
+      }
+      onUpdateCathodeLibrary(next);
+      setIoNotice(
+        locale === 'pl'
+          ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję katody.`
+          : `Imported ${parsed.revisions.length} verified cathode revision(s).`
+      );
+    } catch {
+      setFormErrors([
+        locale === 'pl' ? 'Nie udało się odczytać pliku JSON.' : 'Failed to read JSON file.',
+      ]);
+    }
+  };
+
+  const handleExportMembranes = () => {
+    const json = exportCustomMembraneLibraryJson(membraneLibrary);
+    downloadBlobSafe('mfc-lab-custom-membranes.json', json, 'application/json');
+    setIoNotice(
+      locale === 'pl'
+        ? 'Wyeksportowano lokalne profile membran do JSON.'
+        : 'Exported local custom membrane profiles to JSON.'
+    );
+  };
+
+  const handleImportMembranes = async (file: File | undefined) => {
+    if (!file) return;
+    setFormErrors([]);
+    setIoNotice(null);
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setFormErrors([
+        locale === 'pl' ? 'Plik JSON przekracza limit rozmiaru.' : 'JSON file exceeds size limit.',
+      ]);
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = parseImportedCustomMembraneJson(text);
+      if (!parsed.ok) {
+        setFormErrors(parsed.errors);
+        return;
+      }
+      let next = membraneLibrary;
+      for (const rev of parsed.revisions) {
+        next = upsertCustomMembraneInStore(next, rev);
+      }
+      onUpdateMembraneLibrary(next);
+      setIoNotice(
+        locale === 'pl'
+          ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję membrany.`
+          : `Imported ${parsed.revisions.length} verified membrane revision(s).`
+      );
+    } catch {
+      setFormErrors([
+        locale === 'pl' ? 'Nie udało się odczytać pliku JSON.' : 'Failed to read JSON file.',
+      ]);
+    }
+  };
 
   // Populate helpers
   const loadAnodeFromDraft = (draft: CustomAnodeProfileDraft, baseRev: CustomAnodeProfileRevision | null) => {
@@ -1195,6 +1292,12 @@ export function QuickCustomMaterialPanel({
           <p>{cp.l1Notice}</p>
         )}
       </div>
+
+      {ioNotice && (
+        <div className="inline-info" role="status" data-testid="quick-custom-io-notice">
+          {ioNotice}
+        </div>
+      )}
 
       {formErrors.length > 0 && (
         <div className="inline-warn" role="alert" data-testid="quick-custom-errors">
@@ -1886,8 +1989,41 @@ export function QuickCustomMaterialPanel({
 
           {/* Saved custom cathodes list */}
           <div className="quick-saved-list">
-            <div className="quick-custom-group-title">
-              {cp.savedHeading} ({savedCathodes.length})
+            <div className="quick-saved-header">
+              <div className="quick-custom-group-title">
+                {cp.savedHeading} ({savedCathodes.length})
+              </div>
+              <div className="quick-saved-btns">
+                {savedCathodes.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-snap"
+                    data-testid="quick-cathode-export-json"
+                    onClick={handleExportCathodes}
+                  >
+                    {locale === 'pl' ? 'Eksport JSON' : 'Export JSON'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-snap"
+                  data-testid="quick-cathode-import-json"
+                  onClick={() => cathodeFileRef.current?.click()}
+                >
+                  {locale === 'pl' ? 'Import JSON' : 'Import JSON'}
+                </button>
+                <input
+                  ref={cathodeFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="visually-hidden-file-input"
+                  aria-label={locale === 'pl' ? 'Importuj własne katody JSON' : 'Import custom cathodes JSON'}
+                  onChange={(e) => {
+                    void handleImportCathodes(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
             </div>
             {savedCathodes.length === 0 ? (
               <small className="catalog-note">{cp.noSavedYet}</small>
@@ -2225,8 +2361,41 @@ export function QuickCustomMaterialPanel({
 
           {/* Saved custom membranes list */}
           <div className="quick-saved-list">
-            <div className="quick-custom-group-title">
-              {cp.savedHeading} ({savedMembranes.length})
+            <div className="quick-saved-header">
+              <div className="quick-custom-group-title">
+                {cp.savedHeading} ({savedMembranes.length})
+              </div>
+              <div className="quick-saved-btns">
+                {savedMembranes.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-snap"
+                    data-testid="quick-membrane-export-json"
+                    onClick={handleExportMembranes}
+                  >
+                    {locale === 'pl' ? 'Eksport JSON' : 'Export JSON'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-snap"
+                  data-testid="quick-membrane-import-json"
+                  onClick={() => membraneFileRef.current?.click()}
+                >
+                  {locale === 'pl' ? 'Import JSON' : 'Import JSON'}
+                </button>
+                <input
+                  ref={membraneFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="visually-hidden-file-input"
+                  aria-label={locale === 'pl' ? 'Importuj własne membrany JSON' : 'Import custom membranes JSON'}
+                  onChange={(e) => {
+                    void handleImportMembranes(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
             </div>
             {savedMembranes.length === 0 ? (
               <small className="catalog-note">{cp.noSavedYet}</small>

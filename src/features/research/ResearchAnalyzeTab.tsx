@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react';
+import type { CustomCathodeProfileRevision } from '../../data/catalogs/customComponents.ts';
+import type { CustomAnodeProfileRevision } from '../../data/catalogs/customMaterials.ts';
 import { CATALOG_SCHEMA_VERSION } from '../../data/catalogs/materials.ts';
 import { formatExponentialLocale, formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
@@ -42,6 +44,8 @@ export interface ResearchAnalyzeTabProps {
   onRefScaleChange: (scale: 'SHE' | 'AgAgCl') => void;
   compareAxis: MatchedOverlayAxis;
   compareMaterialId: string;
+  customAnodes?: readonly CustomAnodeProfileRevision[];
+  customCathodes?: readonly CustomCathodeProfileRevision[];
   activeMatchedCompare: MatchedMaterialCompareResult | null;
   matchedCompareLoading: boolean;
   matchedCompareError: string | null;
@@ -58,6 +62,8 @@ export function ResearchAnalyzeTab({
   onRefScaleChange,
   compareAxis,
   compareMaterialId,
+  customAnodes = [],
+  customCathodes = [],
   activeMatchedCompare,
   matchedCompareLoading,
   matchedCompareError,
@@ -176,6 +182,8 @@ export function ResearchAnalyzeTab({
         config={config}
         axis={compareAxis}
         compareMaterialId={compareMaterialId}
+        customAnodes={customAnodes}
+        customCathodes={customCathodes}
         result={activeMatchedCompare}
         loading={matchedCompareLoading}
         error={matchedCompareError}

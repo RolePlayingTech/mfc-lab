@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CustomCathodeProfileRevision } from '../../data/catalogs/customComponents.ts';
 import type { CustomAnodeProfileRevision } from '../../data/catalogs/customMaterials.ts';
 import { getMicrobe } from '../../data/catalogs/microbes.ts';
 import { formatCompactLocaleNumber, formatFixedLocale } from '../../i18n/format.ts';
@@ -61,6 +62,7 @@ export interface SweepsCompareTabProps {
   isLiveUpdating?: boolean;
   saveDisabled?: boolean;
   customAnodeProfiles?: readonly CustomAnodeProfileRevision[];
+  customCathodeProfiles?: readonly CustomCathodeProfileRevision[];
   runs: SavedRun[];
   slotAId: string | null;
   slotBId: string | null;
@@ -164,6 +166,7 @@ export function SweepsCompareTab({
   isLiveUpdating = false,
   saveDisabled,
   customAnodeProfiles = [],
+  customCathodeProfiles = [],
   runs,
   slotAId,
   slotBId,
@@ -512,19 +515,46 @@ export function SweepsCompareTab({
     return Array.from(byId.values());
   }, [customAnodeProfiles, liveConfig.customAnodeProfile]);
 
+  const availableCustomCathodeMatrixProfiles = useMemo(() => {
+    const byId = new Map<string, CustomCathodeProfileRevision>();
+    for (const p of customCathodeProfiles) {
+      byId.set(p.profileId, p);
+    }
+    if (liveConfig.customCathodeProfile) {
+      byId.set(liveConfig.customCathodeProfile.profileId, liveConfig.customCathodeProfile);
+    }
+    return Array.from(byId.values());
+  }, [customCathodeProfiles, liveConfig.customCathodeProfile]);
+
   const matrixCatalogOptions = useMemo(() => {
     const baseOpts = getBatchMatrixCatalogOptions(matrixCategory);
-    if (matrixCategory !== 'anode' || availableCustomMatrixProfiles.length === 0) {
-      return baseOpts;
+    if (matrixCategory === 'anode' && availableCustomMatrixProfiles.length > 0) {
+      return [
+        ...availableCustomMatrixProfiles.map((p) => ({
+          id: p.profileId,
+          name: `${p.name} [${dict.matrix.customAnodesTag} · ${p.revisionId}]`,
+        })),
+        ...baseOpts,
+      ];
     }
-    return [
-      ...availableCustomMatrixProfiles.map((p) => ({
-        id: p.profileId,
-        name: `${p.name} [${dict.matrix.customAnodesTag} · ${p.revisionId}]`,
-      })),
-      ...baseOpts,
-    ];
-  }, [matrixCategory, availableCustomMatrixProfiles, dict.matrix.customAnodesTag]);
+    if (matrixCategory === 'cathode' && availableCustomCathodeMatrixProfiles.length > 0) {
+      const catTag = locale === 'pl' ? 'Własna katoda' : 'Custom cathode';
+      return [
+        ...availableCustomCathodeMatrixProfiles.map((p) => ({
+          id: p.profileId,
+          name: `${p.name} [${catTag} · ${p.revisionId}]`,
+        })),
+        ...baseOpts,
+      ];
+    }
+    return baseOpts;
+  }, [
+    matrixCategory,
+    availableCustomMatrixProfiles,
+    availableCustomCathodeMatrixProfiles,
+    dict.matrix.customAnodesTag,
+    locale,
+  ]);
 
   const handleMatrixCategoryChange = (cat: BatchMatrixCategory) => {
     setMatrixCategory(cat);
@@ -550,6 +580,9 @@ export function SweepsCompareTab({
         itemIds: selectedMatrixIds,
         ...(matrixCategory === 'anode' && availableCustomMatrixProfiles.length > 0
           ? { customAnodeProfiles: availableCustomMatrixProfiles }
+          : {}),
+        ...(matrixCategory === 'cathode' && availableCustomCathodeMatrixProfiles.length > 0
+          ? { customCathodeProfiles: availableCustomCathodeMatrixProfiles }
           : {}),
         includeDynamic: matrixIncludeDynamic,
         dynamicHorizonDays: matrixHorizon,

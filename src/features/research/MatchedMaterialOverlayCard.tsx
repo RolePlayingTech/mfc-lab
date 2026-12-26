@@ -1,4 +1,6 @@
 import { memo } from 'react';
+import type { CustomCathodeProfileRevision } from '../../data/catalogs/customComponents.ts';
+import type { CustomAnodeProfileRevision } from '../../data/catalogs/customMaterials.ts';
 import { ANODE_MATERIALS, CATHODE_MATERIALS } from '../../data/catalogs/materials.ts';
 import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
@@ -14,6 +16,8 @@ interface MatchedMaterialOverlayCardProps {
   config: SimulationConfig;
   axis: MatchedOverlayAxis;
   compareMaterialId: string;
+  customAnodes?: readonly CustomAnodeProfileRevision[];
+  customCathodes?: readonly CustomCathodeProfileRevision[];
   result: MatchedMaterialCompareResult | null;
   loading: boolean;
   error?: string | null;
@@ -48,6 +52,8 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
   config,
   axis,
   compareMaterialId,
+  customAnodes = [],
+  customCathodes = [],
   result,
   loading,
   error,
@@ -112,6 +118,24 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
               value={compareMaterialId}
               onChange={(e) => onCompareMaterialChange(e.target.value)}
             >
+              {axis === 'anode' && customAnodes.length > 0 && (
+                <optgroup label={locale === 'pl' ? 'Własne anody' : 'Custom anodes'}>
+                  {customAnodes.map((rev) => (
+                    <option key={rev.profileId} value={rev.profileId}>
+                      {rev.name} ({rev.revisionId})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {axis === 'cathode' && customCathodes.length > 0 && (
+                <optgroup label={locale === 'pl' ? 'Własne katody' : 'Custom cathodes'}>
+                  {customCathodes.map((rev) => (
+                    <option key={rev.profileId} value={rev.profileId}>
+                      {rev.name} ({rev.revisionId})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               {materials.map((m) => (
                 <option key={m.id} value={m.id}>
                   {materialLabels[m.id]?.name ?? m.name}
