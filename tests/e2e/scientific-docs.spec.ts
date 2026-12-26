@@ -97,11 +97,17 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
       'https://mfc-lab.roleplayingtech.com/docs/'
     );
 
-    // Core honesty banner, identity grid, deferred worked examples, L2 decomposition & catalogs
+    // Core honesty banner, level picker, step-by-step methodology, identity grid, deferred worked examples & catalogs
     await expect(page.getByTestId('docs-honesty-banner')).toContainText('not experimental validation');
+    await expect(page.getByTestId('docs-level-picker')).toBeVisible();
+    await expect(page.getByTestId('docs-l3-note')).toContainText('L3');
+    await expect(page.getByTestId('docs-methodology-section')).toBeVisible();
+    await expect(page.getByTestId('docs-step-step-l1-1')).toContainText('Nernst');
     await expect(page.getByTestId('docs-identity-grid')).toContainText('mfc-lab-model-0.9.0');
     await expect(page.getByTestId('docs-identity-grid')).toContainText('rk4-l1-fvm40-l2-v0.8.0');
     await expect(page.getByTestId('docs-worked-air-l1')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('docs-step-live-step-l1-1')).toContainText('mV');
+    await expect(page.locator('#step-l1-1 .math-frac').first()).toBeVisible();
     await expect(page.getByTestId('docs-worked-air-l2')).toBeVisible();
     await expect(page.getByTestId('docs-worked-hcell-l1')).toBeVisible();
     await expect(page.getByTestId('docs-worked-l0-matched')).toContainText('2310.4 mW/m²');
@@ -109,6 +115,14 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     await expect(page.getByTestId('docs-catalogs-section')).toContainText('ultrex-cmi7000');
     await assertNoHorizontalOverflow(page, 'docs desktop EN light');
     await maybeShot(page, 'docs-desktop-en-light.png', false);
+
+    // 2b. Primary model-level cards isolate L1 step-by-step methodology cleanly
+    await page.getByTestId('docs-level-btn-L1').click();
+    await expect(page.getByTestId('docs-methodology-L1')).toBeVisible();
+    await expect(page.getByTestId('docs-methodology-L0')).toHaveCount(0);
+    await expect(page.getByTestId('docs-methodology-L2')).toHaveCount(0);
+    await page.getByTestId('docs-level-btn-all').click();
+    await expect(page.getByTestId('docs-methodology-L2')).toBeVisible();
 
     // 3. Catalog-only search ("biochar") MUST NOT show a false empty-state banner
     await page.getByTestId('docs-search-input').fill('biochar');

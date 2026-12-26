@@ -37,6 +37,7 @@ import {
   DocsBenchmarkComparisonTable,
   DocsWorkedExamplesSection,
 } from './DocsWorkedExamplesSection.tsx';
+import { DocsMethodologySection } from './DocsMethodologySection.tsx';
 import type {
   DocProvenanceClass,
   DocQuantityEntry,
@@ -45,6 +46,8 @@ import type {
 } from './docTypes.ts';
 import { DOC_EQUATIONS } from './equationsData.ts';
 import { ALL_DOC_QUANTITY_ENTRIES } from './inventoryData.ts';
+import { MathFormulaBlock, MathInline } from './MathFormula.tsx';
+import { METHODOLOGY_LEVEL_GUIDES } from './methodologyData.ts';
 import {
   DOC_COVERAGE_MANIFEST,
   DOC_DEFECTS,
@@ -63,6 +66,7 @@ import './docs.css';
 export const APP_PACKAGE_VERSION = '0.1.0';
 
 const SECTION_ORDER: readonly DocSectionId[] = [
+  'sec-methodology',
   'sec-overview',
   'sec-modes-topologies',
   'sec-constants-thermo',
@@ -389,7 +393,9 @@ function QuantityCard({
         <div>
           <div className="docs-entry-kicker">
             <span className="docs-cat-tag">{dt.categoryLabels[entry.category]}</span>
-            <code className="docs-symbol-chip">{entry.symbol}</code>
+            <span className="docs-symbol-chip docs-math-chip">
+              <MathInline text={entry.symbol} locale={locale} />
+            </span>
             {entry.displayOnlyOrUnwired && (
               <span className="docs-badge docs-badge-unwired">
                 {dt.entryFields.displayOnlyBadge}
@@ -842,61 +848,78 @@ export function ScientificDocsPage({
             </div>
 
             <div className="docs-filter-bar" role="search" data-testid="docs-filter-bar">
-              <label className="docs-search-wrap">
-                <span className="sr-only">{dt.searchAriaLabel}</span>
-                <input
-                  type="search"
-                  data-testid="docs-search-input"
-                  value={searchInput}
-                  onChange={(e) => {
-                    setFilterClearedAnchor(null);
-                    setSearchInput(e.target.value);
-                  }}
-                  placeholder={dt.searchPlaceholder}
-                  aria-label={dt.searchAriaLabel}
-                />
-              </label>
+              {/* Primary Model Advancement Level Picker (L0 / L1 / L2 + L3 scope note) */}
+              <div className="docs-level-picker" data-testid="docs-level-picker">
+                <div className="docs-level-picker-head">
+                  <strong>{dt.levelPickerTitle}</strong>
+                  <span>{dt.levelPickerSubtitle}</span>
+                </div>
 
-              <div className="docs-filter-selects">
-                <label>
-                  <span>{dt.filterProvenanceLabel}</span>
-                  <select
-                    data-testid="docs-filter-provenance"
-                    value={provFilter}
-                    onChange={(e) => {
+                <div
+                  className="docs-level-cards"
+                  role="group"
+                  aria-label={dt.filterFidelityLabel}
+                >
+                  <button
+                    type="button"
+                    data-testid="docs-level-btn-all"
+                    className={`docs-level-card-btn${fidelityFilter === 'all' ? ' active' : ''}`}
+                    aria-pressed={fidelityFilter === 'all'}
+                    onClick={() => {
                       setFilterClearedAnchor(null);
-                      setProvFilter(e.target.value as DocProvenanceClass | 'all');
+                      setFidelityFilter('all');
                     }}
                   >
-                    <option value="all">{dt.filterAllOption}</option>
-                    {PROVENANCE_CLASSES.map((c) => (
-                      <option key={c} value={c}>
-                        {dt.provenanceLabels[c]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <span className="docs-level-card-kicker">{dt.filterAllOption}</span>
+                    <strong>{dt.levelPickerAllTitle}</strong>
+                    <span className="docs-level-card-desc">{dt.levelPickerAllSubtitle}</span>
+                  </button>
 
-                <label>
-                  <span>{dt.filterVerificationLabel}</span>
-                  <select
-                    data-testid="docs-filter-verification"
-                    value={verifFilter}
+                  {METHODOLOGY_LEVEL_GUIDES.map((guide) => {
+                    const active = fidelityFilter === guide.fidelity;
+                    return (
+                      <button
+                        key={guide.fidelity}
+                        type="button"
+                        data-testid={`docs-level-btn-${guide.fidelity}`}
+                        className={`docs-level-card-btn docs-level-card-${guide.fidelity.toLowerCase()}${active ? ' active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setFilterClearedAnchor(null);
+                          setFidelityFilter(guide.fidelity);
+                        }}
+                      >
+                        <span className="docs-level-card-kicker">{loc(guide.badge)}</span>
+                        <strong>{loc(guide.tabLabel)}</strong>
+                        <span className="docs-level-card-desc">{loc(guide.tabSubtitle)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="docs-level-l3-note" role="note" data-testid="docs-l3-note">
+                  <strong>{dt.levelL3NoteTitle}</strong> {dt.levelL3NoteBody}
+                </div>
+              </div>
+
+              {/* Clean Search + Synced Model Level Select */}
+              <div className="docs-search-primary-row">
+                <label className="docs-search-wrap">
+                  <span className="sr-only">{dt.searchAriaLabel}</span>
+                  <input
+                    type="search"
+                    data-testid="docs-search-input"
+                    value={searchInput}
                     onChange={(e) => {
                       setFilterClearedAnchor(null);
-                      setVerifFilter(e.target.value as DocVerificationClass | 'all');
+                      setSearchInput(e.target.value);
                     }}
-                  >
-                    <option value="all">{dt.filterAllOption}</option>
-                    {VERIFICATION_CLASSES.map((c) => (
-                      <option key={c} value={c}>
-                        {dt.verificationLabels[c]}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder={dt.searchPlaceholder}
+                    aria-label={dt.searchAriaLabel}
+                  />
                 </label>
 
-                <label>
+                <label className="docs-fidelity-inline-select">
                   <span>{dt.filterFidelityLabel}</span>
                   <select
                     data-testid="docs-filter-fidelity"
@@ -910,22 +933,6 @@ export function ScientificDocsPage({
                     <option value="L0">L0</option>
                     <option value="L1">L1</option>
                     <option value="L2">L2</option>
-                  </select>
-                </label>
-
-                <label>
-                  <span>{dt.filterTopologyLabel}</span>
-                  <select
-                    data-testid="docs-filter-topology"
-                    value={topologyFilter}
-                    onChange={(e) => {
-                      setFilterClearedAnchor(null);
-                      setTopologyFilter(e.target.value as ReactorTopology | 'all');
-                    }}
-                  >
-                    <option value="all">{dt.filterAllOption}</option>
-                    <option value="air-cathode-mfc">Air-Cathode MFC</option>
-                    <option value="dual-chamber-hcell">Dual-Chamber H-Cell</option>
                   </select>
                 </label>
 
@@ -943,6 +950,86 @@ export function ScientificDocsPage({
                   </button>
                 )}
               </div>
+
+              {/* Secondary Expert Audit Filters (Collapsed by default so UI focuses on Model Level) */}
+              <details
+                className="docs-advanced-filters"
+                data-testid="docs-advanced-filters"
+              >
+                <summary>
+                  <span>{dt.advancedAuditFiltersToggle}</span>
+                  {(provFilter !== 'all' ||
+                    verifFilter !== 'all' ||
+                    topologyFilter !== 'all') && (
+                    <span className="docs-cat-tag">
+                      {dt.advancedAuditFiltersActiveCount.replace(
+                        '{count}',
+                        String(
+                          (provFilter !== 'all' ? 1 : 0) +
+                            (verifFilter !== 'all' ? 1 : 0) +
+                            (topologyFilter !== 'all' ? 1 : 0)
+                        )
+                      )}
+                    </span>
+                  )}
+                </summary>
+
+                <div className="docs-filter-selects">
+                  <label>
+                    <span>{dt.filterProvenanceLabel}</span>
+                    <select
+                      data-testid="docs-filter-provenance"
+                      value={provFilter}
+                      onChange={(e) => {
+                        setFilterClearedAnchor(null);
+                        setProvFilter(e.target.value as DocProvenanceClass | 'all');
+                      }}
+                    >
+                      <option value="all">{dt.filterAllOption}</option>
+                      {PROVENANCE_CLASSES.map((c) => (
+                        <option key={c} value={c}>
+                          {dt.provenanceLabels[c]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label>
+                    <span>{dt.filterVerificationLabel}</span>
+                    <select
+                      data-testid="docs-filter-verification"
+                      value={verifFilter}
+                      onChange={(e) => {
+                        setFilterClearedAnchor(null);
+                        setVerifFilter(e.target.value as DocVerificationClass | 'all');
+                      }}
+                    >
+                      <option value="all">{dt.filterAllOption}</option>
+                      {VERIFICATION_CLASSES.map((c) => (
+                        <option key={c} value={c}>
+                          {dt.verificationLabels[c]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label>
+                    <span>{dt.filterTopologyLabel}</span>
+                    <select
+                      data-testid="docs-filter-topology"
+                      value={topologyFilter}
+                      onChange={(e) => {
+                        setFilterClearedAnchor(null);
+                        setTopologyFilter(e.target.value as ReactorTopology | 'all');
+                      }}
+                    >
+                      <option value="all">{dt.filterAllOption}</option>
+                      <option value="air-cathode-mfc">Air-Cathode MFC</option>
+                      <option value="dual-chamber-hcell">Dual-Chamber H-Cell</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
 
               <div className="docs-match-summary" data-testid="docs-match-count">
                 {matchSummaryText}
@@ -966,6 +1053,20 @@ export function ScientificDocsPage({
               )}
             </div>
           </section>
+
+          {/* STEP-BY-STEP CALCULATION METHODOLOGY & PARAMETER ORIGINS (L0 / L1 / L2) */}
+          <DocsMethodologySection
+            locale={locale}
+            fidelityFilter={fidelityFilter}
+            searchQuery={searchInput}
+            bundle={workedBundle}
+            activeAnchor={activeAnchor}
+            onNavigateAnchor={scrollToAnchor}
+            onSelectFidelity={(next) => {
+              setFilterClearedAnchor(null);
+              setFidelityFilter(next);
+            }}
+          />
 
           {/* SECTION 1: OVERVIEW, IDENTITY & EPISTEMIC STATUS */}
           <section
@@ -1241,7 +1342,9 @@ export function ScientificDocsPage({
                         <span className="docs-cat-tag">{eq.code}</span>
                         <code className="docs-symbol-chip">{eq.fidelities.join(' / ')}</code>
                       </div>
-                      <h3>{loc(eq.title)}</h3>
+                      <h3>
+                        <MathInline text={loc(eq.title)} locale={locale} />
+                      </h3>
                     </div>
                     <div className="docs-badge-row">
                       <ProvenanceBadge status={eq.provenance} locale={locale} />
@@ -1254,13 +1357,11 @@ export function ScientificDocsPage({
                     </div>
                   </div>
 
-                  <div className="docs-formula-block" aria-label={dt.equationFields.formula}>
-                    {eq.formulaLines.map((line, i) => (
-                      <div key={i} className="docs-formula-line">
-                        <code>{line}</code>
-                      </div>
-                    ))}
-                  </div>
+                  <MathFormulaBlock
+                    lines={eq.formulaLines}
+                    locale={locale}
+                    ariaLabel={dt.equationFields.formula}
+                  />
 
                   <div className="docs-table-wrap" tabIndex={0}>
                     <table className="docs-table docs-table-compact">
@@ -1274,9 +1375,15 @@ export function ScientificDocsPage({
                       <tbody>
                         {eq.symbolDefinitions.map((sd) => (
                           <tr key={sd.symbol}>
-                            <td><code>{sd.symbol}</code></td>
+                            <td>
+                              <span className="docs-math-chip">
+                                <MathInline text={sd.symbol} locale={locale} />
+                              </span>
+                            </td>
                             <td><code>{sd.unit}</code></td>
-                            <td>{loc(sd.meaning)}</td>
+                            <td>
+                              <MathInline text={loc(sd.meaning)} locale={locale} />
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -1286,23 +1393,33 @@ export function ScientificDocsPage({
                   <dl className="docs-kv-grid">
                     <div>
                       <dt>{dt.equationFields.derivation}</dt>
-                      <dd>{loc(eq.derivationAndRationale)}</dd>
+                      <dd>
+                        <MathInline text={loc(eq.derivationAndRationale)} locale={locale} />
+                      </dd>
                     </div>
                     <div>
                       <dt>{dt.equationFields.signConvention}</dt>
-                      <dd>{loc(eq.signConvention)}</dd>
+                      <dd>
+                        <MathInline text={loc(eq.signConvention)} locale={locale} />
+                      </dd>
                     </div>
                     <div>
                       <dt>{dt.equationFields.numericalMethod}</dt>
-                      <dd>{loc(eq.numericalMethod)}</dd>
+                      <dd>
+                        <MathInline text={loc(eq.numericalMethod)} locale={locale} />
+                      </dd>
                     </div>
                     <div>
                       <dt>{dt.equationFields.boundaryConditions}</dt>
-                      <dd>{loc(eq.boundaryAndInitialConditions)}</dd>
+                      <dd>
+                        <MathInline text={loc(eq.boundaryAndInitialConditions)} locale={locale} />
+                      </dd>
                     </div>
                     <div>
                       <dt>{dt.equationFields.limitations}</dt>
-                      <dd>{loc(eq.limitations)}</dd>
+                      <dd>
+                        <MathInline text={loc(eq.limitations)} locale={locale} />
+                      </dd>
                     </div>
                     <div>
                       <dt>{dt.entryFields.sourceCode}</dt>

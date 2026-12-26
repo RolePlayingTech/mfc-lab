@@ -4,6 +4,7 @@ import type {
   DocQuantityCategory,
   DocSectionId,
   DocVerificationClass,
+  MethodologySourceKind,
 } from './docTypes.ts';
 
 export interface DocsUiDictionary {
@@ -33,6 +34,38 @@ export interface DocsUiDictionary {
   readonly filterFidelityLabel: string;
   readonly filterTopologyLabel: string;
   readonly filterAllOption: string;
+  readonly levelPickerTitle: string;
+  readonly levelPickerSubtitle: string;
+  readonly levelPickerAllTitle: string;
+  readonly levelPickerAllSubtitle: string;
+  readonly levelL3NoteTitle: string;
+  readonly levelL3NoteBody: string;
+  readonly advancedAuditFiltersToggle: string;
+  readonly advancedAuditFiltersActiveCount: string;
+  readonly methodology: {
+    readonly intro: string;
+    readonly sourceLegendTitle: string;
+    readonly sourceLabels: Readonly<Record<MethodologySourceKind, string>>;
+    readonly sourceDescriptions: Readonly<Record<MethodologySourceKind, string>>;
+    readonly includesHeading: string;
+    readonly approximationsHeading: string;
+    readonly stepsJumpLabel: string;
+    readonly stepBadgePrefix: string;
+    readonly whatIsCalculatedLabel: string;
+    readonly formulaLabel: string;
+    readonly liveResultLabel: string;
+    readonly liveResultLoading: string;
+    readonly assumptionsLabel: string;
+    readonly paramTableHeading: string;
+    readonly paramColSymbol: string;
+    readonly paramColValue: string;
+    readonly paramColSource: string;
+    readonly paramColExplanation: string;
+    readonly fullEquationLink: string;
+    readonly workedExampleLink: string;
+    readonly inheritsBanner: string;
+    readonly noMatchingSteps: string;
+  };
   readonly matchCountLabel: string;
   readonly matchCountDetailed: string;
   readonly noMatchesText: string;
@@ -185,6 +218,54 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     filterFidelityLabel: 'Model level',
     filterTopologyLabel: 'Topology',
     filterAllOption: 'All',
+    levelPickerTitle: 'Browse by model advancement level (modeling approach & assumptions)',
+    levelPickerSubtitle:
+      'Choose a modeling tier to inspect its exact physical approximations and step-by-step calculation chain — or view all three levels side by side.',
+    levelPickerAllTitle: 'All levels (L0 · L1 · L2)',
+    levelPickerAllSubtitle: 'Full ladder & complete reference inventory',
+    levelL3NoteTitle: 'Why L0, L1, L2 (and where is L3)?',
+    levelL3NoteBody:
+      'MFC Lab numbers its three deployed modeling levels from zero: L0 (Tier 1 — analytic circuit), L1 (Tier 2 — 0D coupled electrochemistry & biofilm), and L2 (Tier 3 — 1D porous-anode FVM). A higher L3 level (2D/3D CFD, local pore pH gradients, and multi-guild networks) is not yet implemented — this documentation covers only deployed code.',
+    advancedAuditFiltersToggle: 'Optional audit filters (provenance, verification, topology)',
+    advancedAuditFiltersActiveCount: '{count} active',
+    methodology: {
+      intro:
+        'Follow each calculation stage in the exact order executed by the simulation kernel: what is computed, the exact formula, its modeling approximations, live numerical results from the canonical preset, and whether every symbol comes from a user control, a cited study/catalog, a fundamental constant, a prior step, or a model assumption.',
+      sourceLegendTitle: 'How to read parameter origins in every formula',
+      sourceLabels: {
+        user_control: 'User control',
+        literature: 'Literature / catalog',
+        physical_constant: 'Physical constant',
+        derived_step: 'Prior step output',
+        model_assumption: 'Model assumption',
+      },
+      sourceDescriptions: {
+        user_control: 'Set directly by the user via sliders, selectors, or preset defaults in the Lab.',
+        literature: 'Taken from a cited scientific study, thermodynamic table, or material/microbe catalog.',
+        physical_constant: 'Exact fundamental SI constant (CODATA 2018 / stoichiometric molar mass).',
+        derived_step: 'Computed deterministically in an earlier step of this calculation chain.',
+        model_assumption: 'Illustrative coefficient, numerical floor, or structural approximation pending calibration.',
+      },
+      includesHeading: 'What this level models',
+      approximationsHeading: 'Approximations & what is omitted',
+      stepsJumpLabel: 'Calculation chain',
+      stepBadgePrefix: 'Step',
+      whatIsCalculatedLabel: 'What is calculated here',
+      formulaLabel: 'Formula implemented in code',
+      liveResultLabel: 'Live kernel result (canonical example)',
+      liveResultLoading: 'Computing live values from simulation kernel…',
+      assumptionsLabel: 'Assumptions & limitations in this step',
+      paramTableHeading: 'Where does every value in the formula come from?',
+      paramColSymbol: 'Symbol & parameter',
+      paramColValue: 'Value & unit',
+      paramColSource: 'Origin',
+      paramColExplanation: 'Exact source, control, or citation',
+      fullEquationLink: 'Formal equation spec',
+      workedExampleLink: 'Full worked example',
+      inheritsBanner:
+        'L2 inherits the thermodynamic Nernst resolver, cathode two-film GDL transport, parallel cathode Butler–Volmer kinetics, and bulk electrolyte/membrane/contact ohmic breakdown from L1 — replacing the 0D lumped anode with the explicit 1D porous-electrode FVM below.',
+      noMatchingSteps: 'No step-by-step methodology cards match the current search query.',
+    },
     matchCountLabel: 'Showing {shown} of {total} indexed items',
     matchCountDetailed:
       'Showing {shown} of {total} indexed items ({quantities} quantities · {equations} equations · {catalogs} catalog · {other} references)',
@@ -249,6 +330,10 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       visual_or_export: 'Visual / Export contract',
     },
     sections: {
+      'sec-methodology': {
+        title: 'Step-by-Step Calculation Methodology & Parameter Origins (L0 / L1 / L2)',
+        shortTitle: '★ Step-by-Step Methodology',
+      },
       'sec-overview': {
         title: '1. Deployed Identity, Scope & Epistemic Framework',
         shortTitle: '1. Overview & Status',
@@ -421,6 +506,54 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
     filterFidelityLabel: 'Poziom modelu',
     filterTopologyLabel: 'Topologia',
     filterAllOption: 'Wszystkie',
+    levelPickerTitle: 'Wybierz stopień zaawansowania modelu (metodyka i przybliżenia)',
+    levelPickerSubtitle:
+      'Każdy poziom oznacza inny sposób modelowania fizyki ogniwa. Wybierz poziom, aby prześledzić krok po kroku założenia, wzory i źródła wszystkich parametrów.',
+    levelPickerAllTitle: 'Wszystkie poziomy (L0 · L1 · L2)',
+    levelPickerAllSubtitle: 'Pełna drabina modeli i kompletny inwentarz',
+    levelL3NoteTitle: 'Dlaczego L0, L1, L2 (i gdzie jest L3)?',
+    levelL3NoteBody:
+      'MFC Lab numeruje trzy zaimplementowane poziomy zaawansowania od zera: L0 (1. stopień — obwód analityczny), L1 (2. stopień — model skupiony 0D: Nernst, BV, GDL i biofilm) oraz L2 (3. stopień — przestrzenna porowata anoda 1D FVM). Wyższy poziom L3 (pełny model 2D/3D CFD, lokalne gradienty pH w porach i sieci wielogildiowe) nie jest jeszcze wdrożony — dokumentacja opisuje wyłącznie działający kod.',
+    advancedAuditFiltersToggle: 'Opcjonalne filtry audytowe (pochodzenie, weryfikacja, topologia)',
+    advancedAuditFiltersActiveCount: 'aktywne: {count}',
+    methodology: {
+      intro:
+        'Prześledź obliczenia w dokładnej kolejności wykonywanej przez jądro symulacji: co jest wyliczane w danym kroku, jak wygląda wzór, jakie przyjęto przybliżenia, jakie wartości zwraca żywe jądro dla domyślnego presetu oraz czy każdy składnik pochodzi z ustawień użytkownika, badania literaturowego/katalogu, stałej fizycznej, poprzedniego kroku czy założenia modelowego.',
+      sourceLegendTitle: 'Legenda pochodzenia parametrów we wzorach',
+      sourceLabels: {
+        user_control: 'Ustawiane przez użytkownika',
+        literature: 'Z badania literaturowego / katalogu',
+        physical_constant: 'Stała fizyczna (SI)',
+        derived_step: 'Wyliczone w poprzednim kroku',
+        model_assumption: 'Założenie modelowe / poglądowe',
+      },
+      sourceDescriptions: {
+        user_control: 'Zadawane bezpośrednio przez użytkownika suwakami, listami wyboru lub wartościami domyślnymi presetu.',
+        literature: 'Przyjęte z cytowanej publikacji naukowej, tablic termodynamicznych lub katalogu materiałów/mikroorganizmów.',
+        physical_constant: 'Dokładna stała fundamentalna układu SI (CODATA 2018 lub stechiometryczna masa molowa).',
+        derived_step: 'Obliczane deterministycznie w jednym z wcześniejszych kroków tego samego łańcucha.',
+        model_assumption: 'Współczynnik poglądowy, dolna granica numeryczna lub przybliżenie wymagające kalibracji laboratoryjnej.',
+      },
+      includesHeading: 'Co ten poziom modeluje',
+      approximationsHeading: 'Przybliżenia i czego ten poziom NIE uwzględnia',
+      stepsJumpLabel: 'Kolejność obliczeń',
+      stepBadgePrefix: 'Krok',
+      whatIsCalculatedLabel: 'Co jest wyliczane w tym kroku',
+      formulaLabel: 'Wzór zaimplementowany w kodzie',
+      liveResultLabel: 'Żywy wynik z jądra (dla domyślnego przykładu)',
+      liveResultLoading: 'Obliczanie żywych wartości z jądra symulacji…',
+      assumptionsLabel: 'Założenia i ograniczenia tego kroku',
+      paramTableHeading: 'Skąd pochodzą poszczególne wartości we wzorze?',
+      paramColSymbol: 'Symbol i wielkość',
+      paramColValue: 'Wartość i jednostka',
+      paramColSource: 'Skąd pochodzi',
+      paramColExplanation: 'Dokładne źródło, kontrolka lub publikacja',
+      fullEquationLink: 'Pełna specyfikacja równania',
+      workedExampleLink: 'Pełny przykład obliczeniowy',
+      inheritsBanner:
+        'Poziom L2 dziedziczy z L1 cały resolver Nernsta (stosowany lokalnie w każdym węźle), dwustrefowy transport O₂ w GDL, kinetykę katody ORR oraz opór elektrolitu, membrany i styków — zastępując skupioną anodę 0D jawnym modelem porowatej anody 1D FVM opisanym poniżej.',
+      noMatchingSteps: 'Żaden krok metodyki nie pasuje do bieżącej frazy wyszukiwania.',
+    },
     matchCountLabel: 'Wyświetlono {shown} z {total} pozycji indeksu',
     matchCountDetailed:
       'Wyświetlono {shown} z {total} pozycji ({quantities} wielkości · {equations} równań · {catalogs} katalog · {other} źródła i słownik)',
@@ -485,6 +618,10 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       visual_or_export: 'Wizualizacja / eksport',
     },
     sections: {
+      'sec-methodology': {
+        title: 'Metodyka obliczeń krok po kroku i pochodzenie parametrów (L0 / L1 / L2)',
+        shortTitle: '★ Metodyka krok po kroku',
+      },
       'sec-overview': {
         title: '1. Tożsamość wdrożenia, zakres i zasady epistemiczne',
         shortTitle: '1. Przegląd i statusy',

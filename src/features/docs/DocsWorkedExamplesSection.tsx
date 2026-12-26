@@ -6,6 +6,7 @@ import {
 import type { Locale } from '../../i18n/types.ts';
 import { AnchorPermalinkButton, ProvenanceBadge, VerificationBadge } from './DocsBadges.tsx';
 import { DOCS_I18N } from './docsI18n.ts';
+import { MathInline } from './MathFormula.tsx';
 import type { LiveDocsWorkedBundle } from './workedExamples.ts';
 
 interface DocsWorkedExamplesSectionProps {
@@ -85,18 +86,24 @@ export function DocsWorkedExamplesSection({
                     <h5>{dt.workedExamples.intermediatesLabel}</h5>
                     <dl className="docs-mini-dl">
                       <div>
-                        <dt>E_an,eq / E_cat,eq (SHE)</dt>
+                        <dt>
+                          <MathInline text="E_an,eq / E_cat,eq (SHE)" locale={locale} />
+                        </dt>
                         <dd>
                           {formatFixedLocale(ex.eAnEqSheV * 1000, 1, locale)} /{' '}
                           {formatFixedLocale(ex.eCatEqSheV * 1000, 1, locale)} mV
                         </dd>
                       </div>
                       <div>
-                        <dt>E_rev</dt>
+                        <dt>
+                          <MathInline text="E_rev" locale={locale} />
+                        </dt>
                         <dd>{formatFixedLocale(ex.eRevV * 1000, 1, locale)} mV</dd>
                       </div>
                       <div>
-                        <dt>R_ohmic (elec / mem / el / cont)</dt>
+                        <dt>
+                          <MathInline text="R_ohmic (elec / mem / el / cont)" locale={locale} />
+                        </dt>
                         <dd>
                           {formatFixedLocale(ex.rTotalOhmicOhm, 2, locale)} Ω (
                           {formatFixedLocale(ex.rElectrolyteOhm, 2, locale)} /{' '}
@@ -106,7 +113,9 @@ export function DocsWorkedExamplesSection({
                         </dd>
                       </div>
                       <div>
-                        <dt>j_lim,O2 / b_c(T)</dt>
+                        <dt>
+                          <MathInline text="j_lim,O2 / b_c(T)" locale={locale} />
+                        </dt>
                         <dd>
                           {ex.config.fidelity === 'L0'
                             ? '— (L0)'
@@ -114,7 +123,9 @@ export function DocsWorkedExamplesSection({
                         </dd>
                       </div>
                       <div>
-                        <dt>Separator (L / ASR / k_O2)</dt>
+                        <dt>
+                          <MathInline text="Separator (L / ASR / k_O2)" locale={locale} />
+                        </dt>
                         <dd>
                           {ex.separatorThicknessM !== null && ex.separatorThicknessM > 0
                             ? `${formatLengthM(ex.separatorThicknessM, locale)} · ${formatFixedLocale(ex.separatorAsrOhmM2 * 1e4, 1, locale)} Ω·cm² · ${
@@ -134,7 +145,9 @@ export function DocsWorkedExamplesSection({
                     <h5>{dt.workedExamples.outputsLabel}</h5>
                     <dl className="docs-mini-dl">
                       <div>
-                        <dt>V_term / I / P</dt>
+                        <dt>
+                          <MathInline text="V_term / I / P" locale={locale} />
+                        </dt>
                         <dd>
                           <strong>{formatFixedLocale(out.voltageV * 1000, 1, locale)} mV</strong> ·{' '}
                           {formatFixedLocale(out.currentA * 1000, 2, locale)} mA ·{' '}
@@ -142,7 +155,9 @@ export function DocsWorkedExamplesSection({
                         </dd>
                       </div>
                       <div>
-                        <dt>P/A_a · P/A_c · P/V_liq</dt>
+                        <dt>
+                          <MathInline text="P/A_a · P/A_c · P/V_liq" locale={locale} />
+                        </dt>
                         <dd>
                           <strong>
                             {formatFixedLocale(snap.powerDensityMWPerM2, 1, locale)} mW/m²
@@ -152,7 +167,9 @@ export function DocsWorkedExamplesSection({
                         </dd>
                       </div>
                       <div>
-                        <dt>η_an,tot · η_act,c · η_ohm · η_conc</dt>
+                        <dt>
+                          <MathInline text="η_an,tot · η_act,c · η_ohm · η_conc" locale={locale} />
+                        </dt>
                         <dd>
                           {formatFixedLocale(out.anodeTotalOverpotentialV * 1000, 1, locale)} ·{' '}
                           {formatFixedLocale(out.cathodeActivationLossV * 1000, 1, locale)} ·{' '}
@@ -177,7 +194,10 @@ export function DocsWorkedExamplesSection({
                         </div>
                       )}
                       <div>
-                        <dt>CE_inst / Y_inst / {isPl ? 'Ograniczenie' : 'Limiting'}</dt>
+                        <dt>
+                          <MathInline text="CE_inst / Y_inst" locale={locale} /> /{' '}
+                          {isPl ? 'Ograniczenie' : 'Limiting'}
+                        </dt>
                         <dd>
                           {formatFixedLocale(out.instantaneousCe * 100, 1, locale)}% /{' '}
                           {formatFixedLocale(out.instantaneousYieldFraction * 100, 1, locale)}% ·{' '}

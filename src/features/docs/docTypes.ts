@@ -26,6 +26,7 @@ export type DocVerificationClass =
   | 'known_implementation_defect';
 
 export type DocSectionId =
+  | 'sec-methodology'
   | 'sec-overview'
   | 'sec-modes-topologies'
   | 'sec-constants-thermo'
@@ -36,6 +37,78 @@ export type DocSectionId =
   | 'sec-visuals-exports'
   | 'sec-validation-defects'
   | 'sec-glossary-bibliography';
+
+/**
+ * Pedagogical origin of a parameter inside a step-by-step governing formula.
+ * Directly answers: "Is this value set by the user, taken from literature/catalog,
+ * a fundamental constant, calculated in a prior step, or a model assumption?"
+ */
+export type MethodologySourceKind =
+  | 'user_control'
+  | 'literature'
+  | 'physical_constant'
+  | 'derived_step'
+  | 'model_assumption';
+
+export interface MethodologyParamOrigin {
+  readonly symbol: string;
+  readonly name: BilingualText;
+  readonly value: BilingualText;
+  readonly unit: string;
+  readonly sourceKind: MethodologySourceKind;
+  readonly originDetail: BilingualText;
+  readonly targetAnchor?: string;
+  readonly citationId?: string;
+  readonly defectIssue?: number;
+}
+
+export type MethodologyLiveResultKey =
+  | 'l0-circuit'
+  | 'l0-power'
+  | 'l0-time'
+  | 'l1-nernst'
+  | 'l1-ohmic'
+  | 'l1-gdl'
+  | 'l1-bv'
+  | 'l1-operating'
+  | 'l1-cod-biofilm'
+  | 'l1-limiting'
+  | 'l2-porous-props'
+  | 'l2-fvm-pdes'
+  | 'l2-coupled-op'
+  | 'l2-anode-decomp'
+  | 'l2-time';
+
+export interface MethodologyStepSpec {
+  readonly id: string;
+  readonly fidelity: ModelFidelity;
+  readonly stepNumber: number;
+  readonly title: BilingualText;
+  readonly shortLabel: BilingualText;
+  readonly whatIsCalculated: BilingualText;
+  readonly formulaLines: readonly string[];
+  readonly assumptionsNote: BilingualText;
+  readonly paramOrigins: readonly MethodologyParamOrigin[];
+  readonly liveResultKey: MethodologyLiveResultKey;
+  readonly equationAnchor?: string;
+  readonly codeLocator: SourceLocator;
+}
+
+export interface MethodologyLevelGuide {
+  readonly fidelity: ModelFidelity;
+  readonly tierIndex: 1 | 2 | 3;
+  readonly badge: BilingualText;
+  readonly tabLabel: BilingualText;
+  readonly tabSubtitle: BilingualText;
+  readonly title: BilingualText;
+  readonly subtitle: BilingualText;
+  readonly exampleId: string;
+  readonly exampleNote: BilingualText;
+  readonly inheritsFrom?: ModelFidelity;
+  readonly includesPhysics: readonly BilingualText[];
+  readonly approximations: readonly BilingualText[];
+  readonly steps: readonly MethodologyStepSpec[];
+}
 
 export type DocQuantityCategory =
   | 'constant'

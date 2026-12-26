@@ -698,10 +698,10 @@
 
 /* Mathematical Formula Display Blocks */
 .docs-formula-block {
-  padding: 12px 14px;
-  border-radius: 8px;
+  padding: 14px 16px;
+  border-radius: 10px;
   background: var(--surface-2);
-  border-left: 3px solid var(--accent);
+  border-left: 3.5px solid var(--accent);
   overflow-x: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.84rem;
@@ -711,6 +711,313 @@
 .docs-formula-line {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* Publication-Grade Textbook Math Typesetting (Strict CSP, Zero Inline Styles) */
+.math-formula-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-family: "Cambria Math", "STIX Two Math", Georgia, "Times New Roman", serif;
+  font-size: 1.03rem;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.math-formula-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 4px 2px;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.22);
+}
+
+.math-formula-line:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.math-formula-prose-line {
+  font-family: inherit;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text);
+  padding: 2px 0;
+}
+
+.math-label-prefix {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+.math-clauses {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+}
+
+.math-clause {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 6px;
+}
+
+.math-unit-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.math-annotation {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.math-inline-expr {
+  font-family: "Cambria Math", "STIX Two Math", Georgia, "Times New Roman", serif;
+  font-size: 1.04em;
+  display: inline-flex;
+  align-items: baseline;
+  vertical-align: baseline;
+}
+
+.docs-math-chip {
+  font-family: "Cambria Math", "STIX Two Math", Georgia, "Times New Roman", serif;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.math-var {
+  font-style: italic;
+}
+
+.math-upright,
+.math-fn,
+.math-num-lit,
+.math-text-lit {
+  font-style: normal;
+}
+
+.math-fn {
+  font-weight: 500;
+  margin-right: 0.08em;
+}
+
+.math-diff-var,
+.math-delta-var {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.math-op {
+  font-style: normal;
+  margin: 0 0.26em;
+}
+
+.math-op-mul {
+  margin: 0 0.16em;
+  font-weight: 700;
+}
+
+.math-punct {
+  margin-right: 0.26em;
+}
+
+/* Subscripts & Superscripts */
+.math-script-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.math-sub,
+.math-sup {
+  font-size: 0.72em;
+  line-height: 0;
+  font-style: normal;
+  position: relative;
+}
+
+.math-sub {
+  bottom: -0.26em;
+  margin-left: 0.04em;
+}
+
+.math-sup {
+  top: -0.44em;
+  margin-left: 0.04em;
+}
+
+.math-supsub {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  vertical-align: middle;
+  line-height: 0.92;
+  margin-left: 0.05em;
+  font-size: 0.72em;
+}
+
+.math-supsub > .math-sup,
+.math-supsub > .math-sub {
+  position: static;
+  font-size: 1em;
+  line-height: 1.05;
+  margin-left: 0;
+}
+
+/* Stacked Textbook Fractions */
+.math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  vertical-align: middle;
+  margin: 0.08em 0.22em;
+  line-height: 1.25;
+}
+
+.math-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 0.36em 0.14em;
+  border-bottom: 1.5px solid currentColor;
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+
+.math-den {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.16em 0.36em 0;
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+
+.math-frac .math-frac {
+  font-size: 0.9em;
+}
+
+.math-call {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.math-space {
+  display: inline-block;
+  width: 0.32em;
+}
+
+/* Clear Square Roots with Radical Sign & Continuous Overbar (Vinculum) */
+.math-sqrt {
+  display: inline-flex;
+  align-items: stretch;
+  vertical-align: middle;
+  margin: 0.04em 0.18em;
+}
+
+.math-rad {
+  display: inline-flex;
+  align-items: center;
+  font-size: 1.32em;
+  line-height: 1;
+  font-style: normal;
+  margin-right: -0.05em;
+  padding-top: 0.05em;
+}
+
+.math-sqrt-tall .math-rad {
+  font-size: 2.15em;
+  line-height: 0.9;
+}
+
+.math-radicand {
+  display: inline-flex;
+  align-items: center;
+  border-top: 1.6px solid currentColor;
+  padding: 0.12em 0.3em 0.02em 0.22em;
+  margin-top: 0.09em;
+}
+
+/* Stretchy Grouping Delimiters */
+.math-group {
+  display: inline-flex;
+  align-items: center;
+}
+
+.math-group-inner {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.math-delim {
+  font-style: normal;
+  line-height: 1;
+}
+
+.math-group-tall > .math-delim {
+  font-size: 1.65em;
+  line-height: 0.85;
+  font-weight: 300;
+  margin: 0 0.02em;
+}
+
+/* Integrals & Summations with Stacked Limits */
+.math-bigop {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.18em;
+}
+
+.math-bigop-sym {
+  font-size: 1.7em;
+  line-height: 1;
+  font-style: normal;
+}
+
+.math-bigop-limits {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 0.68em;
+  line-height: 1.08;
+  margin-left: 0.08em;
+}
+
+.math-bigop-upper,
+.math-bigop-lower {
+  display: inline-flex;
+  align-items: baseline;
 }
 
 /* Accessible Scrollable Data Tables */
@@ -969,6 +1276,488 @@
   text-align: center;
 }
 
+/* Primary Model Level Picker & Simplified Search Bar */
+.docs-level-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.docs-level-picker-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.docs-level-picker-head strong {
+  font-size: 0.94rem;
+}
+
+.docs-level-picker-head span {
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.docs-level-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.docs-level-card-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.docs-level-card-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.docs-level-card-btn.active {
+  border-color: var(--accent);
+  background: var(--surface-2);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+}
+
+.docs-level-card-l0.active {
+  border-color: #475569;
+  box-shadow: 0 0 0 2px rgba(71, 85, 105, 0.22);
+}
+
+.docs-level-card-l1.active {
+  border-color: #0f766e;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.22);
+}
+
+.docs-level-card-l2.active {
+  border-color: #4338ca;
+  box-shadow: 0 0 0 2px rgba(67, 56, 202, 0.22);
+}
+
+.docs-level-card-kicker {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-text);
+}
+
+.docs-level-card-btn strong {
+  font-size: 0.87rem;
+  line-height: 1.25;
+}
+
+.docs-level-card-desc {
+  font-size: 0.75rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.docs-level-l3-note {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  line-height: 1.48;
+  color: var(--muted);
+}
+
+.docs-level-l3-note strong {
+  color: var(--text);
+}
+
+.docs-search-primary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.docs-search-primary-row .docs-search-wrap {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.docs-fidelity-inline-select {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  min-width: 120px;
+}
+
+.docs-fidelity-inline-select select {
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.84rem;
+}
+
+.docs-advanced-filters {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.docs-advanced-filters > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+  padding: 4px 0;
+}
+
+.docs-advanced-filters > summary:hover {
+  color: var(--accent-text);
+}
+
+.docs-advanced-filters[open] > summary {
+  margin-bottom: 10px;
+}
+
+/* Step-by-Step Methodology Walkthrough & Parameter Origin Badges */
+.docs-origin-legend-card h3 {
+  font-size: 0.9rem;
+}
+
+.docs-origin-legend-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 14px;
+}
+
+.docs-origin-legend-grid li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 0.79rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.docs-origin-user_control {
+  background: rgba(37, 99, 235, 0.13);
+  color: #1d4ed8;
+  border-color: rgba(37, 99, 235, 0.4);
+}
+
+.docs-origin-literature {
+  background: rgba(16, 185, 129, 0.14);
+  color: #065f46;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.docs-origin-physical_constant {
+  background: rgba(99, 102, 241, 0.13);
+  color: #3730a3;
+  border-color: rgba(99, 102, 241, 0.42);
+}
+
+.docs-origin-derived_step {
+  background: rgba(13, 148, 136, 0.14);
+  color: #115e59;
+  border-color: rgba(13, 148, 136, 0.45);
+}
+
+.docs-origin-model_assumption {
+  background: rgba(245, 158, 11, 0.14);
+  color: #92400e;
+  border-color: rgba(245, 158, 11, 0.48);
+}
+
+.theme-dark .docs-origin-user_control {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.theme-dark .docs-origin-literature {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.2);
+}
+
+.theme-dark .docs-origin-physical_constant {
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.24);
+}
+
+.theme-dark .docs-origin-derived_step {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.22);
+}
+
+.theme-dark .docs-origin-model_assumption {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.22);
+}
+
+.docs-methodology-levels {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.docs-level-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scroll-margin-top: 76px;
+}
+
+.docs-level-header-card {
+  border-top: 4px solid var(--accent);
+}
+
+.docs-level-guide-l0 .docs-level-header-card {
+  border-top-color: #64748b;
+}
+
+.docs-level-guide-l1 .docs-level-header-card {
+  border-top-color: #0d9488;
+}
+
+.docs-level-guide-l2 .docs-level-header-card {
+  border-top-color: #4f46e5;
+}
+
+.docs-level-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--accent);
+}
+
+.docs-level-badge-l0 {
+  background: #475569;
+}
+
+.docs-level-badge-l1 {
+  background: #0f766e;
+}
+
+.docs-level-badge-l2 {
+  background: #4338ca;
+}
+
+.docs-subcard {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.docs-subcard h4 {
+  font-size: 0.85rem;
+}
+
+.docs-subcard-includes {
+  border-left: 3px solid #0d9488;
+}
+
+.docs-subcard-approx {
+  border-left: 3px solid #d97706;
+}
+
+.docs-step-jump-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.docs-step-jump-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.docs-step-jump-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.docs-step-jump-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.docs-step-jump-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.docs-steps-pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-left: 14px;
+  border-left: 3px solid var(--border);
+}
+
+.docs-level-guide-l1 .docs-steps-pipeline {
+  border-left-color: rgba(13, 148, 136, 0.4);
+}
+
+.docs-level-guide-l2 .docs-steps-pipeline {
+  border-left-color: rgba(79, 70, 229, 0.4);
+}
+
+.docs-step-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.73rem;
+  font-weight: 700;
+}
+
+.docs-step-eq-link {
+  text-decoration: none;
+  color: var(--accent-text);
+}
+
+.docs-step-eq-link:hover {
+  border-color: var(--accent);
+}
+
+.docs-step-summary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.docs-step-what p {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.docs-step-live-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.docs-step-micro-label {
+  font-size: 0.73rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.docs-step-live-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px 12px;
+}
+
+.docs-step-live-dl dt {
+  font-size: 0.73rem;
+  color: var(--muted);
+}
+
+.docs-step-live-dl dd {
+  margin: 1px 0 0;
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.docs-step-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.docs-origin-sym-cell,
+.docs-origin-val-cell,
+.docs-origin-detail-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.docs-origin-val-cell code {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.docs-step-footer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.docs-step-assumptions {
+  color: var(--text);
+}
+
+.docs-step-code-locator {
+  font-size: 0.76rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.docs-level-header-card .docs-inline-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1007,8 +1796,13 @@
     display: block;
   }
 
-  .docs-worked-columns {
+  .docs-worked-columns,
+  .docs-step-summary-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .docs-level-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1055,8 +1849,23 @@
   .docs-lang-seg button,
   .docs-reset-btn,
   .docs-toc-list a,
-  .docs-subnav-pills a {
+  .docs-subnav-pills a,
+  .docs-level-card-btn,
+  .docs-step-jump-pill {
     min-height: 44px;
+  }
+
+  .docs-level-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .docs-steps-pipeline {
+    padding-left: 8px;
+  }
+
+  .math-formula-block {
+    font-size: 0.94rem;
+    padding: 10px 12px;
   }
 
   .docs-toc-toggle {
@@ -1097,6 +1906,7 @@
   .docs-anchor-btn,
   .docs-permalink-fallback,
   .docs-subnav-pills,
+  .docs-step-jump-bar,
   .docs-skip-link {
     display: none !important;
   }
