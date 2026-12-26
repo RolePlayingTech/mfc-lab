@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   type CustomCathodeChemistryClass,
   type CustomCathodeLibraryStore,
@@ -618,15 +618,17 @@ export function QuickCustomMaterialPanel({
   const [membraneKo2Status, setMembraneKo2Status] = useState<Exclude<CustomParameterStatus, 'unknown'>>('assumed');
   const [membraneNotes, setMembraneNotes] = useState<string>('');
 
+  const [prevActiveTab, setPrevActiveTab] = useState<CustomComponentTab>(activeTab);
   const [formErrors, setFormErrors] = useState<readonly string[]>([]);
   const [ioNotice, setIoNotice] = useState<string | null>(null);
   const cathodeFileRef = useRef<HTMLInputElement>(null);
   const membraneFileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  if (prevActiveTab !== activeTab) {
+    setPrevActiveTab(activeTab);
     setFormErrors([]);
     setIoNotice(null);
-  }, [activeTab]);
+  }
 
   const handleExportCathodes = () => {
     const json = exportCustomCathodeLibraryJson(cathodeLibrary);
