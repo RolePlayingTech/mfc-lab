@@ -8,6 +8,7 @@ import {
 } from '../../data/catalogs/provenance.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../data/presets.ts';
 import {
+  INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS,
   L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S,
   PHYSICAL_CONSTANTS,
   SUBSTRATE_THERMODYNAMICS,
@@ -399,6 +400,23 @@ const PHYSICAL_CONSTANT_META: Readonly<Record<keyof typeof PHYSICAL_CONSTANTS, C
     limitsEn: 'At S = 0, warning substrate_depleted_nernst_floor is emitted; real starved anodes experience mixed corrosion potentials.',
     limitsPl: 'Dla S = 0 emitowane jest ostrzeżenie substrate_depleted_nernst_floor; realne głodujące anody mają potencjały mieszane.',
   },
+  NERNST_PRODUCT_FLOOR_KG_PER_M3: {
+    id: 'const-nernst-sprod-floor',
+    symbol: 'S_ac,floor',
+    unit: 'kg/m³',
+    displayUnits: '1 mg COD/L (~15.6 µM acetate)',
+    nameEn: 'Nernst trace product-acetate positivity floor (4e⁻ lactate couple)',
+    namePl: 'Dolna granica śladowego octanu produktu w równaniu Nernsta (para 4e⁻ mleczan→octan)',
+    meaningEn: 'Prevents ln(0) = −∞ inside the incomplete 4e⁻ lactate → acetate quotient [Ac⁻]/[Lac⁻] = (3/2)·S_ac/S_lac when initial accumulated acetate S_ac = 0.',
+    meaningPl: 'Zapobiega ln(0) = −∞ w ilorazie reakcji [Ac⁻]/[Lac⁻] = (3/2)·S_ac/S_lac dla niepełnego utleniania mleczanu 4e⁻ do octanu przy S_ac = 0.',
+    basisEn: 'Trace metabolite background safeguard (1 mg COD/L)',
+    basisPl: 'Zabezpieczenie śladowego tła metabolitu (1 mg ChZT/L)',
+    provenance: 'assumed_illustrative',
+    verification: 'source_verified',
+    citations: ['thauer1977', 'lanthier2008'],
+    limitsEn: 'Active strictly for the lactate_to_acetate_4e couple when accumulated acetate is below 1 mg COD/L.',
+    limitsPl: 'Aktywne wyłącznie dla pary lactate_to_acetate_4e, gdy skumulowany octan wynosi poniżej 1 mg ChZT/L.',
+  },
   BIOFILM_DENSITY_KG_PER_M3: {
     id: 'const-biofilm-density',
     symbol: 'ρ_bio',
@@ -542,17 +560,34 @@ export const DOC_PHYSICAL_CONSTANT_ENTRIES: readonly DocQuantityEntry[] = (
   };
 });
 
-export const DOC_THERMO_ENTRIES: readonly DocQuantityEntry[] = Object.values(
-  SUBSTRATE_THERMODYNAMICS
-).map((th) => ({
+export const DOC_THERMO_ENTRIES: readonly DocQuantityEntry[] = [
+  ...Object.values(SUBSTRATE_THERMODYNAMICS),
+  INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS,
+].map((th) => ({
   id: `thermo-${th.id}`,
-  inventoryKey: `SUBSTRATE_THERMODYNAMICS.${th.id}`,
+  inventoryKey:
+    th.id === 'lactate_to_acetate_4e'
+      ? 'INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS'
+      : `SUBSTRATE_THERMODYNAMICS.${th.id}`,
   category: 'thermodynamics',
   sectionId: 'sec-constants-thermo',
   symbol: `E_an,eq(${th.id})`,
   name: {
-    en: `Anode half-cell thermodynamics: ${th.id}`,
-    pl: `Termodynamika półogniwa anodowego: ${th.id === 'acetate' ? 'octan' : th.id === 'lactate' ? 'mleczan' : th.id === 'glucose' ? 'glukoza' : 'ścieki (proxy octanowe)'}`,
+    en:
+      th.id === 'lactate_to_acetate_4e'
+        ? 'Anode half-cell thermodynamics: incomplete 4e⁻ lactate → acetate (Shewanella / Desulfovibrio)'
+        : `Anode half-cell thermodynamics: ${th.id}`,
+    pl: `Termodynamika półogniwa anodowego: ${
+      th.id === 'acetate'
+        ? 'octan'
+        : th.id === 'lactate'
+          ? 'mleczan (pełna 12e⁻)'
+          : th.id === 'lactate_to_acetate_4e'
+            ? 'niepełny 4e⁻ mleczan → octan (Shewanella / Desulfovibrio)'
+            : th.id === 'glucose'
+              ? 'glukoza'
+              : 'ścieki (proxy octanowe)'
+    }`,
   },
   meaning: {
     en: `${th.reaction}. ${th.note}`,
@@ -560,35 +595,53 @@ export const DOC_THERMO_ENTRIES: readonly DocQuantityEntry[] = Object.values(
       th.id === 'acetate'
         ? 'Pełna mineralizacja octanu (8 e⁻, 9/8 H⁺/e⁻); wzorzec odniesienia w pH 7,0, 25 °C, 1 g ChZT/L.'
         : th.id === 'lactate'
-          ? 'Pełna mineralizacja mleczanu 12 e⁻ do HCO₃⁻ (14/12 H⁺/e⁻); uwaga #27: Shewanella beztlenowo wykonuje zwykle niepełne utlenianie 4 e⁻ do octanu.'
-          : th.id === 'glucose'
-            ? 'Idealna mineralizacja glukozy 24 e⁻ (30/24 H⁺/e⁻); aktywowana w solverze TYLKO gdy organizm ma directGlucoseOxidation = true (Rhodoferax T118), w przeciwnym razie zastępowana parą octanową.'
-            : 'Jawnie poglądowe przybliżenie octanowe dla złożonych ścieków komunalnych (8 e⁻, 9/8 H⁺/e⁻).'
+          ? 'Pełna mineralizacja mleczanu 12 e⁻ do HCO₃⁻ (14/12 H⁺/e⁻) dla konsorcjów i mikroorganizmów z pełnym cyklem TCA; dla Shewanella i Desulfovibrio solver automatycznie przełącza na parę 4e⁻ mleczan→octan (#27).'
+          : th.id === 'lactate_to_acetate_4e'
+            ? 'Beztlenowe niepełne utlenianie mleczanu 4 e⁻ do octanu + HCO₃⁻ (5/4 H⁺/e⁻; 1/3 ChZT mleczanu daje EET + wzrost biofilmu, 2/3 kumuluje się jako rozpuszczony octan; aktywowane automatycznie przez resolveAnodeElectrodeCouple dla Shewanella i Desulfovibrio).'
+            : th.id === 'glucose'
+              ? 'Idealna mineralizacja glukozy 24 e⁻ (30/24 H⁺/e⁻); aktywowana w solverze TYLKO gdy organizm ma directGlucoseOxidation = true (Rhodoferax T118), w przeciwnym razie zastępowana parą octanową.'
+              : 'Jawnie poglądowe przybliżenie octanowe dla złożonych ścieków komunalnych (8 e⁻, 9/8 H⁺/e⁻).'
     }`,
   },
   canonicalUnit: 'V vs SHE',
   displayUnits: 'mV vs SHE / mV vs Ag/AgCl',
   physicalBasis: {
-    en: `n = ${th.electronsPerMol} e⁻/mol, ν_DIC = ${th.dicStoichiometry}, ref H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4)} with CO₂(aq)/HCO₃⁻/CO₃²⁻${th.substratePka25C !== null ? ` & donor pK_a = ${th.substratePka25C}` : ''} speciation`,
-    pl: `n = ${th.electronsPerMol} e⁻/mol, ν_DIC = ${th.dicStoichiometry}, ref. H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4).replace('.', ',')} ze specjacją CO₂(aq)/HCO₃⁻/CO₃²⁻${th.substratePka25C !== null ? ` i donora pK_a = ${String(th.substratePka25C).replace('.', ',')}` : ''}`,
+    en: `n = ${th.electronsPerMol} e⁻/mol, ν_DIC = ${th.dicStoichiometry}, ref H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4)} with CO₂(aq)/HCO₃⁻/CO₃²⁻${th.substratePka25C !== null ? ` & donor pK_a = ${th.substratePka25C}` : ''}${th.productPka25C !== null ? ` + product acetate pK_a = ${th.productPka25C}` : ''} speciation`,
+    pl: `n = ${th.electronsPerMol} e⁻/mol, ν_DIC = ${th.dicStoichiometry}, ref. H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4).replace('.', ',')} ze specjacją CO₂(aq)/HCO₃⁻/CO₃²⁻${th.substratePka25C !== null ? ` i donora pK_a = ${String(th.substratePka25C).replace('.', ',')}` : ''}${th.productPka25C !== null ? ` + octanu produktu pK_a = ${String(th.productPka25C).replace('.', ',')}` : ''}`,
   },
   nominalOrFormula: {
-    en: `E°(25 °C) = ${fmtEn(th.e0She25CV)} V, dE°/dT = ${fmtEn(th.dE0DtVPerK)} V/K, E_ref(pH 7, 1 g/L) = ${fmtEn(th.eRefPh7She25CV)} V vs SHE`,
-    pl: `E°(25 °C) = ${fmtPl(th.e0She25CV)} V, dE°/dT = ${fmtPl(th.dE0DtVPerK)} V/K, E_ref(pH 7, 1 g/L) = ${fmtPl(th.eRefPh7She25CV)} V vs SHE`,
+    en:
+      th.id === 'lactate_to_acetate_4e'
+        ? `E°(25 °C) = ${fmtEn(th.e0She25CV)} V, dE°/dT = ${fmtEn(th.dE0DtVPerK)} V/K, E_ref(pH 7, 5 mM HCO₃⁻, [Ac]=[Lac]) = ${fmtEn(th.eRefPh7She25CV)} V vs SHE`
+        : `E°(25 °C) = ${fmtEn(th.e0She25CV)} V, dE°/dT = ${fmtEn(th.dE0DtVPerK)} V/K, E_ref(pH 7, 1 g/L) = ${fmtEn(th.eRefPh7She25CV)} V vs SHE`,
+    pl:
+      th.id === 'lactate_to_acetate_4e'
+        ? `E°(25 °C) = ${fmtPl(th.e0She25CV)} V, dE°/dT = ${fmtPl(th.dE0DtVPerK)} V/K, E_ref(pH 7, 5 mM HCO₃⁻, [Ac]=[Lac]) = ${fmtPl(th.eRefPh7She25CV)} V vs SHE`
+        : `E°(25 °C) = ${fmtPl(th.e0She25CV)} V, dE°/dT = ${fmtPl(th.dE0DtVPerK)} V/K, E_ref(pH 7, 1 g/L) = ${fmtPl(th.eRefPh7She25CV)} V vs SHE`,
   },
   rangeOrDomain: {
-    en: 'Continuous carbonate & conjugate-acid speciation across pH 2–12 (pK_a1(25 °C) = 6.351, pK_a2(25 °C) = 10.330); S_floor = 10⁻⁶ kg/m³',
-    pl: 'Ciągła specjacja węglanowa i kwasowo-zasadowa w pH 2–12 (pK_a1(25 °C) = 6,351; pK_a2(25 °C) = 10,330); S_floor = 10⁻⁶ kg/m³',
+    en:
+      th.id === 'lactate_to_acetate_4e'
+        ? 'Continuous carbonate + lactic/acetic-acid speciation across pH 2–12; dynamic quotient [Ac⁻]/[Lac⁻] = (3/2)·S_ac/S_lac with S_floor = 10⁻⁶ kg/m³ and S_ac,floor = 10⁻³ kg/m³'
+        : 'Continuous carbonate & conjugate-acid speciation across pH 2–12 (pK_a1(25 °C) = 6.351, pK_a2(25 °C) = 10.330); S_floor = 10⁻⁶ kg/m³',
+    pl:
+      th.id === 'lactate_to_acetate_4e'
+        ? 'Ciągła specjacja węglanowa i kwasów mlekowy/octowy w pH 2–12; dynamiczny iloraz [Ac⁻]/[Lac⁻] = (3/2)·S_ac/S_lac z S_floor = 10⁻⁶ kg/m³ i S_ac,floor = 10⁻³ kg/m³'
+        : 'Ciągła specjacja węglanowa i kwasowo-zasadowa w pH 2–12 (pK_a1(25 °C) = 6,351; pK_a2(25 °C) = 10,330); S_floor = 10⁻⁶ kg/m³',
   },
   effectiveVsNominal: {
     en:
       th.id === 'glucose'
         ? 'Unless microbe.directGlucoseOxidation === true, resolveAnodeElectrodeCouple routes glucose feed to the acetate couple and emits glucose_fermentation_mediated_couple.'
-        : 'Used directly by both L1 and L2 via shared single resolver anodeEquilibriumPotentialSheV.',
+        : th.id === 'lactate_to_acetate_4e'
+          ? 'Activated automatically whenever substrateType = "lactate" and microbe.incompleteLactateToAcetate === true (Shewanella oneidensis MR-1, S. putrefaciens, Shewanella sp. MR-4, Desulfovibrio vulgaris); emits incomplete_lactate_to_acetate_4e and couples 2-pool mass balance (donorCodPerEetCod = 3) identically in L1 and L2.'
+          : 'Used directly by both L1 and L2 via shared single resolver anodeEquilibriumPotentialSheV.',
     pl:
       th.id === 'glucose'
         ? 'Jeśli microbe.directGlucoseOxidation !== true, resolveAnodeElectrodeCouple kieruje zasilanie glukozą na parę octanową i emituje ostrzeżenie glucose_fermentation_mediated_couple.'
-        : 'Używane bezpośrednio przez L1 i L2 przez jeden kanoniczny resolver anodeEquilibriumPotentialSheV.',
+        : th.id === 'lactate_to_acetate_4e'
+          ? 'Aktywowane automatycznie dla substrateType = „lactate” oraz microbe.incompleteLactateToAcetate === true (Shewanella oneidensis MR-1, S. putrefaciens, Shewanella sp. MR-4, Desulfovibrio vulgaris); emituje ostrzeżenie incomplete_lactate_to_acetate_4e i sprzęga 2-pulowy bilans masy (donorCodPerEetCod = 3) identycznie w L1 i L2.'
+          : 'Używane bezpośrednio przez L1 i L2 przez jeden kanoniczny resolver anodeEquilibriumPotentialSheV.',
   },
   applicability: { topologies: ALL_TOPOS, fidelities: L1_L2, modes: ALL_MODES },
   provenance: th.status === 'literature_range' ? 'literature_range' : 'assumed_illustrative',
@@ -599,14 +652,30 @@ export const DOC_THERMO_ENTRIES: readonly DocQuantityEntry[] = Object.values(
   },
   dependencies: ['eq-nernst', 'param-ph', 'param-temperature-k', 'param-substrate-type'],
   limitations: {
-    en: 'Zero-ionic-strength fixed-DIC speciation (Debye–Hückel activity & CO₂ degassing unmodeled); incomplete 4e⁻ lactate oxidation by Shewanella remains unmodeled (#27).',
-    pl: 'Specjacja przy zerowej sile jonowej i stałym DIC (bez korekty Debye’a–Hückla i odgazowania CO₂); niepełne utlenianie mleczanu 4e⁻ u Shewanella pozostaje niemodelowane (#27).',
+    en: 'Zero-ionic-strength fixed-DIC speciation (Debye–Hückel activity & CO₂ degassing unmodeled); formate/pyruvate minor intermediates during lactate fermentation are lumped into acetate + HCO₃⁻ (#27).',
+    pl: 'Specjacja przy zerowej sile jonowej i stałym DIC (bez korekty Debye’a–Hückla i odgazowania CO₂); poboczne metabolity (mrówczan/pirogronian) są zagregowane do octanu + HCO₃⁻ (#27).',
   },
-  sourceLocator: { file: 'src/simulation/constants.ts', symbol: `SUBSTRATE_THERMODYNAMICS.${th.id}` },
+  sourceLocator: {
+    file: 'src/simulation/constants.ts',
+    symbol:
+      th.id === 'lactate_to_acetate_4e'
+        ? 'INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS'
+        : `SUBSTRATE_THERMODYNAMICS.${th.id}`,
+  },
   citationIds:
     th.id === 'acetate' || th.id === 'wastewater'
       ? ['logan2006', 'harned_davis1943', 'harned_scholes1941', 'harned_ehlers1933']
-      : ['thauer1977', 'logan2006', 'harned_davis1943', 'harned_scholes1941'],
+      : th.id === 'lactate_to_acetate_4e'
+        ? [
+            'thauer1977',
+            'lanthier2008',
+            'watson_logan2010',
+            'pinchuk2011',
+            'harned_davis1943',
+            'harned_scholes1941',
+            'harned_ehlers1933',
+          ]
+        : ['thauer1977', 'logan2006', 'harned_davis1943', 'harned_scholes1941'],
   relatedDefectIssues: [27],
 }));
 
@@ -1148,14 +1217,14 @@ export const DOC_CORE_INVENTORY_ENTRIES: readonly DocQuantityEntry[] = [
   // ======================== DYNAMIC STATE VARIABLES ========================
   {
     id: 'state-dynamic-vars',
-    inventoryKey: 'SimulationState (all 16 fields)',
+    inventoryKey: 'SimulationState (all 17 fields)',
     category: 'state_var',
     sectionId: 'sec-outputs-states',
-    symbol: 't, S, X_susp, X_bio,act, X_bio,inact, α_acc, ΣCOD, Q_C, E_J',
-    name: { en: 'Dynamic SimulationState Vector (16 Canonical SI State Variables)', pl: 'Wektor stanu dynamicznego SimulationState (16 kanonicznych zmiennych SI)' },
+    symbol: 't, S, S_ac, X_susp, X_bio,act, X_bio,inact, α_acc, ΣCOD, Q_C, E_J',
+    name: { en: 'Dynamic SimulationState Vector (17 Canonical SI State Variables)', pl: 'Wektor stanu dynamicznego SimulationState (17 kanonicznych zmiennych SI)' },
     meaning: {
-      en: 'Complete ODE state integrated in Band 2: elapsed time timeS [s], bulk COD codKgPerM3 [kg/m³], equivalent active biomass biomassKgPerM3 [kg/m³], suspendedBiomassKgPerM3 [kg/m³], attachedActiveBiofilmKgPerM2 [kg/m²], attachedInactiveBiofilmKgPerM2 [kg/m²], acclimationFraction [0..1], plus 7 cumulative COD pathway ledgers (In, Out, Consumed, Electrogenic, Faradaic, Growth, Aerobic, NonEet), cumulativeChargeC [C], and cumulativeEnergyJ [J].',
-      pl: 'Pełny stan ODE całkowany w Paśmie 2: czas timeS [s], stężenie ChZT codKgPerM3 [kg/m³], równoważna biomasa aktywna biomassKgPerM3 [kg/m³], biomasa zawieszona suspendedBiomassKgPerM3 [kg/m³], aktywny biofilm attachedActiveBiofilmKgPerM2 [kg/m²], nieaktywny biofilm/EPS attachedInactiveBiofilmKgPerM2 [kg/m²], aklimatyzacja acclimationFraction [0..1] oraz 7 skumulowanych bilansów ChZT (In, Out, Consumed, Electrogenic, Faradaic, Growth, Aerobic, NonEet), ładunek cumulativeChargeC [C] i energia cumulativeEnergyJ [J].',
+      en: 'Complete ODE state integrated in Band 2: elapsed time timeS [s], bulk total soluble COD codKgPerM3 [kg/m³], accumulated soluble acetate byproduct COD accumulatedAcetateCodKgPerM3 [kg/m³] (2-pool 4e⁻ Shewanella/Desulfovibrio lactate pathway; 0 otherwise), equivalent active biomass biomassKgPerM3 [kg/m³], suspendedBiomassKgPerM3 [kg/m³], attachedActiveBiofilmKgPerM2 [kg/m²], attachedInactiveBiofilmKgPerM2 [kg/m²], acclimationFraction [0..1], plus 7 cumulative COD pathway ledgers (In, Out, Consumed, Electrogenic, Faradaic, Growth, Aerobic, NonEet), cumulativeChargeC [C], and cumulativeEnergyJ [J].',
+      pl: 'Pełny stan ODE całkowany w Paśmie 2: czas timeS [s], całkowite rozpuszczone ChZT codKgPerM3 [kg/m³], skumulowany rozpuszczony octan produktu accumulatedAcetateCodKgPerM3 [kg/m³] (2-pulowa ścieżka 4e⁻ mleczan→octan dla Shewanella/Desulfovibrio; 0 poza nią), równoważna biomasa aktywna biomassKgPerM3 [kg/m³], biomasa zawieszona suspendedBiomassKgPerM3 [kg/m³], aktywny biofilm attachedActiveBiofilmKgPerM2 [kg/m²], nieaktywny biofilm/EPS attachedInactiveBiofilmKgPerM2 [kg/m²], aklimatyzacja acclimationFraction [0..1] oraz 7 skumulowanych bilansów ChZT (In, Out, Consumed, Electrogenic, Faradaic, Growth, Aerobic, NonEet), ładunek cumulativeChargeC [C] i energia cumulativeEnergyJ [J].',
     },
     canonicalUnit: 's, kg/m³, kg/m², 1, kg, C, J',
     displayUnits: 'days, mg/L, g/m², %, mWh',
@@ -1252,7 +1321,7 @@ export const DOC_CORE_INVENTORY_ENTRIES: readonly DocQuantityEntry[] = [
   },
   {
     id: 'out-cod-o2-ce',
-    inventoryKey: 'CircuitOutputs.codUptakeRateKgPerM3S|electronSupplyBoundA|oxygenOrrFluxMolPerS|oxygenCrossoverFluxMolPerS|aerobicCodSinkKgPerS|anaerobicCodAvailableKgPerS|codFluxElectrogenicKgPerS|codFluxFaradaicKgPerS|codFluxBiofilmGrowthKgPerS|codFluxAerobicCrossoverKgPerS|codFluxCompetingAnaerobicKgPerS|substrateCompatibilityFactor|oxygenInhibitionFactor|anodeBulkO2MolPerM3|instantaneousYieldFraction|effectiveElectrolyteConductivitySPerM|biologicalPhActivityFactor|biologicalTempActivityFactor|effectiveCeCeiling|instantaneousCe|solverStatus',
+    inventoryKey: 'CircuitOutputs.codUptakeRateKgPerM3S|electronSupplyBoundA|oxygenOrrFluxMolPerS|oxygenCrossoverFluxMolPerS|aerobicCodSinkKgPerS|anaerobicCodAvailableKgPerS|codFluxElectrogenicKgPerS|codFluxFaradaicKgPerS|codFluxBiofilmGrowthKgPerS|codFluxAerobicCrossoverKgPerS|codFluxCompetingAnaerobicKgPerS|codFluxAcetateAccumulationKgPerS|substrateCompatibilityFactor|oxygenInhibitionFactor|anodeBulkO2MolPerM3|instantaneousYieldFraction|effectiveElectrolyteConductivitySPerM|biologicalPhActivityFactor|biologicalTempActivityFactor|effectiveCeCeiling|instantaneousCe|solverStatus',
     category: 'derived_output',
     sectionId: 'sec-outputs-states',
     symbol: 'ṁ_1..3, ṅ_O2, CE_inst, Y_inst, status',
@@ -1276,7 +1345,7 @@ export const DOC_CORE_INVENTORY_ENTRIES: readonly DocQuantityEntry[] = [
   },
   {
     id: 'out-snapshot-derived',
-    inventoryKey: 'SimulationSnapshot (snapshotKind, codRemovalFraction, coulombicEfficiency, massBalanceResidualKg, voltageBalanceResidualV, biofilmCoverage, biofilmThicknessM, biofilmThicknessUm, suspendedBiomassMgPerL, attachedActiveBiofilmGPerM2, attachedInactiveBiofilmGPerM2, areaToVolumeRatioPerM, anodeMaterialVolumeM3, anodeLiquidWorkingVolumeM3, effectiveSurfaceGapM, warnings)',
+    inventoryKey: 'SimulationSnapshot (snapshotKind, codRemovalFraction, coulombicEfficiency, massBalanceResidualKg, voltageBalanceResidualV, biofilmCoverage, biofilmThicknessM, biofilmThicknessUm, suspendedBiomassMgPerL, attachedActiveBiofilmGPerM2, attachedInactiveBiofilmGPerM2, accumulatedAcetateCodKgPerM3, areaToVolumeRatioPerM, anodeMaterialVolumeM3, anodeLiquidWorkingVolumeM3, effectiveSurfaceGapM, warnings)',
     category: 'derived_output',
     sectionId: 'sec-outputs-states',
     symbol: 'CE_cum, δ_b, r_M, V_liq, d_ac',

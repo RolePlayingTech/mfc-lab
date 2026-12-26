@@ -103,6 +103,13 @@ export interface MicrobeProfileRecord {
    * anode equilibrium potential follows the acetate couple (see resolveAnodeElectrodeCouple).
    */
   readonly directGlucoseOxidation: boolean;
+  /**
+   * True only for organisms with primary evidence of anaerobic incomplete 4e⁻ lactate oxidation
+   * to acetate + HCO₃⁻ without anaerobic acetate mineralization (e.g., Shewanella oneidensis MR-1,
+   * Shewanella putrefaciens, Shewanella sp. MR-4, Desulfovibrio vulgaris Hildenborough).
+   * When `substrateType === 'lactate'`, L1/L2 route through the 2-pool 4e⁻ lactate/acetate couple.
+   */
+  readonly incompleteLactateToAcetate: boolean;
   readonly reference: string;
   readonly license: string;
 }
@@ -130,6 +137,7 @@ interface RawMicrobeInput {
   ceBonus: number;
   substrateCompatibility: Readonly<Record<SubstrateType, number>>;
   directGlucoseOxidation?: boolean;
+  incompleteLactateToAcetate?: boolean;
   substrateNotes: string;
   competingNonEetRatePerS: number;
   attachmentVelocityMPerS?: number;
@@ -393,6 +401,7 @@ function makeMicrobeRecord(r: RawMicrobeInput): MicrobeProfileRecord {
       note: 'Unknown — left null rather than fabricated from species name (pending Issue #9 calibration).',
     }),
     directGlucoseOxidation: r.directGlucoseOxidation ?? false,
+    incompleteLactateToAcetate: r.incompleteLactateToAcetate ?? false,
     reference: r.reference,
     license: MESS_MICROBES_LIC,
   };
@@ -490,7 +499,8 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     activityMultiplier: 0.92,
     ceBonus: 0.95,
     substrateCompatibility: { acetate: 0.1, lactate: 1.0, glucose: 0.0, wastewater: 0.3 },
-    substrateNotes: 'incomplete lactate oxidizer; does not oxidize acetate or ferment glucose',
+    incompleteLactateToAcetate: true,
+    substrateNotes: 'incomplete 4e⁻ lactate oxidizer (lactate -> acetate + HCO3-); does not oxidize acetate or ferment glucose',
     competingNonEetRatePerS: 4.5e-7,
     reference:
       'Postgate JR (1984). The Sulphate-Reducing Bacteria, 2nd ed. Cambridge University Press.',
@@ -658,11 +668,12 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     activityMultiplier: 1.15,
     ceBonus: 1.05,
     substrateCompatibility: { acetate: 0.15, lactate: 1.0, glucose: 0.25, wastewater: 0.45 },
+    incompleteLactateToAcetate: true,
     substrateNotes:
-      'facultative anaerobe performing incomplete 4e⁻ anaerobic lactate oxidation to acetate + CO₂ (~1/3 of complete-mineralization 12e⁻ COD electrons; acetate accumulates anaerobically); limited anaerobic acetate/glucose uptake (current L1/L2 uses complete 12e⁻ lactate thermodynamics as an illustrative simplification)',
+      'facultative anaerobe performing incomplete 4e⁻ anaerobic lactate oxidation to acetate + HCO₃⁻ (1/3 of lactate COD oxidizable anaerobically; 2/3 accumulates as soluble acetate in 2-pool L1/L2 balance; aerobic O₂ crossover can oxidize both pools via TCA per Pinchuk et al. 2011)',
     competingNonEetRatePerS: 4.0e-7,
     reference:
-      'Myers CR, Nealson KH (1988). Bacterial manganese reduction. Science 240:1319-1321.',
+      'Myers CR, Nealson KH (1988), Science 240:1319-1321; Lanthier M, Gregory KB, Lovley DR (2008), FEMS Microbiol Lett 278:29-35 (10.1111/j.1574-6968.2007.00964.x); Watson VJ, Logan BE (2010), Biotechnol Bioeng 105:489-498 (10.1002/bit.22556); Pinchuk GE et al. (2011), Appl Environ Microbiol 77:8234-8240 (10.1128/AEM.05382-11).',
   }),
   makeMicrobeRecord({
     id: 'synechocystis_pcc6803',
@@ -731,7 +742,8 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     activityMultiplier: 0.92,
     ceBonus: 0.95,
     substrateCompatibility: { acetate: 0.15, lactate: 1.0, glucose: 0.2, wastewater: 0.4 },
-    substrateNotes: 'facultative lactate-oxidizing electrogen; limited anaerobic acetate utilization',
+    incompleteLactateToAcetate: true,
+    substrateNotes: 'facultative lactate-oxidizing electrogen performing incomplete 4e⁻ anaerobic lactate -> acetate oxidation; limited anaerobic acetate utilization',
     competingNonEetRatePerS: 4.5e-7,
     reference:
       'Kim BH, et al. (1999). Direct electrode reaction of Fe(III)-reducing bacterium, Shewanella putrefaciens. J Microbiol Biotechnol 9:127-131.',
@@ -780,8 +792,9 @@ export const MICROBE_CATALOG: readonly MicrobeProfileRecord[] = [
     activityMultiplier: 0.92,
     ceBonus: 0.95,
     substrateCompatibility: { acetate: 0.15, lactate: 1.0, glucose: 0.25, wastewater: 0.45 },
+    incompleteLactateToAcetate: true,
     substrateNotes:
-      'Black Sea marine facultative isolate (Shewanella sp. MR-4; catalog ID shewanella_oneidensis_mr4 retained for manifest compatibility); lactate-oxidizing iron/manganese reducer with limited anaerobic acetate/glucose uptake; strain-specific MFC kinetics remain illustrative/uncalibrated',
+      'Black Sea marine facultative isolate (Shewanella sp. MR-4; catalog ID shewanella_oneidensis_mr4 retained for manifest compatibility); incomplete 4e⁻ anaerobic lactate -> acetate iron/manganese reducer with limited anaerobic acetate/glucose uptake; strain-specific MFC kinetics remain illustrative/uncalibrated',
     competingNonEetRatePerS: 4.5e-7,
     reference:
       'Dollhopf ME, Nealson KH, Simon DM, Luther GW (2000). Kinetics of Fe(III) and Mn(IV) reduction by the Black Sea strain of Shewanella putrefaciens using in situ solid state voltammetric Au/Hg electrodes. Mar Chem 70(1-3):171-180 (10.1016/S0304-4203(00)00030-9); isolation: Tebo BM, Rosson RA, Nealson KH (1991), Black Sea Oceanography, NATO ASI Series C 351:173-185.',

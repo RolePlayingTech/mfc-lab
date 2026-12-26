@@ -1036,6 +1036,8 @@ export const en: TranslationDictionary = {
       'Low organism–substrate compatibility — only a limited fraction of this feed is directly accessible without syntrophic fermenters.',
     glucoseFermentationMediatedCouple:
       'Glucose reaches this anode biofilm via fermentation, so the anode potential follows the acetate couple; fermentation losses lower Coulombic efficiency.',
+    incompleteLactateToAcetate4e:
+      'Selected organism performs incomplete 4e⁻ anaerobic lactate → acetate oxidation: 1/3 of lactate COD yields electrogenic current/growth while 2/3 accumulates as soluble acetate (unless aerobically respired via O₂ crossover).',
     tightSpacingOxygenCrossover:
       'Tight electrode spacing (< 1 cm) may increase oxygen crossover to the anode; the effect also depends on the GDL and separator.',
     catalystLoadingOutOfRange:

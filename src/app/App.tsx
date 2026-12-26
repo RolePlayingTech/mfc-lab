@@ -186,6 +186,8 @@ function formatWarningMessage(code: string, t: TranslationDictionary): string {
       return t.warnings.substrateMicrobeLowCompatibility;
     case 'glucose_fermentation_mediated_couple':
       return t.warnings.glucoseFermentationMediatedCouple;
+    case 'incomplete_lactate_to_acetate_4e':
+      return t.warnings.incompleteLactateToAcetate4e;
     case 'tight_spacing_oxygen_crossover':
       return t.warnings.tightSpacingOxygenCrossover;
     case 'catalyst_loading_out_of_range':

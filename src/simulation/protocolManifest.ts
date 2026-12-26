@@ -624,14 +624,30 @@ export function validateSimulationState(
   if (typeof acclim !== 'number' || !Number.isFinite(acclim) || acclim < 0 || acclim > 1) {
     errors.push(`${label}.acclimationFraction must be within [0, 1]`);
   }
+  const rawAccAc = raw.accumulatedAcetateCodKgPerM3;
+  if (rawAccAc !== undefined) {
+    const codMax = typeof raw.codKgPerM3 === 'number' && Number.isFinite(raw.codKgPerM3) ? raw.codKgPerM3 : 0;
+    if (
+      typeof rawAccAc !== 'number' ||
+      !Number.isFinite(rawAccAc) ||
+      rawAccAc < 0 ||
+      rawAccAc > codMax + 1e-12
+    ) {
+      errors.push(`${label}.accumulatedAcetateCodKgPerM3 must be a finite number within [0, codKgPerM3]`);
+    }
+  }
 
   if (errors.length > 0) {
     return { valid: false, errors };
   }
+  const cloned = cloneSimulationState(raw as unknown as SimulationState);
+  if (cloned.accumulatedAcetateCodKgPerM3 === undefined) {
+    cloned.accumulatedAcetateCodKgPerM3 = 0;
+  }
   return {
     valid: true,
     errors: [],
-    state: cloneSimulationState(raw as unknown as SimulationState),
+    state: cloned,
   };
 }
 

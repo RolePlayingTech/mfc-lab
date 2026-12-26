@@ -92,17 +92,17 @@ export const DOC_DEFECTS: readonly DocDefectRecord[] = [
     issueNumber: 27,
     resolutionState: 'open',
     title: {
-      en: 'Remaining electrochemical simplifications: 2e⁻/H₂O₂ ORR, O₂ reaction order & 4e⁻ Shewanella lactate (CO₂(aq)/HCO₃⁻ speciation implemented)',
-      pl: 'Pozostałe uproszczenia elektrochemiczne: 2e⁻/H₂O₂ ORR, rząd reakcji O₂ i 4e⁻ mleczan u Shewanella (specjacja CO₂(aq)/HCO₃⁻ wdrożona)',
+      en: 'Remaining electrochemical simplification: 2e⁻/H₂O₂ ORR & O₂ reaction order (carbonate speciation & 4e⁻ Shewanella lactate→acetate implemented)',
+      pl: 'Pozostałe uproszczenie elektrochemiczne: 2e⁻/H₂O₂ ORR i rząd reakcji O₂ (specjacja węglanowa i 4e⁻ mleczan→octan Shewanella wdrożone)',
     },
     severity: 'high',
     category: 'scientific_model',
     statusNote: {
-      en: 'Partially resolved: exact aqueous carbonate (CO₂(aq)/HCO₃⁻/CO₃²⁻, Harned & Davis 1943 / Harned & Scholes 1941) and weak-acid donor speciation are now modeled across L1 and L2. Remaining open scope: all cathodes still use 4e⁻ ORR thermodynamics (O₂ order 0.5) and Shewanella uses complete 12e⁻ lactate.',
-      pl: 'Częściowo rozwiązane: dokładna wodna specjacja węglanowa (CO₂(aq)/HCO₃⁻/CO₃²⁻, Harned i Davis 1943 / Harned i Scholes 1941) oraz dysocjacja donora są już modelowane w L1 i L2. Nadal otwarte: wszystkie katody używają termodynamiki 4e⁻ ORR (rząd O₂ = 0,5), a Shewanella pełnego 12e⁻ mleczanu.',
+      en: 'Two of three #27 mechanisms are now implemented identically across L1 and L2: (1) continuous aqueous carbonate (CO₂(aq)/HCO₃⁻/CO₃²⁻, Harned & Davis 1943 / Harned & Scholes 1941) & weak-acid speciation; (2) 2-pool 4e⁻ incomplete lactate → acetate oxidation for Shewanella & Desulfovibrio (1/3 EET + growth, 2/3 soluble acetate accumulation; Thauer 1977, Lanthier 2008, Watson & Logan 2010, Pinchuk 2011). Remaining open scope: cathode catalysts still share 4e⁻ ORR thermodynamics (O₂ order 0.5) without an explicit 2e⁻/H₂O₂ pathway.',
+      pl: 'Dwa z trzech mechanizmów #27 są już wdrożone identycznie w L1 i L2: (1) ciągła wodna specjacja węglanowa (CO₂(aq)/HCO₃⁻/CO₃²⁻, Harned i Davis 1943 / Harned i Scholes 1941) i słabych kwasów; (2) 2-pulowe niepełne utlenianie mleczanu 4e⁻ → octan dla Shewanella i Desulfovibrio (1/3 EET + wzrost, 2/3 akumulacja rozpuszczonego octanu; Thauer 1977, Lanthier 2008, Watson i Logan 2010, Pinchuk 2011). Pozostaje otwarte: katody nadal dzielą termodynamikę 4e⁻ ORR (rząd O₂ = 0,5) bez jawnej ścieżki 2e⁻/H₂O₂.',
     },
-    affectedAnchors: ['eq-nernst', 'eq-butler-volmer', 'thermo-lactate', 'thermo-glucose'],
-    fileLocators: ['src/simulation/constants.ts', 'src/simulation/engine.ts'],
+    affectedAnchors: ['eq-nernst', 'eq-butler-volmer', 'thermo-lactate', 'thermo-lactate_to_acetate_4e', 'thermo-glucose'],
+    fileLocators: ['src/simulation/constants.ts', 'src/simulation/engine.ts', 'src/simulation/l2PorousAnode.ts'],
   },
   {
     issueNumber: 25,
@@ -592,6 +592,14 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
       verification: 'source_verified',
     });
   }
+  rawRecords.push({
+    inventoryId: 'INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS',
+    domain: 'substrate_thermo',
+    anchorId: 'thermo-lactate_to_acetate_4e',
+    sourceFile: 'src/simulation/constants.ts',
+    provenance: 'literature_range',
+    verification: 'source_verified',
+  });
 
   // Every SimulationConfig key (including optional fields) explicitly mapped to its documented anchor
   const configKeyAnchors: Readonly<Record<string, string>> = {
@@ -702,7 +710,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   }
 
   const stateKeys = [
-    'timeS', 'codKgPerM3', 'biomassKgPerM3', 'suspendedBiomassKgPerM3',
+    'timeS', 'codKgPerM3', 'accumulatedAcetateCodKgPerM3', 'biomassKgPerM3', 'suspendedBiomassKgPerM3',
     'attachedActiveBiofilmKgPerM2', 'attachedInactiveBiofilmKgPerM2', 'acclimationFraction',
     'cumulativeCodInKg', 'cumulativeCodOutKg', 'cumulativeCodConsumedKg',
     'cumulativeCodElectrogenicKg', 'cumulativeCodFaradaicKg', 'cumulativeCodGrowthKg',
@@ -753,6 +761,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     codFluxBiofilmGrowthKgPerS: 'out-cod-o2-ce',
     codFluxAerobicCrossoverKgPerS: 'out-cod-o2-ce',
     codFluxCompetingAnaerobicKgPerS: 'out-cod-o2-ce',
+    codFluxAcetateAccumulationKgPerS: 'out-cod-o2-ce',
     substrateCompatibilityFactor: 'out-cod-o2-ce',
     oxygenInhibitionFactor: 'out-cod-o2-ce',
     anodeBulkO2MolPerM3: 'out-cod-o2-ce',
@@ -840,7 +849,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'biofilmThicknessM', 'biofilmThicknessUm', 'suspendedBiomassMgPerL',
     'attachedActiveBiofilmGPerM2', 'attachedInactiveBiofilmGPerM2', 'acclimationFraction',
     'substrateCompatibilityFactor', 'codFluxElectrogenicKgPerS', 'codFluxAerobicCrossoverKgPerS',
-    'codFluxCompetingAnaerobicKgPerS', 'instantaneousYieldFraction', 'areaToVolumeRatioPerM',
+    'codFluxCompetingAnaerobicKgPerS', 'accumulatedAcetateCodKgPerM3', 'instantaneousYieldFraction', 'areaToVolumeRatioPerM',
     'anodeMaterialVolumeM3', 'anodeLiquidWorkingVolumeM3', 'effectiveSurfaceGapM', 'l2Profile',
     'warnings',
   ] as const;
@@ -937,6 +946,7 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
   const warningCodes = [
     'temperature_out_of_organism_range', 'ph_out_of_organism_range', 'substrate_microbe_incompatible',
     'substrate_microbe_low_compatibility', 'glucose_fermentation_mediated_couple',
+    'incomplete_lactate_to_acetate_4e',
     'tight_spacing_oxygen_crossover', 'catalyst_loading_out_of_range', 'gdl_flooding_risk',
     'supply_limited', 'transport_limited', 'no_feasible_solution', 'l2_solver_non_converged',
     'substrate_depleted_nernst_floor', 'back_plate_two_active_faces',

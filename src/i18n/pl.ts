@@ -1280,6 +1280,8 @@ export const pl: TranslationDictionary = {
       'Niska zgodność mikroorganizm–substrat — tylko niewielka część tego podłoża jest bezpośrednio dostępna bez syntroficznych fermentorów.',
     glucoseFermentationMediatedCouple:
       'Glukoza trafia do biofilmu anodowego przez fermentację, więc potencjał anody wyznacza para octanowa; straty fermentacyjne obniżają wydajność kulombowską.',
+    incompleteLactateToAcetate4e:
+      'Wybrany mikroorganizm prowadzi niepełne beztlenowe utlenianie mleczanu 4e⁻ do octanu: 1/3 ChZT mleczanu daje prąd elektrogenny i wzrost, a 2/3 kumuluje się jako rozpuszczony octan (chyba że utleni go przenikający tlen).',
     tightSpacingOxygenCrossover:
       'Mały rozstaw elektrod (< 1 cm) może zwiększać przenikanie tlenu do anody; wpływ zależy także od GDL i separatora.',
     catalystLoadingOutOfRange:

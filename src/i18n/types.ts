@@ -948,6 +948,7 @@ export interface TranslationDictionary {
     substrateMicrobeIncompatible: string;
     substrateMicrobeLowCompatibility: string;
     glucoseFermentationMediatedCouple: string;
+    incompleteLactateToAcetate4e: string;
     tightSpacingOxygenCrossover: string;
     catalystLoadingOutOfRange: string;
     gdlFloodingRisk: string;

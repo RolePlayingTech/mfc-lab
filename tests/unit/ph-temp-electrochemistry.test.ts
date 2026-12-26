@@ -16,8 +16,10 @@ import {
   carbonateSpeciationFractions,
   effectiveAnodeProtonsPerElectron,
   ELECTROCHEMISTRY_PROVENANCE,
+  INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS,
   PHYSICAL_CONSTANTS,
   sheToAgAgClV,
+  SUBSTRATE_THERMODYNAMICS,
   substrateConjugateBaseFraction,
 } from '../../src/simulation/constants.ts';
 import {
@@ -408,6 +410,56 @@ describe('Issue #6 — Imposed pH Separation (Single-Chamber Air-Cathode vs Dual
     expect(Math.abs(kL2 - snapL2.outputs.voltageV)).toBeLessThan(1e-9);
     expect(Math.abs(snapL1.voltageBalanceResidualV)).toBeLessThan(1e-6);
     expect(Math.abs(snapL2.voltageBalanceResidualV)).toBeLessThan(1e-6);
+  });
+
+  it('#27: incomplete 4e⁻ lactate -> acetate thermodynamics satisfies Hess law, exact finite-difference pH derivative across pH 2–11.5, and monotonic [Ac]/[Lac] quotient', () => {
+    const th4 = INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS;
+    const th8 = SUBSTRATE_THERMODYNAMICS.acetate;
+    const th12 = SUBSTRATE_THERMODYNAMICS.lactate;
+
+    // Exact Hess's-law closure for dE°/dT: 4*(dE°/dT)_4e + 8*(dE°/dT)_8e = 12*(dE°/dT)_12e
+    expect(4 * th4.dE0DtVPerK + 8 * th8.dE0DtVPerK).toBeCloseTo(12 * th12.dE0DtVPerK, 12);
+    // Standard potential Hess's-law consistency across Thauer 1977 & Logan 2006 (< 1 mV/e-)
+    const hessWeightedE0 = (4 * th4.e0She25CV + 8 * th8.e0She25CV) / 12;
+    expect(Math.abs(hessWeightedE0 - th12.e0She25CV)).toBeLessThan(0.002);
+
+    // Reference anchor at 25 °C, pH 7.0, 5 mM HCO3-, equimolar [Ac]=[Lac] (S_ac = 2/3 * S_lac)
+    expect(anodeEquilibriumPotentialSheV('lactate_to_acetate_4e', 298.15, 7.0, 1.0, 2 / 3)).toBeCloseTo(
+      th4.eRefPh7She25CV,
+      10
+    );
+
+    // Exact central finite-difference verification of -(1/s_N) * dE/dpH across all 4 acid-base regimes
+    const T = 298.15;
+    const sN = (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * T) / PHYSICAL_CONSTANTS.FARADAY;
+    const eps = 1e-4;
+    for (const ph of [2.0, 3.86, 4.2, 4.756, 5.5, 6.35, 7.0, 8.5, 10.33, 11.5]) {
+      const ePlus = anodeEquilibriumPotentialSheV('lactate_to_acetate_4e', T, ph + eps, 0.6, 0.25);
+      const eMinus = anodeEquilibriumPotentialSheV('lactate_to_acetate_4e', T, ph - eps, 0.6, 0.25);
+      const fdStoich = -((ePlus - eMinus) / (2 * eps)) / sN;
+      const analyticStoich = effectiveAnodeProtonsPerElectron('lactate_to_acetate_4e', ph, T);
+      expect(fdStoich).toBeCloseTo(analyticStoich, 6);
+    }
+
+    // Physical proton-to-electron asymptotes:
+    // pH 8.5 (HCO3-, Ac-, Lac-): ~5/4 = 1.25
+    expect(effectiveAnodeProtonsPerElectron('lactate_to_acetate_4e', 8.5, T)).toBeCloseTo(1.25, 2);
+    // pH 5.5 (CO2(aq), Ac-, Lac-): ~4/4 = 1.00
+    expect(Math.abs(effectiveAnodeProtonsPerElectron('lactate_to_acetate_4e', 5.5, T) - 1.0)).toBeLessThan(0.08);
+    // pH 4.2 (CO2(aq), HAc dominant, Lac- dominant): dips below 1.0 toward 3/4 = 0.75
+    expect(effectiveAnodeProtonsPerElectron('lactate_to_acetate_4e', 4.2, T)).toBeLessThan(0.92);
+    // pH 2.0 (CO2(aq), HAc, HLac): returns to 4/4 = 1.00
+    expect(effectiveAnodeProtonsPerElectron('lactate_to_acetate_4e', 2.0, T)).toBeCloseTo(1.0, 2);
+
+    // Strictly monotonic rise in E_an,eq as lactate converts stoichiometrically to acetate (ξ ∈ [0, 0.99])
+    let prevE = -Infinity;
+    for (const xi of [0, 0.1, 0.3, 0.5, 0.8, 0.99]) {
+      const sLac = (1 - xi) * 1.0;
+      const sAc = (2 / 3) * xi * 1.0;
+      const e = anodeEquilibriumPotentialSheV('lactate_to_acetate_4e', T, 7.0, sLac, sAc);
+      expect(e).toBeGreaterThan(prevE);
+      prevE = e;
+    }
   });
 
   it('shifts H-Cell E_cat,eq and E_emf by exact -59.16 mV/pH via independent catholytePh (Popat et al. 2012) while biological activity tracks anolyte ph only', () => {

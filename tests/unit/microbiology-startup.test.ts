@@ -15,9 +15,11 @@ import {
   cloneConfig,
   createDevelopedReferenceState,
   createExperimentInitialState,
+  resolveAnodeElectrodeCouple,
   stepSimulation,
   validateConfig,
 } from '../../src/simulation/engine.ts';
+import { validateSimulationState } from '../../src/simulation/protocolManifest.ts';
 import {
   parseImportedManifestConfig,
   serializeSimulationJson,
@@ -527,5 +529,156 @@ describe('Issue #7 — 5. Schema 0.6.0 migration, structural diff, OCV Infinity 
         }
       }
     }
+  });
+
+  it('#27: routes Shewanella & Desulfovibrio on lactate through 2-pool 4e⁻ incomplete lactate -> acetate oxidation with exact COD conservation, ~33% anaerobic COD plateau, L1<->L2 parity & speed invariance', () => {
+    // 1. Canonical couple resolution across organisms
+    for (const id of [
+      'shewanella_oneidensis_mr1',
+      'shewanella_putrefaciens',
+      'shewanella_oneidensis_mr4',
+      'desulfovibrio_vulgaris_hildenborough',
+    ]) {
+      const cfg: SimulationConfig = {
+        ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+        microbeId: id,
+        substrateType: 'lactate',
+      };
+      const couple = resolveAnodeElectrodeCouple(cfg);
+      expect(couple.couple).toBe('lactate_to_acetate_4e');
+      expect(couple.incompleteLactateToAcetate).toBe(true);
+      expect(couple.donorCodPerEetCod).toBe(3);
+      expect(validateConfig(cfg).warnings).toContain('incomplete_lactate_to_acetate_4e');
+    }
+    const mixedLactateCfg: SimulationConfig = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      microbeId: 'mixed-wastewater-consortium',
+      substrateType: 'lactate',
+    };
+    expect(resolveAnodeElectrodeCouple(mixedLactateCfg).couple).toBe('lactate');
+    expect(resolveAnodeElectrodeCouple(mixedLactateCfg).incompleteLactateToAcetate).toBe(false);
+    expect(validateConfig(mixedLactateCfg).warnings).not.toContain('incomplete_lactate_to_acetate_4e');
+
+    // 2. Anaerobic H-Cell batch comparison: strict-anaerobe incomplete oxidizer (Desulfovibrio)
+    // and facultative Shewanella MR-1 accumulate ~2/3 of initial COD as acetate and plateau near ~33% COD removal,
+    // whereas mixed consortium mineralizes >75% of lactate COD.
+    const desulfCfg: SimulationConfig = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      microbeId: 'desulfovibrio_vulgaris_hildenborough',
+      substrateType: 'lactate',
+      flowRateM3PerS: 0,
+      externalResistanceOhm: 100,
+    };
+    const shewCfg: SimulationConfig = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      microbeId: 'shewanella_oneidensis_mr1',
+      substrateType: 'lactate',
+      flowRateM3PerS: 0,
+      externalResistanceOhm: 100,
+    };
+    const mixedBatchCfg: SimulationConfig = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      microbeId: 'mixed-wastewater-consortium',
+      substrateType: 'lactate',
+      flowRateM3PerS: 0,
+      externalResistanceOhm: 100,
+    };
+
+    const desulf30 = runBatch30Days(desulfCfg);
+    const shew30 = runBatch30Days(shewCfg);
+    const mixed30 = runBatch30Days(mixedBatchCfg);
+
+    // Strict anaerobe Desulfovibrio: zero aerobic O2 scavenging, so acetate accumulates cleanly to ~2/3 S0
+    expect(Math.abs(desulf30.massBalanceResidualKg)).toBeLessThan(1e-12);
+    expect(desulf30.accumulatedAcetateCodKgPerM3).toBeGreaterThan(0.55 * desulfCfg.initialCodKgPerM3);
+    expect(desulf30.accumulatedAcetateCodKgPerM3).toBeLessThanOrEqual(
+      (2 / 3) * desulfCfg.initialCodKgPerM3 + 1e-6
+    );
+    expect(desulf30.codRemovalFraction).toBeGreaterThan(0.28);
+    expect(desulf30.codRemovalFraction).toBeLessThan(0.40);
+    // Remaining bioavailable lactate is depleted while soluble acetate remains
+    expect(desulf30.state.codKgPerM3 - desulf30.accumulatedAcetateCodKgPerM3).toBeLessThan(0.05);
+
+    // Shewanella MR-1 in H-Cell (minimal O2 crossover via Nafion): strong acetate accumulation & exact mass closure
+    expect(Math.abs(shew30.massBalanceResidualKg)).toBeLessThan(1e-12);
+    expect(shew30.accumulatedAcetateCodKgPerM3).toBeGreaterThan(0.50 * shewCfg.initialCodKgPerM3);
+    expect(shew30.codRemovalFraction).toBeLessThan(mixed30.codRemovalFraction - 0.30);
+    expect(mixed30.accumulatedAcetateCodKgPerM3).toBe(0);
+    // At Day 30 closed-batch donor exhaustion, power/CE/voltage_ceiling/mass_conservation checks all pass
+    // (voltage_balance honestly reports supply_limited once lactate donor is exhausted)
+    const shew30Checks = runPhysicsSanityChecks(shew30, shewCfg);
+    for (const id of ['power_identity', 'ce_bound', 'voltage_ceiling', 'mass_conservation'] as const) {
+      expect(shew30Checks.find((c) => c.id === id)?.passed, `Shewanella 30d ${id}`).toBe(true);
+    }
+
+    // 3. Instantaneous flux stoichiometry & full sanity checks on developed reference state
+    const shewInitSnap = buildSnapshot(createDevelopedReferenceState(shewCfg), shewCfg, 'reference');
+    expect(runPhysicsSanityChecks(shewInitSnap, shewCfg).every((c) => c.passed)).toBe(true);
+    expect(shewInitSnap.outputs.codFluxAcetateAccumulationKgPerS).toBeCloseTo(
+      2 * shewInitSnap.outputs.codFluxElectrogenicKgPerS,
+      15
+    );
+
+    // 4. L1 <-> L2 parity for 4e⁻ lactate->acetate (both fresh S_ac = 0 and mid-batch S_ac = 0.35 kg/m³)
+    const l1Cfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      microbeId: 'shewanella_oneidensis_mr1',
+      substrateType: 'lactate',
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+    };
+    const l2Cfg: SimulationConfig = { ...l1Cfg, fidelity: 'L2' };
+    const midState = {
+      ...createDevelopedReferenceState(l1Cfg),
+      codKgPerM3: 0.85,
+      accumulatedAcetateCodKgPerM3: 0.35,
+    };
+    const snapL1 = buildSnapshot(midState, l1Cfg, 'reference');
+    const snapL2 = buildSnapshot(midState, l2Cfg, 'reference');
+    expect(snapL2.anodeEquilibriumPotentialSheV).toBeCloseTo(snapL1.anodeEquilibriumPotentialSheV, 12);
+    expect(snapL2.l2Profile?.converged).toBe(true);
+    expect(snapL2.outputs.codFluxAcetateAccumulationKgPerS).toBeCloseTo(
+      2 * snapL2.outputs.codFluxElectrogenicKgPerS,
+      15
+    );
+    // L2 dynamic 5-day batch conservation
+    let stL2 = createExperimentInitialState({ ...l2Cfg, flowRateM3PerS: 0 }, 'mature');
+    for (let d = 0; d < 5; d++) {
+      stL2 = stepSimulation(stL2, { ...l2Cfg, flowRateM3PerS: 0 }, 86400);
+    }
+    const snapL2Dyn = buildSnapshot(stL2, { ...l2Cfg, flowRateM3PerS: 0 }, 'experiment');
+    expect(Math.abs(snapL2Dyn.massBalanceResidualKg)).toBeLessThan(1e-12);
+    expect(snapL2Dyn.accumulatedAcetateCodKgPerM3).toBeGreaterThan(0.05);
+
+    // 5. Playback speed invariance across 10-day batch (hourly vs daily step calls)
+    let stFine = createExperimentInitialState(shewCfg, 'mature');
+    let stCoarse = createExperimentInitialState(shewCfg, 'mature');
+    for (let h = 0; h < 240; h++) stFine = stepSimulation(stFine, shewCfg, 3600);
+    for (let d = 0; d < 10; d++) stCoarse = stepSimulation(stCoarse, shewCfg, 86400);
+    expect(Math.abs(stFine.codKgPerM3 - stCoarse.codKgPerM3)).toBeLessThan(1e-5);
+    expect(
+      Math.abs(
+        (stFine.accumulatedAcetateCodKgPerM3 ?? 0) - (stCoarse.accumulatedAcetateCodKgPerM3 ?? 0)
+      )
+    ).toBeLessThan(1e-5);
+
+    // 6. Protocol manifest state validation: accepts valid accumulatedAcetateCodKgPerM3, rejects > codKgPerM3, defaults legacy missing field to 0
+    const okState = validateSimulationState(stCoarse);
+    expect(okState.valid).toBe(true);
+    expect(okState.state?.accumulatedAcetateCodKgPerM3).toBeCloseTo(
+      stCoarse.accumulatedAcetateCodKgPerM3 ?? 0,
+      12
+    );
+    const badState = validateSimulationState({
+      ...stCoarse,
+      accumulatedAcetateCodKgPerM3: stCoarse.codKgPerM3 + 0.1,
+    });
+    expect(badState.valid).toBe(false);
+    const legacyRaw = { ...stCoarse } as Record<string, unknown>;
+    delete legacyRaw.accumulatedAcetateCodKgPerM3;
+    const legacyState = validateSimulationState(legacyRaw);
+    expect(legacyState.valid).toBe(true);
+    expect(legacyState.state?.accumulatedAcetateCodKgPerM3).toBe(0);
   });
 });

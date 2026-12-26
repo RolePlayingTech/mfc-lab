@@ -52,6 +52,12 @@ export const PHYSICAL_CONSTANTS = {
   /** Numerical positivity floor for substrate concentration inside ln(max(S, S_floor)/S_ref) [kg/m³]. */
   NERNST_SUBSTRATE_FLOOR_KG_PER_M3: 1e-6,
   /**
+   * Trace background soluble-acetate product COD floor [kg O₂-eq/m³] (= 1 mg COD/L ≈ 15.6 µM)
+   * used inside the 4e⁻ incomplete lactate -> acetate Nernst quotient [Ac⁻]/[Lac⁻] when
+   * accumulated acetate is initially zero (#27).
+   */
+  NERNST_PRODUCT_FLOOR_KG_PER_M3: 1e-3,
+  /**
    * Dry biofilm COD density ρ_bio [kg COD/m³] for physical thickness δ_b = (X_bio,act + X_bio,inact) / ρ_bio.
    * Literature range 30–50 kg COD/m³ (Marcus et al. 2007, Biotechnol Bioeng 98:1171-1182).
    */
@@ -82,14 +88,16 @@ export const PHYSICAL_CONSTANTS = {
  */
 export const L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S = 1.6e-7;
 
-export interface SubstrateThermodynamicsEntry {
-  readonly id: SubstrateType;
+export type AnodeRedoxCoupleId = SubstrateType | 'lactate_to_acetate_4e';
+
+export interface SubstrateThermodynamicsEntry<TId extends AnodeRedoxCoupleId = SubstrateType> {
+  readonly id: TId;
   readonly reaction: string;
   /** Standard reduction potential E° vs SHE at 25 °C (pH 0, unit activities) [V vs SHE] */
   readonly e0She25CV: number;
   /** Thermodynamic entropy coefficient dE°/dT [V/K] */
   readonly dE0DtVPerK: number;
-  /** Reference equilibrium potential E°' vs SHE at 25 °C, pH 7.0, 1 g COD/L, ~5 mM HCO3- [V vs SHE] */
+  /** Reference equilibrium potential E°' vs SHE at 25 °C, pH 7.0, 1 g COD/L (or equimolar [Ac]=[Lac] for 4e⁻), ~5 mM HCO3- [V vs SHE] */
   readonly eRefPh7She25CV: number;
   /** Stoichiometric electrons transferred per mole substrate oxidized n [mol e-/mol] */
   readonly electronsPerMol: number;
@@ -99,7 +107,9 @@ export interface SubstrateThermodynamicsEntry {
   readonly dicStoichiometry: number;
   /** Weak-acid pK_a(25 °C) of the electron donor (null for neutral non-electrolytes like glucose) */
   readonly substratePka25C: number | null;
-  /** Precomputed ln(Q_ref) anchoring E_an,eq(25 °C, pH 7.0, 1 kg COD/m³) === eRefPh7She25CV */
+  /** Weak-acid pK_a(25 °C) of soluble organic oxidation product (4.756 for acetate in 4e⁻ lactate -> acetate, else null) */
+  readonly productPka25C: number | null;
+  /** Precomputed ln(Q_ref) anchoring E_an,eq(25 °C, pH 7.0, reference state) === eRefPh7She25CV */
   readonly lnQRef: number;
   readonly status: 'literature_range' | 'illustrative';
   readonly source: string;
@@ -181,8 +191,8 @@ const REF_ALPHA1_PH7_25C = carbonateSpeciationFractions(
   PHYSICAL_CONSTANTS.STANDARD_TEMP_K
 ).alpha1Hco3;
 
-function makeSubstrateThermo(params: {
-  id: SubstrateType;
+function makeSubstrateThermo<TId extends AnodeRedoxCoupleId>(params: {
+  id: TId;
   reaction: string;
   e0She25CV: number;
   dE0DtVPerK: number;
@@ -191,10 +201,11 @@ function makeSubstrateThermo(params: {
   protonsPerElectron: number;
   dicStoichiometry: number;
   substratePka25C: number | null;
+  productPka25C?: number | null;
   status: 'literature_range' | 'illustrative';
   source: string;
   note: string;
-}): SubstrateThermodynamicsEntry {
+}): SubstrateThermodynamicsEntry<TId> {
   const rtOverNF25 =
     (PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
     (params.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY);
@@ -203,7 +214,7 @@ function makeSubstrateThermo(params: {
       params.protonsPerElectron * NERNST_SLOPE_25C_V_PER_PH * 7.0 -
       params.eRefPh7She25CV) /
     rtOverNF25;
-  return { ...params, lnQRef };
+  return { ...params, productPka25C: params.productPka25C ?? null, lnQRef };
 }
 
 /**
@@ -256,7 +267,7 @@ export const SUBSTRATE_THERMODYNAMICS: Readonly<
     status: 'literature_range',
     source:
       'Thauer et al., Bacteriol Rev 1977 (10.1128/br.41.1.100-180.1977); Harned & Davis, JACS 1943 (10.1021/ja01250a059)',
-    note: 'Complete 12 e- lactate mineralization with exact aqueous carbonate and lactic-acid speciation. Note: anaerobic Shewanella oneidensis typically performs incomplete 4 e- lactate -> acetate oxidation (#27).',
+    note: 'Complete 12 e- lactate mineralization with exact aqueous carbonate and lactic-acid speciation (for consortia / TCA-capable microbes). Anaerobic Shewanella & Desulfovibrio route through the 4 e- incomplete lactate -> acetate couple (#27).',
   }),
   glucose: makeSubstrateThermo({
     id: 'glucose',
@@ -289,28 +300,62 @@ export const SUBSTRATE_THERMODYNAMICS: Readonly<
   }),
 } as const;
 
+/**
+ * Canonical 4e⁻ incomplete anaerobic lactate -> acetate + HCO₃⁻ half-cell thermodynamics
+ * (Shewanella oneidensis MR-1, S. putrefaciens, Shewanella sp. MR-4, Desulfovibrio vulgaris; #27):
+ *   CH3COO- + HCO3- + 5 H+ + 4 e- <-> CH3CHOHCOO- + 2 H2O
+ * - ΔG°_red(25 °C) = (-516.72 + 2*(-237.18)) - (-369.41 - 586.85) = -34.82 kJ/mol (Thauer et al. 1977)
+ *   => E°(25 °C) = +34,820 / (4 F) = +0.09022 V vs SHE; E°'(pH 7, 1 M) = -0.4274 V vs SHE.
+ * - Reference E_ref(25 °C, pH 7.0, 5 mM HCO3-, equimolar [Ac]=[Lac]) = -0.4615 V vs SHE.
+ * - dE°/dT = -4.72e-4 V/K (exact Hess's-law closure: 4*(-4.72e-4) + 8*(-4.39e-4) = 12*(-4.50e-4)).
+ * - Molar ratio [Ac]/[Lac] = (S_ac / 64) / (S_lac / 96) = 1.5 * S_ac / S_lac.
+ */
+export const INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS: SubstrateThermodynamicsEntry<'lactate_to_acetate_4e'> =
+  makeSubstrateThermo({
+    id: 'lactate_to_acetate_4e',
+    reaction:
+      'CH3COO- + HCO3- + 5 H+ + 4 e- <-> CH3CHOHCOO- + 2 H2O (with CO2(aq)/HCO3-/CO3^2-, acetic-acid & lactic-acid speciation)',
+    e0She25CV: 0.09022,
+    dE0DtVPerK: -4.72e-4,
+    eRefPh7She25CV: -0.46146,
+    electronsPerMol: 4,
+    protonsPerElectron: 5 / 4,
+    dicStoichiometry: 1,
+    substratePka25C: 3.86,
+    productPka25C: 4.756,
+    status: 'literature_range',
+    source:
+      'Thauer et al., Bacteriol Rev 1977 (10.1128/br.41.1.100-180.1977); Lanthier et al., FEMS Microbiol Lett 2008 (10.1111/j.1574-6968.2007.00964.x); Watson & Logan, Biotechnol Bioeng 2010 (10.1002/bit.22556); Pinchuk et al., AEM 2011 (10.1128/AEM.05382-11)',
+    note: 'Anaerobic incomplete 4e- lactate oxidation to acetate + HCO3- (1/3 of lactate COD released as EET + biofilm growth; 2/3 excreted as soluble acetate). Anchored at 25 °C, pH 7.0, 5 mM HCO3-, equimolar [Ac]=[Lac].',
+  });
+
 export function getSubstrateThermodynamics(
-  substrateType: SubstrateType = 'acetate'
-): SubstrateThermodynamicsEntry {
-  return SUBSTRATE_THERMODYNAMICS[substrateType] ?? SUBSTRATE_THERMODYNAMICS.acetate;
+  couple: AnodeRedoxCoupleId = 'acetate'
+): SubstrateThermodynamicsEntry<AnodeRedoxCoupleId> {
+  if (couple === 'lactate_to_acetate_4e') {
+    return INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS;
+  }
+  return SUBSTRATE_THERMODYNAMICS[couple] ?? SUBSTRATE_THERMODYNAMICS.acetate;
 }
 
 /**
  * Exact instantaneous local proton-to-electron stoichiometry −(1/s_N)·(∂E_an,eq/∂pH)
- * accounting for aqueous carbonate (CO₂(aq)/HCO₃⁻/CO₃²⁻) and weak-acid substrate speciation:
- *   (m/n)_eff(pH, T) = m/n − (ν_DIC / n)·(α₀ − α₂) + (1 / n)·(1 − α_sub⁻)
+ * accounting for aqueous carbonate (CO₂(aq)/HCO₃⁻/CO₃²⁻) and weak-acid donor/product speciation:
+ *   (m/n)_eff(pH, T) = m/n − (ν_DIC / n)·(α₀ − α₂) − (1 / n)·(1 − α_prod⁻) + (1 / n)·(1 − α_sub⁻)
  */
 export function effectiveAnodeProtonsPerElectron(
-  substrateType: SubstrateType,
+  couple: AnodeRedoxCoupleId,
   anolytePh: number,
   temperatureK: number = PHYSICAL_CONSTANTS.STANDARD_TEMP_K
 ): number {
-  const th = getSubstrateThermodynamics(substrateType);
+  const th = getSubstrateThermodynamics(couple);
   const { alpha0Co2Aq, alpha2Co3 } = carbonateSpeciationFractions(anolytePh, temperatureK);
   const alphaSub = substrateConjugateBaseFraction(anolytePh, th.substratePka25C);
+  const alphaProd = substrateConjugateBaseFraction(anolytePh, th.productPka25C);
   return (
     th.protonsPerElectron -
-    (th.dicStoichiometry / th.electronsPerMol) * (alpha0Co2Aq - alpha2Co3) +
+    (th.dicStoichiometry / th.electronsPerMol) * (alpha0Co2Aq - alpha2Co3) -
+    (1 - alphaProd) / th.electronsPerMol +
     (1 - alphaSub) / th.electronsPerMol
   );
 }
@@ -319,15 +364,17 @@ export function effectiveAnodeProtonsPerElectron(
  * Shared canonical anodic half-cell Nernst equilibrium potential E_an,eq [V vs SHE]
  * consumed identically by L1 (`computeHalfCellThermodynamics`, `evaluateCircuit`) and
  * L2 (`solveL2PorousAnodeOperatingPoint`). Includes exact aqueous carbonate
- * (CO₂(aq) ⇌ HCO₃⁻ ⇌ CO₃²⁻) and conjugate-acid substrate speciation (#27).
+ * (CO₂(aq) ⇌ HCO₃⁻ ⇌ CO₃²⁻), conjugate-acid donor/product speciation, and for
+ * `lactate_to_acetate_4e` the dynamic molar quotient [Ac⁻]/[Lac⁻] = (3/2)·S_ac/S_lac (#27).
  */
 export function anodeEquilibriumPotentialSheV(
-  substrateType: SubstrateType,
+  couple: AnodeRedoxCoupleId,
   temperatureK: number,
   anolytePh: number,
-  codKgPerM3: number
+  codKgPerM3: number,
+  productAcetateCodKgPerM3 = 0
 ): number {
-  const th = getSubstrateThermodynamics(substrateType);
+  const th = getSubstrateThermodynamics(couple);
   const dT = temperatureK - PHYSICAL_CONSTANTS.STANDARD_TEMP_K;
   const nernstSlopeVPerPh =
     (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) / PHYSICAL_CONSTANTS.FARADAY;
@@ -339,15 +386,31 @@ export function anodeEquilibriumPotentialSheV(
   const { alpha1Hco3 } = carbonateSpeciationFractions(anolytePh, temperatureK);
   const alphaSub = substrateConjugateBaseFraction(anolytePh, th.substratePka25C);
   const refAlphaSub = substrateConjugateBaseFraction(7.0, th.substratePka25C);
+  const alphaProd = substrateConjugateBaseFraction(anolytePh, th.productPka25C);
+  const refAlphaProd = substrateConjugateBaseFraction(7.0, th.productPka25C);
   const speciationTermV =
     rtOverNF *
-    (th.dicStoichiometry * Math.log(alpha1Hco3 / REF_ALPHA1_PH7_25C) -
+    (th.dicStoichiometry * Math.log(alpha1Hco3 / REF_ALPHA1_PH7_25C) +
+      Math.log(alphaProd / refAlphaProd) -
       Math.log(alphaSub / refAlphaSub));
+  const concentrationTermV =
+    couple === 'lactate_to_acetate_4e'
+      ? -rtOverNF *
+        (th.lnQRef +
+          Math.log(
+            sEff /
+              (1.5 *
+                Math.max(
+                  PHYSICAL_CONSTANTS.NERNST_PRODUCT_FLOOR_KG_PER_M3,
+                  productAcetateCodKgPerM3
+                ))
+          ))
+      : -rtOverNF *
+        (th.lnQRef + Math.log(sEff / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3));
   return (
     e0An -
-    th.protonsPerElectron * nernstSlopeVPerPh * anolytePh -
-    rtOverNF *
-      (th.lnQRef + Math.log(sEff / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3)) +
+    th.protonsPerElectron * nernstSlopeVPerPh * anolytePh +
+    concentrationTermV +
     speciationTermV
   );
 }

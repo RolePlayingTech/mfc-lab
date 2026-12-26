@@ -324,8 +324,18 @@ describe('SCI-04: Shared literature-cited substrate thermodynamics in L1 & L2', 
     };
     const direct = { ...base, microbeId: 'rhodoferax_ferrireducens_t118' };
     const fermented = { ...base, microbeId: 'mixed-wastewater-consortium' };
-    expect(resolveAnodeElectrodeCouple(direct)).toEqual({ couple: 'glucose', fermentationMediated: false });
-    expect(resolveAnodeElectrodeCouple(fermented)).toEqual({ couple: 'acetate', fermentationMediated: true });
+    expect(resolveAnodeElectrodeCouple(direct)).toEqual({
+      couple: 'glucose',
+      fermentationMediated: false,
+      incompleteLactateToAcetate: false,
+      donorCodPerEetCod: 1,
+    });
+    expect(resolveAnodeElectrodeCouple(fermented)).toEqual({
+      couple: 'acetate',
+      fermentationMediated: true,
+      incompleteLactateToAcetate: false,
+      donorCodPerEetCod: 1,
+    });
     const outDirect = evaluateCircuit(createDevelopedReferenceState(direct), direct);
     expect(outDirect.anodeEquilibriumPotentialSheV).toBeCloseTo(
       anodeEquilibriumPotentialSheV('glucose', 301.15, 7.0, 1.0),

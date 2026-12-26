@@ -294,8 +294,15 @@ export interface SimulationConfig {
 export interface SimulationState {
   /** Simulated elapsed time t [s] */
   timeS: number;
-  /** Current biodegradable COD concentration S [kg O2-eq/m³] */
+  /** Current biodegradable total soluble COD concentration S = S_donor + S_ac [kg O2-eq/m³] */
   codKgPerM3: number;
+  /**
+   * Accumulated soluble acetate byproduct COD S_ac [kg O2-eq/m³] produced during anaerobic
+   * incomplete 4e⁻ lactate -> acetate oxidation (Shewanella / Desulfovibrio, #27).
+   * Strictly 0 for complete-mineralization pathways; bioavailable primary donor COD is
+   * S_donor = max(0, codKgPerM3 - accumulatedAcetateCodKgPerM3).
+   */
+  accumulatedAcetateCodKgPerM3?: number;
   /** Total equivalent active biomass concentration X_susp + X_bio,act*(A_a/V) [kg COD-eq/m³] */
   biomassKgPerM3: number;
   /** Planktonic / suspended biomass concentration X_susp [kg COD-eq/m³] */
@@ -491,6 +498,8 @@ export interface CircuitOutputs {
   codFluxAerobicCrossoverKgPerS: number;
   /** Pathway 3: Competing anaerobic non-EET (fermentation/methanogenesis) COD flux [kg COD/s] */
   codFluxCompetingAnaerobicKgPerS: number;
+  /** Internal lactate -> soluble acetate COD accumulation flux (2·ṁ_EET during 4e⁻ incomplete lactate oxidation; 0 otherwise) [kg COD/s] */
+  codFluxAcetateAccumulationKgPerS: number;
   /** Dimensionless organism-substrate compatibility factor [0..1] */
   substrateCompatibilityFactor: number;
   /** Dimensionless anaerobic oxygen-inhibition factor K_I/(K_I + C_O2,an) in (0, 1] */
@@ -598,6 +607,8 @@ export interface SimulationSnapshot {
   codFluxAerobicCrossoverKgPerS: number;
   /** Pathway 3: Competing anaerobic non-EET COD flux [kg COD/s] */
   codFluxCompetingAnaerobicKgPerS: number;
+  /** Accumulated soluble acetate byproduct COD S_ac [kg O2-eq/m³] (0 outside 4e⁻ incomplete lactate -> acetate pathway) */
+  accumulatedAcetateCodKgPerM3: number;
   /** Instantaneous electrogenic biofilm yield fraction [0..1] (CE_inst + Y_inst <= 1) */
   instantaneousYieldFraction: number;
   /** Area-to-volume ratio A_a/V [m²/m³] */
@@ -862,6 +873,8 @@ export interface HistoryPoint {
   powerW: number;
   powerDensityWpm2: number;
   codKgPerM3: number;
+  /** Accumulated soluble acetate byproduct COD S_ac [kg O2-eq/m³] (0 outside 4e⁻ incomplete lactate -> acetate pathway) */
+  accumulatedAcetateCodKgPerM3?: number;
   codRemovalFraction: number;
   biomassKgPerM3: number;
   biofilmCoverage: number;

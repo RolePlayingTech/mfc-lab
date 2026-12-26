@@ -351,8 +351,8 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
         pl: 'Idealnie wymieszany anolit (0D): brak gradientów przestrzennych substratu, O₂ i potencjału w głąb anody (grubość anody L_a zmienia tu tylko geometrię V_liq i d_ac — dla pól 1D przełącz na L2).',
       },
       {
-        en: 'Band 1 uses a declared developed-biofilm reference (~65 µm, 100% acclimation), NOT a computed steady state; cathode always uses 4e⁻ ORR thermodynamics and Shewanella uses complete 12e⁻ lactate (#27; aqueous CO₂/HCO₃⁻/CO₃²⁻ speciation is modeled across pH 2–12).',
-        pl: 'Pasmo 1 używa zadeklarowanego stanu referencyjnego biofilmu (~65 µm, aklimatyzacja 100%), a NIE obliczonego stanu ustalonego; katoda zawsze używa termodynamiki 4e⁻ ORR, a Shewanella pełnego 12e⁻ mleczanu (#27; wodna specjacja CO₂/HCO₃⁻/CO₃²⁻ jest już modelowana w całym zakresie pH 2–12).',
+        en: 'Band 1 uses a declared developed-biofilm reference (~65 µm, 100% acclimation), NOT a computed steady state; cathode always uses 4e⁻ ORR thermodynamics (#27; aqueous CO₂/HCO₃⁻/CO₃²⁻ speciation and 2-pool 4e⁻ Shewanella/Desulfovibrio lactate → acetate are both modeled across L1 and L2).',
+        pl: 'Pasmo 1 używa zadeklarowanego stanu referencyjnego biofilmu (~65 µm, aklimatyzacja 100%), a NIE obliczonego stanu ustalonego; katoda zawsze używa termodynamiki 4e⁻ ORR (#27; wodna specjacja CO₂/HCO₃⁻/CO₃²⁻ oraz 2-pulowy szlak 4e⁻ mleczan → octan dla Shewanella/Desulfovibrio są już modelowane w L1 i L2).',
       },
       {
         en: 'Static catalog GDL water saturation s_w omits hydrostatic weeping/flooding on bare 0-DL cloth (#44), and separator model omits neutral-pH cation competition / pH-splitting (#26).',
@@ -384,8 +384,8 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
           'E_rev = max(0, E_cat,eq − E_an,eq),    E_Ag/AgCl(T) = 0.197 − 6.6×10⁻⁴·(T − 298.15)',
         ],
         assumptionsNote: {
-          en: 'Single-chamber Air-Cathode enforces pH_c = pH_a; fermentable glucose automatically uses the acetate couple unless the microbe supports direct glucose oxidation (Rhodoferax T118). Continuous aqueous CO₂(aq)/HCO₃⁻/CO₃²⁻ and weak-acid donor speciation are modeled identically in L1 and L2 (zero ionic strength, fixed total DIC); 2e⁻ peroxide ORR and incomplete 4e⁻ Shewanella lactate remain open (#27).',
-          pl: 'Jednokomorowe MFC z katodą powietrzną wymusza pH_c = pH_a; fermentowalna glukoza automatycznie korzysta z pary octanowej (chyba że wybrano Rhodoferax T118). Ciągła wodna specjacja CO₂(aq)/HCO₃⁻/CO₃²⁻ i dysocjacja donora są modelowane identycznie w L1 i L2 (zerowa siła jonowa, stałe DIC); ścieżka 2e⁻ H₂O₂ i niepełny 4e⁻ mleczan u Shewanella pozostają otwarte (#27).',
+          en: 'Single-chamber Air-Cathode enforces pH_c = pH_a; fermentable glucose automatically uses the acetate couple unless the microbe supports direct glucose oxidation (Rhodoferax T118); incomplete lactate oxidizers (Shewanella / Desulfovibrio) route lactate via the 4e⁻ lactate → acetate couple with 2-pool COD accounting. Continuous aqueous CO₂(aq)/HCO₃⁻/CO₃²⁻ and weak-acid speciation are modeled identically in L1 and L2; 2e⁻ peroxide ORR remains open (#27).',
+          pl: 'Jednokomorowe MFC z katodą powietrzną wymusza pH_c = pH_a; fermentowalna glukoza automatycznie korzysta z pary octanowej (chyba że wybrano Rhodoferax T118); organizmy niepełnie utleniające mleczan (Shewanella / Desulfovibrio) używają pary 4e⁻ mleczan → octan z 2-pulowym bilansem ChZT. Ciągła wodna specjacja CO₂(aq)/HCO₃⁻/CO₃²⁻ i dysocjacja kwasów są modelowane identycznie w L1 i L2; ścieżka 2e⁻ H₂O₂ pozostaje otwarta (#27).',
         },
         paramOrigins: [
           {

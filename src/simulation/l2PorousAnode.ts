@@ -26,6 +26,7 @@ import {
 } from '../data/catalogs/materials.ts';
 import type { ValueProvenanceStatus } from '../data/catalogs/provenance.ts';
 import {
+  type AnodeRedoxCoupleId,
   anodeEquilibriumPotentialSheV,
   GasLiquidTransport,
   getSubstrateThermodynamics,
@@ -459,7 +460,11 @@ function solve4x4BlockDiagC(
 
 export interface L2SolveInput {
   readonly meshNodes?: number;
-  readonly substrateType: SubstrateType;
+  readonly substrateType: AnodeRedoxCoupleId;
+  /** Accumulated soluble acetate product COD [kg COD/m³] for 4e⁻ incomplete lactate -> acetate couple (#27) */
+  readonly productAcetateCodKgPerM3?: number;
+  /** Donor COD consumed per unit oxidized EET COD (3 for 4e⁻ incomplete lactate -> acetate; 1 for complete mineralization) */
+  readonly donorCodStoichFactor?: number;
   readonly anodeThicknessM: number;
   readonly anodeActiveFaces: AnodeActiveFaces;
   readonly anodeCollectorGeometry: AnodeCollectorGeometry;
@@ -584,13 +589,15 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const subThermo = getSubstrateThermodynamics(input.substrateType);
   const rtOverNF =
     (PHYSICAL_CONSTANTS.GAS_CONSTANT * T) / (subThermo.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY);
-  // Route strictly through single canonical resolver (includes carbonate + weak-acid speciation, #27)
+  // Route strictly through single canonical resolver (includes carbonate + weak-acid speciation & 4e⁻ product quotient, #27)
   const eAnEqConst = anodeEquilibriumPotentialSheV(
     input.substrateType,
     T,
     input.anolytePh,
-    PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3
+    PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3,
+    input.productAcetateCodKgPerM3 ?? 0
   );
+  const donorCodStoichFactor = Math.max(1, input.donorCodStoichFactor ?? 1);
 
   const anodeArea = Math.max(1e-6, input.anodeAreaM2);
   const cathodeArea = Math.max(1e-6, input.cathodeAreaM2);
@@ -700,7 +707,8 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     const sPenScale = Math.max(0.05, sBulk + ks);
     const rSRefVol = Math.max(
       1e-7,
-      Math.max(0.5, jBioMaxProjApm2) / (Math.max(0.08, input.fAnEet) * COULOMBS_PER_KG_COD * 0.008)
+      (donorCodStoichFactor * Math.max(0.5, jBioMaxProjApm2)) /
+        (Math.max(0.08, input.fAnEet) * COULOMBS_PER_KG_COD * 0.008)
     );
     const lColM = Math.max(4e-4, Math.min(0.02, Math.sqrt((dEffS * sPenScale) / rSRefVol)));
     let wIntegral = 0;
@@ -847,7 +855,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const includeProfile = input.includeProfile !== false;
 
   const invCoulombsPerKg = 1 / COULOMBS_PER_KG_COD;
-  const invFAnPerCoulomb = invFAnEet * invCoulombsPerKg;
+  const invFAnPerCoulomb = donorCodStoichFactor * invFAnEet * invCoulombsPerKg;
   const molarMassO2 = PHYSICAL_CONSTANTS.MOLAR_MASS_O2_KG;
   const sNernstFloor = PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_FLOOR_KG_PER_M3;
 

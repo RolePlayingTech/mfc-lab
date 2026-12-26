@@ -517,7 +517,9 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
 
   it('enforces machine-checked equation, constant, catalog & bibliography parity against canonical implementation (#9 & #56/#57)', () => {
     expect(DOC_PHYSICAL_CONSTANT_ENTRIES.length).toBe(Object.keys(PHYSICAL_CONSTANTS).length);
-    expect(DOC_THERMO_ENTRIES.length).toBe(Object.keys(SUBSTRATE_THERMODYNAMICS).length);
+    // All 4 feed substrates in SUBSTRATE_THERMODYNAMICS + INCOMPLETE_LACTATE_TO_ACETATE_THERMODYNAMICS (#27)
+    expect(DOC_THERMO_ENTRIES.length).toBe(Object.keys(SUBSTRATE_THERMODYNAMICS).length + 1);
+    expect(DOC_THERMO_ENTRIES.some((e) => e.id === 'thermo-lactate_to_acetate_4e')).toBe(true);
     expect(DOC_RESEARCH_OVERRIDE_ENTRIES.length).toBe(Object.keys(RESEARCH_OVERRIDE_SPECS).length);
 
     for (const entry of DOC_RESEARCH_OVERRIDE_ENTRIES) {

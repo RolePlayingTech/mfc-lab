@@ -49,6 +49,7 @@ import {
 } from '../data/catalogs/provenance.ts';
 import {
   agAgClPotentialVsSheV,
+  type AnodeRedoxCoupleId,
   anodeEquilibriumPotentialSheV,
   GasLiquidTransport,
   getSubstrateThermodynamics,
@@ -179,39 +180,62 @@ export function computeEffectiveElectrolyteConductivitySPerM(config: SimulationC
 }
 
 export interface AnodeElectrodeCouple {
-  /** Substrate couple whose Nernst potential sets E_an,eq at the anode. */
-  readonly couple: SubstrateType;
+  /** Redox couple whose Nernst potential sets E_an,eq at the anode. */
+  readonly couple: AnodeRedoxCoupleId;
   /** True when the feed reaches the anode-respiring biofilm only via fermentation products. */
   readonly fermentationMediated: boolean;
+  /** True when anaerobic lactate oxidation halts at acetate (4e⁻, 1/3 COD oxidized, 2/3 accumulated acetate; #27). */
+  readonly incompleteLactateToAcetate: boolean;
+  /** Donor COD consumed per unit electrogenic COD oxidized (3 for 4e⁻ incomplete lactate -> acetate; 1 otherwise). */
+  readonly donorCodPerEetCod: number;
 }
 
 /**
  * Electron-donor couple that the anode-respiring biofilm actually oxidizes.
  *
- * Glucose is not oxidized at the electrode by typical anode-respiring bacteria: mixed cultures
- * (and fermenters such as Clostridium) first ferment it, and Geobacteraceae-type ARB oxidize the
- * products (mainly acetate). The ideal glucose/HCO₃⁻ couple (−0.43 V vs SHE) therefore overstates
- * the anode EMF by ~0.13 V; measured glucose-fed anodes behave like acetate-fed ones in OCV and
- * produce equal or lower power with much lower CE (Liu & Logan 2004 vs Liu et al. 2005;
- * Chae et al., Bioresour Technol 2009, 100:3518: CE 72 % acetate vs 15 % glucose). The acetate couple
- * is used unless the organism is documented to oxidize glucose completely at the anode
- * (Rhodoferax ferrireducens: Chaudhuri & Lovley, Nat Biotechnol 2003, 21:1229). COD accounting is
- * unchanged (per-electron); fermentation losses stay in the non-EET pathway.
+ * - Glucose: typical ARB (mixed consortia, fermenters) ferment glucose to acetate before EET, so the
+ *   anode follows the acetate couple unless `directGlucoseOxidation` is documented (Rhodoferax T118).
+ * - Lactate with incomplete lactate oxidizers (Shewanella oneidensis MR-1, S. putrefaciens,
+ *   Shewanella sp. MR-4, Desulfovibrio vulgaris): anaerobic EET proceeds via the 4e⁻ incomplete
+ *   lactate -> acetate + HCO₃⁻ couple (1/3 of lactate COD oxidizable anaerobically; 2/3 accumulates
+ *   as soluble acetate; Thauer et al. 1977; Lanthier et al. 2008; Watson & Logan 2010; Pinchuk et al. 2011).
  */
 export function resolveAnodeElectrodeCouple(config: SimulationConfig): AnodeElectrodeCouple {
-  if (config.substrateType !== 'glucose') {
-    return { couple: config.substrateType, fermentationMediated: false };
+  const microbe = getMicrobe(config.microbeId);
+  if (config.substrateType === 'glucose') {
+    return microbe.directGlucoseOxidation
+      ? {
+          couple: 'glucose',
+          fermentationMediated: false,
+          incompleteLactateToAcetate: false,
+          donorCodPerEetCod: 1,
+        }
+      : {
+          couple: 'acetate',
+          fermentationMediated: true,
+          incompleteLactateToAcetate: false,
+          donorCodPerEetCod: 1,
+        };
   }
-  const direct = getMicrobe(config.microbeId).directGlucoseOxidation;
-  return direct
-    ? { couple: 'glucose', fermentationMediated: false }
-    : { couple: 'acetate', fermentationMediated: true };
+  if (config.substrateType === 'lactate' && microbe.incompleteLactateToAcetate) {
+    return {
+      couple: 'lactate_to_acetate_4e',
+      fermentationMediated: false,
+      incompleteLactateToAcetate: true,
+      donorCodPerEetCod: 3,
+    };
+  }
+  return {
+    couple: config.substrateType,
+    fermentationMediated: false,
+    incompleteLactateToAcetate: false,
+    donorCodPerEetCod: 1,
+  };
 }
 
 /**
  * Computes explicit half-cell Nernst equilibrium potentials vs SHE and sat. KCl Ag/AgCl:
- * - Anode (acetate/bicarbonate reference convention per Logan et al. 2006, NIST ΔS°):
- *     2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O, E_an,eq(25 °C, pH 7, 1 g/L) = -0.296 V vs SHE
+ * - Anode (shared canonical speciated Nernst couple; Logan et al. 2006 / Thauer et al. 1977)
  * - Cathode (4e- ORR, humid-air pO2, pH_c):
  *     O2 + 4 H+ + 4 e- <-> 2 H2O, E_cat,eq(25 °C, pH 7, air) ≈ +0.805 V vs SHE
  * - Unclamped smooth substrate activity ln(max(S, 1e-6) / S_ref) with S_ref = 1.0 kg/m³.
@@ -222,7 +246,8 @@ export function computeHalfCellThermodynamics(params: {
   catholytePh: number;
   codKgPerM3: number;
   pO2Pa: number;
-  substrateType?: SubstrateType;
+  substrateType?: AnodeRedoxCoupleId;
+  productAcetateCodKgPerM3?: number;
 }): HalfCellThermodynamics {
   const {
     temperatureK,
@@ -231,6 +256,7 @@ export function computeHalfCellThermodynamics(params: {
     codKgPerM3,
     pO2Pa,
     substrateType = 'acetate',
+    productAcetateCodKgPerM3 = 0,
   } = params;
   const nernstSlopeVPerPh =
     (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) / PHYSICAL_CONSTANTS.FARADAY;
@@ -246,13 +272,14 @@ export function computeHalfCellThermodynamics(params: {
       Math.log(pO2Atm) -
     nernstSlopeVPerPh * catholytePh;
 
-  // Shared canonical substrate half-cell Nernst vs SHE (SCI-04: acetate / lactate / glucose / wastewater)
+  // Shared canonical substrate half-cell Nernst vs SHE (SCI-04 + #27 carbonate/4e⁻ speciation)
   const substrateDepletedFloorActive = codKgPerM3 <= 1e-9;
   const anodeEquilibriumPotentialSheVVal = anodeEquilibriumPotentialSheV(
     substrateType,
     temperatureK,
     anolytePh,
-    codKgPerM3
+    codKgPerM3,
+    productAcetateCodKgPerM3
   );
 
   const referenceElectrodeAgAgClSheV = agAgClPotentialVsSheV(temperatureK);
@@ -1567,8 +1594,12 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     } else if (subCompat < 0.45) {
       warnings.push('substrate_microbe_low_compatibility');
     }
-    if (subCompat > 0.05 && resolveAnodeElectrodeCouple(config).fermentationMediated) {
+    const resolvedCouple = resolveAnodeElectrodeCouple(config);
+    if (subCompat > 0.05 && resolvedCouple.fermentationMediated) {
       warnings.push('glucose_fermentation_mediated_couple');
+    }
+    if (subCompat > 0.05 && resolvedCouple.incompleteLactateToAcetate) {
+      warnings.push('incomplete_lactate_to_acetate_4e');
     }
     const resolvedOv = resolveResearchOverrides(config.researchOverrides);
     if (anodeValidForThicknessCheck) {
@@ -1649,6 +1680,7 @@ export function createInitialState(config: SimulationConfig): SimulationState {
   return {
     timeS: 0,
     codKgPerM3: config.initialCodKgPerM3,
+    accumulatedAcetateCodKgPerM3: 0,
     biomassKgPerM3,
     suspendedBiomassKgPerM3,
     attachedActiveBiofilmKgPerM2,
@@ -1693,6 +1725,7 @@ export function createDevelopedReferenceState(config: SimulationConfig): Simulat
   return {
     timeS: 0,
     codKgPerM3: config.initialCodKgPerM3,
+    accumulatedAcetateCodKgPerM3: 0,
     biomassKgPerM3,
     suspendedBiomassKgPerM3: profile.suspendedBiomassKgPerM3,
     attachedActiveBiofilmKgPerM2: profile.attachedActiveBiofilmKgPerM2,
@@ -1743,6 +1776,7 @@ export function createExperimentInitialState(
   return {
     timeS: 0,
     codKgPerM3: config.initialCodKgPerM3,
+    accumulatedAcetateCodKgPerM3: 0,
     biomassKgPerM3,
     suspendedBiomassKgPerM3: profile.suspendedBiomassKgPerM3,
     attachedActiveBiofilmKgPerM2: profile.attachedActiveBiofilmKgPerM2,
@@ -1773,6 +1807,7 @@ export function snapshotToHistoryPoint(snap: SimulationSnapshot): HistoryPoint {
     powerW: snap.outputs.powerW,
     powerDensityWpm2: snap.outputs.powerDensityWpm2,
     codKgPerM3: snap.state.codKgPerM3,
+    accumulatedAcetateCodKgPerM3: snap.accumulatedAcetateCodKgPerM3,
     codRemovalFraction: snap.codRemovalFraction,
     biomassKgPerM3: snap.state.biomassKgPerM3,
     biofilmCoverage: snap.biofilmCoverage,
@@ -2189,6 +2224,7 @@ function evaluateCircuitWithContext(
         codFluxBiofilmGrowthKgPerS: 0,
         codFluxAerobicCrossoverKgPerS: 0,
         codFluxCompetingAnaerobicKgPerS: 0,
+        codFluxAcetateAccumulationKgPerS: 0,
         substrateCompatibilityFactor: 1,
         oxygenInhibitionFactor: 1,
         anodeBulkO2MolPerM3: 0,
@@ -2263,6 +2299,7 @@ function evaluateCircuitWithContext(
       codFluxBiofilmGrowthKgPerS: 0,
       codFluxAerobicCrossoverKgPerS: 0,
       codFluxCompetingAnaerobicKgPerS: 0,
+      codFluxAcetateAccumulationKgPerS: 0,
       substrateCompatibilityFactor: 1,
       oxygenInhibitionFactor: 1,
       anodeBulkO2MolPerM3: 0,
@@ -2346,7 +2383,25 @@ function evaluateCircuitWithContext(
     anodeNernstRtOverNf,
   } = ctx;
 
-  const monod = Kinetics.monod(state.codKgPerM3, config.halfSaturationCodKgPerM3);
+  // 2-pool anaerobic incomplete lactate -> acetate separation (#27):
+  // Bioavailable donor COD drives anaerobic EET & competing fermentation; total soluble COD
+  // (donor + accumulated acetate) is accessible to facultative aerobic O2-crossover respiration (Pinchuk et al. 2011).
+  const sTotalKgPerM3 = Math.max(0, state.codKgPerM3);
+  const sAcKgPerM3 = electrodeCouple.incompleteLactateToAcetate
+    ? Math.min(sTotalKgPerM3, Math.max(0, state.accumulatedAcetateCodKgPerM3 ?? 0))
+    : 0;
+  const sDonorKgPerM3 = Math.max(0, sTotalKgPerM3 - sAcKgPerM3);
+  const monod = Kinetics.monod(sDonorKgPerM3, config.halfSaturationCodKgPerM3);
+  const monodAerobic = electrodeCouple.incompleteLactateToAcetate
+    ? Kinetics.monod(sTotalKgPerM3, config.halfSaturationCodKgPerM3)
+    : monod;
+  const nernstProductShiftV = electrodeCouple.incompleteLactateToAcetate
+    ? anodeNernstRtOverNf *
+      Math.log(
+        Math.max(PHYSICAL_CONSTANTS.NERNST_PRODUCT_FLOOR_KG_PER_M3, sAcKgPerM3) /
+          PHYSICAL_CONSTANTS.NERNST_PRODUCT_FLOOR_KG_PER_M3
+      )
+    : 0;
   const xBioActKgPerM2 = Math.max(0, state.attachedActiveBiofilmKgPerM2);
   const xBioInactKgPerM2 = Math.max(0, state.attachedInactiveBiofilmKgPerM2);
   const xSuspKgPerM3 = Math.max(0, state.suspendedBiomassKgPerM3);
@@ -2382,18 +2437,21 @@ function evaluateCircuitWithContext(
 
     const sNernstL2 = Math.max(
       PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_FLOOR_KG_PER_M3,
-      state.codKgPerM3
+      sDonorKgPerM3
     );
     const anodeEqSheVL2 =
       anodeEqAtRefSheV -
       anodeNernstRtOverNf *
-        Math.log(sNernstL2 / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3);
+        Math.log(sNernstL2 / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3) +
+      nernstProductShiftV;
     const eRevL2 = Math.max(0, cathodeEquilibriumPotentialSheV - anodeEqSheVL2);
 
     const l2 = solveL2PorousAnodeOperatingPoint({
       meshNodes: l2MeshNodes,
       // Electrode couple (not the raw feed) sets E_an,eq inside the L2 solver as well.
       substrateType: electrodeCouple.couple,
+      productAcetateCodKgPerM3: sAcKgPerM3,
+      donorCodStoichFactor: electrodeCouple.donorCodPerEetCod,
       anodeThicknessM: porousGeom.anodeThicknessM,
       anodeActiveFaces: config.anodeActiveFaces ?? 1,
       anodeCollectorGeometry: config.anodeCollectorGeometry ?? 'back_plate',
@@ -2405,7 +2463,7 @@ function evaluateCircuitWithContext(
       externalResistanceOhm: config.externalResistanceOhm,
       externalOhmicResistanceOhm: rOhmic,
       electrolyteConductivitySPerM: effectiveConductivity,
-      bulkCodKgPerM3: state.codKgPerM3,
+      bulkCodKgPerM3: sDonorKgPerM3,
       halfSaturationCodKgPerM3: config.halfSaturationCodKgPerM3,
       maxUptakeRatePerS: qMaxPerS,
       attachedActiveBiofilmKgPerM2: xBioActKgPerM2,
@@ -2462,7 +2520,7 @@ function evaluateCircuitWithContext(
           aerFrac *
           aerSubFactor *
           (xSuspKgPerM3 * vLiqM3) *
-          monod *
+          monodAerobic *
           tempFactor *
           phFactor
         : 0;
@@ -2531,6 +2589,8 @@ function evaluateCircuitWithContext(
       codFluxBiofilmGrowthKgPerS: codBiofilmGrowthKgPerS,
       codFluxAerobicCrossoverKgPerS: codAerobicTotalKgPerS,
       codFluxCompetingAnaerobicKgPerS: codNonEetL2KgPerS,
+      codFluxAcetateAccumulationKgPerS:
+        (electrodeCouple.donorCodPerEetCod - 1) * codElectrogenicKgPerS,
       substrateCompatibilityFactor: subCompat,
       oxygenInhibitionFactor: l2.meanOxygenInhibitionFactor,
       anodeBulkO2MolPerM3: l2.cO2FaceMolPerM3,
@@ -2589,7 +2649,7 @@ function evaluateCircuitWithContext(
         aerFrac *
         aerSubFactor *
         activeTotalMassKg *
-        monod *
+        monodAerobic *
         tempFactor *
         phFactor
       : 0;
@@ -2667,12 +2727,13 @@ function evaluateCircuitWithContext(
   // Explicit half-cell Nernst thermodynamics vs SHE & Ag/AgCl (precomputed T/pH/pO2 terms; zero per-substep GC)
   const sNernstL1 = Math.max(
     PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_FLOOR_KG_PER_M3,
-    state.codKgPerM3
+    sDonorKgPerM3
   );
   const anodeEquilibriumPotentialSheVVal =
     anodeEqAtRefSheV -
     anodeNernstRtOverNf *
-      Math.log(sNernstL1 / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3);
+      Math.log(sNernstL1 / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3) +
+    nernstProductShiftV;
   const eRev = Math.max(0, cathodeEquilibriumPotentialSheV - anodeEquilibriumPotentialSheVVal);
 
   const o2Zero = calcPathwaysAndBounds(0);
@@ -2712,6 +2773,7 @@ function evaluateCircuitWithContext(
       codFluxBiofilmGrowthKgPerS: 0,
       codFluxAerobicCrossoverKgPerS: o2Zero.codAerobicKgPerS,
       codFluxCompetingAnaerobicKgPerS: o2Zero.codNonEetKgPerS,
+      codFluxAcetateAccumulationKgPerS: 0,
       substrateCompatibilityFactor: subCompat,
       oxygenInhibitionFactor: o2Zero.fO2Inh,
       anodeBulkO2MolPerM3: o2Zero.anodeBulkO2MolPerM3,
@@ -2855,6 +2917,7 @@ function evaluateCircuitWithContext(
       codFluxBiofilmGrowthKgPerS: 0,
       codFluxAerobicCrossoverKgPerS: o2Zero.codAerobicKgPerS,
       codFluxCompetingAnaerobicKgPerS: o2Zero.codNonEetKgPerS,
+      codFluxAcetateAccumulationKgPerS: 0,
       substrateCompatibilityFactor: subCompat,
       oxygenInhibitionFactor: o2Zero.fO2Inh,
       anodeBulkO2MolPerM3: o2Zero.anodeBulkO2MolPerM3,
@@ -3135,6 +3198,8 @@ function evaluateCircuitWithContext(
     codFluxBiofilmGrowthKgPerS: o2Solved.codBiofilmGrowthKgPerS,
     codFluxAerobicCrossoverKgPerS: o2Solved.codAerobicKgPerS,
     codFluxCompetingAnaerobicKgPerS: o2Solved.codNonEetKgPerS,
+    codFluxAcetateAccumulationKgPerS:
+      (electrodeCouple.donorCodPerEetCod - 1) * o2Solved.codElectrogenicKgPerS,
     substrateCompatibilityFactor: subCompat,
     oxygenInhibitionFactor: o2Solved.fO2Inh,
     anodeBulkO2MolPerM3: o2Solved.anodeBulkO2MolPerM3,
@@ -3189,7 +3254,12 @@ export function buildSnapshot(
   } else if (outputs.solverStatus === 'transport_limited') {
     warnings.push('transport_limited');
   }
-  if (config.fidelity !== 'L0' && state.codKgPerM3 <= 1e-9) {
+  const resolvedCouple = resolveAnodeElectrodeCouple(config);
+  const accAcKgPerM3 = resolvedCouple.incompleteLactateToAcetate
+    ? Math.min(Math.max(0, state.codKgPerM3), Math.max(0, state.accumulatedAcetateCodKgPerM3 ?? 0))
+    : 0;
+  const donorCodKgPerM3 = Math.max(0, state.codKgPerM3 - accAcKgPerM3);
+  if (config.fidelity !== 'L0' && donorCodKgPerM3 <= 1e-9) {
     warnings.push('substrate_depleted_nernst_floor');
   }
   if (config.fidelity === 'L2' && outputs.l2Profile && !outputs.l2Profile.converged) {
@@ -3283,6 +3353,7 @@ export function buildSnapshot(
     codFluxElectrogenicKgPerS: outputs.codFluxElectrogenicKgPerS,
     codFluxAerobicCrossoverKgPerS: outputs.codFluxAerobicCrossoverKgPerS,
     codFluxCompetingAnaerobicKgPerS: outputs.codFluxCompetingAnaerobicKgPerS,
+    accumulatedAcetateCodKgPerM3: accAcKgPerM3,
     instantaneousYieldFraction: outputs.instantaneousYieldFraction,
     areaToVolumeRatioPerM,
     anodeMaterialVolumeM3: porousGeom.anodeMaterialVolumeM3,
@@ -3335,14 +3406,20 @@ export function stepSimulation(
   const kDet = Math.max(0, microbe.detachmentCoeffPerM2S.value ?? 550.0);
   const tauLag = Math.max(3600, microbe.acclimationLagS.value ?? 48 * 3600);
   const subCompat = precomputedCtx?.subCompat ?? 1.0;
+  const isTwoPool = precomputedCtx?.electrodeCouple.incompleteLactateToAcetate ?? false;
+  const nuDonor = isTwoPool ? (precomputedCtx?.electrodeCouple.donorCodPerEetCod ?? 3) : 1;
 
   interface StepRates {
     readonly codOutRateKgPerS: number;
+    readonly donorOutRateKgPerS: number;
+    readonly acOutRateKgPerS: number;
     readonly codConsRateKgPerS: number;
     readonly codEetRateKgPerS: number;
     readonly codFarRateKgPerS: number;
     readonly codGrowthRateKgPerS: number;
     readonly codAerRateKgPerS: number;
+    readonly codAerDonorRateKgPerS: number;
+    readonly codAerAcRateKgPerS: number;
     readonly codNonEetRateKgPerS: number;
     readonly currentA: number;
     readonly powerW: number;
@@ -3354,17 +3431,33 @@ export function stepSimulation(
     readonly dSuspGrowthDt: number;
   }
 
+  const getPoolConcentrations = (st: SimulationState) => {
+    const sTotal = Math.max(0, st.codKgPerM3);
+    const sAc = isTwoPool
+      ? Math.min(sTotal, Math.max(0, st.accumulatedAcetateCodKgPerM3 ?? 0))
+      : 0;
+    const sDonor = Math.max(0, sTotal - sAc);
+    return { sTotal, sDonor, sAc };
+  };
+
   const evalRates = (st: SimulationState, out: CircuitOutputs, isAbiotic: boolean): StepRates => {
-    const codOutRateKgPerS = Q * st.codKgPerM3;
+    const { sTotal, sDonor, sAc } = getPoolConcentrations(st);
+    const codOutRateKgPerS = Q * sTotal;
+    const donorOutRateKgPerS = Q * sDonor;
+    const acOutRateKgPerS = Q * sAc;
     const codConsRateKgPerS = out.codUptakeRateKgPerM3S * V;
     if (isAbiotic) {
       return {
         codOutRateKgPerS,
+        donorOutRateKgPerS,
+        acOutRateKgPerS,
         codConsRateKgPerS: 0,
         codEetRateKgPerS: 0,
         codFarRateKgPerS: 0,
         codGrowthRateKgPerS: 0,
         codAerRateKgPerS: 0,
+        codAerDonorRateKgPerS: 0,
+        codAerAcRateKgPerS: 0,
         codNonEetRateKgPerS: 0,
         currentA: 0,
         powerW: 0,
@@ -3381,7 +3474,7 @@ export function stepSimulation(
     const xAct = Math.max(0, st.attachedActiveBiofilmKgPerM2);
     const xInact = Math.max(0, st.attachedInactiveBiofilmKgPerM2);
     const acclim = Math.min(1, Math.max(0, st.acclimationFraction));
-    const monod = Kinetics.monod(st.codKgPerM3, config.halfSaturationCodKgPerM3);
+    const monod = Kinetics.monod(sDonor, config.halfSaturationCodKgPerM3);
     const envFactor = out.biologicalTempActivityFactor * out.biologicalPhActivityFactor;
     const deltaBM = computeBiofilmThicknessM(xAct, xInact);
     const bioHeadroom = Math.max(0, Math.min(1, 1 - (xAct + xInact) / Math.max(1e-9, xBioMaxKgPerM2)));
@@ -3418,13 +3511,21 @@ export function stepSimulation(
 
     const dAcclimDt = ((1 - acclim) / tauLag) * subCompat * monod * envFactor;
 
+    const acFrac = isTwoPool && sTotal > 1e-18 ? sAc / sTotal : 0;
+    const codAerDonorRateKgPerS = out.codFluxAerobicCrossoverKgPerS * (1 - acFrac);
+    const codAerAcRateKgPerS = out.codFluxAerobicCrossoverKgPerS * acFrac;
+
     return {
       codOutRateKgPerS,
+      donorOutRateKgPerS,
+      acOutRateKgPerS,
       codConsRateKgPerS,
       codEetRateKgPerS: out.codFluxElectrogenicKgPerS,
       codFarRateKgPerS: out.codFluxFaradaicKgPerS,
       codGrowthRateKgPerS: out.codFluxBiofilmGrowthKgPerS,
       codAerRateKgPerS: out.codFluxAerobicCrossoverKgPerS,
+      codAerDonorRateKgPerS,
+      codAerAcRateKgPerS,
       codNonEetRateKgPerS: out.codFluxCompetingAnaerobicKgPerS,
       currentA: out.currentA,
       powerW: out.powerW,
@@ -3437,26 +3538,131 @@ export function stepSimulation(
     };
   };
 
+  interface CodPoolStepResult {
+    readonly codInKg: number;
+    readonly codOutKg: number;
+    readonly actualConsumedKg: number;
+    readonly nextCodKgPerM3: number;
+    readonly nextAcKgPerM3: number;
+    readonly dCodEetKg: number;
+    readonly dCodFarKg: number;
+    readonly dCodGrowthKg: number;
+    readonly dCodAerKg: number;
+    readonly dCodNonEetKg: number;
+    readonly eetScale: number;
+    readonly suspGrowthScale: number;
+  }
+
+  const advanceCodPools = (
+    base: SimulationState,
+    r: Pick<
+      StepRates,
+      | 'codOutRateKgPerS'
+      | 'donorOutRateKgPerS'
+      | 'acOutRateKgPerS'
+      | 'codConsRateKgPerS'
+      | 'codEetRateKgPerS'
+      | 'codFarRateKgPerS'
+      | 'codGrowthRateKgPerS'
+      | 'codAerRateKgPerS'
+      | 'codAerDonorRateKgPerS'
+      | 'codAerAcRateKgPerS'
+      | 'codNonEetRateKgPerS'
+    >,
+    dt: number
+  ): CodPoolStepResult => {
+    const codInKg = Q * config.influentCodKgPerM3 * dt;
+    if (!isTwoPool) {
+      const codMassStart = base.codKgPerM3 * V;
+      const codOutKg = Math.min(r.codOutRateKgPerS * dt, codMassStart + codInKg);
+      const availableCodKg = Math.max(0, codMassStart + codInKg - codOutKg);
+      const rawConsumedKg = r.codConsRateKgPerS * dt;
+      const actualConsumedKg = Math.min(rawConsumedKg, availableCodKg);
+      const stepScale = rawConsumedKg > 1e-24 ? actualConsumedKg / rawConsumedKg : 1;
+      const nextCodKg = Math.max(0, availableCodKg - actualConsumedKg);
+      return {
+        codInKg,
+        codOutKg,
+        actualConsumedKg,
+        nextCodKgPerM3: nextCodKg / V,
+        nextAcKgPerM3: 0,
+        dCodEetKg: r.codEetRateKgPerS * dt * stepScale,
+        dCodFarKg: r.codFarRateKgPerS * dt * stepScale,
+        dCodGrowthKg: r.codGrowthRateKgPerS * dt * stepScale,
+        dCodAerKg: r.codAerRateKgPerS * dt * stepScale,
+        dCodNonEetKg: r.codNonEetRateKgPerS * dt * stepScale,
+        eetScale: stepScale,
+        suspGrowthScale: stepScale,
+      };
+    }
+
+    // 2-pool mass-conserving step for anaerobic incomplete 4e⁻ lactate -> acetate (#27):
+    // Every 1 kg of EET COD oxidized draws nuDonor (=3) kg of lactate COD and excretes (nuDonor-1) (=2) kg
+    // of soluble acetate COD, preserving exact total COD conservation (< 1e-14 kg).
+    const { sDonor, sAc } = getPoolConcentrations(base);
+    const donorStartKg = sDonor * V;
+    const acStartKg = sAc * V;
+    const donorOutKg = Math.min(r.donorOutRateKgPerS * dt, donorStartKg + codInKg);
+    const acOutKg = Math.min(r.acOutRateKgPerS * dt, acStartKg);
+    const codOutKg = donorOutKg + acOutKg;
+    const availDonorKg = Math.max(0, donorStartKg + codInKg - donorOutKg);
+    const availAcKg = Math.max(0, acStartKg - acOutKg);
+
+    const rawDonorDrawKg =
+      (nuDonor * r.codEetRateKgPerS + r.codAerDonorRateKgPerS + r.codNonEetRateKgPerS) * dt;
+    const donorScale =
+      rawDonorDrawKg > availDonorKg && rawDonorDrawKg > 1e-24 ? availDonorKg / rawDonorDrawKg : 1;
+
+    const dCodEetKg = r.codEetRateKgPerS * dt * donorScale;
+    const dCodFarKg = r.codFarRateKgPerS * dt * donorScale;
+    const dCodGrowthKg = r.codGrowthRateKgPerS * dt * donorScale;
+    const dCodAerDonorKg = r.codAerDonorRateKgPerS * dt * donorScale;
+    const dCodNonEetKg = r.codNonEetRateKgPerS * dt * donorScale;
+    const dAcProducedKg = (nuDonor - 1) * dCodEetKg;
+
+    const rawAerAcKg = r.codAerAcRateKgPerS * dt;
+    const dCodAerAcKg = Math.min(rawAerAcKg, Math.max(0, availAcKg + dAcProducedKg));
+    const dCodAerKg = dCodAerDonorKg + dCodAerAcKg;
+
+    const donorConsumedKg = nuDonor * dCodEetKg + dCodAerDonorKg + dCodNonEetKg;
+    const nextDonorKg = Math.max(0, availDonorKg - donorConsumedKg);
+    const nextAcKg = Math.max(0, availAcKg + dAcProducedKg - dCodAerAcKg);
+    const actualConsumedKg = dCodEetKg + dCodAerKg + dCodNonEetKg;
+
+    const rawSuspCodKg = (r.codAerRateKgPerS + r.codNonEetRateKgPerS) * dt;
+    const suspGrowthScale =
+      rawSuspCodKg > 1e-24 ? (dCodAerKg + dCodNonEetKg) / rawSuspCodKg : donorScale;
+
+    return {
+      codInKg,
+      codOutKg,
+      actualConsumedKg,
+      nextCodKgPerM3: (nextDonorKg + nextAcKg) / V,
+      nextAcKgPerM3: nextAcKg / V,
+      dCodEetKg,
+      dCodFarKg,
+      dCodGrowthKg,
+      dCodAerKg,
+      dCodNonEetKg,
+      eetScale: donorScale,
+      suspGrowthScale,
+    };
+  };
+
   const buildTrialState = (
     base: SimulationState,
     r: StepRates,
     dtTrial: number,
     isAbiotic: boolean
   ): SimulationState => {
-    const codMassStart = base.codKgPerM3 * V;
-    const codIn = Q * config.influentCodKgPerM3 * dtTrial;
-    const codOut = Math.min(r.codOutRateKgPerS * dtTrial, codMassStart + codIn);
-    const avail = Math.max(0, codMassStart + codIn - codOut);
-    const rawCons = r.codConsRateKgPerS * dtTrial;
-    const actualCons = Math.min(rawCons, avail);
-    const scale = rawCons > 1e-24 ? actualCons / rawCons : 1;
-    const trialCod = Math.max(0, avail - actualCons) / V;
+    const pools = advanceCodPools(base, r, dtTrial);
 
     if (isAbiotic) {
       return {
         ...base,
         timeS: base.timeS + dtTrial,
-        codKgPerM3: trialCod,
+        codKgPerM3: pools.nextCodKgPerM3,
+        accumulatedAcetateCodKgPerM3: pools.nextAcKgPerM3,
         biomassKgPerM3: 0,
         suspendedBiomassKgPerM3: 0,
         attachedActiveBiofilmKgPerM2: 0,
@@ -3467,19 +3673,20 @@ export function stepSimulation(
 
     const trialAct = Math.max(
       0,
-      base.attachedActiveBiofilmKgPerM2 + (r.dActDt + r.dActGrowthDt * scale) * dtTrial
+      base.attachedActiveBiofilmKgPerM2 + (r.dActDt + r.dActGrowthDt * pools.eetScale) * dtTrial
     );
     const trialInact = Math.max(0, base.attachedInactiveBiofilmKgPerM2 + r.dInactDt * dtTrial);
     const trialSusp = Math.max(
       0,
-      base.suspendedBiomassKgPerM3 + (r.dSuspDt + r.dSuspGrowthDt * scale) * dtTrial
+      base.suspendedBiomassKgPerM3 + (r.dSuspDt + r.dSuspGrowthDt * pools.suspGrowthScale) * dtTrial
     );
     const trialAcclim = Math.min(1, Math.max(0, base.acclimationFraction + r.dAcclimDt * dtTrial));
 
     return {
       ...base,
       timeS: base.timeS + dtTrial,
-      codKgPerM3: trialCod,
+      codKgPerM3: pools.nextCodKgPerM3,
+      accumulatedAcetateCodKgPerM3: pools.nextAcKgPerM3,
       biomassKgPerM3: computeEquivalentActiveBiomassKgPerM3(trialSusp, trialAct, anodeArea, V),
       suspendedBiomassKgPerM3: trialSusp,
       attachedActiveBiofilmKgPerM2: trialAct,
@@ -3529,7 +3736,7 @@ export function stepSimulation(
     const out4 = evaluateCircuitWithContext(s4, config, undefined, precomputedCtx, warmStart);
 
     // Refine any step straddling a C^0 regime kink (supply_limited <-> ok, aerobic O2 scavenging
-    // saturation, or biofilm carrying-capacity headroom clamp) to eliminate piecewise truncation error.
+    // saturation, donor exhaustion knee, or biofilm carrying-capacity headroom clamp).
     const o2Reg1 = out1.anodeBulkO2MolPerM3 > 1e-15;
     const o2Reg2 = out2.anodeBulkO2MolPerM3 > 1e-15;
     const o2Reg3 = out3.anodeBulkO2MolPerM3 > 1e-15;
@@ -3545,6 +3752,13 @@ export function stepSimulation(
       s4.attachedActiveBiofilmKgPerM2 + s4.attachedInactiveBiofilmKgPerM2 >= xBioMaxKgPerM2;
     const acc1 = startState.acclimationFraction >= 1 - 1e-12;
     const acc4 = s4.acclimationFraction >= 1 - 1e-12;
+    const donor1 = getPoolConcentrations(startState).sDonor;
+    const donor4 = getPoolConcentrations(s4).sDonor;
+    const donorDepletionKnee =
+      isTwoPool &&
+      ((donor1 > 0.1 * config.halfSaturationCodKgPerM3 &&
+        donor4 < 0.1 * config.halfSaturationCodKgPerM3) ||
+        (donor1 > 1e-9 && donor4 <= 1e-9));
     if (
       allowRegimeSplit &&
       dtStep > 15 &&
@@ -3557,7 +3771,8 @@ export function stepSimulation(
         cap1 !== cap4 ||
         cap1 !== cap2 ||
         cap2 !== cap3 ||
-        acc1 !== acc4)
+        acc1 !== acc4 ||
+        donorDepletionKnee)
     ) {
       const splitN = 12;
       const hSplit = dtStep / splitN;
@@ -3572,55 +3787,78 @@ export function stepSimulation(
 
     const avg = (a: number, b: number, c: number, d: number) => (a + 2 * b + 2 * c + d) / 6;
 
-    const codMassStart = startState.codKgPerM3 * V;
-    const codInKg = Q * config.influentCodKgPerM3 * dtStep;
-    const codOutKg = Math.min(
-      avg(k1.codOutRateKgPerS, k2.codOutRateKgPerS, k3.codOutRateKgPerS, k4.codOutRateKgPerS) *
-        dtStep,
-      codMassStart + codInKg
-    );
-    const availableCodKg = Math.max(0, codMassStart + codInKg - codOutKg);
-    const rawConsumedKg =
-      avg(k1.codConsRateKgPerS, k2.codConsRateKgPerS, k3.codConsRateKgPerS, k4.codConsRateKgPerS) *
-      dtStep;
-    const actualConsumedKg = Math.min(rawConsumedKg, availableCodKg);
-    const stepScale = rawConsumedKg > 1e-24 ? actualConsumedKg / rawConsumedKg : 1;
-    const nextCodKg = Math.max(0, availableCodKg - actualConsumedKg);
-    const nextCodKgPerM3 = nextCodKg / V;
-
-    const dCodEetKg =
-      avg(k1.codEetRateKgPerS, k2.codEetRateKgPerS, k3.codEetRateKgPerS, k4.codEetRateKgPerS) *
-      dtStep *
-      stepScale;
-    const dCodFarKg =
-      avg(k1.codFarRateKgPerS, k2.codFarRateKgPerS, k3.codFarRateKgPerS, k4.codFarRateKgPerS) *
-      dtStep *
-      stepScale;
-    const dCodGrowthKg =
-      avg(
+    const avgRates = {
+      codOutRateKgPerS: avg(
+        k1.codOutRateKgPerS,
+        k2.codOutRateKgPerS,
+        k3.codOutRateKgPerS,
+        k4.codOutRateKgPerS
+      ),
+      donorOutRateKgPerS: avg(
+        k1.donorOutRateKgPerS,
+        k2.donorOutRateKgPerS,
+        k3.donorOutRateKgPerS,
+        k4.donorOutRateKgPerS
+      ),
+      acOutRateKgPerS: avg(
+        k1.acOutRateKgPerS,
+        k2.acOutRateKgPerS,
+        k3.acOutRateKgPerS,
+        k4.acOutRateKgPerS
+      ),
+      codConsRateKgPerS: avg(
+        k1.codConsRateKgPerS,
+        k2.codConsRateKgPerS,
+        k3.codConsRateKgPerS,
+        k4.codConsRateKgPerS
+      ),
+      codEetRateKgPerS: avg(
+        k1.codEetRateKgPerS,
+        k2.codEetRateKgPerS,
+        k3.codEetRateKgPerS,
+        k4.codEetRateKgPerS
+      ),
+      codFarRateKgPerS: avg(
+        k1.codFarRateKgPerS,
+        k2.codFarRateKgPerS,
+        k3.codFarRateKgPerS,
+        k4.codFarRateKgPerS
+      ),
+      codGrowthRateKgPerS: avg(
         k1.codGrowthRateKgPerS,
         k2.codGrowthRateKgPerS,
         k3.codGrowthRateKgPerS,
         k4.codGrowthRateKgPerS
-      ) *
-      dtStep *
-      stepScale;
-    const dCodAerKg =
-      avg(k1.codAerRateKgPerS, k2.codAerRateKgPerS, k3.codAerRateKgPerS, k4.codAerRateKgPerS) *
-      dtStep *
-      stepScale;
-    const dCodNonEetKg =
-      avg(
+      ),
+      codAerRateKgPerS: avg(
+        k1.codAerRateKgPerS,
+        k2.codAerRateKgPerS,
+        k3.codAerRateKgPerS,
+        k4.codAerRateKgPerS
+      ),
+      codAerDonorRateKgPerS: avg(
+        k1.codAerDonorRateKgPerS,
+        k2.codAerDonorRateKgPerS,
+        k3.codAerDonorRateKgPerS,
+        k4.codAerDonorRateKgPerS
+      ),
+      codAerAcRateKgPerS: avg(
+        k1.codAerAcRateKgPerS,
+        k2.codAerAcRateKgPerS,
+        k3.codAerAcRateKgPerS,
+        k4.codAerAcRateKgPerS
+      ),
+      codNonEetRateKgPerS: avg(
         k1.codNonEetRateKgPerS,
         k2.codNonEetRateKgPerS,
         k3.codNonEetRateKgPerS,
         k4.codNonEetRateKgPerS
-      ) *
-      dtStep *
-      stepScale;
+      ),
+    };
+    const pools = advanceCodPools(startState, avgRates, dtStep);
 
-    const effectiveI = avg(k1.currentA, k2.currentA, k3.currentA, k4.currentA) * stepScale;
-    const effectiveP = avg(k1.powerW, k2.powerW, k3.powerW, k4.powerW) * stepScale;
+    const effectiveI = avg(k1.currentA, k2.currentA, k3.currentA, k4.currentA) * pools.eetScale;
+    const effectiveP = avg(k1.powerW, k2.powerW, k3.powerW, k4.powerW) * pools.eetScale;
 
     let nextSusp = 0;
     let nextAct = 0;
@@ -3632,7 +3870,8 @@ export function stepSimulation(
         0,
         startState.attachedActiveBiofilmKgPerM2 +
           (avg(k1.dActDt, k2.dActDt, k3.dActDt, k4.dActDt) +
-            avg(k1.dActGrowthDt, k2.dActGrowthDt, k3.dActGrowthDt, k4.dActGrowthDt) * stepScale) *
+            avg(k1.dActGrowthDt, k2.dActGrowthDt, k3.dActGrowthDt, k4.dActGrowthDt) *
+              pools.eetScale) *
             dtStep
       );
       nextInact = Math.max(
@@ -3645,7 +3884,7 @@ export function stepSimulation(
         startState.suspendedBiomassKgPerM3 +
           (avg(k1.dSuspDt, k2.dSuspDt, k3.dSuspDt, k4.dSuspDt) +
             avg(k1.dSuspGrowthDt, k2.dSuspGrowthDt, k3.dSuspGrowthDt, k4.dSuspGrowthDt) *
-              stepScale) *
+              pools.suspGrowthScale) *
             dtStep
       );
       nextAcclim = Math.min(
@@ -3661,20 +3900,21 @@ export function stepSimulation(
 
     return {
       timeS: startState.timeS + dtStep,
-      codKgPerM3: nextCodKgPerM3,
+      codKgPerM3: pools.nextCodKgPerM3,
+      accumulatedAcetateCodKgPerM3: pools.nextAcKgPerM3,
       biomassKgPerM3: nextBiomass,
       suspendedBiomassKgPerM3: nextSusp,
       attachedActiveBiofilmKgPerM2: nextAct,
       attachedInactiveBiofilmKgPerM2: nextInact,
       acclimationFraction: nextAcclim,
-      cumulativeCodInKg: startState.cumulativeCodInKg + codInKg,
-      cumulativeCodOutKg: startState.cumulativeCodOutKg + codOutKg,
-      cumulativeCodConsumedKg: startState.cumulativeCodConsumedKg + actualConsumedKg,
-      cumulativeCodElectrogenicKg: startState.cumulativeCodElectrogenicKg + dCodEetKg,
-      cumulativeCodFaradaicKg: startState.cumulativeCodFaradaicKg + dCodFarKg,
-      cumulativeCodGrowthKg: startState.cumulativeCodGrowthKg + dCodGrowthKg,
-      cumulativeCodAerobicKg: startState.cumulativeCodAerobicKg + dCodAerKg,
-      cumulativeCodNonEetKg: startState.cumulativeCodNonEetKg + dCodNonEetKg,
+      cumulativeCodInKg: startState.cumulativeCodInKg + pools.codInKg,
+      cumulativeCodOutKg: startState.cumulativeCodOutKg + pools.codOutKg,
+      cumulativeCodConsumedKg: startState.cumulativeCodConsumedKg + pools.actualConsumedKg,
+      cumulativeCodElectrogenicKg: startState.cumulativeCodElectrogenicKg + pools.dCodEetKg,
+      cumulativeCodFaradaicKg: startState.cumulativeCodFaradaicKg + pools.dCodFarKg,
+      cumulativeCodGrowthKg: startState.cumulativeCodGrowthKg + pools.dCodGrowthKg,
+      cumulativeCodAerobicKg: startState.cumulativeCodAerobicKg + pools.dCodAerKg,
+      cumulativeCodNonEetKg: startState.cumulativeCodNonEetKg + pools.dCodNonEetKg,
       cumulativeChargeC: startState.cumulativeChargeC + effectiveI * dtStep,
       cumulativeEnergyJ: startState.cumulativeEnergyJ + effectiveP * dtStep,
     };
@@ -3711,26 +3951,22 @@ export function stepSimulation(
     );
     const km = evalRates(mid, outMid, isAbiotic);
 
-    const codMassStart = startState.codKgPerM3 * V;
-    const codInKg = Q * config.influentCodKgPerM3 * dtStep;
-    const codOutKg = Math.min(km.codOutRateKgPerS * dtStep, codMassStart + codInKg);
-    const availableCodKg = Math.max(0, codMassStart + codInKg - codOutKg);
-    const rawConsumedKg = km.codConsRateKgPerS * dtStep;
-    const actualConsumedKg = Math.min(rawConsumedKg, availableCodKg);
-    const stepScale = rawConsumedKg > 1e-24 ? actualConsumedKg / rawConsumedKg : 1;
-    const nextCodKg = Math.max(0, availableCodKg - actualConsumedKg);
-    const nextCodKgPerM3 = nextCodKg / V;
+    const pools = advanceCodPools(startState, km, dtStep);
 
-    // Refine any L2 step straddling a solver regime transition, batch COD exhaustion, or steep Monod knee
+    // Refine any L2 step straddling a solver regime transition, batch COD/donor exhaustion, or steep Monod knee
     // so L2 dynamic playback speed invariance and batch depletion accuracy hold cleanly.
     const lowCodKnee = 0.1 * config.halfSaturationCodKgPerM3;
+    const startDonor = getPoolConcentrations(startState).sDonor;
+    const nextDonor = Math.max(0, pools.nextCodKgPerM3 - pools.nextAcKgPerM3);
     const crossedDepletionKnee =
-      (startState.codKgPerM3 > lowCodKnee && nextCodKgPerM3 < lowCodKnee) ||
-      (startState.codKgPerM3 > 1e-9 && nextCodKgPerM3 <= 1e-9);
+      (startDonor > lowCodKnee && nextDonor < lowCodKnee) ||
+      (startDonor > 1e-9 && nextDonor <= 1e-9);
     if (
       allowRegimeSplit &&
       dtStep > 60 &&
-      (out1.solverStatus !== outMid.solverStatus || stepScale < 1 - 1e-12 || crossedDepletionKnee)
+      (out1.solverStatus !== outMid.solverStatus ||
+        pools.eetScale < 1 - 1e-12 ||
+        crossedDepletionKnee)
     ) {
       const splitN = 8;
       const hSplit = dtStep / splitN;
@@ -3741,13 +3977,8 @@ export function stepSimulation(
       return sub;
     }
 
-    const dCodEetKg = km.codEetRateKgPerS * dtStep * stepScale;
-    const dCodFarKg = km.codFarRateKgPerS * dtStep * stepScale;
-    const dCodGrowthKg = km.codGrowthRateKgPerS * dtStep * stepScale;
-    const dCodAerKg = km.codAerRateKgPerS * dtStep * stepScale;
-    const dCodNonEetKg = km.codNonEetRateKgPerS * dtStep * stepScale;
-    const effectiveI = km.currentA * stepScale;
-    const effectiveP = km.powerW * stepScale;
+    const effectiveI = km.currentA * pools.eetScale;
+    const effectiveP = km.powerW * pools.eetScale;
 
     let nextSusp = 0;
     let nextAct = 0;
@@ -3757,12 +3988,14 @@ export function stepSimulation(
     if (!isAbiotic) {
       nextAct = Math.max(
         0,
-        startState.attachedActiveBiofilmKgPerM2 + (km.dActDt + km.dActGrowthDt * stepScale) * dtStep
+        startState.attachedActiveBiofilmKgPerM2 +
+          (km.dActDt + km.dActGrowthDt * pools.eetScale) * dtStep
       );
       nextInact = Math.max(0, startState.attachedInactiveBiofilmKgPerM2 + km.dInactDt * dtStep);
       nextSusp = Math.max(
         0,
-        startState.suspendedBiomassKgPerM3 + (km.dSuspDt + km.dSuspGrowthDt * stepScale) * dtStep
+        startState.suspendedBiomassKgPerM3 +
+          (km.dSuspDt + km.dSuspGrowthDt * pools.suspGrowthScale) * dtStep
       );
       nextAcclim = Math.min(1, Math.max(0, startState.acclimationFraction + km.dAcclimDt * dtStep));
       nextBiomass = computeEquivalentActiveBiomassKgPerM3(nextSusp, nextAct, anodeArea, V);
@@ -3770,20 +4003,21 @@ export function stepSimulation(
 
     return {
       timeS: startState.timeS + dtStep,
-      codKgPerM3: nextCodKgPerM3,
+      codKgPerM3: pools.nextCodKgPerM3,
+      accumulatedAcetateCodKgPerM3: pools.nextAcKgPerM3,
       biomassKgPerM3: nextBiomass,
       suspendedBiomassKgPerM3: nextSusp,
       attachedActiveBiofilmKgPerM2: nextAct,
       attachedInactiveBiofilmKgPerM2: nextInact,
       acclimationFraction: nextAcclim,
-      cumulativeCodInKg: startState.cumulativeCodInKg + codInKg,
-      cumulativeCodOutKg: startState.cumulativeCodOutKg + codOutKg,
-      cumulativeCodConsumedKg: startState.cumulativeCodConsumedKg + actualConsumedKg,
-      cumulativeCodElectrogenicKg: startState.cumulativeCodElectrogenicKg + dCodEetKg,
-      cumulativeCodFaradaicKg: startState.cumulativeCodFaradaicKg + dCodFarKg,
-      cumulativeCodGrowthKg: startState.cumulativeCodGrowthKg + dCodGrowthKg,
-      cumulativeCodAerobicKg: startState.cumulativeCodAerobicKg + dCodAerKg,
-      cumulativeCodNonEetKg: startState.cumulativeCodNonEetKg + dCodNonEetKg,
+      cumulativeCodInKg: startState.cumulativeCodInKg + pools.codInKg,
+      cumulativeCodOutKg: startState.cumulativeCodOutKg + pools.codOutKg,
+      cumulativeCodConsumedKg: startState.cumulativeCodConsumedKg + pools.actualConsumedKg,
+      cumulativeCodElectrogenicKg: startState.cumulativeCodElectrogenicKg + pools.dCodEetKg,
+      cumulativeCodFaradaicKg: startState.cumulativeCodFaradaicKg + pools.dCodFarKg,
+      cumulativeCodGrowthKg: startState.cumulativeCodGrowthKg + pools.dCodGrowthKg,
+      cumulativeCodAerobicKg: startState.cumulativeCodAerobicKg + pools.dCodAerKg,
+      cumulativeCodNonEetKg: startState.cumulativeCodNonEetKg + pools.dCodNonEetKg,
       cumulativeChargeC: startState.cumulativeChargeC + effectiveI * dtStep,
       cumulativeEnergyJ: startState.cumulativeEnergyJ + effectiveP * dtStep,
     };
