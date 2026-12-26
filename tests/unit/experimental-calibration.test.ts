@@ -23,6 +23,7 @@ import {
 import { localizeApplicabilityViolation } from '../../src/features/research/researchI18n.ts';
 import {
   cloneConfig,
+  computeCathodeO2Transport,
   createDevelopedReferenceState,
   evaluateCircuit,
 } from '../../src/simulation/engine.ts';
@@ -1813,5 +1814,70 @@ describe('Wave 1 Science Hardening (#6 SI prefixes, #36, #39, #40, published ben
     );
     expect(fracParsed.accepted).toBe(true);
     expect(fracParsed.canonicalPoints[0].coulombicEfficiencyFrac).toBeCloseTo(0.35, 9);
+  });
+
+  it('#44: Cheng et al. (2006) benchmark evaluates CE at matched 1000 Ω fed-batch load and matches Table 1 k_O2', () => {
+    const cheng = getPublishedBenchmarkById('cheng2006_ptfe_dl');
+    expect(cheng).toBeDefined();
+    const evalRes = evaluatePublishedLiteratureBenchmark(cheng!, AIR_CATHODE_MFC_PRESET);
+    expect(evalRes.rows).toHaveLength(5);
+
+    const expectedKO2 = [3.3e-5, 2.9e-5, 2.3e-5, 1.5e-5, 0.6e-5];
+    for (let i = 0; i < evalRes.rows.length; i++) {
+      const row = evalRes.rows[i];
+      expect(row.ceEvaluationLoadOhm).toBe(1000);
+      expect(row.predictedKO2MPerS).toBeCloseTo(expectedKO2[i], 8);
+      if (i > 0) {
+        // Blocking O2 crossover with more PTFE layers monotonically improves CE at 1000 Ω
+        expect(row.predictedCePct).toBeGreaterThan(evalRes.rows[i - 1].predictedCePct);
+      }
+    }
+
+    const row0 = evalRes.rows[0];
+    const row4 = evalRes.rows[2];
+    expect(row0.conditionId).toBe('ptfe_0dl');
+    expect(row4.conditionId).toBe('ptfe_4dl');
+    // Previously evaluated at ~115 Ω peak R_opt (>62% and >71%); matched 1000 Ω load aligns within 6 pp
+    expect(Math.abs(row0.predictedCePct - (row0.reportedCePct ?? 0))).toBeLessThan(6.0);
+    expect(Math.abs(row4.predictedCePct - (row4.reportedCePct ?? 0))).toBeLessThan(6.0);
+
+    // Benchmarks without an explicit reportedCeLoadOhm still expose finite peak-load ceEvaluationLoadOhm
+    const liu = getPublishedBenchmarkById('liu2004_pem_vs_membraneless');
+    expect(liu).toBeDefined();
+    const liuEval = evaluatePublishedLiteratureBenchmark(liu!, AIR_CATHODE_MFC_PRESET);
+    for (const r of liuEval.rows) {
+      expect(Number.isFinite(r.ceEvaluationLoadOhm)).toBe(true);
+      expect(r.ceEvaluationLoadOhm).toBeGreaterThan(0);
+    }
+  });
+
+  it('#44: GDL water saturation flooding respects kCrossover <= kOrr conservation and documents why s_w alone cannot fix 0-DL weeping', () => {
+    const cheng = getPublishedBenchmarkById('cheng2006_ptfe_dl')!;
+    const row0Cfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      ...cheng.conditions[0].configPatch,
+      externalResistanceOhm: 1000,
+    };
+    const dryO2 = computeCathodeO2Transport(row0Cfg);
+    const floodedCfg: SimulationConfig = {
+      ...row0Cfg,
+      researchOverrides: [
+        {
+          parameterPath: 'gdl.waterSaturation',
+          overrideValue: 0.85,
+          unit: '1',
+          status: 'illustrative',
+          source: 'issue-44-flooding-test',
+        },
+      ],
+    };
+    const floodedO2 = computeCathodeO2Transport(floodedCfg);
+
+    expect(dryO2.kCrossoverMPerS).toBeCloseTo(3.3e-5, 8);
+    expect(floodedO2.kCrossoverMPerS).toBeLessThanOrEqual(floodedO2.kOrrMPerS + 1e-15);
+    expect(floodedO2.jLimO2Apm2).toBeLessThan(dryO2.jLimO2Apm2);
+    // Raising s_w to 0.85 clamps kCrossover far below Cheng's measured 3.3e-5 m/s, confirming
+    // that weeping on bare 0-DL cloth cannot be faked by s_w alone without breaking O2 crossover
+    expect(floodedO2.kCrossoverMPerS).toBeLessThan(1.5e-5);
   });
 });

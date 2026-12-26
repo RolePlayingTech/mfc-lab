@@ -56,17 +56,21 @@ export const DOC_DEFECTS: readonly DocDefectRecord[] = [
     issueNumber: 44,
     resolutionState: 'open',
     title: {
-      en: 'GDL hydrostatic flooding sign inversion (0 DL > 4 DL), ~2–3× neutral-pH overprediction & instantaneous vs cycle CE gap',
-      pl: 'Odwrócenie znaku dla zalewania GDL (0 DL > 4 DL), ~2–3× zawyżenie mocy w neutralnym pH i różnica CE chwilowego vs cyklowego',
+      en: 'GDL weeping/flooding sign inversion on bare 0-DL cloth (0 DL > 4 DL) & ~2× uncalibrated neutral-pH power offset',
+      pl: 'Odwrócenie znaku dla przeciekania/zalewania gołej tkaniny 0-DL (0 DL > 4 DL) i ~2× niekalibrowane zawyżenie mocy',
     },
     severity: 'critical',
     category: 'scientific_model',
     statusNote: {
-      en: 'Open scientific limitation exposed directly in live Cheng et al. (2006) and Liu & Logan (2004) benchmark tables below. Requires physical capillary weeping/flooding coupling and neutral-pH baseline calibration.',
-      pl: 'Otwarte ograniczenie naukowe widoczne bezpośrednio w żywych tabelach Cheng i in. (2006) oraz Liu i Logan (2004) poniżej. Wymaga modelu przeciekania/zalewania GDL i kalibracji bazy w neutralnym pH.',
+      en: 'Audited quantitatively in docs/audits/ISSUE_44_GDL_BENCHMARK_DISCREPANCY_AUDIT.md: fixing benchmark CE load matching (1000 Ω fed-batch load instead of ~115 Ω peak R_opt) reconciles Cheng et al. (2006) CE closely (23.7% inst / 21.9% cycle vs 19.1% at 0 DL; 30.6% inst / 28.0% cycle vs 32.0% at 4 DL). Remaining discrepancies are separated into uncalibrated illustrative kinetics (i_0,c = 0.02 A/m², η_conc,c is only 4.6% of 4-DL losses; #43) and unmodeled 0-DL catalyst-layer weeping / anodic O₂ mixed-potential depression (raising s_w alone violates measured k_O2 and CE simultaneously).',
+      pl: 'Zaudytowane ilościowo w docs/audits/ISSUE_44_GDL_BENCHMARK_DISCREPANCY_AUDIT.md: dopasowanie obciążenia pomiaru CE (1000 Ω zamiast ~115 Ω dla P_max) zbliża CE do danych Cheng i in. (2006) (23,7% chwil. / 21,9% cykl vs 19,1% dla 0 DL; 30,6% chwil. / 28,0% cykl vs 32,0% dla 4 DL). Pozostałe rozbieżności rozdzielono na niekalibrowaną kinetykę bazową (i_0,c = 0,02 A/m², η_conc,c stanowi tylko 4,6% strat dla 4 DL; #43) oraz niemodelowane przeciekanie 0-DL / depresję mieszanego potencjału anody (samo podniesienie s_w łamie jednocześnie zmierzone k_O2 i CE).',
     },
     affectedAnchors: ['eq-gdl-transport', 'eq-biofilm-ode', 'out-electrical-power', 'sec-validation-defects'],
-    fileLocators: ['src/simulation/engine.ts', 'src/data/benchmarks/publishedBenchmarks.ts'],
+    fileLocators: [
+      'src/simulation/engine.ts',
+      'src/data/benchmarks/publishedBenchmarks.ts',
+      'docs/audits/ISSUE_44_GDL_BENCHMARK_DISCREPANCY_AUDIT.md',
+    ],
   },
   {
     issueNumber: 26,

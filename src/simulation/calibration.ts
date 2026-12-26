@@ -337,6 +337,8 @@ export interface PublishedBenchmarkConditionResult {
   readonly predictedVolumetricPowerWPerM3: number;
   readonly reportedCePct?: number | null;
   readonly predictedCePct: number;
+  /** Load resistance [Ω] at which predictedCePct was evaluated (study's CE load when specified, else peak R_opt) */
+  readonly ceEvaluationLoadOhm: number;
   readonly reportedKO2MPerS?: number | null;
   readonly predictedKO2MPerS: number;
   readonly evaluatedFidelity: ModelFidelity;
@@ -2605,6 +2607,18 @@ export function evaluatePublishedLiteratureBenchmark(
       externalResistanceOhm: analysis.optimalResistanceOhm ?? condCfg.externalResistanceOhm,
     };
     const peakSnap = buildSnapshot(refState, peakCfg, 'reference');
+    const ceEvaluationLoadOhm =
+      cond.reportedCeLoadOhm !== undefined && Number.isFinite(cond.reportedCeLoadOhm)
+        ? cond.reportedCeLoadOhm
+        : peakCfg.externalResistanceOhm;
+    const ceSnap =
+      ceEvaluationLoadOhm === peakCfg.externalResistanceOhm
+        ? peakSnap
+        : buildSnapshot(
+            refState,
+            { ...condCfg, externalResistanceOhm: ceEvaluationLoadOhm },
+            'reference'
+          );
     const o2Trans = computeCathodeO2Transport(peakCfg);
 
     const predictedMaxPowerMWPerM2 =
@@ -2630,7 +2644,8 @@ export function evaluatePublishedLiteratureBenchmark(
       reportedVolumetricPowerWPerM3: cond.reportedVolumetricPowerWPerM3,
       predictedVolumetricPowerWPerM3: peakSnap.volumetricPowerDensityWPerM3,
       reportedCePct: cond.reportedCePct,
-      predictedCePct: peakSnap.outputs.instantaneousCe * 100,
+      predictedCePct: ceSnap.outputs.instantaneousCe * 100,
+      ceEvaluationLoadOhm,
       reportedKO2MPerS: cond.reportedKO2MPerS,
       predictedKO2MPerS: o2Trans.kCrossoverMPerS,
       evaluatedFidelity: condCfg.fidelity,

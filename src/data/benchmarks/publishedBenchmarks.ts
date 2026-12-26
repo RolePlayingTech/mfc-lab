@@ -40,6 +40,8 @@ export interface PublishedBenchmarkConditionRow {
   readonly reportedVolumetricPowerSdWPerM3?: number;
   /** Published Coulombic efficiency [%], null if not reported */
   readonly reportedCePct?: number | null;
+  /** External load resistance [Ω] at which the study measured fed-batch CE (e.g. 1000 Ω in Cheng et al. 2006) */
+  readonly reportedCeLoadOhm?: number;
   /** Published oxygen mass transfer coefficient k_O2 [m/s] (converted from cm/s × 1e-2) */
   readonly reportedKO2MPerS?: number | null;
   readonly reportedKO2SdMPerS?: number;
@@ -156,6 +158,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         labelPl: '0 warstw PTFE (goła tkanina + Pt/C)',
         reportedMaxPowerMWPerM2: 538,
         reportedCePct: 19.1,
+        reportedCeLoadOhm: 1000,
         reportedKO2MPerS: 3.3e-5,
         reportedKO2SdMPerS: 0.5e-5,
         configPatch: {
@@ -173,6 +176,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         labelPl: '2 warstwy dyfuzyjne PTFE',
         reportedMaxPowerMWPerM2: null,
         reportedCePct: null,
+        reportedCeLoadOhm: 1000,
         reportedKO2MPerS: 2.9e-5,
         reportedKO2SdMPerS: 0.3e-5,
         configPatch: {
@@ -190,6 +194,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         labelPl: '4 warstwy dyfuzyjne PTFE (optymalne)',
         reportedMaxPowerMWPerM2: 766,
         reportedCePct: 32.0,
+        reportedCeLoadOhm: 1000,
         reportedKO2MPerS: 2.3e-5,
         reportedKO2SdMPerS: 0.2e-5,
         configPatch: {
@@ -207,6 +212,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         labelPl: '6 warstw dyfuzyjnych PTFE',
         reportedMaxPowerMWPerM2: null,
         reportedCePct: null,
+        reportedCeLoadOhm: 1000,
         reportedKO2MPerS: 1.5e-5,
         reportedKO2SdMPerS: 0.1e-5,
         configPatch: {
@@ -224,6 +230,7 @@ export const PUBLISHED_LITERATURE_BENCHMARKS: readonly PublishedLiteratureBenchm
         labelPl: '8 warstw dyfuzyjnych PTFE',
         reportedMaxPowerMWPerM2: null,
         reportedCePct: null,
+        reportedCeLoadOhm: 1000,
         reportedKO2MPerS: 0.6e-5,
         reportedKO2SdMPerS: 0.1e-5,
         configPatch: {

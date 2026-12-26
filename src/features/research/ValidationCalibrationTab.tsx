@@ -1741,7 +1741,8 @@ export function ValidationCalibrationTab({
                       {row.reportedCePct !== undefined && row.reportedCePct !== null && (
                         <small className="muted" style={{ display: 'block' }}>
                           {tv.benchmarkCeCol}: {formatNum(row.reportedCePct, 1, locale)}% /{' '}
-                          {formatNum(row.predictedCePct, 1, locale)}%
+                          {formatNum(row.predictedCePct, 1, locale)}% (@&nbsp;
+                          {formatNum(row.ceEvaluationLoadOhm, 0, locale)}&nbsp;Ω)
                         </small>
                       )}
                     </td>

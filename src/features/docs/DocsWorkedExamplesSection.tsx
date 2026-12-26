@@ -390,7 +390,12 @@ export function DocsBenchmarkComparisonTable({
                               ? `${formatFixedLocale(row.reportedCePct, 1, locale)}%`
                               : '—'}
                           </td>
-                          <td>{formatFixedLocale(row.predictedCePct, 1, locale)}%</td>
+                          <td>
+                            {formatFixedLocale(row.predictedCePct, 1, locale)}%{' '}
+                            <span className="docs-muted">
+                              (@&nbsp;{formatFixedLocale(row.ceEvaluationLoadOhm, 0, locale)}&nbsp;Ω)
+                            </span>
+                          </td>
                           <td>
                             <code>{row.evaluatedFidelity}</code>
                           </td>
