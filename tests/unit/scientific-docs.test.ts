@@ -764,10 +764,22 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
       pO2Pa: pO2AirPa,
       substrateType: 'acetate',
     });
-    const expectedSlopeMv =
+    // Independent hand calculation of single-chamber pH 7 -> 8 EMF shift including Harned & Davis (1943) carbonate & acetate speciation
+    const pKa1_25 = 3404.71 / 298.15 + 0.032786 * 298.15 - 14.8435;
+    const pKa2_25 = 2902.39 / 298.15 + 0.02379 * 298.15 - 6.498;
+    const alpha1 = (ph: number) => 1 / (1 + Math.pow(10, pKa1_25 - ph) + Math.pow(10, ph - pKa2_25));
+    const alphaAc = (ph: number) => 1 / (1 + Math.pow(10, 4.756 - ph));
+    const rtOver8FMv = ((PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15) / (8 * PHYSICAL_CONSTANTS.FARADAY)) * 1000;
+    const bareBicarbShiftMv =
       ((9 / 8 - 1) * Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15 * 1000) /
       PHYSICAL_CONSTANTS.FARADAY;
-    expect((ph8.thermodynamicEmfV - ph7.thermodynamicEmfV) * 1000).toBeCloseTo(expectedSlopeMv, 3);
+    const expectedSpeciatedShiftMv =
+      bareBicarbShiftMv -
+      rtOver8FMv * (2 * Math.log(alpha1(8.0) / alpha1(7.0)) - Math.log(alphaAc(8.0) / alphaAc(7.0)));
+    expect((ph8.thermodynamicEmfV - ph7.thermodynamicEmfV) * 1000).toBeCloseTo(
+      expectedSpeciatedShiftMv,
+      6
+    );
 
     // Independent Tafel slope check (n_rds = 1)
     const handTafel25 =
@@ -1153,6 +1165,17 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     );
     expect(intInlineHtml).toContain('class="math-bigop"');
     expect(intInlineHtml).not.toContain('^{L_a}');
+
+    // 4e. Parenthesized exponents like 10^(pK_a1(T) − pH) render inside <sup> with nested <sub>
+    const expHtml = renderToStaticMarkup(
+      createElement(MathFormulaBlock, {
+        lines: ['α_1(pH, T) = 1 / (1 + 10^(pK_a1(T) − pH) + 10^(pH − pK_a2(T)))'],
+        locale: 'pl',
+      })
+    );
+    expect(expHtml).toContain('<sup class="math-sup">');
+    expect(expHtml).toContain('pK');
+    expect(expHtml).not.toContain('<sup class="math-sup"><span class="math-text-lit"></span></sup>');
 
     // 5. Snake_case code identifiers remain untouched in MathInline
     const codeHtml = renderToStaticMarkup(

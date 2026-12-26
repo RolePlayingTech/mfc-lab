@@ -714,11 +714,12 @@ describe('Phase 2 Scientific & Numerical Audit Regressions (A1–A10)', () => {
       'incomplete 4e'
     );
 
-    // Exact single-chamber acetate HCO3- net EMF slope: +(9/8 - 1) * 59.16 mV/pH ≈ +7.395 mV/pH in pH 6.5–8.5
-    const th65 = computeHalfCellThermodynamics({
+    // Exact single-chamber acetate HCO3- asymptotic net EMF slope near bicarbonate peak (pH 8.34, where α1 ≈ 0.980 -> +(9/8 - 1)*59.16 ≈ +7.395 mV/pH)
+    // and speciated transition across pH 6.5 -> 8.5 (#27 Harned & Davis 1943 carbonate speciation)
+    const th82 = computeHalfCellThermodynamics({
       temperatureK: 298.15,
-      anolytePh: 6.5,
-      catholytePh: 6.5,
+      anolytePh: 8.2,
+      catholytePh: 8.2,
       codKgPerM3: 1.0,
       pO2Pa: 21228,
       substrateType: 'acetate',
@@ -731,8 +732,21 @@ describe('Phase 2 Scientific & Numerical Audit Regressions (A1–A10)', () => {
       pO2Pa: 21228,
       substrateType: 'acetate',
     });
-    const slopeMvPerPh = ((th85.thermodynamicEmfV - th65.thermodynamicEmfV) / 2.0) * 1000;
-    expect(slopeMvPerPh).toBeCloseTo(7.395, 2);
+    const bicarbPeakSlopeMvPerPh = ((th85.thermodynamicEmfV - th82.thermodynamicEmfV) / 0.3) * 1000;
+    expect(bicarbPeakSlopeMvPerPh).toBeCloseTo(7.395, 1);
+
+    const th65 = computeHalfCellThermodynamics({
+      temperatureK: 298.15,
+      anolytePh: 6.5,
+      catholytePh: 6.5,
+      codKgPerM3: 1.0,
+      pO2Pa: 21228,
+      substrateType: 'acetate',
+    });
+    const transitionSlopeMvPerPh = ((th85.thermodynamicEmfV - th65.thermodynamicEmfV) / 2.0) * 1000;
+    // Lower than pure 7.395 mV/pH because ~41.5% of DIC is CO2(aq) at pH 6.5 (pK_a1 = 6.351)
+    expect(transitionSlopeMvPerPh).toBeGreaterThan(5.5);
+    expect(transitionSlopeMvPerPh).toBeLessThan(6.1);
   });
 });
 

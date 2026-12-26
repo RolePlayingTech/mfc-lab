@@ -93,8 +93,12 @@ export interface SubstrateThermodynamicsEntry {
   readonly eRefPh7She25CV: number;
   /** Stoichiometric electrons transferred per mole substrate oxidized n [mol e-/mol] */
   readonly electronsPerMol: number;
-  /** Stoichiometric proton-to-electron ratio H+/e- = m/n [-] */
+  /** Stoichiometric proton-to-electron ratio H+/e- = m/n for the bicarbonate reference reaction [-] */
   readonly protonsPerElectron: number;
+  /** Moles of dissolved inorganic carbon (DIC) produced per mole substrate oxidized ν_DIC [mol C/mol] */
+  readonly dicStoichiometry: number;
+  /** Weak-acid pK_a(25 °C) of the electron donor (null for neutral non-electrolytes like glucose) */
+  readonly substratePka25C: number | null;
   /** Precomputed ln(Q_ref) anchoring E_an,eq(25 °C, pH 7.0, 1 kg COD/m³) === eRefPh7She25CV */
   readonly lnQRef: number;
   readonly status: 'literature_range' | 'illustrative';
@@ -106,6 +110,77 @@ const NERNST_SLOPE_25C_V_PER_PH =
   (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * PHYSICAL_CONSTANTS.STANDARD_TEMP_K) /
   PHYSICAL_CONSTANTS.FARADAY;
 
+/**
+ * First thermodynamic dissociation constant pK_a1(T) of aqueous carbonic acid
+ * (CO₂(aq)/H₂CO₃* ⇌ H⁺ + HCO₃⁻, zero ionic strength), valid 0–50 °C (smooth across 0–70 °C).
+ * Source: Harned & Davis, J. Am. Chem. Soc. 1943, 65(10):2030–2037 (10.1021/ja01250a059).
+ * At 298.15 K (25 °C): pK_a1 = 6.3511.
+ */
+export function carbonatePka1(temperatureK: number = PHYSICAL_CONSTANTS.STANDARD_TEMP_K): number {
+  const T = Math.max(273.15, temperatureK);
+  return 3404.71 / T + 0.032786 * T - 14.8435;
+}
+
+/**
+ * Second thermodynamic dissociation constant pK_a2(T) of aqueous carbonic acid
+ * (HCO₃⁻ ⇌ H⁺ + CO₃²⁻, zero ionic strength), valid 0–50 °C (smooth across 0–70 °C).
+ * Source: Harned & Scholes, J. Am. Chem. Soc. 1941, 63(6):1706–1709 (10.1021/ja01851a058).
+ * At 298.15 K (25 °C): pK_a2 = 10.3296.
+ */
+export function carbonatePka2(temperatureK: number = PHYSICAL_CONSTANTS.STANDARD_TEMP_K): number {
+  const T = Math.max(273.15, temperatureK);
+  return 2902.39 / T + 0.02379 * T - 6.498;
+}
+
+export interface CarbonateSpeciationFractions {
+  /** α₀ = [CO₂(aq) + H₂CO₃] / C_T */
+  readonly alpha0Co2Aq: number;
+  /** α₁ = [HCO₃⁻] / C_T */
+  readonly alpha1Hco3: number;
+  /** α₂ = [CO₃²⁻] / C_T */
+  readonly alpha2Co3: number;
+  readonly pKa1: number;
+  readonly pKa2: number;
+}
+
+/**
+ * Exact aqueous dissolved-inorganic-carbon (DIC) ionization fractions α₀, α₁, α₂
+ * summing identically to 1.0 across all pH values (zero ionic strength, Harned & Davis 1943 /
+ * Harned & Scholes 1941).
+ */
+export function carbonateSpeciationFractions(
+  ph: number,
+  temperatureK: number = PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+): CarbonateSpeciationFractions {
+  const pKa1 = carbonatePka1(temperatureK);
+  const pKa2 = carbonatePka2(temperatureK);
+  const ratio0To1 = Math.pow(10, pKa1 - ph);
+  const ratio2To1 = Math.pow(10, ph - pKa2);
+  const denom = 1 + ratio0To1 + ratio2To1;
+  const alpha1Hco3 = 1 / denom;
+  return {
+    alpha0Co2Aq: ratio0To1 * alpha1Hco3,
+    alpha1Hco3,
+    alpha2Co3: ratio2To1 * alpha1Hco3,
+    pKa1,
+    pKa2,
+  };
+}
+
+/**
+ * Conjugate-base ionization fraction α_sub⁻ = [A⁻] / ([HA] + [A⁻]) for weak-acid substrates
+ * (acetate pK_a = 4.756, Harned & Ehlers 1933; lactate pK_a = 3.86; neutral glucose → 1).
+ */
+export function substrateConjugateBaseFraction(ph: number, pka: number | null): number {
+  if (pka === null) return 1;
+  return 1 / (1 + Math.pow(10, pka - ph));
+}
+
+const REF_ALPHA1_PH7_25C = carbonateSpeciationFractions(
+  7.0,
+  PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+).alpha1Hco3;
+
 function makeSubstrateThermo(params: {
   id: SubstrateType;
   reaction: string;
@@ -114,6 +189,8 @@ function makeSubstrateThermo(params: {
   eRefPh7She25CV: number;
   electronsPerMol: number;
   protonsPerElectron: number;
+  dicStoichiometry: number;
+  substratePka25C: number | null;
   status: 'literature_range' | 'illustrative';
   source: string;
   note: string;
@@ -131,15 +208,20 @@ function makeSubstrateThermo(params: {
 
 /**
  * Single canonical substrate half-cell thermodynamics table consumed by BOTH L1 and L2.
- * Eliminates duplicate L1/L2 Nernst constants and acetate-only hardcoding (SCI-04).
+ * Eliminates duplicate L1/L2 Nernst constants and acetate-only hardcoding (SCI-04) and models
+ * smooth aqueous carbonate (CO₂(aq)/HCO₃⁻/CO₃²⁻; Harned & Davis 1943, Harned & Scholes 1941)
+ * plus weak-acid substrate speciation (acetate pK_a = 4.756, Harned & Ehlers 1933; lactate
+ * pK_a = 3.86) across the full pH range (Issue #27):
  *
- * Carbonate speciation & validity-domain caveat:
- * - Anodic reactions are written to aqueous bicarbonate (HCO3-) with pH-stoichiometry
- *   9/8 H+/e- (acetate/wastewater), 14/12 H+/e- (lactate), and 30/24 H+/e- (direct glucose).
- * - Against 4e- ORR (1.0 H+/e-), single-chamber uniform pH yields exact net EMF slopes of
- *   +7.4 mV/pH (acetate/wastewater), +9.9 mV/pH (lactate), and +14.8 mV/pH (direct glucose)
- *   within the bicarbonate speciation validity domain pH ~6.5–9.0 (pKa1 = 6.35; below pH 6.35
- *   CO2(aq)/H2CO3* dominates with ~1.0 H+/e- -> ~0 mV/pH net slope).
+ * - At fixed total dissolved inorganic carbon C_T (anchored so [HCO₃⁻](pH 7.0, 25 °C) = 5 mM)
+ *   and total substrate COD S, substituting [HCO₃⁻] = α₁(pH, T)·C_T and [Sub⁻] = α_sub⁻(pH)·C_sub
+ *   adds exact equilibrium speciation shift:
+ *     ΔE_spec = (RT / nF) · [ν_DIC · ln(α₁(pH, T) / α₁(7, 298.15)) − ln(α_sub⁻(pH) / α_sub⁻(7))]
+ * - At 25 °C, pH 7.0, 1 g COD/L, ΔE_spec === 0 identically, preserving the Logan et al. (2006)
+ *   reference potentials (−0.296 V acetate, −0.335 V lactate, −0.428 V glucose) to machine precision.
+ * - Across pH ~7–9 (HCO₃⁻ dominated), single-chamber EMF slope approaches +7.4 / +9.9 / +14.8 mV/pH;
+ *   below pK_a1(T) ≈ 6.35 (CO₂(aq) dominated) it transitions smoothly through −7.4 mV/pH (pH ~5.5
+ *   acetate) to 0 mV/pH below pK_a,sub (1.0 H⁺/e⁻ neutral-acid → CO₂(aq)).
  * - At S = 0 or abiotic open circuit, NERNST_SUBSTRATE_FLOOR_KG_PER_M3 (1e-6 kg/m³) prevents
  *   ln(0) = -Infinity, yielding the ideal thermodynamic floor EMF (~1.06–1.10 V), NOT a measured abiotic OCV.
  */
@@ -148,53 +230,62 @@ export const SUBSTRATE_THERMODYNAMICS: Readonly<
 > = {
   acetate: makeSubstrateThermo({
     id: 'acetate',
-    reaction: '2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O',
+    reaction: '2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O (with CO2(aq)/HCO3-/CO3^2- & CH3COOH speciation)',
     e0She25CV: PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V,
     dE0DtVPerK: PHYSICAL_CONSTANTS.D_E0_ACETATE_DT_V_PER_K,
     eRefPh7She25CV: -0.296,
     electronsPerMol: 8,
     protonsPerElectron: 9 / 8,
+    dicStoichiometry: 2,
+    substratePka25C: 4.756,
     status: 'literature_range',
-    source: 'Logan et al., ES&T 2006, 40(17):5181-5192 (10.1021/es0605016); NIST S°',
-    note: 'Complete acetate mineralization benchmark at 25 °C, pH 7.0, 1 g COD/L, 5 mM HCO3-.',
+    source:
+      'Logan et al., ES&T 2006 (10.1021/es0605016); Harned & Davis, JACS 1943 (10.1021/ja01250a059); Harned & Ehlers, JACS 1933 (10.1021/ja01329a027)',
+    note: 'Complete acetate mineralization benchmark at 25 °C, pH 7.0, 1 g COD/L, 5 mM HCO3- with exact aqueous carbonate and acetic-acid speciation.',
   }),
   lactate: makeSubstrateThermo({
     id: 'lactate',
-    reaction: '3 HCO3- + 14 H+ + 12 e- <-> CH3CHOHCOO- + 6 H2O',
+    reaction: '3 HCO3- + 14 H+ + 12 e- <-> CH3CHOHCOO- + 6 H2O (with CO2(aq)/HCO3-/CO3^2- & lactic-acid speciation)',
     e0She25CV: 0.156,
     dE0DtVPerK: -4.5e-4,
     eRefPh7She25CV: -0.335,
     electronsPerMol: 12,
     protonsPerElectron: 14 / 12,
+    dicStoichiometry: 3,
+    substratePka25C: 3.86,
     status: 'literature_range',
     source:
-      'Thauer et al., Bacteriol Rev 1977, 41(1):100-180 (10.1128/br.41.1.100-180.1977); Rittmann & McCarty',
-    note: 'Complete 12 e- lactate mineralization to bicarbonate. Note: anaerobic Shewanella oneidensis typically performs incomplete 4 e- lactate -> acetate oxidation.',
+      'Thauer et al., Bacteriol Rev 1977 (10.1128/br.41.1.100-180.1977); Harned & Davis, JACS 1943 (10.1021/ja01250a059)',
+    note: 'Complete 12 e- lactate mineralization with exact aqueous carbonate and lactic-acid speciation. Note: anaerobic Shewanella oneidensis typically performs incomplete 4 e- lactate -> acetate oxidation (#27).',
   }),
   glucose: makeSubstrateThermo({
     id: 'glucose',
-    reaction: '6 HCO3- + 30 H+ + 24 e- <-> C6H12O6 + 12 H2O',
+    reaction: '6 HCO3- + 30 H+ + 24 e- <-> C6H12O6 + 12 H2O (with CO2(aq)/HCO3-/CO3^2- speciation)',
     e0She25CV: 0.105,
     dE0DtVPerK: -5.4e-4,
     eRefPh7She25CV: -0.428,
     electronsPerMol: 24,
     protonsPerElectron: 30 / 24,
+    dicStoichiometry: 6,
+    substratePka25C: null,
     status: 'literature_range',
     source:
-      'Thauer et al., Bacteriol Rev 1977 (10.1128/br.41.1.100-180.1977); Logan et al., ES&T 2006 (10.1021/es0605016)',
-    note: 'Ideal thermodynamic 24 e- complete glucose mineralization. Real fermentative MFC anodes typically realize effective potentials near -0.30 V vs SHE due to upstream fermentation / NADH losses.',
+      'Thauer et al., Bacteriol Rev 1977 (10.1128/br.41.1.100-180.1977); Logan et al., ES&T 2006 (10.1021/es0605016); Harned & Davis, JACS 1943',
+    note: 'Ideal thermodynamic 24 e- complete glucose mineralization with exact aqueous carbonate speciation. Real fermentative MFC anodes route glucose through the acetate couple unless directGlucoseOxidation is documented.',
   }),
   wastewater: makeSubstrateThermo({
     id: 'wastewater',
-    reaction: '2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O (acetate-equivalent COD proxy)',
+    reaction: '2 HCO3- + 9 H+ + 8 e- <-> CH3COO- + 4 H2O (acetate-equivalent COD proxy with carbonate speciation)',
     e0She25CV: PHYSICAL_CONSTANTS.E0_ACETATE_SHE_25C_V,
     dE0DtVPerK: PHYSICAL_CONSTANTS.D_E0_ACETATE_DT_V_PER_K,
     eRefPh7She25CV: -0.296,
     electronsPerMol: 8,
     protonsPerElectron: 9 / 8,
+    dicStoichiometry: 2,
+    substratePka25C: 4.756,
     status: 'illustrative',
-    source: 'Logan et al., ES&T 2006 (acetate-equivalent municipal wastewater COD thermodynamic proxy)',
-    note: 'Explicit illustrative acetate-equivalent thermodynamic proxy for complex mixed-organic municipal wastewater.',
+    source: 'Logan et al., ES&T 2006; Harned & Davis, JACS 1943 (acetate-equivalent municipal wastewater COD thermodynamic proxy)',
+    note: 'Explicit illustrative acetate-equivalent thermodynamic proxy for complex mixed-organic municipal wastewater with exact aqueous carbonate speciation.',
   }),
 } as const;
 
@@ -205,8 +296,30 @@ export function getSubstrateThermodynamics(
 }
 
 /**
+ * Exact instantaneous local proton-to-electron stoichiometry −(1/s_N)·(∂E_an,eq/∂pH)
+ * accounting for aqueous carbonate (CO₂(aq)/HCO₃⁻/CO₃²⁻) and weak-acid substrate speciation:
+ *   (m/n)_eff(pH, T) = m/n − (ν_DIC / n)·(α₀ − α₂) + (1 / n)·(1 − α_sub⁻)
+ */
+export function effectiveAnodeProtonsPerElectron(
+  substrateType: SubstrateType,
+  anolytePh: number,
+  temperatureK: number = PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+): number {
+  const th = getSubstrateThermodynamics(substrateType);
+  const { alpha0Co2Aq, alpha2Co3 } = carbonateSpeciationFractions(anolytePh, temperatureK);
+  const alphaSub = substrateConjugateBaseFraction(anolytePh, th.substratePka25C);
+  return (
+    th.protonsPerElectron -
+    (th.dicStoichiometry / th.electronsPerMol) * (alpha0Co2Aq - alpha2Co3) +
+    (1 - alphaSub) / th.electronsPerMol
+  );
+}
+
+/**
  * Shared canonical anodic half-cell Nernst equilibrium potential E_an,eq [V vs SHE]
- * consumed by BOTH L1 (`computeHalfCellThermodynamics`) and L2 (`solveL2PorousAnodeOperatingPoint`).
+ * consumed identically by L1 (`computeHalfCellThermodynamics`, `evaluateCircuit`) and
+ * L2 (`solveL2PorousAnodeOperatingPoint`). Includes exact aqueous carbonate
+ * (CO₂(aq) ⇌ HCO₃⁻ ⇌ CO₃²⁻) and conjugate-acid substrate speciation (#27).
  */
 export function anodeEquilibriumPotentialSheV(
   substrateType: SubstrateType,
@@ -218,14 +331,24 @@ export function anodeEquilibriumPotentialSheV(
   const dT = temperatureK - PHYSICAL_CONSTANTS.STANDARD_TEMP_K;
   const nernstSlopeVPerPh =
     (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) / PHYSICAL_CONSTANTS.FARADAY;
+  const rtOverNF =
+    (PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) /
+    (th.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY);
   const e0An = th.e0She25CV + th.dE0DtVPerK * dT;
   const sEff = Math.max(PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_FLOOR_KG_PER_M3, codKgPerM3);
+  const { alpha1Hco3 } = carbonateSpeciationFractions(anolytePh, temperatureK);
+  const alphaSub = substrateConjugateBaseFraction(anolytePh, th.substratePka25C);
+  const refAlphaSub = substrateConjugateBaseFraction(7.0, th.substratePka25C);
+  const speciationTermV =
+    rtOverNF *
+    (th.dicStoichiometry * Math.log(alpha1Hco3 / REF_ALPHA1_PH7_25C) -
+      Math.log(alphaSub / refAlphaSub));
   return (
     e0An -
     th.protonsPerElectron * nernstSlopeVPerPh * anolytePh -
-    ((PHYSICAL_CONSTANTS.GAS_CONSTANT * temperatureK) /
-      (th.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY)) *
-      (th.lnQRef + Math.log(sEff / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3))
+    rtOverNF *
+      (th.lnQRef + Math.log(sEff / PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3)) +
+    speciationTermV
   );
 }
 

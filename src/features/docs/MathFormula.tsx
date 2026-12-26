@@ -650,6 +650,17 @@ class MathParser {
       return inner;
     }
 
+    // Parenthesized script group: e.g. 10^(pK_a1(T) − pH)
+    if (t.kind === 'open' && t.value === '(') {
+      this.pos++;
+      const inner = this.parseExpression([')']);
+      if (this.peekNonSpace()?.kind === 'close' && this.peekNonSpace()?.value === ')') {
+        this.skipSpaces();
+        this.pos++;
+      }
+      return inner;
+    }
+
     // Compact multi-segment subscript/superscript token: e.g. `eff,gdl`, `an,eq`, `lim,O2`, `Ag/AgCl`, `2.5`, `1,far`, `0,eff`, `a,σ`
     let raw = '';
     while (this.pos < this.tokens.length) {

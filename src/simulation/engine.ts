@@ -2026,11 +2026,13 @@ function buildPrecomputedL1Context(config: SimulationConfig): PrecomputedL1Conte
   const anodeNernstRtOverNf =
     (PHYSICAL_CONSTANTS.GAS_CONSTANT * config.temperatureK) /
     (subThermo.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY);
-  const anodeEqAtRefSheV =
-    subThermo.e0She25CV +
-    subThermo.dE0DtVPerK * dT -
-    subThermo.protonsPerElectron * nernstSlopeVPerPh * anolytePh -
-    anodeNernstRtOverNf * subThermo.lnQRef;
+  // Route strictly through single canonical resolver (includes carbonate + weak-acid speciation, #27)
+  const anodeEqAtRefSheV = anodeEquilibriumPotentialSheV(
+    electrodeCouple.couple,
+    config.temperatureK,
+    anolytePh,
+    PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3
+  );
 
   return {
     rawOhmicBreakdown,

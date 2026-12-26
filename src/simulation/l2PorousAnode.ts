@@ -26,6 +26,7 @@ import {
 } from '../data/catalogs/materials.ts';
 import type { ValueProvenanceStatus } from '../data/catalogs/provenance.ts';
 import {
+  anodeEquilibriumPotentialSheV,
   GasLiquidTransport,
   getSubstrateThermodynamics,
   Kinetics,
@@ -583,14 +584,13 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
   const subThermo = getSubstrateThermodynamics(input.substrateType);
   const rtOverNF =
     (PHYSICAL_CONSTANTS.GAS_CONSTANT * T) / (subThermo.electronsPerMol * PHYSICAL_CONSTANTS.FARADAY);
-  const nernstSlopeVPerPh =
-    (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * T) / PHYSICAL_CONSTANTS.FARADAY;
-  const e0AnT =
-    subThermo.e0She25CV + subThermo.dE0DtVPerK * (T - PHYSICAL_CONSTANTS.STANDARD_TEMP_K);
-  const eAnEqConst =
-    e0AnT -
-    subThermo.protonsPerElectron * nernstSlopeVPerPh * input.anolytePh -
-    rtOverNF * subThermo.lnQRef;
+  // Route strictly through single canonical resolver (includes carbonate + weak-acid speciation, #27)
+  const eAnEqConst = anodeEquilibriumPotentialSheV(
+    input.substrateType,
+    T,
+    input.anolytePh,
+    PHYSICAL_CONSTANTS.NERNST_SUBSTRATE_REF_COD_KG_PER_M3
+  );
 
   const anodeArea = Math.max(1e-6, input.anodeAreaM2);
   const cathodeArea = Math.max(1e-6, input.cathodeAreaM2);

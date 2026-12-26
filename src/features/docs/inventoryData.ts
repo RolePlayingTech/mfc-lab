@@ -323,13 +323,13 @@ const PHYSICAL_CONSTANT_META: Readonly<Record<keyof typeof PHYSICAL_CONSTANTS, C
     namePl: 'Standardowy potencjał półogniwa octan/wodorowęglan (pH 0)',
     meaningEn: 'Standard reduction potential for 2HCO₃⁻ + 9H⁺ + 8e⁻ ↔ CH₃COO⁻ + 4H₂O at 25 °C.',
     meaningPl: 'Standardowy potencjał redukcyjny dla 2HCO₃⁻ + 9H⁺ + 8e⁻ ↔ CH₃COO⁻ + 4H₂O w 25 °C.',
-    basisEn: 'Aqueous bicarbonate speciation, 298.15 K',
-    basisPl: 'Specjacja wodorowęglanowa w wodzie, 298,15 K',
+    basisEn: 'Aqueous bicarbonate reference (298.15 K), coupled with CO₂(aq)/HCO₃⁻/CO₃²⁻ & CH₃COOH speciation',
+    basisPl: 'Wodny wzorzec wodorowęglanowy (298,15 K), sprzężony ze specjacją CO₂(aq)/HCO₃⁻/CO₃²⁻ i CH₃COOH',
     provenance: 'measured',
     verification: 'source_verified',
-    citations: ['logan2006', 'thauer1977'],
-    limitsEn: 'Valid for bicarbonate dominance (pH ~6.5–9.0); CO₂(aq) dominates below pKa1 = 6.35 (#27).',
-    limitsPl: 'Ważne przy dominacji HCO₃⁻ (pH ~6,5–9,0); poniżej pKa1 = 6,35 dominuje CO₂(aq) (#27).',
+    citations: ['logan2006', 'thauer1977', 'harned_davis1943', 'harned_ehlers1933'],
+    limitsEn: 'Zero-ionic-strength speciation (fixed total DIC C_T; Debye–Hückel activity & CO₂(g) stripping unmodeled).',
+    limitsPl: 'Specjacja w zerowej sile jonowej (stałe całkowite DIC C_T; bez współczynników aktywności i odgazowania CO₂(g)).',
   },
   D_E0_ACETATE_DT_V_PER_K: {
     id: 'const-de0-acetate-dt',
@@ -569,41 +569,44 @@ export const DOC_THERMO_ENTRIES: readonly DocQuantityEntry[] = Object.values(
   canonicalUnit: 'V vs SHE',
   displayUnits: 'mV vs SHE / mV vs Ag/AgCl',
   physicalBasis: {
-    en: `n = ${th.electronsPerMol} e⁻/mol, H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4)}, bicarbonate speciation (pH 6.5–9.0)`,
-    pl: `n = ${th.electronsPerMol} e⁻/mol, H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4).replace('.', ',')}, specjacja HCO₃⁻ (pH 6,5–9,0)`,
+    en: `n = ${th.electronsPerMol} e⁻/mol, ν_DIC = ${th.dicStoichiometry}, ref H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4)} with CO₂(aq)/HCO₃⁻/CO₃²⁻${th.substratePka25C !== null ? ` & donor pK_a = ${th.substratePka25C}` : ''} speciation`,
+    pl: `n = ${th.electronsPerMol} e⁻/mol, ν_DIC = ${th.dicStoichiometry}, ref. H⁺/e⁻ = ${th.protonsPerElectron.toFixed(4).replace('.', ',')} ze specjacją CO₂(aq)/HCO₃⁻/CO₃²⁻${th.substratePka25C !== null ? ` i donora pK_a = ${String(th.substratePka25C).replace('.', ',')}` : ''}`,
   },
   nominalOrFormula: {
     en: `E°(25 °C) = ${fmtEn(th.e0She25CV)} V, dE°/dT = ${fmtEn(th.dE0DtVPerK)} V/K, E_ref(pH 7, 1 g/L) = ${fmtEn(th.eRefPh7She25CV)} V vs SHE`,
     pl: `E°(25 °C) = ${fmtPl(th.e0She25CV)} V, dE°/dT = ${fmtPl(th.dE0DtVPerK)} V/K, E_ref(pH 7, 1 g/L) = ${fmtPl(th.eRefPh7She25CV)} V vs SHE`,
   },
   rangeOrDomain: {
-    en: 'Bicarbonate validity domain pH ~6.5–9.0; S_floor = 10⁻⁶ kg/m³',
-    pl: 'Dziedzina ważności specjacji wodorowęglanowej pH ~6,5–9,0; S_floor = 10⁻⁶ kg/m³',
+    en: 'Continuous carbonate & conjugate-acid speciation across pH 2–12 (pK_a1(25 °C) = 6.351, pK_a2(25 °C) = 10.330); S_floor = 10⁻⁶ kg/m³',
+    pl: 'Ciągła specjacja węglanowa i kwasowo-zasadowa w pH 2–12 (pK_a1(25 °C) = 6,351; pK_a2(25 °C) = 10,330); S_floor = 10⁻⁶ kg/m³',
   },
   effectiveVsNominal: {
     en:
       th.id === 'glucose'
         ? 'Unless microbe.directGlucoseOxidation === true, resolveAnodeElectrodeCouple routes glucose feed to the acetate couple and emits glucose_fermentation_mediated_couple.'
-        : 'Used directly by both L1 and L2 via shared anodeEquilibriumPotentialSheV.',
+        : 'Used directly by both L1 and L2 via shared single resolver anodeEquilibriumPotentialSheV.',
     pl:
       th.id === 'glucose'
         ? 'Jeśli microbe.directGlucoseOxidation !== true, resolveAnodeElectrodeCouple kieruje zasilanie glukozą na parę octanową i emituje ostrzeżenie glucose_fermentation_mediated_couple.'
-        : 'Używane bezpośrednio przez L1 i L2 przez wspólną funkcję anodeEquilibriumPotentialSheV.',
+        : 'Używane bezpośrednio przez L1 i L2 przez jeden kanoniczny resolver anodeEquilibriumPotentialSheV.',
   },
   applicability: { topologies: ALL_TOPOS, fidelities: L1_L2, modes: ALL_MODES },
   provenance: th.status === 'literature_range' ? 'literature_range' : 'assumed_illustrative',
   verification: 'source_verified',
   uncertaintyOrSensitivity: {
-    en: `Single-chamber uniform pH shifts E_rev by +${(((th.protonsPerElectron - 1) * 59.16)).toFixed(1)} mV/pH at 25 °C.`,
-    pl: `Jednorodna zmiana pH w reaktorze jednokomorowym przesuwa E_rev o +${(((th.protonsPerElectron - 1) * 59.16)).toFixed(1).replace('.', ',')} mV/pH w 25 °C.`,
+    en: `Single-chamber uniform pH shifts E_rev by up to +${(((th.protonsPerElectron - 1) * 59.16)).toFixed(1)} mV/pH in the bicarbonate regime (pH ~7.5–9), transitioning smoothly across pK_a1 ≈ 6.35 toward 0 mV/pH under neutral-acid → CO₂(aq).`,
+    pl: `Jednorodna zmiana pH w reaktorze jednokomorowym przesuwa E_rev do +${(((th.protonsPerElectron - 1) * 59.16)).toFixed(1).replace('.', ',')} mV/pH w domenie HCO₃⁻ (pH ~7,5–9), przechodząc płynnie przez pK_a1 ≈ 6,35 do 0 mV/pH dla kwasu obojętnego → CO₂(aq).`,
   },
   dependencies: ['eq-nernst', 'param-ph', 'param-temperature-k', 'param-substrate-type'],
   limitations: {
-    en: 'Ignores CO₂(aq)/H₂CO₃* speciation below pH 6.35; incomplete 4e⁻ lactate oxidation unmodeled (#27).',
-    pl: 'Pomija specjację CO₂(aq)/H₂CO₃* poniżej pH 6,35; niepełne utlenianie mleczanu 4e⁻ jest niemodelowane (#27).',
+    en: 'Zero-ionic-strength fixed-DIC speciation (Debye–Hückel activity & CO₂ degassing unmodeled); incomplete 4e⁻ lactate oxidation by Shewanella remains unmodeled (#27).',
+    pl: 'Specjacja przy zerowej sile jonowej i stałym DIC (bez korekty Debye’a–Hückla i odgazowania CO₂); niepełne utlenianie mleczanu 4e⁻ u Shewanella pozostaje niemodelowane (#27).',
   },
   sourceLocator: { file: 'src/simulation/constants.ts', symbol: `SUBSTRATE_THERMODYNAMICS.${th.id}` },
-  citationIds: th.id === 'acetate' || th.id === 'wastewater' ? ['logan2006'] : ['thauer1977', 'logan2006'],
+  citationIds:
+    th.id === 'acetate' || th.id === 'wastewater'
+      ? ['logan2006', 'harned_davis1943', 'harned_scholes1941', 'harned_ehlers1933']
+      : ['thauer1977', 'logan2006', 'harned_davis1943', 'harned_scholes1941'],
   relatedDefectIssues: [27],
 }));
 
@@ -1032,19 +1035,19 @@ export const DOC_CORE_INVENTORY_ENTRIES: readonly DocQuantityEntry[] = [
     meaning: { en: 'Imposed bulk anolyte pH and (in Dual-Chamber H-Cell only) independent catholyte pH.', pl: 'Zadane pH anolitu oraz (wyłącznie w dwukomorowym H-Cell) niezależne pH katolitu.' },
     canonicalUnit: '1 (pH)',
     displayUnits: 'pH (4.0–10.0)',
-    physicalBasis: { en: 'Imposed bulk solution pH (dynamic acid–base speciation unmodeled)', pl: 'Zadane pH roztworu (dynamiczna specjacja kwasowo-zasadowa niemodelowana)' },
+    physicalBasis: { en: 'Imposed bulk solution pH coupled to equilibrium carbonate/donor Nernst speciation (dynamic pH drift unmodeled)', pl: 'Zadane pH roztworu sprzężone z równowagową specjacją węglanową i donora w Nernście (dynamiczny dryf pH niemodelowany)' },
     nominalOrFormula: { en: 'Default: pH_a = 7.0, pH_c = 7.0', pl: 'Domyślnie: pH_a = 7,0, pH_c = 7,0' },
-    rangeOrDomain: { en: 'validateConfig: pH, catholytePh ∈ [2, 12]; UI slider: 5.0–9.0 (bicarbonate validity domain 6.5–9.0)', pl: 'validateConfig: pH, catholytePh ∈ [2; 12]; suwak UI: 5,0–9,0 (dziedzina HCO₃⁻: 6,5–9,0)' },
+    rangeOrDomain: { en: 'validateConfig: pH, catholytePh ∈ [2, 12]; UI slider: 5.0–9.0 (continuous CO₂(aq)/HCO₃⁻/CO₃²⁻ speciation across full domain)', pl: 'validateConfig: pH, catholytePh ∈ [2; 12]; suwak UI: 5,0–9,0 (ciągła specjacja CO₂(aq)/HCO₃⁻/CO₃²⁻ w całej dziedzinie)' },
     effectiveVsNominal: { en: 'In Air-Cathode MFC, resolveEffectiveChamberPh strictly enforces pH_c = pH_a regardless of stored catholytePh.', pl: 'W MFC z katodą powietrzną resolveEffectiveChamberPh ściśle wymusza pH_c = pH_a niezależnie od zapisanego catholytePh.' },
     applicability: { topologies: ALL_TOPOS, fidelities: L1_L2, modes: ALL_MODES },
     provenance: 'assumed_illustrative',
     verification: 'source_verified',
-    uncertaintyOrSensitivity: { en: 'Single-chamber uniform pH yields +7.4/+9.9/+14.8 mV/pH Nernst EMF shift plus biological window modulation.', pl: 'Jednorodne pH w komorze daje przesunięcie Nernsta +7,4/+9,9/+14,8 mV/pH oraz modulację okna biologicznego.' },
+    uncertaintyOrSensitivity: { en: 'Single-chamber uniform pH couples exact carbonate/donor Nernst speciation (pK_a1(T) ≈ 6.351) with biological window modulation f_bio(pH).', pl: 'Jednorodne pH w komorze sprzęga dokładną specjację węglanową i donora (pK_a1(T) ≈ 6,351) z modulacją okna biologicznego f_bio(pH).' },
     dependencies: ['eq-nernst'],
-    limitations: { en: 'Local biofilm acidification, cathode OH⁻ accumulation, bulk pH drift, and CO₂(aq) below pH 6.35 are not modeled (#26, #27).', pl: 'Lokalne zakwaszenie biofilmu, alkalizacja katody, dryf pH i specjacja CO₂(aq) poniżej pH 6,35 są niemodelowane (#26, #27).' },
+    limitations: { en: 'Local biofilm acidification, cathode OH⁻ accumulation, and dynamic bulk pH drift d(pH)/dt remain unmodeled (#26).', pl: 'Lokalne zakwaszenie biofilmu, alkalizacja katody i dynamiczny dryf pH roztworu d(pH)/dt pozostają niemodelowane (#26).' },
     sourceLocator: { file: 'src/simulation/engine.ts', symbol: 'resolveEffectiveChamberPh' },
-    citationIds: ['logan2006'],
-    relatedDefectIssues: [26, 27],
+    citationIds: ['logan2006', 'harned_davis1943'],
+    relatedDefectIssues: [26],
   },
   {
     id: 'param-substrate-type',

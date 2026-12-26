@@ -351,8 +351,8 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
         pl: 'Idealnie wymieszany anolit (0D): brak gradientów przestrzennych substratu, O₂ i potencjału w głąb anody (grubość anody L_a zmienia tu tylko geometrię V_liq i d_ac — dla pól 1D przełącz na L2).',
       },
       {
-        en: 'Band 1 uses a declared developed-biofilm reference (~65 µm, 100% acclimation), NOT a computed steady state; bicarbonate Nernst speciation assumes pH 6.5–9.0 and 4e⁻ ORR on all cathodes (#27).',
-        pl: 'Pasmo 1 używa zadeklarowanego stanu referencyjnego biofilmu (~65 µm, aklimatyzacja 100%), a NIE obliczonego stanu ustalonego; specjacja HCO₃⁻ zakłada pH 6,5–9,0 i 4e⁻ ORR na każdej katodzie (#27).',
+        en: 'Band 1 uses a declared developed-biofilm reference (~65 µm, 100% acclimation), NOT a computed steady state; cathode always uses 4e⁻ ORR thermodynamics and Shewanella uses complete 12e⁻ lactate (#27; aqueous CO₂/HCO₃⁻/CO₃²⁻ speciation is modeled across pH 2–12).',
+        pl: 'Pasmo 1 używa zadeklarowanego stanu referencyjnego biofilmu (~65 µm, aklimatyzacja 100%), a NIE obliczonego stanu ustalonego; katoda zawsze używa termodynamiki 4e⁻ ORR, a Shewanella pełnego 12e⁻ mleczanu (#27; wodna specjacja CO₂/HCO₃⁻/CO₃²⁻ jest już modelowana w całym zakresie pH 2–12).',
       },
       {
         en: 'Static catalog GDL water saturation s_w omits hydrostatic weeping/flooding on bare 0-DL cloth (#44), and separator model omits neutral-pH cation competition / pH-splitting (#26).',
@@ -378,13 +378,14 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
           'p_sat(T) = 611.21 · exp[(18.678 − T_C/234.5) · (T_C / (257.14 + T_C))]   [Pa]   (Buck/Tetens)',
           'p_O2 = y_O2 · (P_atm − RH · p_sat(T))   [Pa]',
           'E°_an(T) = E°_an(298.15 K) + (dE°_an/dT) · (T − 298.15)',
-          'E_an,eq = E°_an(T) − (m/n)·(ln(10)·R·T/F)·pH_a − (R·T/(n·F))·[ln(Q_ref) + ln(max(S, S_floor)/S_ref)]',
+          'E_an,eq = E°_an(T) − (m/n)·(ln(10)·R·T/F)·pH_a − (R·T/(n·F))·[ln(Q_ref) + ln(max(S, S_floor)/S_ref)] + (R·T/(n·F))·[ν_DIC·ln(α_1(pH_a, T)/α_1,ref) − ln(α_sub(pH_a)/α_sub,ref)]',
+          'α_1(pH, T) = 1 / (1 + 10^(pK_a1(T) − pH) + 10^(pH − pK_a2(T)))   (Harned & Davis 1943; Harned & Scholes 1941)',
           'E_cat,eq = [E°_ORR(298.15 K) + (dE°_ORR/dT)·(T − 298.15)] − (ln(10)·R·T/F)·pH_c + (R·T/(4·F))·ln(max(p_O2/P_atm, 10⁻⁶))',
           'E_rev = max(0, E_cat,eq − E_an,eq),    E_Ag/AgCl(T) = 0.197 − 6.6×10⁻⁴·(T − 298.15)',
         ],
         assumptionsNote: {
-          en: 'Single-chamber Air-Cathode enforces pH_c = pH_a; fermentable glucose automatically uses the acetate/HCO₃⁻ couple unless the microbe supports direct glucose oxidation (Rhodoferax T118). Valid for HCO₃⁻ speciation in pH 6.5–9.0; 2e⁻ peroxide ORR and CO₂(aq) below pH 6.35 are not yet modeled (#27).',
-          pl: 'Jednokomorowe MFC z katodą powietrzną wymusza pH_c = pH_a; fermentowalna glukoza automatycznie korzysta z pary octan/HCO₃⁻ (chyba że wybrano Rhodoferax T118). Specjacja HCO₃⁻ obowiązuje w zakresie pH 6,5–9,0; ścieżka 2e⁻ H₂O₂ i specjacja CO₂(aq) poniżej pH 6,35 pozostają otwarte (#27).',
+          en: 'Single-chamber Air-Cathode enforces pH_c = pH_a; fermentable glucose automatically uses the acetate couple unless the microbe supports direct glucose oxidation (Rhodoferax T118). Continuous aqueous CO₂(aq)/HCO₃⁻/CO₃²⁻ and weak-acid donor speciation are modeled identically in L1 and L2 (zero ionic strength, fixed total DIC); 2e⁻ peroxide ORR and incomplete 4e⁻ Shewanella lactate remain open (#27).',
+          pl: 'Jednokomorowe MFC z katodą powietrzną wymusza pH_c = pH_a; fermentowalna glukoza automatycznie korzysta z pary octanowej (chyba że wybrano Rhodoferax T118). Ciągła wodna specjacja CO₂(aq)/HCO₃⁻/CO₃²⁻ i dysocjacja donora są modelowane identycznie w L1 i L2 (zerowa siła jonowa, stałe DIC); ścieżka 2e⁻ H₂O₂ i niepełny 4e⁻ mleczan u Shewanella pozostają otwarte (#27).',
         },
         paramOrigins: [
           {

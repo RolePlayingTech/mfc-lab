@@ -88,14 +88,14 @@ export const DOC_DEFECTS: readonly DocDefectRecord[] = [
     issueNumber: 27,
     resolutionState: 'open',
     title: {
-      en: 'Electrochemical chemistry simplifications: 2e⁻/H₂O₂ ORR, O₂ reaction order, 4e⁻ Shewanella lactate & CO₂(aq) speciation below pH 6.35',
-      pl: 'Uproszczenia elektrochemiczne: 2e⁻/H₂O₂ ORR, rząd reakcji O₂, 4e⁻ mleczan u Shewanella i specjacja CO₂(aq) poniżej pH 6,35',
+      en: 'Remaining electrochemical simplifications: 2e⁻/H₂O₂ ORR, O₂ reaction order & 4e⁻ Shewanella lactate (CO₂(aq)/HCO₃⁻ speciation implemented)',
+      pl: 'Pozostałe uproszczenia elektrochemiczne: 2e⁻/H₂O₂ ORR, rząd reakcji O₂ i 4e⁻ mleczan u Shewanella (specjacja CO₂(aq)/HCO₃⁻ wdrożona)',
     },
     severity: 'high',
     category: 'scientific_model',
     statusNote: {
-      en: 'Open scientific limitation: all cathodes use 4e⁻ ORR thermodynamics with O₂ order 0.5; Shewanella uses complete 12e⁻ lactate; bicarbonate Nernst ignores CO₂(aq) below pKa1 = 6.35.',
-      pl: 'Otwarte ograniczenie naukowe: wszystkie katody używają termodynamiki 4e⁻ ORR z rzędem O₂ = 0,5; Shewanella używa pełnego 12e⁻ mleczanu; równanie Nernsta pomija CO₂(aq) poniżej pKa1 = 6,35.',
+      en: 'Partially resolved: exact aqueous carbonate (CO₂(aq)/HCO₃⁻/CO₃²⁻, Harned & Davis 1943 / Harned & Scholes 1941) and weak-acid donor speciation are now modeled across L1 and L2. Remaining open scope: all cathodes still use 4e⁻ ORR thermodynamics (O₂ order 0.5) and Shewanella uses complete 12e⁻ lactate.',
+      pl: 'Częściowo rozwiązane: dokładna wodna specjacja węglanowa (CO₂(aq)/HCO₃⁻/CO₃²⁻, Harned i Davis 1943 / Harned i Scholes 1941) oraz dysocjacja donora są już modelowane w L1 i L2. Nadal otwarte: wszystkie katody używają termodynamiki 4e⁻ ORR (rząd O₂ = 0,5), a Shewanella pełnego 12e⁻ mleczanu.',
     },
     affectedAnchors: ['eq-nernst', 'eq-butler-volmer', 'thermo-lactate', 'thermo-glucose'],
     fileLocators: ['src/simulation/constants.ts', 'src/simulation/engine.ts'],

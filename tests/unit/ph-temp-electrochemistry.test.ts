@@ -10,9 +10,15 @@ import {
 } from '../../src/simulation/analytics.ts';
 import {
   agAgClPotentialVsSheV,
+  anodeEquilibriumPotentialSheV,
+  carbonatePka1,
+  carbonatePka2,
+  carbonateSpeciationFractions,
+  effectiveAnodeProtonsPerElectron,
   ELECTROCHEMISTRY_PROVENANCE,
   PHYSICAL_CONSTANTS,
   sheToAgAgClV,
+  substrateConjugateBaseFraction,
 } from '../../src/simulation/constants.ts';
 import {
   buildSnapshot,
@@ -273,7 +279,7 @@ describe('Issue #6 — Imposed pH Separation (Single-Chamber Air-Cathode vs Dual
 
     const nernst25 =
       (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15) / PHYSICAL_CONSTANTS.FARADAY;
-    // Cathode shifts exact -59.16 mV/pH; anode shifts exact -(9/8)*59.16 = -66.55 mV/pH
+    // Cathode shifts exact -59.16 mV/pH across all pH
     expect(pH7.cathodeEquilibriumPotentialSheV - pH6.cathodeEquilibriumPotentialSheV).toBeCloseTo(
       -nernst25,
       6
@@ -282,15 +288,32 @@ describe('Issue #6 — Imposed pH Separation (Single-Chamber Air-Cathode vs Dual
       -nernst25,
       6
     );
-    expect(pH7.anodeEquilibriumPotentialSheV - pH6.anodeEquilibriumPotentialSheV).toBeCloseTo(
-      -1.125 * nernst25,
-      6
+    // Anode matches single canonical resolver (with CO2(aq)/HCO3- speciation across pKa1 = 6.351)
+    expect(pH6.anodeEquilibriumPotentialSheV).toBeCloseTo(
+      anodeEquilibriumPotentialSheV('acetate', 298.15, 6.0, base25.initialCodKgPerM3),
+      12
     );
-    // Whole-cell EMF changes only by acetate 9/8 - 1 = +1/8 * 59.16 ≈ +7.39 mV/pH (NO fake -59 mV/pH penalty!)
-    expect(pH7.outputs.reversibleVoltageV - pH6.outputs.reversibleVoltageV).toBeCloseTo(
-      0.125 * nernst25,
-      6
+    expect(pH8.anodeEquilibriumPotentialSheV).toBeCloseTo(
+      anodeEquilibriumPotentialSheV('acetate', 298.15, 8.0, base25.initialCodKgPerM3),
+      12
     );
+    // Inside bicarbonate-dominated pH 7.5 -> 8.5, whole-cell EMF shifts mildly ~+7.1 mV/pH (NO fake -59 mV/pH penalty!)
+    const pH75 = buildSnapshot(
+      createDevelopedReferenceState({ ...base25, ph: 7.5, catholytePh: 7.5 }),
+      { ...base25, ph: 7.5, catholytePh: 7.5 },
+      'reference'
+    );
+    const pH85 = buildSnapshot(
+      createDevelopedReferenceState({ ...base25, ph: 8.5, catholytePh: 8.5 }),
+      { ...base25, ph: 8.5, catholytePh: 8.5 },
+      'reference'
+    );
+    const bicarbDeltaEmf = pH85.outputs.reversibleVoltageV - pH75.outputs.reversibleVoltageV;
+    expect(bicarbDeltaEmf).toBeGreaterThan(0.006);
+    expect(bicarbDeltaEmf).toBeLessThan(0.008);
+    // Below pK_a1 = 6.351 (pH 6.0), CO2(aq) speciation lowers E_an relative to naive bicarbonate extrapolation
+    const naiveBicarbEanPh6 = pH7.anodeEquilibriumPotentialSheV + 1.125 * nernst25;
+    expect(pH6.anodeEquilibriumPotentialSheV).toBeLessThan(naiveBicarbEanPh6 - 0.005);
 
     // Even if catholytePh differs on a single-chamber Air-Cathode config, physics enforces shared bulk pH
     const strayCatholyte = buildSnapshot(
@@ -303,6 +326,88 @@ describe('Issue #6 — Imposed pH Separation (Single-Chamber Air-Cathode vs Dual
       12
     );
     expect(strayCatholyte.outputs.voltageV).toBeCloseTo(pH7.outputs.voltageV, 12);
+  });
+
+  it('Issue #27 — models Harned & Davis (1943) / Harned & Scholes (1941) carbonate & weak-acid speciation identically in L1 and L2', () => {
+    // 1. Primary JACS pK_a1(T) & pK_a2(T) benchmarks
+    expect(carbonatePka1(298.15)).toBeCloseTo(6.3511, 3);
+    expect(carbonatePka1(293.15)).toBeCloseTo(6.3819, 3);
+    expect(carbonatePka1(308.15)).toBeCloseTo(6.3084, 3);
+    expect(carbonatePka2(298.15)).toBeCloseTo(10.3296, 3);
+
+    // 2. Ionization fractions conserve unity (α₀ + α₁ + α₂ === 1) across extreme pH
+    for (const ph of [2.0, 4.756, 6.351, 7.0, 8.5, 10.33, 12.0]) {
+      const f = carbonateSpeciationFractions(ph, 298.15);
+      expect(f.alpha0Co2Aq + f.alpha1Hco3 + f.alpha2Co3).toBeCloseTo(1.0, 14);
+    }
+    expect(substrateConjugateBaseFraction(4.756, 4.756)).toBeCloseTo(0.5, 10);
+    expect(substrateConjugateBaseFraction(3.0, null)).toBe(1);
+
+    // 3. Exact reference anchor preservation at pH 7.0, 25 °C, 1 g COD/L (zero regression!)
+    expect(anodeEquilibriumPotentialSheV('acetate', 298.15, 7.0, 1.0)).toBeCloseTo(-0.296, 12);
+    expect(anodeEquilibriumPotentialSheV('lactate', 298.15, 7.0, 1.0)).toBeCloseTo(-0.335, 12);
+    expect(anodeEquilibriumPotentialSheV('glucose', 298.15, 7.0, 1.0)).toBeCloseTo(-0.428, 12);
+
+    // 4. Exact analytical derivative dE_an/dpH = -(m/n)_eff * s_N across ALL 4 substrates & regimes
+    const nernst25 =
+      (Math.LN10 * PHYSICAL_CONSTANTS.GAS_CONSTANT * 298.15) / PHYSICAL_CONSTANTS.FARADAY;
+    const eps = 1e-4;
+    for (const sub of ['acetate', 'lactate', 'glucose', 'wastewater'] as const) {
+      for (const ph of [3.0, 5.5, 6.351, 7.0, 8.5, 11.5]) {
+        const dEdpHNum =
+          (anodeEquilibriumPotentialSheV(sub, 298.15, ph + eps, 1.0) -
+            anodeEquilibriumPotentialSheV(sub, 298.15, ph - eps, 1.0)) /
+          (2 * eps);
+        const analyticalSlope = -effectiveAnodeProtonsPerElectron(sub, ph, 298.15) * nernst25;
+        expect(dEdpHNum).toBeCloseTo(analyticalSlope, 6);
+      }
+    }
+
+    // 5. Physical limiting H+/e- regimes for acetate (8/8 -> 7/8 -> 9/8 -> 11/8) and direct glucose (24/24 -> 30/24 -> 36/24)
+    expect(effectiveAnodeProtonsPerElectron('acetate', 2.0, 298.15)).toBeCloseTo(1.0, 2); // CH3COOH -> 2 CO2(aq) + 8 H+ + 8 e-
+    expect(effectiveAnodeProtonsPerElectron('acetate', 8.3, 298.15)).toBeCloseTo(9 / 8, 2); // CH3COO- -> 2 HCO3- + 9 H+ + 8 e-
+    expect(effectiveAnodeProtonsPerElectron('acetate', 12.5, 298.15)).toBeCloseTo(11 / 8, 2); // CH3COO- -> 2 CO3^2- + 11 H+ + 8 e-
+    expect(effectiveAnodeProtonsPerElectron('glucose', 3.5, 298.15)).toBeCloseTo(1.0, 2); // C6H12O6 -> 6 CO2(aq) + 24 H+ + 24 e-
+    expect(effectiveAnodeProtonsPerElectron('glucose', 8.3, 298.15)).toBeCloseTo(30 / 24, 2);
+
+    // 6. Strict L1 <-> L2 single-resolver parity at acidic pH 5.5 (where speciation shift is ~12 mV)
+    const cfgAcidL1: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L1',
+      temperatureK: 298.15,
+      ph: 5.5,
+      catholytePh: 5.5,
+      externalResistanceOhm: 2000,
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+    };
+    const cfgAcidL2: SimulationConfig = { ...cfgAcidL1, fidelity: 'L2' };
+    const snapL1 = buildSnapshot(createDevelopedReferenceState(cfgAcidL1), cfgAcidL1, 'reference');
+    const snapL2 = buildSnapshot(createDevelopedReferenceState(cfgAcidL2), cfgAcidL2, 'reference');
+    const expectedEan = anodeEquilibriumPotentialSheV(
+      'acetate',
+      298.15,
+      5.5,
+      cfgAcidL1.initialCodKgPerM3
+    );
+    expect(snapL1.anodeEquilibriumPotentialSheV).toBeCloseTo(expectedEan, 12);
+    expect(snapL2.anodeEquilibriumPotentialSheV).toBeCloseTo(expectedEan, 12);
+    expect(snapL2.l2Profile?.converged).toBe(true);
+    // Exact half-cell Kirchhoff closure holds in both L1 and L2 (even under low-pH stress)
+    const kL1 =
+      snapL1.cathodeOperatingPotentialSheV -
+      snapL1.anodeOperatingPotentialSheV -
+      snapL1.outputs.currentA * snapL1.outputs.effectiveInternalResistanceOhm -
+      snapL1.voltageBalanceResidualV;
+    const kL2 =
+      snapL2.cathodeOperatingPotentialSheV -
+      snapL2.anodeOperatingPotentialSheV -
+      snapL2.outputs.currentA * snapL2.outputs.effectiveInternalResistanceOhm -
+      snapL2.voltageBalanceResidualV;
+    expect(Math.abs(kL1 - snapL1.outputs.voltageV)).toBeLessThan(1e-9);
+    expect(Math.abs(kL2 - snapL2.outputs.voltageV)).toBeLessThan(1e-9);
+    expect(Math.abs(snapL1.voltageBalanceResidualV)).toBeLessThan(1e-6);
+    expect(Math.abs(snapL2.voltageBalanceResidualV)).toBeLessThan(1e-6);
   });
 
   it('shifts H-Cell E_cat,eq and E_emf by exact -59.16 mV/pH via independent catholytePh (Popat et al. 2012) while biological activity tracks anolyte ph only', () => {

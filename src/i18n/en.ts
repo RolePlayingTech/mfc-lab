@@ -205,7 +205,7 @@ export const en: TranslationDictionary = {
     catholytePh: 'Catholyte pH (pH_c)',
     matchAnolytePh: 'Match pH_a',
     singleChamberPhNote:
-      'Single bulk electrolyte (pH_a = pH_c): with HCO₃⁻ product stoichiometry (H⁺/e⁻ = 9/8 acetate, 14/12 lactate, 30/24 direct glucose vs cathode 1.0), uniform pH mildly shifts E_emf by +7.4 to +14.8 mV/pH inside the bicarbonate-dominated domain (pH ~6.5–9.0; CO₂(aq) speciation below pK_a1 ≈ 6.35 is not modeled in L1/L2), while biological rate tracks f_bio(pH).',
+      'Single bulk electrolyte (pH_a = pH_c): L1/L2 model continuous aqueous CO₂(aq)/HCO₃⁻/CO₃²⁻ (pK_a1(T) ≈ 6.35, Harned & Davis 1943) and weak-acid donor speciation — uniform pH shifts E_emf mildly (+7.4 to +14.8 mV/pH in the bicarbonate regime pH ~7.5–9, transitioning smoothly below pK_a1), while biological rate tracks f_bio(pH).',
     hcellPhGradientPrefix: 'Transmembrane ΔpH',
     flowRate: 'Feed flow rate',
     anodeMaterial: 'Anode material (19)',

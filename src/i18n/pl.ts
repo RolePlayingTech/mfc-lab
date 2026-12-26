@@ -158,7 +158,7 @@ export const pl: TranslationDictionary = {
     catholytePh: 'Odczyn pH katolitu (pH_c)',
     matchAnolytePh: 'Wyrównaj pH_a',
     singleChamberPhNote:
-      'Wspólny elektrolit (pH_a = pH_c): przy stechiometrii wodorowęglanowej HCO₃⁻ (H⁺/e⁻ = 9/8 octan, 14/12 mleczan, 30/24 bezpośrednia glukoza wobec 1,0 na katodzie) równomierne pH przesuwa E_emf łagodnie o +7,4 do +14,8 mV/pH w domenie wodorowęglanowej (pH ~6,5–9,0; specjacja CO₂(aq) poniżej pK_a1 ≈ 6,35 nie jest modelowana w L1/L2), a szybkość biologiczna zależy od f_bio(pH).',
+      'Wspólny elektrolit (pH_a = pH_c): L1/L2 modelują ciągłą wodną specjację CO₂(aq)/HCO₃⁻/CO₃²⁻ (pK_a1(T) ≈ 6,35, Harned i Davis 1943) oraz dysocjację donora — równomierne pH przesuwa E_emf łagodnie (+7,4 do +14,8 mV/pH w domenie HCO₃⁻ pH ~7,5–9, przechodząc płynnie poniżej pK_a1), a szybkość biologiczna zależy od f_bio(pH).',
     hcellPhGradientPrefix: 'Gradient przezmembranowy ΔpH',
     flowRate: 'Natężenie przepływu dopływu',
     anodeMaterial: 'Materiał anody (19)',
