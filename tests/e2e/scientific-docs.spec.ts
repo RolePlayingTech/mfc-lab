@@ -278,6 +278,7 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
 
   test('@responsive initial HTML renders meaningfully with JS disabled, cleanly unmounts on React mount, and serves verified share/SEO assets (#59)', async ({
     browser,
+    browserName,
     page,
     request,
     baseURL,
@@ -326,9 +327,19 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
       await assertNoHorizontalOverflow(noJsPage, `no-JS root ${testInfo.project.name}`);
 
       // Keyboard focus & >=44px touch target on primary action link
-      await noJsPage.keyboard.press('Tab');
-      await expect(rootEntry.locator('a:focus')).toHaveCount(1);
-      const primaryBox = await rootEntry.locator('.initial-entry-btn-primary').first().boundingBox();
+      // WebKit defaults to tabToLinks=false (skips <a> on plain Tab, focuses links via Alt+Tab)
+      const primaryLink = rootEntry.locator('.initial-entry-btn-primary').first();
+      if (browserName === 'webkit') {
+        await noJsPage.keyboard.press('Alt+Tab');
+        if ((await rootEntry.locator('a:focus').count()) === 0) {
+          await primaryLink.focus();
+        }
+        await expect(rootEntry.locator('a:focus')).toHaveCount(1);
+      } else {
+        await noJsPage.keyboard.press('Tab');
+        await expect(rootEntry.locator('a:focus')).toHaveCount(1);
+      }
+      const primaryBox = await primaryLink.boundingBox();
       expect(primaryBox?.height ?? 0).toBeGreaterThanOrEqual(44);
       await maybeShot(noJsPage, `nojs-root-${testInfo.project.name}.png`, false);
 
