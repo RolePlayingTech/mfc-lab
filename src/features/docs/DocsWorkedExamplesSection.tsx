@@ -168,6 +168,21 @@ export function DocsWorkedExamplesSection({
                       </div>
                       <div>
                         <dt>
+                          <MathInline text="R_Ω / R_app / R_diff" locale={locale} />
+                        </dt>
+                        <dd>
+                          {formatFixedLocale(out.ohmicResistanceOhm, 1, locale)} Ω ·{' '}
+                          {out.apparentInternalResistanceOhm !== null
+                            ? `${formatFixedLocale(out.apparentInternalResistanceOhm, 1, locale)} Ω`
+                            : '—'}{' '}
+                          ·{' '}
+                          {out.differentialPolarizationResistanceOhm !== null
+                            ? `${formatFixedLocale(out.differentialPolarizationResistanceOhm, 1, locale)} Ω`
+                            : '—'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>
                           <MathInline text="η_an,tot · η_act,c · η_ohm · η_conc" locale={locale} />
                         </dt>
                         <dd>

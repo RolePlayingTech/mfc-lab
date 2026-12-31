@@ -12,6 +12,7 @@ import {
 } from '../../data/catalogs/materials.ts';
 import { MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import { deriveTafelSlopeMvPerDecade } from '../../data/catalogs/provenance.ts';
+import { SHARED_ELECTRODE_MATERIALS } from '../../data/catalogs/sharedMaterials.ts';
 import {
   formatExponentialLocale,
   formatFixedLocale,
@@ -98,9 +99,23 @@ export function filterDocsCatalogs(criteria: DocsCatalogFilterCriteria) {
   const cathodes = CATHODE_MATERIALS.filter((c) => {
     const prov = mapCatalogStatusToDocProvenance(c.exchangeCurrentDensityApm2.status);
     const verif = getCathodeCatalogVerification(c.id);
+    const topos: readonly ReactorTopology[] =
+      c.supportedTopologies && c.supportedTopologies.length > 0
+        ? c.supportedTopologies
+        : ['air-cathode-mfc', 'dual-chamber-hcell'];
     return (
-      matchesFacets(criteria, prov, verif) &&
-      matchesText(q, c.id, c.name, c.formulationName, c.chemistryClass, c.reference, c.notes)
+      matchesFacets(criteria, prov, verif, topos) &&
+      matchesText(
+        q,
+        c.id,
+        c.name,
+        c.formulationName,
+        c.chemistryClass,
+        c.sharedMaterialId,
+        c.isBareElectrode ? 'bare uncatalyzed goła bez katalizatora' : '',
+        c.reference,
+        c.notes
+      )
     );
   });
 
@@ -343,8 +358,8 @@ export function DocsCatalogSection({
           <table className="docs-table">
             <caption>
               {isPl
-                ? 'Wszystkie 19 materiałów anodowych z ANODE_MATERIALS (src/data/catalogs/materials.ts) oraz domyślne parametry porowate L2.'
-                : 'All 19 built-in anode materials from ANODE_MATERIALS (src/data/catalogs/materials.ts) with L2 porous defaults.'}
+                ? `Wszystkie ${ANODE_MATERIALS.length} materiałów anodowych z ANODE_MATERIALS (src/data/catalogs/materials.ts, w tym carbon-foam) oraz domyślne parametry porowate L2 i klasyfikacja ściśliwości.`
+                : `All ${ANODE_MATERIALS.length} built-in anode materials from ANODE_MATERIALS (src/data/catalogs/materials.ts, incl. carbon-foam) with L2 porous defaults and compressibility class.`}
             </caption>
             <thead>
               <tr>
@@ -435,12 +450,42 @@ export function DocsCatalogSection({
             onNavigateAnchor={onNavigateAnchor}
           />
         </div>
+        <p className="docs-inline-alert docs-alert-info">
+          {isPl ? (
+            <>
+              <strong>Wspólny rejestr elektrod i gołe katody ({SHARED_ELECTRODE_MATERIALS.length} materiałów w{' '}
+              <code>SHARED_ELECTRODE_MATERIALS</code>):</strong> materiały takie jak filc węglowy,
+              papier węglowy, płyta/szczotka grafitowa, pianka węglowa, biowęgiel czy pianka
+              niklowa mogą pracować jako anody lub gołe katody bez katalizatora (
+              <code>isBareElectrode = true</code>, <code>loading = null</code>,{' '}
+              <code>ECSA = unknown</code>, poglądowa powolna kinetyka ORR — parametry anody nigdy
+              nie są kopiowane na katodę). <code>bare-carbon-felt</code> w H-Cell pracuje
+              bezpośrednio jako katoda zanurzona (Asensio i in. 2017), natomiast w katodzie
+              powietrznej wymaga hydrofobowego podkładu PTFE/GDL (Carvalho i in. 2023);{' '}
+              <code>bare-graphite-plate</code>, <code>bare-graphite-brush</code>,{' '}
+              <code>bare-carbon-foam</code> i <code>copper-cathode</code> są ograniczone do H-Cell.
+            </>
+          ) : (
+            <>
+              <strong>Shared electrode registry &amp; bare cathodes ({SHARED_ELECTRODE_MATERIALS.length} canonical materials in{' '}
+              <code>SHARED_ELECTRODE_MATERIALS</code>):</strong> substrates such as carbon felt,
+              carbon paper, graphite plate/brush, carbon foam, biochar, and nickel foam can serve as
+              anodes or bare uncatalyzed cathodes (<code>isBareElectrode = true</code>,{' '}
+              <code>loading = null</code>, <code>ECSA = unknown</code>, illustrative sluggish ORR
+              kinetics — anode kinetics are never copied onto cathodes). <code>bare-carbon-felt</code>{' '}
+              runs directly submerged in aerated H-Cell (Asensio et al. 2017) but requires PTFE/GDL
+              hydrophobic backing in Air-Cathode mode (Carvalho et al. 2023);{' '}
+              <code>bare-graphite-plate</code>, <code>bare-graphite-brush</code>,{' '}
+              <code>bare-carbon-foam</code>, and <code>copper-cathode</code> are H-Cell only.
+            </>
+          )}
+        </p>
         <div className="docs-table-wrap" tabIndex={0}>
           <table className="docs-table">
             <caption>
               {isPl
-                ? 'Wszystkie 12 formulacji katodowych z CATHODE_MATERIALS (nachylenie Tafela b_c wyliczone z α_c w 25 °C dla n_rds = 1).'
-                : 'All 12 cathode catalyst formulations from CATHODE_MATERIALS (Tafel slope b_c derived from α_c at 25 °C for n_rds = 1).'}
+                ? `Wszystkie ${CATHODE_MATERIALS.length} materiałów i formulacji katodowych z CATHODE_MATERIALS (w tym 7 gołych elektrod bez katalizatora; nachylenie Tafela b_c wyliczone z α_c w 25 °C dla n_rds = 1).`
+                : `All ${CATHODE_MATERIALS.length} cathode materials & catalyst formulations from CATHODE_MATERIALS (incl. 7 bare uncatalyzed cathodes; Tafel slope b_c derived from α_c at 25 °C for n_rds = 1).`}
             </caption>
             <thead>
               <tr>
@@ -466,7 +511,21 @@ export function DocsCatalogSection({
                   >
                     <td>
                       <code>{c.id}</code>
-                      <div className="docs-cell-sub">{c.formulationName}</div>
+                      <div className="docs-cell-sub">
+                        {c.formulationName}
+                        {c.isBareElectrode
+                          ? isPl
+                            ? ' · goła elektroda (bez katalizatora)'
+                            : ' · bare (uncatalyzed)'
+                          : ''}
+                        {c.supportedTopologies &&
+                        c.supportedTopologies.length === 1 &&
+                        c.supportedTopologies[0] === 'dual-chamber-hcell'
+                          ? isPl
+                            ? ' · tylko H-Cell'
+                            : ' · H-Cell only'
+                          : ''}
+                      </div>
                     </td>
                     <td>{String(c.orrElectronPathway)}</td>
                     <td>
@@ -690,8 +749,8 @@ export function DocsCatalogSection({
           <table className="docs-table">
             <caption>
               {isPl
-                ? 'Presety zespołów katodowych CATHODE_ASSEMBLY_PRESETS (5).'
-                : 'Cathode assembly presets CATHODE_ASSEMBLY_PRESETS (5).'}
+                ? `Presety zespołów katodowych CATHODE_ASSEMBLY_PRESETS (${CATHODE_ASSEMBLY_PRESETS.length}, w tym hcell-bare-carbon-felt-submerged).`
+                : `Cathode assembly presets CATHODE_ASSEMBLY_PRESETS (${CATHODE_ASSEMBLY_PRESETS.length}, incl. hcell-bare-carbon-felt-submerged).`}
             </caption>
             <thead>
               <tr>
@@ -754,8 +813,8 @@ export function DocsCatalogSection({
           <table className="docs-table">
             <caption>
               {isPl
-                ? 'Separatory z MEMBRANE_MATERIALS (4) rozwiązywane przez pojedynczy resolver resolveMembraneSeparator.'
-                : 'Separators from MEMBRANE_MATERIALS (4) routed through single resolver resolveMembraneSeparator.'}
+                ? `Separatory z MEMBRANE_MATERIALS (${MEMBRANE_MATERIALS.length}) rozwiązywane przez pojedynczy resolver resolveMembraneSeparator (gęste IEM vs porowate przewodnictwo elektrolitu MacMullina w ceramice).`
+                : `Separators from MEMBRANE_MATERIALS (${MEMBRANE_MATERIALS.length}) routed through single resolver resolveMembraneSeparator (dense IEM vs porous electrolyte-filled ceramic MacMullin law).`}
             </caption>
             <thead>
               <tr>
@@ -790,6 +849,13 @@ export function DocsCatalogSection({
                         <div className="docs-cell-sub">
                           [{formatLengthM(th.scaling.adjustableRangeM[0], locale)} –{' '}
                           {formatLengthM(th.scaling.adjustableRangeM[1], locale)}]
+                        </div>
+                      )}
+                      {m.porousTransport?.ionicConductionMode === 'pore_electrolyte' && (
+                        <div className="docs-cell-sub">
+                          {isPl
+                            ? `Przewodnictwo w porach: ε = ${fmtOptFixed(m.porousTransport.openPorosity.value, 2, locale)}, τ = ${fmtOptFixed(m.porousTransport.tortuosity.value, 2, locale)}, σ_ref = ${fmtOptFixed(m.porousTransport.referenceElectrolyteConductivitySPerM.value, 1, locale)} S/m (R = L·τ/(ε·σ_eff(T)·A))`
+                            : `Pore conduction: ε = ${fmtOptFixed(m.porousTransport.openPorosity.value, 2, locale)}, τ = ${fmtOptFixed(m.porousTransport.tortuosity.value, 2, locale)}, σ_ref = ${fmtOptFixed(m.porousTransport.referenceElectrolyteConductivitySPerM.value, 1, locale)} S/m (R = L·τ/(ε·σ_eff(T)·A))`}
                         </div>
                       )}
                     </td>
@@ -1007,8 +1073,13 @@ export function DocsCatalogSection({
             </li>
             <li>
               {isPl
-                ? 'Niezmienne rewizje i historia: edycja lub archiwizacja własnego materiału w bibliotece tworzy nową rewizję i nigdy nie przepisuje historycznych przebiegów (SavedRuns ani manifestów).'
-                : 'Immutable revisions & history: editing or archiving a local material creates a new revision and never rewrites historical SavedRuns or exported manifests.'}
+                ? 'Niezmienne rewizje i historia: edycja lub archiwizacja własnego materiału w bibliotece tworzy nową rewizję i nigdy nie przepisuje historycznych przebiegów (SavedRuns ani manifestów). Widoczne nazwy używają dokładnej nazwy wpisanej przez użytkownika (formatCustomMaterialDisplayName, bez przyrostka rev-...), przy zachowaniu niezmiennych profileId, revisionId i contentHash w zapisach i eksportach.'
+                : 'Immutable revisions, history & exact display names: editing or archiving a local material creates a new revision and never rewrites historical SavedRuns or exported manifests. Visible labels show the exact user-entered name (formatCustomMaterialDisplayName, without rev-... suffixes) while preserving immutable profileId, revisionId, and contentHash in storage, manifests, and exports.'}
+            </li>
+            <li>
+              {isPl
+                ? 'Bezpieczeństwo zapisu i odzyskiwanie danych (src/data/catalogs/customPersistence.ts): zapisy do localStorage zwracają jawną unię CustomLibraryPersistResult (normalizeCustomPersistOutcome sprawdza wyłącznie ok === true, nigdy prawdziwość obiektu), klasyfikują błędy denied / quota / serialization / unknown osobno dla bibliotek anod, katod i membran, utrzymują ostrzeżenie sesyjne aż do zweryfikowanego zapisu oraz oferują bezduplikatowe ponowienie zapisu i eksport ratunkowy JSON.'
+                : 'Persistence safety & multi-library recovery (src/data/catalogs/customPersistence.ts): localStorage writes return an explicit discriminated CustomLibraryPersistResult (normalizeCustomPersistOutcome strictly checks ok === true, never object truthiness), classify denied / quota / serialization / unknown failures independently across anode, cathode, and membrane libraries, keep session-only warnings active until verified save, and provide idempotent retry plus validated JSON recovery export.'}
             </li>
             <li>
               {isPl ? (

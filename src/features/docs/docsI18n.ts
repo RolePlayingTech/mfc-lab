@@ -1,3 +1,14 @@
+import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
+import {
+  ANODE_MATERIALS,
+  ANODE_SURFACE_TREATMENTS,
+  CATHODE_ASSEMBLY_PRESETS,
+  CATHODE_LAYER_TREATMENTS,
+  CATHODE_MATERIALS,
+  GDL_CATALOG,
+  MEMBRANE_MATERIALS,
+} from '../../data/catalogs/materials.ts';
+import { MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import type { Locale } from '../../i18n/types.ts';
 import type {
   DocProvenanceClass,
@@ -430,18 +441,18 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       liveNotice:
         'All tables below are rendered directly from the typed TypeScript catalog modules (single source of truth). No values are copied manually into prose.',
       tabs: {
-        anodes: 'Anodes (19)',
-        cathodes: 'Cathode catalysts (12)',
-        treatments: 'Treatments (7 + 4 unwired)',
-        gdls: 'GDLs & Presets (7 + 5)',
-        membranes: 'Separators (4)',
-        microbes: 'Microbes (16)',
-        corpus: 'Corpus p10–p90 (13)',
+        anodes: `Anodes (${ANODE_MATERIALS.length})`,
+        cathodes: `Cathode materials (${CATHODE_MATERIALS.length})`,
+        treatments: `Treatments (${ANODE_SURFACE_TREATMENTS.length} + ${CATHODE_LAYER_TREATMENTS.length} unwired)`,
+        gdls: `GDLs & Presets (${GDL_CATALOG.length} + ${CATHODE_ASSEMBLY_PRESETS.length})`,
+        membranes: `Separators (${MEMBRANE_MATERIALS.length})`,
+        microbes: `Microbes (${MICROBE_CATALOG.length})`,
+        corpus: `Corpus p10–p90 (${Object.keys(CORPUS_RANGES).length})`,
         customContract: 'Custom materials (#45)',
       },
-      customPrivacyTitle: 'Strict local-first privacy boundary',
+      customPrivacyTitle: 'Strict local-first privacy & persistence recovery boundary',
       customPrivacyBody:
-        'Custom anode profiles created in the #45 workbench live strictly in browser localStorage and are embedded as immutable inline snapshots inside saved runs/manifests. They are never uploaded, committed, or published on this public documentation page.',
+        'Custom anode, cathode, and separator profiles created in the #45 workbench live strictly in browser localStorage and are embedded as immutable inline snapshots inside saved runs/manifests. They are never uploaded, committed, or published on this public documentation page.',
       unwiredTreatmentsNote:
         'Informational metadata only: CATHODE_LAYER_TREATMENTS below are stored in src/data/catalogs/materials.ts for reference and are NOT wired into the L1 or L2 cathode solver (cathode binder resistance is represented via cathode/GDL catalog ASR; updated in #57).',
     },
@@ -718,18 +729,18 @@ export const DOCS_I18N: Readonly<Record<Locale, DocsUiDictionary>> = {
       liveNotice:
         'Wszystkie poniższe tabele są renderowane bezpośrednio z typowanych modułów katalogowych TypeScript (jedno źródło prawdy). Żadne wartości nie są przepisywane ręcznie do prozy.',
       tabs: {
-        anodes: 'Anody (19)',
-        cathodes: 'Katalizatory katody (12)',
-        treatments: 'Obróbki (7 + 4 nieaktywne)',
-        gdls: 'GDL i presety (7 + 5)',
-        membranes: 'Separatory (4)',
-        microbes: 'Mikroorganizmy (16)',
-        corpus: 'Korpus p10–p90 (13)',
+        anodes: `Anody (${ANODE_MATERIALS.length})`,
+        cathodes: `Materiały katody (${CATHODE_MATERIALS.length})`,
+        treatments: `Obróbki (${ANODE_SURFACE_TREATMENTS.length} + ${CATHODE_LAYER_TREATMENTS.length} nieaktywne)`,
+        gdls: `GDL i presety (${GDL_CATALOG.length} + ${CATHODE_ASSEMBLY_PRESETS.length})`,
+        membranes: `Separatory (${MEMBRANE_MATERIALS.length})`,
+        microbes: `Mikroorganizmy (${MICROBE_CATALOG.length})`,
+        corpus: `Korpus p10–p90 (${Object.keys(CORPUS_RANGES).length})`,
         customContract: 'Własne materiały (#45)',
       },
-      customPrivacyTitle: 'Ścisła granica prywatności (local-first)',
+      customPrivacyTitle: 'Ścisła granica prywatności i odzyskiwania zapisu (local-first)',
       customPrivacyBody:
-        'Własne profile anod tworzone w module #45 są przechowywane wyłącznie w pamięci localStorage przeglądarki i dołączane jako niezmienne migawki w zapisanych przebiegach oraz manifestach. Nigdy nie są wysyłane na serwer ani publikowane na tej stronie dokumentacji.',
+        'Własne profile anod, katod i separatorów tworzone w module #45 są przechowywane wyłącznie w pamięci localStorage przeglądarki i dołączane jako niezmienne migawki w zapisanych przebiegach oraz manifestach. Nigdy nie są wysyłane na serwer ani publikowane na tej stronie dokumentacji.',
       unwiredTreatmentsNote:
         'Wyłącznie metadane informacyjne: tabela CATHODE_LAYER_TREATMENTS w src/data/catalogs/materials.ts ma charakter poglądowy i NIE jest podłączona do solvera katody L1 ani L2 (opór spoiwa ujęty jest w katalogowym ASR katody/GDL; zaktualizowano w #57).',
     },

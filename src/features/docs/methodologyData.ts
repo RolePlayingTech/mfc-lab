@@ -544,13 +544,14 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
         },
         formulaLines: [
           'σ_eff(T) = σ_in · exp[−(E_a,σ / R)·(1/T − 1/298.15)]   (if basis = "reference_25C")',
-          'ASR(L) = ASR_ref · [φ + (1 − φ)·(L / L_ref)],   k_O2(L) = k_O2,ref · (L_ref / L)',
-          'R_elec = (f_bridge · d_ac) / (σ_eff(T) · √(A_a · A_c)),   R_mem = ASR(L) / (f_Arr(T, E_a,mem) · A_mem)',
-          'R_ohmic = R_elec + R_mem + R_electrodes + R_contacts',
+          'Dense IEM:  ASR_25(L) = ASR_ref·[φ + (1 − φ)·(L / L_ref)],   R_mem = ASR_25(L) / (f_Arr(T, E_a,mem) · A_mem)',
+          'Porous ceramic:  ASR(L, σ_eff) = L·τ / (ε·σ_eff(T)),   R_mem = L·τ / (ε·σ_eff(T)·A_mem)   (zero E_a,mem double-counting)',
+          'R_elec = (f_bridge · d_ac) / (σ_eff(T) · √(A_a · A_c)),   k_O2(L) = k_O2,ref · (L_ref / L)',
+          'R_Ω = R_elec + R_mem + R_electrodes + R_contacts   (distinct from R_app = (E_rev−V)/I and R_diff = −dV/dI)',
         ],
         assumptionsNote: {
-          en: '1D uniform current-line geometry approximation. Does not model neutral-pH Na⁺/K⁺ cation competition or transmembrane pH-splitting power drop (#26).',
-          pl: 'Jednowymiarowe przybliżenie równomiernych linii prądu. Nie modeluje konkurencji kationów (Na⁺/K⁺ vs H⁺) ani spadku mocy przez rozszczepienie pH na membranie (#26).',
+          en: '1D uniform current-line geometry approximation routed through resolveReactorGeometry and resolveMembraneSeparator (min liquid gap 1.0 mm, zero silent 3 mm floor; porous ceramic uses σ_eff(T) directly per Behera & Ghangrekar 2011 / Winfield et al. 2013). Does not model neutral-pH Na⁺/K⁺ cation competition or transmembrane pH-splitting power drop (#26).',
+          pl: 'Jednowymiarowe przybliżenie równomiernych linii prądu przez resolveReactorGeometry i resolveMembraneSeparator (min. szczelina cieczy 1,0 mm bez cichej podłogi 3 mm; porowata ceramika używa bezpośrednio σ_eff(T) wg Behera i Ghangrekar 2011 / Winfield i in. 2013). Nie modeluje konkurencji kationów ani rozszczepienia pH na membranie (#26).',
         },
         paramOrigins: [
           {
@@ -990,10 +991,11 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
         },
         shortLabel: { en: '7. Limiting diagnosis', pl: '7. Wąskie gardło' },
         whatIsCalculated: {
-          en: 'Evaluates 48 log-spaced loads (2 Ω–50 kΩ) plus golden-section R_opt refinement to find P_max, and re-runs the full solver with −10% relief on each loss mechanism separately to identify the true limiting bottleneck.',
-          pl: 'Wyznacza krzywą polaryzacji (48 logarytmicznych obciążeń 2 Ω–50 kΩ + złoty podział dla R_opt i P_max) oraz powtarza pełne obliczenia przy 10% osłabieniu każdej straty osobno, aby wskazać rzeczywiste wąskie gardło.',
+          en: 'Evaluates 48 log-spaced loads across [1 Ω, 1 MΩ] + OCV (filtering out no_feasible_solution) plus 26-step log₁₀(R) golden-section refinement to classify peakStatus and R_opt (null if boundary-unresolved), exposes distinct R_Ω / R_app / R_diff resistances, and re-runs the solver with −10% relief per loss mechanism to identify the true bottleneck.',
+          pl: 'Wyznacza krzywą polaryzacji (48 logarytmicznych obciążeń w [1 Ω; 1 MΩ] + OCV z odrzuceniem no_feasible_solution oraz 26-krokowym złotym podziałem w log₁₀(R) do klasyfikacji peakStatus i R_opt — null przy nierozstrzygniętej granicy), udostępnia odrębne opory R_Ω / R_app / R_diff i powtarza pełne obliczenia przy 10% osłabieniu każdej straty osobno.',
         },
         formulaLines: [
+          'Polarization domain: R_ext ∈ [1 Ω, 1 MΩ] + OCV;  peakStatus ∈ {resolved_interior, unresolved_upper_bound, unresolved_lower_bound, no_valid_operating_point}',
           'ΔP_k (%) = 100 · [ P(relief_k = −10%) − P_op ] / P_op',
           'Tested: ohmic (0.9·R_ohmic), cathode kinetic (0.9·η_act,c), anode kinetic (0.9·η_act,a), O₂ transport (j_lim/0.9), bio supply (I_supply/0.9)',
         ],
@@ -1015,16 +1017,16 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
             targetAnchor: 'step-l1-5',
           },
           {
-            symbol: '−10% relief, [2 Ω, 50 kΩ]',
-            name: { en: 'Counterfactual perturbation & polarization sweep grid', pl: 'Perturbacja kontrfaktyczna i siatka obciążenia' },
-            value: { en: '−10% per loss; 48 loads (L1) / 20 loads (L2)', pl: '−10% na każdą stratę; 48 obciążeń (L1) / 20 (L2)' },
+            symbol: '−10% relief, [1 Ω, 1 MΩ]',
+            name: { en: 'Counterfactual perturbation & adaptive polarization sweep grid', pl: 'Perturbacja kontrfaktyczna i adaptacyjna siatka obciążenia' },
+            value: { en: '−10% per loss; 48 loads (L1) / 20 loads (L2) on [1 Ω, 1 MΩ]', pl: '−10% na każdą stratę; 48 obciążeń (L1) / 20 (L2) w [1 Ω; 1 MΩ]' },
             unit: '%, Ω',
             sourceKind: 'model_assumption',
             originDetail: {
-              en: 'Diagnostic protocol parameters defined in src/simulation/analytics.ts.',
-              pl: 'Parametry protokołu diagnostycznego zdefiniowane w src/simulation/analytics.ts.',
+              en: 'Diagnostic protocol parameters defined in src/simulation/engine.ts (EXTERNAL_LOAD_MIN_OHM..MAX_OHM) and src/simulation/analytics.ts.',
+              pl: 'Parametry protokołu diagnostycznego zdefiniowane w src/simulation/engine.ts (EXTERNAL_LOAD_MIN_OHM..MAX_OHM) i src/simulation/analytics.ts.',
             },
-            targetAnchor: 'diag-limiting-regimes',
+            targetAnchor: 'out-internal-resistance-definitions',
           },
         ],
         liveResultKey: 'l1-limiting',
@@ -1080,8 +1082,8 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
         pl: 'Wyłącznie jeden wymiar w głąb grubości elektrody 1D (pomija efekty krawędziowe 2D/3D oraz przepływ adwekcyjny cieczy przez pory).',
       },
       {
-        en: 'No local pore pH gradient (uniform bulk pH applied across anode depth); compression modifiers (1.35 / 1.18) and pore O₂ scavenging cap are explicitly illustrative.',
-        pl: 'Brak lokalnego gradientu pH w porach (stosowane jest jednorodne pH objętościowe); współczynniki ściskania (1,35 / 1,18) i limit zmiatania O₂ w porach mają charakter poglądowy.',
+        en: 'No local pore pH gradient (uniform bulk pH applied across anode depth); solid-mass-conserving uniaxial compression ratios (λ = 0.75, τ × 1.18) and pore O₂ scavenging cap are explicitly illustrative.',
+        pl: 'Brak lokalnego gradientu pH w porach (stosowane jest jednorodne pH objętościowe); zachowujący objętość fazy stałej współczynnik ściskania (λ = 0,75; τ × 1,18) i limit zmiatania O₂ w porach mają charakter poglądowy.',
       },
       {
         en: 'Porous felt thickness predictions have not yet been calibrated against independent wet-lab pointwise thickness datasets (#43); L3 (full 2D/3D CFD + multi-guild) is not implemented.',
@@ -1104,14 +1106,14 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
           pl: 'Wyznacza fizyczną grubość anody L_a [m], rzeczywistą objętość roboczą cieczy V_liq, efektywny rozstaw d_ac, wolną porowatość po zajęciu przez biofilm ε_l, efektywne dyfuzyjności D_eff,S / D_eff,O2, przewodność jonową w porach κ_eff oraz przewodność elektronową matrycy σ_eff.',
         },
         formulaLines: [
-          'V_liq = max(V_min, V_chamber − A_a · L_a · (1 − ε_a))',
-          'd_ac = max(0.003 m, axialLength − L_a)   (under gapConvention = "fixed_chamber_depth")',
-          'ε_l = max(0.05, ε_a − V_bio / (A_a · L_a))',
-          'D_eff,S = D_S,liq(T) · (ε_l / τ_a),   D_eff,O2 = D_O2,w(T) · (ε_l / τ_a),   κ_eff = σ_elec(T) · (ε_l / τ_a)',
+          'L_eff = λ_eff · L_0  (λ = 0.75 for compressed porous felt/foam; 1.0 for rigid/uncompressed),   ε_eff = 1 − (1 − ε_0) / λ_eff',
+          'V_mat = A_a · L_eff · (1 − ε_eff) = const,   V_liq = V_chamber − V_mat   (rejects < 5% liquid; zero fabricated floor)',
+          'd_ac = axialLength − L_eff   (in fixed_chamber_depth; rejects overlap or < 0.001 m — zero silent 3 mm floor)',
+          'ε_l = max(0.05, ε_eff − V_bio / (A_a · L_eff)),   D_eff = D · (ε_l / τ_a),   κ_eff = σ_elec(T) · (ε_l / τ_a)',
         ],
         assumptionsNote: {
-          en: 'Every porous property carries its own provenance status in porousPropertyProvenance (distinguishing catalog/custom measurements from illustrative fallbacks). Compression state ("compressed_in_cell") scales ε_a, τ_a, and σ_eff only for compressible porous media (ε_a > 2%).',
-          pl: 'Każda właściwość porowata zachowuje własny status pochodzenia w porousPropertyProvenance (rozróżniając pomiary katalogowe/własne od wartości zastępczych). Stan ściskania („compressed_in_cell”) skaluje ε_a, τ_a i σ_eff wyłącznie dla mediów porowatych (ε_a > 2%).',
+          en: 'All geometry, physical fit, and compression route through canonical resolveReactorGeometry & resolveAnodeCompressionPhysics. Compressing a felt/foam sample conserves solid volume V_mat and total internal fiber area (a_s·L_eff = a_s,0·L_0), while rigid materials stay strictly invariant and dry_nominal ≡ wet_uncompressed.',
+          pl: 'Cała geometria, dopasowanie fizyczne i ściskanie przechodzą przez kanoniczne resolveReactorGeometry i resolveAnodeCompressionPhysics. Ściskanie filcu/pianki zachowuje objętość fazy stałej V_mat i łączną powierzchnię włókien (a_s·L_eff = a_s,0·L_0), materiały sztywne pozostają niezmienne, a dry_nominal ≡ wet_uncompressed.',
         },
         paramOrigins: [
           {
@@ -1155,14 +1157,14 @@ export const METHODOLOGY_LEVEL_GUIDES: readonly MethodologyLevelGuide[] = [
             targetAnchor: 'step-l1-2',
           },
           {
-            symbol: 'τ_a defaults, 1.35 / 1.18, 3 mm',
-            name: { en: 'Fallback tortuosity, compression factors & min gap', pl: 'Zastępcza krętość τ_a, czynniki ściskania i min. szczelina' },
-            value: { en: 'compression: ×1.35 solid/σ, ×1.18 τ; min gap = 0.003 m', pl: 'ściskanie: ×1,35 faza stała/σ, ×1,18 τ; min. szczelina = 0,003 m' },
+            symbol: 'τ_a defaults, λ = 0.75, 1.18, 1 mm',
+            name: { en: 'Fallback tortuosity, solid-conserving compression & min liquid gap', pl: 'Zastępcza krętość τ_a, zachowawcze ściskanie i min. szczelina cieczy' },
+            value: { en: 'λ = 0.75 (a_s & σ × 1/0.75, τ × 1.18); min gap = 0.001 m (1.0 mm)', pl: 'λ = 0,75 (a_s i σ × 1/0,75; τ × 1,18); min. szczelina = 0,001 m (1,0 mm)' },
             unit: '1, m',
             sourceKind: 'model_assumption',
             originDetail: {
-              en: 'Explicitly flagged as illustrative in porousPropertyProvenance unless overridden with lab measurements.',
-              pl: 'Jawnie oznaczane jako poglądowe w porousPropertyProvenance, o ile nie zostaną nadpisane pomiarami laboratoryjnymi.',
+              en: 'Explicitly flagged as illustrative in porousPropertyProvenance unless overridden with lab measurements; sub-millimetre gaps (< 1.0 mm) are rejected explicitly.',
+              pl: 'Jawnie oznaczane jako poglądowe w porousPropertyProvenance, o ile nie zostaną nadpisane pomiarami laboratoryjnymi; szczeliny submilimetrowe (< 1,0 mm) są jawnie odrzucane.',
             },
             targetAnchor: 'eq-l2-fvm',
           },

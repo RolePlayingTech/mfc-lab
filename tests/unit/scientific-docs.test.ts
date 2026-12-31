@@ -77,6 +77,7 @@ import {
   resetDocsWorkedBundleCacheForTests,
 } from '../../src/features/docs/workedExamples.ts';
 import {
+  analyzePolarizationCurve,
   DEFAULT_STABILIZATION_CRITERIA,
   diagnoseLimitingMechanism,
   evaluateStabilization,
@@ -92,9 +93,13 @@ import {
 import {
   buildSnapshot,
   computeHalfCellThermodynamics,
+  computePolarizationCurve,
   createDevelopedReferenceState,
   evaluateCircuit,
+  EXTERNAL_LOAD_MAX_OHM,
+  EXTERNAL_LOAD_MIN_OHM,
   INOCULUM_STARTUP_PROFILES,
+  MIN_SUPPORTED_LIQUID_GAP_M,
   resolveAnodeElectrodeCouple,
   resolveMembraneSeparator,
   validateConfig,
@@ -291,6 +296,8 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     const liveState = createDevelopedReferenceState(l2Config);
     const liveOutputs = evaluateCircuit(liveState, l2Config);
     const liveSnap = buildSnapshot(liveState, l2Config, 'reference');
+    const livePol = computePolarizationCurve(liveState, l2Config, 8);
+    const livePolAn = analyzePolarizationCurve(liveState, l2Config, livePol);
     const liveDiag = diagnoseLimitingMechanism(l2Config, liveState, liveSnap);
     const liveStab = evaluateStabilization([], l2Config);
     const liveCustomRev = createCustomAnodeProfile(
@@ -311,6 +318,9 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     }
     for (const k of Object.keys(liveSnap)) {
       expect(covered.has(`SimulationSnapshot.${k}`), `Missing SimulationSnapshot.${k}`).toBe(true);
+    }
+    for (const k of Object.keys(livePolAn)) {
+      expect(covered.has(`PolarizationAnalysis.${k}`), `Missing PolarizationAnalysis.${k}`).toBe(true);
     }
     expect(liveSnap.l2Profile).not.toBeNull();
     for (const k of Object.keys(liveSnap.l2Profile!)) {
@@ -451,12 +461,34 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     expect(enHtml).toContain('2310.4 mW/m²');
 
     // Catalog subheadings display ONE clean count (never duplicated like "7.5 Separators (4) (4/4)")
+    expect(enHtml).toContain(`7.1 Anodes (${ANODE_MATERIALS.length})`);
+    expect(enHtml).toContain(`7.2 Cathode materials (${CATHODE_MATERIALS.length})`);
+    expect(enHtml).toContain(`7.4 GDLs &amp; Presets (${GDL_CATALOG.length} + ${CATHODE_ASSEMBLY_PRESETS.length})`);
     expect(enHtml).toContain('7.5 Separators (4)');
     expect(enHtml).toContain('7.6 Microbes (16)');
+    expect(plHtml).toContain(`7.1 Anody (${ANODE_MATERIALS.length})`);
+    expect(plHtml).toContain(`7.2 Materiały katody (${CATHODE_MATERIALS.length})`);
     expect(plHtml).toContain('7.5 Separatory (4)');
     expect(plHtml).toContain('7.6 Mikroorganizmy (16)');
     expect(enHtml).not.toMatch(/7\.\d[^<]*\)\s*\(/);
     expect(plHtml).not.toMatch(/7\.\d[^<]*\)\s*\(/);
+
+    // Wave 2 new anchors & ceramic MacMullin / bare cathode / resistance semantics present in DOM
+    for (const reqId of [
+      'cat-anode-carbon-foam',
+      'cat-cathode-bare-carbon-felt',
+      'cat-preset-hcell-bare-carbon-felt-submerged',
+      'out-internal-resistance-definitions',
+      'gloss-internal-resistances',
+      'bib-winfield2013',
+      'bib-asensio2017',
+      'bib-carvalho2023',
+      'bib-paitier2022',
+    ] as const) {
+      expect(enIds.has(reqId), `Missing expected Wave 2 DOM anchor #${reqId}`).toBe(true);
+    }
+    expect(enHtml).toContain('568.2');
+    expect(plHtml).toContain('568,2');
     expect(formatCatalogSubheading('7.5', 'Separators (4)', 4, 4)).toBe('7.5 Separators (4)');
     expect(formatCatalogSubheading('7.5', 'Separators (4)', 2, 4)).toBe('7.5 Separators (2/4)');
     expect(formatCatalogSubheading('7.3', 'Treatments (7 + 4 unwired)', 4, 11)).toBe(
@@ -557,9 +589,30 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     const buck25 = 611.21 * Math.exp((18.678 - 25 / 234.5) * (25 / (257.14 + 25)));
     expect(pSat25).toBeCloseTo(buck25, 6);
 
-    // Eq. 5: fixed_chamber_depth 3 mm minimum liquid gap
+    // Eq. 4: porous ceramic MacMullin law & reconciled ASR_ref = 0.0568 Ω·m²
+    const eq4 = eqText('eq-separator');
+    expect(eq4).toContain('L · τ / (ε · σ_eff(T))');
+    expect(eq4).toContain('0.0568');
+    expect(eq4).toContain('porous_electrolyte');
+    const ceramicMem = MEMBRANE_MATERIALS.find((m) => m.id === 'ceramic-terracotta');
+    expect(ceramicMem?.areaSpecificResistanceOhmM2.value).toBeCloseTo(
+      (4.0e-3 * 2.5) / (0.22 * 0.8),
+      9
+    );
+    const ceramicResolved = resolveMembraneSeparator({
+      ...AIR_CATHODE_MFC_PRESET,
+      membraneMaterialId: 'ceramic-terracotta',
+    });
+    expect(ceramicResolved.conductionMechanism).toBe('porous_electrolyte');
+
+    // Eq. 5: exact 1.0 mm minimum liquid gap (no silent 3 mm floor) & distinct R_Ω / R_app / R_diff / R_an,porous
     const eq5 = eqText('eq-ohmic-breakdown');
-    expect(eq5).toContain('0.003 m');
+    expect(MIN_SUPPORTED_LIQUID_GAP_M).toBe(0.001);
+    expect(eq5).toContain('0.001 m');
+    expect(eq5).toContain('fixed_depth_electrode_overlap');
+    expect(eq5).toContain('R_app');
+    expect(eq5).toContain('R_diff');
+    expect(eq5).not.toContain('max(0.003 m');
 
     // Eq. 6: GDL O2 transport — H_cc * R_gas (NEVER R_gas / H_cc), (1 - s_w)^2.5, R_liq, Henry constants, s_w values, 0.70 flooding
     const eq6 = eqText('eq-gdl-transport');
@@ -618,19 +671,25 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     expect(eq10).toContain('24 h');
     expect(eq10).toContain('1.0%');
 
-    // Eq. 11: L2 FVM — ∫w(x)dx = 1, spine floor(N/2), edge_frame 0.65·σ_eff, scavenging 1.6e-7, 4-term anode decomposition
+    // Eq. 11: L2 FVM — ∫w(x)dx = 1, spine floor(N/2), edge_frame 0.65·σ_eff, scavenging 1.6e-7, 4-term anode decomposition & solid-volume-conserving compression
     const eq11 = eqText('eq-l2-fvm');
     expect(eq11).toContain('∫_0^{L_a} w(x) dx = 1');
     expect(eq11).toContain('floor(N/2)');
     expect(eq11).toContain('0.65·σ_eff');
     expect(eq11).toContain('1.6×10⁻⁷');
+    expect(eq11).toContain('λ = 0.75');
+    expect(eq11).toContain('R_an,porous');
     expect(L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S).toBe(1.6e-7);
 
-    // Eq. 12: 48 (L1) / 20 (L2) loads on [2 Ω, 50 kΩ] + golden-section
+    // Eq. 12: 48 (L1) / 20 (L2) loads on [1 Ω, 1 MΩ] + golden-section + peakStatus guard
     const eq12 = eqText('eq-limiting-diagnosis');
+    expect(EXTERNAL_LOAD_MIN_OHM).toBe(1);
+    expect(EXTERNAL_LOAD_MAX_OHM).toBe(1_000_000);
     expect(eq12).toContain('48');
     expect(eq12).toContain('20');
-    expect(eq12).toContain('50 kΩ');
+    expect(eq12).toContain('1 MΩ');
+    expect(eq12).toContain('peakStatus');
+    expect(eq12).toContain('unresolved_upper_bound');
     expect(eq12.toLowerCase()).toContain('golden-section');
 
     // Eq. 13: linear triangular LHS only, N in [32, 160]
@@ -679,6 +738,16 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     expect(DOC_BIBLIOGRAPHY_BY_ID.get('pani_cnt_pending')?.doi).toBe('10.1002/smll.202304754');
     expect(DOC_BIBLIOGRAPHY_BY_ID.get('dollhopf2000')?.authors).toContain('Dollhopf');
     expect(DOC_BIBLIOGRAPHY_BY_ID.get('zhao2017_unverified')?.verification).toBe('not_checked_inaccessible');
+
+    // Wave 2 primary citations (#60, #61, #62, #63)
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('winfield2013')?.doi).toBe('10.1007/s00449-013-0967-6');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('winfield2013')?.verification).toBe('abstract_or_index_only');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('asensio2017')?.doi).toBe('10.1016/j.jelechem.2016.12.045');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('asensio2017')?.verification).toBe('abstract_or_index_only');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('carvalho2023')?.doi).toBe('10.3390/en16104238');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('carvalho2023')?.verification).toBe('abstract_or_index_only');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('paitier2022')?.doi).toBe('10.3390/molecules27072245');
+    expect(DOC_BIBLIOGRAPHY_BY_ID.get('paitier2022')?.verification).toBe('abstract_or_index_only');
 
     // Carbon felt thickness range [0.5, 30] mm matches ANODE_MATERIALS
     expect(resolveAnodeThicknessDomain('carbon-felt').adjustableRangeM).toEqual([0.0005, 0.03]);
@@ -1283,6 +1352,8 @@ describe('Web Discoverability, Initial HTML, Share Asset & Static Smoke Gate (#5
     expect(rootVisible.toLowerCase()).toContain('illustrative');
     expect(rootVisible).toContain('ChZT');
     expect(rootVisible).toContain('elektrogenny');
+    expect(rootVisible).toContain('jednokomorowe');
+    expect(rootVisible).not.toContain('jedno-komorowe');
     expect(rootVisible).not.toMatch(/Spadek stały|nanoprzewod|elektrogeniczn|wiernoś/i);
 
     // Docs docs/index.html initial HTML inside #root

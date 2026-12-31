@@ -475,10 +475,23 @@ export const DOC_GLOSSARY: readonly DocGlossaryTerm[] = [
     term: { en: 'Area-Specific Resistance (ASR)', pl: 'Powierzchniowa rezystancja właściwa (ASR)' },
     symbol: 'ASR [Ω·m²]',
     definition: {
-      en: 'Ohmic resistance normalized by cross-sectional area (R = ASR / A). 1 Ω·cm² = 10⁻⁴ Ω·m².',
-      pl: 'Rezystancja omowa odniesiona do pola przekroju (R = ASR / A). 1 Ω·cm² = 10⁻⁴ Ω·m².',
+      en: 'Ohmic resistance normalized by cross-sectional area (R = ASR / A). 1 Ω·cm² = 10⁻⁴ Ω·m². For porous electrolyte-filled terracotta ceramic separators, ASR(L, σ_eff(T)) = L·τ / (ε·σ_eff(T)).',
+      pl: 'Rezystancja omowa odniesiona do pola przekroju (R = ASR / A). 1 Ω·cm² = 10⁻⁴ Ω·m². Dla porowatego separatora ceramicznego nasyconego elektrolitem ASR(L, σ_eff(T)) = L·τ / (ε·σ_eff(T)).',
     },
     relatedAnchors: ['eq-separator', 'eq-ohmic-breakdown'],
+  },
+  {
+    id: 'gloss-internal-resistances',
+    term: {
+      en: 'Internal Resistance Definitions: R_Ω vs R_app vs R_diff vs R_opt',
+      pl: 'Definicje rezystancji wewnętrznej: R_Ω vs R_app vs R_diff vs R_opt',
+    },
+    symbol: 'R_Ω, R_app, R_diff, R_opt [Ω]',
+    definition: {
+      en: 'Four strictly distinct quantities that coincide only in linear L0: ohmic resistance R_Ω (electrolyte + separator + electrodes + contacts), apparent secant resistance R_app = (E_rev − V)/I, local differential polarization slope R_diff = −dV/dI, and interior peak-power load R_opt (null when peakStatus is unresolved at a boundary).',
+      pl: 'Cztery ściśle odrębne wielkości pokrywające się tylko w liniowym L0: opór omowy R_Ω (elektrolit + separator + elektrody + styki), pozorny opór sieczny R_app = (E_rev − V)/I, lokalne nachylenie polaryzacji R_diff = −dV/dI oraz wewnętrzne obciążenie mocy maksymalnej R_opt (null, gdy peakStatus jest nierozstrzygnięty na granicy).',
+    },
+    relatedAnchors: ['out-internal-resistance-definitions', 'eq-ohmic-breakdown', 'eq-limiting-diagnosis'],
   },
   {
     id: 'gloss-matrix-drop',
@@ -776,6 +789,10 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     biologicalPhActivityFactor: 'out-cod-o2-ce',
     biologicalTempActivityFactor: 'out-cod-o2-ce',
     effectiveInternalResistanceOhm: 'out-potentials-losses',
+    ohmicResistanceOhm: 'out-internal-resistance-definitions',
+    apparentInternalResistanceOhm: 'out-internal-resistance-definitions',
+    differentialPolarizationResistanceOhm: 'out-internal-resistance-definitions',
+    porousAnodeOhmicEquivalentOhm: 'out-internal-resistance-definitions',
     ohmicBreakdown: 'out-potentials-losses',
     lossBreakdown: 'out-potentials-losses',
     effectiveCeCeiling: 'out-cod-o2-ce',
@@ -850,7 +867,8 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'attachedActiveBiofilmGPerM2', 'attachedInactiveBiofilmGPerM2', 'acclimationFraction',
     'substrateCompatibilityFactor', 'codFluxElectrogenicKgPerS', 'codFluxAerobicCrossoverKgPerS',
     'codFluxCompetingAnaerobicKgPerS', 'accumulatedAcetateCodKgPerM3', 'instantaneousYieldFraction', 'areaToVolumeRatioPerM',
-    'anodeMaterialVolumeM3', 'anodeLiquidWorkingVolumeM3', 'effectiveSurfaceGapM', 'l2Profile',
+    'anodeMaterialVolumeM3', 'anodeBulkVolumeM3', 'effectiveAnodeThicknessM',
+    'anodeLiquidWorkingVolumeM3', 'effectiveSurfaceGapM', 'l2Profile',
     'warnings',
   ] as const;
   for (const k of snapshotKeys) {
@@ -858,6 +876,31 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
       inventoryId: `SimulationSnapshot.${k}`,
       domain: 'snapshot_output',
       anchorId: 'out-snapshot-derived',
+      sourceFile: 'src/simulation/types.ts',
+      provenance: 'calculated',
+      verification: 'source_verified',
+    });
+  }
+
+  const polarizationAnalysisKeys = [
+    'fixedLoadPoint',
+    'peakPowerPoint',
+    'optimalResistanceOhm',
+    'peakStatus',
+    'peakSearchBoundsOhm',
+    'ohmicResistanceOhm',
+    'apparentInternalResistanceOhm',
+    'differentialPolarizationResistanceOhm',
+    'fixedLoadPowerDensityMWpm2',
+    'peakPowerDensityMWpm2',
+    'loadMatchingFraction',
+    'cathodeTafel',
+  ] as const;
+  for (const k of polarizationAnalysisKeys) {
+    rawRecords.push({
+      inventoryId: `PolarizationAnalysis.${k}`,
+      domain: 'limiting_diagnosis_field',
+      anchorId: 'out-internal-resistance-definitions',
       sourceFile: 'src/simulation/types.ts',
       provenance: 'calculated',
       verification: 'source_verified',
@@ -947,7 +990,9 @@ export function buildDocCoverageManifest(): readonly DocCoverageRecord[] {
     'temperature_out_of_organism_range', 'ph_out_of_organism_range', 'substrate_microbe_incompatible',
     'substrate_microbe_low_compatibility', 'glucose_fermentation_mediated_couple',
     'incomplete_lactate_to_acetate_4e',
-    'tight_spacing_oxygen_crossover', 'catalyst_loading_out_of_range', 'gdl_flooding_risk',
+    'tight_spacing_oxygen_crossover', 'sub_3mm_close_spacing_applicability',
+    'large_or_asymmetric_electrode_1d_assumption', 'chamber_volume_geometry_mismatch',
+    'catalyst_loading_out_of_range', 'gdl_flooding_risk',
     'supply_limited', 'transport_limited', 'no_feasible_solution', 'l2_solver_non_converged',
     'substrate_depleted_nernst_floor', 'back_plate_two_active_faces',
     'electrode_spacing_exceeds_chamber_depth', 'fixed_anode_thickness_reference_applied',
