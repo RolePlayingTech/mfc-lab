@@ -24,11 +24,22 @@ import {
   computeGeometryVolumeM3,
   createDevelopedReferenceState,
   createExperimentInitialState,
+  EXTERNAL_LOAD_MAX_OHM,
+  EXTERNAL_LOAD_MIN_OHM,
   resolveElectrodeAreas,
   snapshotToHistoryPoint,
   validateConfig,
 } from '../simulation/engine.ts';
-import type { CustomCathodeProfileRevision } from '../data/catalogs/customComponents.ts';
+import {
+  cloneCustomCathodeProfile,
+  cloneCustomMembraneProfile,
+  type CustomCathodeProfileRevision,
+  type CustomMembraneProfileRevision,
+  isCustomCathodeId,
+  isCustomMembraneId,
+  validateCustomCathodeProfile,
+  validateCustomMembraneProfile,
+} from '../data/catalogs/customComponents.ts';
 import type {
   CalibrationProgress,
   CalibrationReport,
@@ -175,6 +186,14 @@ function createInitialReferenceDomain(config: SimulationConfig): ReferenceDomain
     fixedLoadPoint,
     peakPowerPoint: fixedLoadPoint,
     optimalResistanceOhm,
+    peakStatus:
+      fixedLoadPoint.powerDensityWpm2 > 1e-12 && Number.isFinite(cfg.externalResistanceOhm)
+        ? 'resolved_interior'
+        : 'no_valid_operating_point',
+    peakSearchBoundsOhm: [EXTERNAL_LOAD_MIN_OHM, EXTERNAL_LOAD_MAX_OHM],
+    ohmicResistanceOhm: outputs.ohmicResistanceOhm,
+    apparentInternalResistanceOhm: outputs.apparentInternalResistanceOhm,
+    differentialPolarizationResistanceOhm: outputs.differentialPolarizationResistanceOhm,
     fixedLoadPowerDensityMWpm2: fixedPowerMW,
     peakPowerDensityMWpm2: fixedPowerMW,
     loadMatchingFraction: fixedPowerMW > 1e-9 ? 1 : 0,
@@ -320,8 +339,8 @@ export function mergeLiveConfigPatch(
     ...patch,
     geometry: mergedGeometry,
   };
-  // Mirror simulation.worker.ts: keep inline customAnodeProfile synchronized when switching
-  // from a custom anode to a built-in material ID (or clone an active custom revision).
+  // Mirror simulation.worker.ts: keep inline custom anode/cathode/membrane profiles synchronized
+  // when switching back to built-in catalog IDs (or clone active custom revisions cleanly).
   if (
     patch.anodeMaterialId !== undefined &&
     !isCustomAnodeId(patch.anodeMaterialId) &&
@@ -336,6 +355,36 @@ export function mergeLiveConfigPatch(
   ) {
     candidate.customAnodeProfile = cloneCustomAnodeProfile(
       candidate.customAnodeProfile as CustomAnodeProfileRevision
+    );
+  }
+  if (
+    patch.cathodeMaterialId !== undefined &&
+    !isCustomCathodeId(patch.cathodeMaterialId) &&
+    patch.customCathodeProfile === undefined
+  ) {
+    candidate.customCathodeProfile = null;
+  } else if (
+    candidate.customCathodeProfile &&
+    typeof candidate.customCathodeProfile === 'object' &&
+    candidate.customCathodeProfile.solverParameters
+  ) {
+    candidate.customCathodeProfile = cloneCustomCathodeProfile(
+      candidate.customCathodeProfile as CustomCathodeProfileRevision
+    );
+  }
+  if (
+    patch.membraneMaterialId !== undefined &&
+    !isCustomMembraneId(patch.membraneMaterialId) &&
+    patch.customMembraneProfile === undefined
+  ) {
+    candidate.customMembraneProfile = null;
+  } else if (
+    candidate.customMembraneProfile &&
+    typeof candidate.customMembraneProfile === 'object' &&
+    candidate.customMembraneProfile.solverParameters
+  ) {
+    candidate.customMembraneProfile = cloneCustomMembraneProfile(
+      candidate.customMembraneProfile as CustomMembraneProfileRevision
     );
   }
   if (patch.electrodeAreaM2 !== undefined) {
@@ -489,6 +538,7 @@ export function useSimulationWorker(
   const pendingLiveConfigRef = useRef<{
     config: SimulationConfig;
     revision: number;
+    requestId: number;
   } | null>(null);
   const liveReqIdsRef = useRef<Set<number>>(new Set());
   const errorReqIdRef = useRef<number | null>(null);
@@ -651,7 +701,7 @@ export function useSimulationWorker(
     const queued = pendingLiveConfigRef.current;
     if (queued) {
       pendingLiveConfigRef.current = null;
-      const reqId = nextRequestIdRef.current++;
+      const reqId = queued.requestId;
       inFlightLiveReqIdRef.current = reqId;
       latestLiveReqIdRef.current = reqId;
       liveReqIdsRef.current.add(reqId);
@@ -713,8 +763,14 @@ export function useSimulationWorker(
         return;
       }
       if (inFlightLiveReqIdRef.current !== null) {
-        // Coalesce rapid slider bursts (latest-wins) so intermediate drags never flood the worker queue
-        pendingLiveConfigRef.current = { config: validatedConfig, revision };
+        // Coalesce rapid slider bursts (latest-wins) so intermediate drags never flood the worker queue.
+        // Allocate requestId at enqueue time so a subsequent local validation error cannot be falsely
+        // cleared when this earlier queued edit finishes (ROADMAP Audit #3).
+        pendingLiveConfigRef.current = {
+          config: validatedConfig,
+          revision,
+          requestId: nextRequestIdRef.current++,
+        };
         setIsLiveUpdating(true);
         setReferenceStatus('updating');
         setReferenceError(null);
@@ -786,7 +842,7 @@ export function useSimulationWorker(
           return false;
         }
         pendingLiveConfigRef.current = null;
-        const reqId = nextRequestIdRef.current++;
+        const reqId = queued.requestId;
         inFlightLiveReqIdRef.current = reqId;
         latestLiveReqIdRef.current = reqId;
         liveReqIdsRef.current.add(reqId);
@@ -1267,7 +1323,7 @@ export function useSimulationWorker(
       if (patch.researchOverrides !== undefined) {
         const ovCheck = validateUntrustedOverrides(patch.researchOverrides, 'researchOverrides');
         if (!ovCheck.valid) {
-          errorReqIdRef.current = nextRequestIdRef.current;
+          errorReqIdRef.current = nextRequestIdRef.current++;
           setError(ovCheck.errors.join('; '));
           return;
         }
@@ -1279,8 +1335,28 @@ export function useSimulationWorker(
           verifyContentHash: true,
         });
         if (!customCheck.valid) {
-          errorReqIdRef.current = nextRequestIdRef.current;
+          errorReqIdRef.current = nextRequestIdRef.current++;
           setError(customCheck.errors.join('; '));
+          return;
+        }
+      }
+      if (patch.customCathodeProfile !== undefined && patch.customCathodeProfile !== null) {
+        const customCatCheck = validateCustomCathodeProfile(patch.customCathodeProfile, {
+          verifyContentHash: true,
+        });
+        if (!customCatCheck.valid) {
+          errorReqIdRef.current = nextRequestIdRef.current++;
+          setError(customCatCheck.errors.join('; '));
+          return;
+        }
+      }
+      if (patch.customMembraneProfile !== undefined && patch.customMembraneProfile !== null) {
+        const customMemCheck = validateCustomMembraneProfile(patch.customMembraneProfile, {
+          verifyContentHash: true,
+        });
+        if (!customMemCheck.valid) {
+          errorReqIdRef.current = nextRequestIdRef.current++;
+          setError(customMemCheck.errors.join('; '));
           return;
         }
       }
@@ -1288,7 +1364,7 @@ export function useSimulationWorker(
       const candidate = mergeLiveConfigPatch(liveConfigRef.current, patch);
       const check = validateConfig(candidate);
       if (!check.valid) {
-        errorReqIdRef.current = nextRequestIdRef.current;
+        errorReqIdRef.current = nextRequestIdRef.current++;
         setError(check.errors.join('; '));
         return;
       }
@@ -1314,13 +1390,13 @@ export function useSimulationWorker(
     (newConfig: SimulationConfig) => {
       const normalized = normalizeIncomingConfig(newConfig);
       if (!normalized.ok) {
-        errorReqIdRef.current = nextRequestIdRef.current;
+        errorReqIdRef.current = nextRequestIdRef.current++;
         setError(normalized.error);
         return;
       }
       const check = validateConfig(normalized.config);
       if (!check.valid) {
-        errorReqIdRef.current = nextRequestIdRef.current;
+        errorReqIdRef.current = nextRequestIdRef.current++;
         setError(check.errors.join('; '));
         return;
       }

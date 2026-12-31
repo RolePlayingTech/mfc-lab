@@ -85,6 +85,12 @@ function buildMockControllerForRender(
         fixedLoadPoint: pt,
         peakPowerPoint: pt,
         optimalResistanceOhm: liveConfig.externalResistanceOhm,
+        peakStatus: 'resolved_interior',
+        peakSearchBoundsOhm: [1, 1_000_000],
+        ohmicResistanceOhm: refSnap.outputs.ohmicResistanceOhm,
+        apparentInternalResistanceOhm: refSnap.outputs.apparentInternalResistanceOhm,
+        differentialPolarizationResistanceOhm:
+          refSnap.outputs.differentialPolarizationResistanceOhm,
         fixedLoadPowerDensityMWpm2: pt.powerDensityWpm2 * 1000,
         peakPowerDensityMWpm2: pt.powerDensityWpm2 * 1000,
         loadMatchingFraction: 1,

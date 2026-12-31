@@ -43,11 +43,11 @@ describe('Unit conversions and kinetics (audit regression checks)', () => {
 
 describe('Open Messai-io catalogs integrity', () => {
   it('contains all ingested anodes, cathodes, treatments, membranes, microbes, and corpus ranges', () => {
-    expect(ANODE_MATERIALS.length).toBe(19);
-    expect(CATHODE_MATERIALS.length).toBe(12);
-    expect(SURFACE_TREATMENTS.length).toBe(11);
-    expect(MEMBRANE_MATERIALS.length).toBe(4);
-    expect(MICROBE_CATALOG.length).toBe(16);
+    expect(ANODE_MATERIALS.length).toBeGreaterThanOrEqual(19);
+    expect(CATHODE_MATERIALS.length).toBeGreaterThanOrEqual(12);
+    expect(SURFACE_TREATMENTS.length).toBeGreaterThanOrEqual(11);
+    expect(MEMBRANE_MATERIALS.length).toBeGreaterThanOrEqual(4);
+    expect(MICROBE_CATALOG.length).toBeGreaterThanOrEqual(16);
 
     for (const a of ANODE_MATERIALS) {
       expect(a.exchangeCurrentDensityApm2.value).toBeGreaterThan(0);

@@ -2,6 +2,14 @@ import { createElement } from 'react';
 import ReactReconciler from 'react-reconciler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateSyntheticPolarizationFixture } from '../../src/data/benchmarks/publishedBenchmarks.ts';
+import {
+  createCustomCathodeProfile,
+  createCustomMembraneProfile,
+} from '../../src/data/catalogs/customComponents.ts';
+import {
+  createCustomCathodeDraftFromBuiltIn,
+  createCustomMembraneDraftFromBuiltIn,
+} from '../../src/data/catalogs/materials.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
 import { runBoundedCalibration } from '../../src/simulation/calibration.ts';
 import { cloneConfig } from '../../src/simulation/engine.ts';
@@ -1682,6 +1690,115 @@ describe('Issue #32 — useComputeWorker fatal recovery & compute.worker.ts boun
       expect(computeMod.getPendingCancellationCount()).toBeLessThanOrEqual(64);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('ROADMAP Audit #3: coalesces 20-edit bursts, preserves local validation error across earlier queued reply, clears custom cathode/membrane on built-in switch, and tears down cleanly', async () => {
+    const instances: DelayedSimWorker[] = [];
+    vi.stubGlobal(
+      'Worker',
+      class {
+        constructor() {
+          const w = new DelayedSimWorker();
+          instances.push(w);
+          return w;
+        }
+      }
+    );
+
+    const hook = mountHook(() => useSimulationWorker(AIR_CATHODE_MFC_PRESET));
+    try {
+      const worker = instances[0];
+      expect(worker).toBeDefined();
+      await worker.ready();
+
+      // Drain initial init
+      worker.drainAll(hook.act);
+      expect(hook.current().referenceStatus).toBe('ready');
+
+      // 1. Rapid 20-edit burst while worker is busy -> coalesced to 1 in-flight + 1 latest queued
+      const dispatchedBeforeBurst = worker.queue.length;
+      hook.act(() => {
+        for (let i = 1; i <= 20; i++) {
+          hook.current().updateLiveConfig({ externalResistanceOhm: 100 + i * 25 });
+        }
+      });
+      // Only edit #1 dispatched immediately; edits #2..#20 coalesced into single pending slot
+      expect(worker.queue.length - dispatchedBeforeBurst).toBe(1);
+      expect(hook.current().isLiveUpdating).toBe(true);
+      expect(hook.current().liveConfig.externalResistanceOhm).toBe(600); // 100 + 20 * 25
+
+      // 2. Audit #3 Defect B: trigger an invalid local edit (4x4 cm face + 120 cm² flat cathode)
+      //    AFTER valid edit #20 was coalesced -> draining edit #1 AND #20 MUST NOT falsely clear the error!
+      hook.act(() => {
+        hook.current().updateLiveConfig({
+          geometry: { shape: 'rectangular', widthM: 0.04, heightM: 0.04, depthM: 0.055 },
+          anodeAreaM2: 0.012,
+          cathodeAreaM2: 0.012,
+        });
+      });
+      expect(hook.current().error).toBeTruthy();
+      expect(hook.current().error).toContain('chamber face');
+      expect(hook.current().liveConfig.externalResistanceOhm).toBe(600); // unchanged
+
+      // Drain edit #1 (in-flight) -> triggers flush of edit #20 (pre-allocated earlier reqId)
+      expect(worker.stepOne(hook.act)).toBe(true);
+      expect(hook.current().error).toContain('chamber face');
+      expect(hook.current().isLiveUpdating).toBe(true);
+
+      // Drain edit #20 -> authoritative reference reaches 600 Ω, YET validation error from edit #21 stays visible!
+      expect(worker.stepOne(hook.act)).toBe(true);
+      expect(hook.current().reference.config.externalResistanceOhm).toBe(600);
+      expect(hook.current().resolvedLiveConfig.externalResistanceOhm).toBe(600);
+      expect(hook.current().referenceStatus).toBe('ready');
+      expect(hook.current().error).toContain('chamber face');
+
+      // 3. Subsequent VALID edit clears the local validation error and settles cleanly
+      hook.act(() => {
+        hook.current().updateLiveConfig({ externalResistanceOhm: 650 });
+      });
+      expect(hook.current().error).toBeNull();
+      worker.drainAll(hook.act);
+      expect(hook.current().reference.config.externalResistanceOhm).toBe(650);
+
+      // 4. Audit #3 Defect A: switching custom cathode + custom membrane back to built-in clears inline profiles
+      const customCat = createCustomCathodeProfile(
+        createCustomCathodeDraftFromBuiltIn('pt-c', 'Audit Cathode')
+      );
+      const customMem = createCustomMembraneProfile(
+        createCustomMembraneDraftFromBuiltIn('ceramic-terracotta', 'Audit Ceramic')
+      );
+      hook.act(() => {
+        hook.current().updateLiveConfig({
+          cathodeMaterialId: customCat.profileId,
+          customCathodeProfile: customCat,
+          membraneMaterialId: customMem.profileId,
+          customMembraneProfile: customMem,
+        });
+      });
+      expect(hook.current().error).toBeNull();
+      worker.drainAll(hook.act);
+      expect(hook.current().reference.config.cathodeMaterialId).toBe(customCat.profileId);
+      expect(hook.current().reference.config.membraneMaterialId).toBe(customMem.profileId);
+
+      hook.act(() => {
+        hook.current().updateLiveConfig({
+          cathodeMaterialId: 'pt-c',
+          membraneMaterialId: 'membraneless',
+        });
+      });
+      expect(hook.current().error).toBeNull();
+      worker.drainAll(hook.act);
+      expect(hook.current().reference.config.cathodeMaterialId).toBe('pt-c');
+      expect(hook.current().reference.config.customCathodeProfile).toBeNull();
+      expect(hook.current().reference.config.membraneMaterialId).toBe('membraneless');
+      expect(hook.current().reference.config.customMembraneProfile).toBeNull();
+
+      // 5. Unmount cleanly terminates worker with zero leaks
+      hook.unmount();
+      expect(worker.terminated).toBe(true);
+    } finally {
+      hook.unmount();
     }
   });
 });

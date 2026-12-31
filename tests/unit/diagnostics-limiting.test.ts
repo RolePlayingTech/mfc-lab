@@ -417,6 +417,7 @@ describe('Issue #8 — Authoritative Half-Cell Polarization, Cathode ORR Tafel &
         anodeAreaM2: 0.0002,
         cathodeAreaM2: 0.04,
         anodeVolumeM3: 0.01,
+        geometry: { shape: 'rectangular', widthM: 0.2, heightM: 0.2, depthM: 0.25 },
         initialCodKgPerM3: 2.0,
         temperatureK: 283.15,
         deriveInternalResistance: false,

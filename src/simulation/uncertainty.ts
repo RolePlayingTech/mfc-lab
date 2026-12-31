@@ -963,6 +963,7 @@ export const RIBBON_LOAD_GRID_OHM: readonly number[] = [
   5,
 ];
 
+const HIGH_LOAD_EXTENSION_OHM: readonly number[] = [30000, 100000, 300000, 1000000];
 const LOW_LOAD_EXTENSION_OHM: readonly number[] = [2.5, 1.0, 0.5, 0.2];
 
 export interface UncertaintySampleAccumulator {
@@ -1029,15 +1030,20 @@ export function evaluateUncertaintySampleInto(
 
   if (!includeRibbon) return;
 
-  const evalLoadMw = (rLoad: number): number =>
-    evaluateCircuit(
+  const evalValidLoadMw = (rLoad: number): number | null => {
+    const res = evaluateCircuit(
       sampleState,
       { ...sampleCfg, externalResistanceOhm: rLoad },
       undefined,
       evalOpts
-    ).powerDensityWpm2 * 1000;
+    );
+    if (res.solverStatus === 'no_feasible_solution' || !Number.isFinite(res.powerDensityWpm2)) {
+      return null;
+    }
+    return res.powerDensityWpm2 * 1000;
+  };
 
-  // Track (R, P) pairs sorted descending by R so peak bracketing & low-load extension are exact
+  // Track (R, P) pairs sorted descending by R so peak bracketing & high/low-load extension are exact
   const finitePairs: Array<{ r: number; p: number }> = [];
   for (let li = 0; li < RIBBON_LOAD_GRID_OHM.length; li++) {
     const rLoad = RIBBON_LOAD_GRID_OHM[li];
@@ -1047,13 +1053,27 @@ export function evaluateUncertaintySampleInto(
       undefined,
       evalOpts
     );
-    const pMw = loadOut.powerDensityWpm2 * 1000;
+    const pMw =
+      loadOut.solverStatus === 'no_feasible_solution' ? 0 : loadOut.powerDensityWpm2 * 1000;
     acc.ribbonJ[li].push(loadOut.currentDensityApm2);
     acc.ribbonV[li].push(loadOut.voltageV);
     acc.ribbonP[li].push(pMw);
-    if (Number.isFinite(rLoad)) {
+    if (Number.isFinite(rLoad) && loadOut.solverStatus !== 'no_feasible_solution') {
       finitePairs.push({ r: rLoad, p: pMw });
     }
+  }
+
+  // Extend above 10 kΩ if power is still climbing at the highest finite ribbon load (#62)
+  if (finitePairs.length >= 2 && finitePairs[0].p >= finitePairs[1].p) {
+    let prevP = finitePairs[0].p;
+    for (const rExt of HIGH_LOAD_EXTENSION_OHM) {
+      const pExt = evalValidLoadMw(rExt);
+      if (pExt === null) break;
+      finitePairs.push({ r: rExt, p: pExt });
+      if (pExt < prevP) break;
+      prevP = pExt;
+    }
+    finitePairs.sort((a, b) => b.r - a.r);
   }
 
   // Extend below 5 Ω if power is still climbing at the lowest coarse grid point (e.g. large-area 120 cm² cells)
@@ -1062,21 +1082,28 @@ export function evaluateUncertaintySampleInto(
     finitePairs[finitePairs.length - 1].p >= finitePairs[finitePairs.length - 2].p
   ) {
     for (const rExt of LOW_LOAD_EXTENSION_OHM) {
-      const pExt = evalLoadMw(rExt);
+      const pExt = evalValidLoadMw(rExt);
+      if (pExt === null) break;
       const prevP = finitePairs[finitePairs.length - 1].p;
       finitePairs.push({ r: rExt, p: pExt });
       if (pExt < prevP) break;
     }
   }
 
-  // Also include the sample's operating load if finite and distinct
-  if (Number.isFinite(sampleCfg.externalResistanceOhm) && sampleCfg.externalResistanceOhm > 0) {
+  // Also include the sample's operating load if finite and valid
+  if (
+    Number.isFinite(sampleCfg.externalResistanceOhm) &&
+    sampleCfg.externalResistanceOhm > 0 &&
+    out.solverStatus !== 'no_feasible_solution'
+  ) {
     finitePairs.push({ r: sampleCfg.externalResistanceOhm, p: out.powerDensityWpm2 * 1000 });
     finitePairs.sort((a, b) => b.r - a.r);
   }
 
   let bestIdx = 0;
-  let maxSamplePower = finitePairs[0]?.p ?? out.powerDensityWpm2 * 1000;
+  let maxSamplePower =
+    finitePairs[0]?.p ??
+    (out.solverStatus === 'no_feasible_solution' ? 0 : out.powerDensityWpm2 * 1000);
   for (let i = 1; i < finitePairs.length; i++) {
     if (finitePairs[i].p > maxSamplePower) {
       maxSamplePower = finitePairs[i].p;
@@ -1095,8 +1122,8 @@ export function evaluateUncertaintySampleInto(
       const invPhi2 = 1 - invPhi;
       let x1 = logLo + invPhi2 * (logHi - logLo);
       let x2 = logLo + invPhi * (logHi - logLo);
-      let p1 = evalLoadMw(Math.exp(x1));
-      let p2 = evalLoadMw(Math.exp(x2));
+      let p1 = evalValidLoadMw(Math.exp(x1)) ?? -1;
+      let p2 = evalValidLoadMw(Math.exp(x2)) ?? -1;
       if (p1 > maxSamplePower) maxSamplePower = p1;
       if (p2 > maxSamplePower) maxSamplePower = p2;
       for (let it = 0; it < 8; it++) {
@@ -1105,14 +1132,14 @@ export function evaluateUncertaintySampleInto(
           x1 = x2;
           p1 = p2;
           x2 = logLo + invPhi * (logHi - logLo);
-          p2 = evalLoadMw(Math.exp(x2));
+          p2 = evalValidLoadMw(Math.exp(x2)) ?? -1;
           if (p2 > maxSamplePower) maxSamplePower = p2;
         } else {
           logHi = x2;
           x2 = x1;
           p2 = p1;
           x1 = logLo + invPhi2 * (logHi - logLo);
-          p1 = evalLoadMw(Math.exp(x1));
+          p1 = evalValidLoadMw(Math.exp(x1)) ?? -1;
           if (p1 > maxSamplePower) maxSamplePower = p1;
         }
       }
