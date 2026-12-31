@@ -275,4 +275,90 @@ test.describe('Public Scientific Documentation Page (Issue #55)', () => {
     expect(pageErrors).toEqual([]);
     expect(externalRequests).toEqual([]);
   });
+
+  test('@responsive initial HTML renders meaningfully with JS disabled, cleanly unmounts on React mount, and serves verified share/SEO assets (#59)', async ({
+    browser,
+    page,
+    request,
+    baseURL,
+  }, testInfo) => {
+    const viewport = page.viewportSize() ?? { width: 1440, height: 900 };
+
+    // 1. Verify raw HTTP share image, robots.txt, and sitemap.xml
+    const ogRes = await request.get('/og-share.png');
+    expect(ogRes.status()).toBe(200);
+    expect(ogRes.headers()['content-type']).toContain('image/png');
+    const ogBuf = await ogRes.body();
+    expect(ogBuf.length).toBeGreaterThanOrEqual(4096);
+    expect(ogBuf.readUInt32BE(16)).toBe(1200);
+    expect(ogBuf.readUInt32BE(20)).toBe(630);
+
+    const robotsRes = await request.get('/robots.txt');
+    expect(robotsRes.status()).toBe(200);
+    expect(await robotsRes.text()).toContain('Sitemap: https://mfc-lab.roleplayingtech.com/sitemap.xml');
+
+    const sitemapRes = await request.get('/sitemap.xml');
+    expect(sitemapRes.status()).toBe(200);
+    const sitemapText = await sitemapRes.text();
+    expect(sitemapText).toContain('<loc>https://mfc-lab.roleplayingtech.com/</loc>');
+    expect(sitemapText).toContain('<loc>https://mfc-lab.roleplayingtech.com/docs/</loc>');
+
+    // 2. Verify no-JS rendering at native project viewport with reduced motion
+    const noJsContext = await browser.newContext({
+      baseURL,
+      javaScriptEnabled: false,
+      viewport,
+      reducedMotion: 'reduce',
+    });
+    try {
+      const noJsPage = await noJsContext.newPage();
+      await noJsPage.goto('/', { waitUntil: 'load' });
+      const rootEntry = noJsPage.locator('[data-initial-entry="root"]');
+      await expect(rootEntry).toBeVisible();
+      await expect(rootEntry.locator('h1')).toContainText('MFC Lab');
+      await expect(rootEntry).toContainText(/illustrative/i);
+      await expect(rootEntry.locator('a[href="/docs/"]').first()).toBeVisible();
+      await expect(rootEntry.locator('.initial-entry-noscript').first()).toBeVisible();
+      await expect(noJsPage.locator('meta[property="og:image"]')).toHaveAttribute(
+        'content',
+        'https://mfc-lab.roleplayingtech.com/og-share.png'
+      );
+      await assertNoHorizontalOverflow(noJsPage, `no-JS root ${testInfo.project.name}`);
+
+      // Keyboard focus & >=44px touch target on primary action link
+      await noJsPage.keyboard.press('Tab');
+      await expect(rootEntry.locator('a:focus')).toHaveCount(1);
+      const primaryBox = await rootEntry.locator('.initial-entry-btn-primary').first().boundingBox();
+      expect(primaryBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await maybeShot(noJsPage, `nojs-root-${testInfo.project.name}.png`, false);
+
+      // Direct /docs/ with JS disabled
+      await noJsPage.goto('/docs/', { waitUntil: 'load' });
+      const docsEntry = noJsPage.locator('[data-initial-entry="docs"]');
+      await expect(docsEntry).toBeVisible();
+      await expect(docsEntry.locator('h1')).toContainText('MFC Lab');
+      await expect(docsEntry.locator('a[href="/"]').first()).toBeVisible();
+      await expect(noJsPage.locator('meta[property="og:image"]')).toHaveAttribute(
+        'content',
+        'https://mfc-lab.roleplayingtech.com/og-share.png'
+      );
+      await assertNoHorizontalOverflow(noJsPage, `no-JS docs ${testInfo.project.name}`);
+      await maybeShot(noJsPage, `nojs-docs-${testInfo.project.name}.png`, false);
+    } finally {
+      await noJsContext.close();
+    }
+
+    // 3. Verify React mount cleanly replaces initial fallback (zero duplicate/doorway DOM)
+    await disableWebGL(page);
+    const { consoleErrors, pageErrors, externalRequests } = attachGuards(page);
+    await page.goto('/?lang=en', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('header.top-bar', { timeout: 25_000 });
+    await expect(page.locator('[data-initial-entry]')).toHaveCount(0);
+    await assertNoHorizontalOverflow(page, `live root ${testInfo.project.name}`);
+    await maybeShot(page, `live-root-${testInfo.project.name}.png`, false);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+    expect(externalRequests).toEqual([]);
+  });
 });

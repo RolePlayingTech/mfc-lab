@@ -1,27 +1,229 @@
 <!doctype html>
-<html lang="pl">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/features/docs/initial-shell.css" />
     <title>MFC Lab — Microbial Fuel Cell Laboratory</title>
     <meta
       name="description"
-      content="Interactive 3D microbial fuel cell (MFC) laboratory with coupled L0/L1/L2 electrochemistry, biofilm dynamics, porous-anode 1D FVM, polarization diagnostics, and auditable public scientific documentation."
+      content="Browser-first interactive 3D and 2D microbial fuel cell (MFC) laboratory with coupled L0/L1/L2 electrochemistry, biofilm dynamics, porous-anode 1D FVM, polarization diagnostics, and auditable EN/PL scientific documentation."
     />
     <link rel="canonical" href="https://mfc-lab.roleplayingtech.com/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MFC Lab" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="pl_PL" />
     <meta property="og:title" content="MFC Lab — Microbial Fuel Cell Laboratory" />
     <meta
       property="og:description"
-      content="Interactive 3D microbial fuel cell (MFC) laboratory with coupled L0/L1/L2 electrochemistry, biofilm dynamics, diagnostics, and bilingual EN/PL scientific reference."
+      content="Interactive 3D/2D microbial fuel cell (MFC) laboratory: Air-Cathode &amp; H-Cell reactors, L0/L1/L2 models, developed-biofilm reference vs time-dependent experiments, open catalogs, and auditable EN/PL scientific documentation (illustrative presets)."
     />
     <meta property="og:url" content="https://mfc-lab.roleplayingtech.com/" />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="MFC Lab schematic cross-section of a single-chamber air-cathode microbial fuel cell with porous carbon anode, electrogenic biofilm, ionic transport, catalyst/GDL cathode, and L0/L1/L2 modeling tiers."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="MFC Lab — Microbial Fuel Cell Laboratory" />
+    <meta
+      name="twitter:description"
+      content="Interactive 3D/2D microbial fuel cell (MFC) laboratory with L0/L1/L2 electrochemistry, biofilm dynamics, open SI catalogs, and auditable EN/PL scientific reference."
+    />
+    <meta name="twitter:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+    <meta
+      name="twitter:image:alt"
+      content="MFC Lab schematic cross-section of a single-chamber air-cathode microbial fuel cell with porous carbon anode, electrogenic biofilm, ionic transport, catalyst/GDL cathode, and L0/L1/L2 modeling tiers."
+    />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main
+        class="initial-entry"
+        data-initial-entry="root"
+        itemscope
+        itemtype="https://schema.org/WebApplication"
+      >
+        <div class="initial-entry-inner">
+          <meta itemprop="url" content="https://mfc-lab.roleplayingtech.com/" />
+          <meta itemprop="image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+          <meta itemprop="applicationCategory" content="EducationalApplication" />
+          <meta
+            itemprop="operatingSystem"
+            content="Any modern web browser (WebGL2 3D or accessible 2D SVG fallback)"
+          />
+          <meta itemprop="inLanguage" content="en" />
+          <meta itemprop="inLanguage" content="pl" />
+
+          <header class="initial-entry-header">
+            <p class="initial-entry-kicker">
+              Browser-first · Local-first · English / Polski
+            </p>
+            <h1 class="initial-entry-title" itemprop="name">
+              MFC Lab — Interactive Microbial Fuel Cell Laboratory
+            </h1>
+            <p class="initial-entry-lead" itemprop="description">
+              Interactive 3D and 2D electrochemical and biofilm simulation workbench for
+              microbial fuel cells (MFCs), pairing live developed-biofilm reference predictions
+              with multi-day time-dependent experiments, open SI catalogs, and auditable public
+              scientific documentation.
+            </p>
+            <div class="initial-entry-actions">
+              <a class="initial-entry-btn initial-entry-btn-primary" href="/docs/">
+                Scientific &amp; Technical Reference (/docs/)
+              </a>
+              <a class="initial-entry-btn" href="/docs/?lang=pl" lang="pl">
+                Dokumentacja naukowa (PL)
+              </a>
+              <a class="initial-entry-btn" href="/?mode=explore">Explore Mode (guided)</a>
+              <a class="initial-entry-btn" href="/?lang=pl" lang="pl">
+                Otwórz laboratorium (PL)
+              </a>
+            </div>
+          </header>
+
+          <noscript>
+            <div class="initial-entry-noscript">
+              <p>
+                <strong>JavaScript is disabled:</strong> the interactive 3D/2D reactor workspace,
+                Web Worker electrochemical solver, polarization sweeps, and time-dependent
+                experiments launch directly at <code>/</code> once JavaScript is enabled (with an
+                automatic accessible 2D SVG fallback when WebGL2 is unavailable).
+              </p>
+              <p lang="pl">
+                <strong>JavaScript jest wyłączony:</strong> interaktywne laboratorium 3D/2D,
+                solver w wątku Web Worker, krzywe polaryzacji i eksperymenty czasowe uruchamiają
+                się bezpośrednio pod adresem <code>/</code> po włączeniu obsługi JavaScript
+                (z automatycznym dostępnym widokiem 2D SVG, gdy WebGL2 jest niedostępne).
+              </p>
+            </div>
+          </noscript>
+
+          <section class="initial-entry-notice" aria-label="Scientific status disclosure">
+            <strong>Scientific status — illustrative models, not wet-lab validated:</strong>
+            <p>
+              Built-in presets and demonstration curves are <strong>illustrative</strong>
+              predictions assembled from open literature parameter ranges and explicitly
+              documented engineering assumptions. Passing conservation checks or curve fits is
+              not independent experimental validation; held-out wet-lab calibration remains an
+              open milestone. Inspect every governing equation, provenance badge, primary
+              citation, and known limitation in the
+              <a href="/docs/">Scientific &amp; Technical Reference</a>.
+            </p>
+          </section>
+
+          <div class="initial-entry-grid">
+            <section class="initial-entry-card">
+              <h2>What a Microbial Fuel Cell (MFC) Simulates Here</h2>
+              <p>
+                In a microbial fuel cell, an electrogenic anodic biofilm oxidizes organic
+                substrate (COD), releasing electrons into an external electrical load while ions
+                migrate through the electrolyte and optional separator to an oxygen-reducing
+                cathode.
+              </p>
+              <ul class="initial-entry-list">
+                <li>
+                  <strong>Single-chamber Air-Cathode MFC:</strong> porous or planar carbon
+                  anode, optional membrane or ceramic separator, cathode catalyst layer, and
+                  PTFE gas-diffusion layer (GDL).
+                </li>
+                <li>
+                  <strong>Dual-Chamber H-Cell:</strong> separated anode and cathode chambers
+                  with cation-exchange membrane or porous separator transport.
+                </li>
+              </ul>
+            </section>
+
+            <section class="initial-entry-card">
+              <h2>Three-Tier Model Fidelity Ladder (L0 / L1 / L2)</h2>
+              <ul class="initial-entry-list">
+                <li>
+                  <strong>L0 — Analytic Benchmark:</strong> closed-form voltage-divider
+                  reference independent of biology and physical electrode thickness.
+                </li>
+                <li>
+                  <strong>L1 — Coupled Electrochemistry &amp; Biofilm:</strong> half-cell Nernst
+                  thermodynamics, Butler-Volmer kinetics, GDL O₂ transport, ohmic breakdown, and
+                  4-state biofilm ODEs.
+                </li>
+                <li>
+                  <strong>L2 — 1D Porous-Anode FVM:</strong> 40-node finite-volume
+                  reaction-diffusion solver resolving substrate, O₂ scavenging, solid-matrix
+                  potential drop Δφ_s, and electrolyte potential φ_l.
+                </li>
+              </ul>
+            </section>
+
+            <section class="initial-entry-card">
+              <h2>Live Reference vs. Time-Dependent Experiments</h2>
+              <ul class="initial-entry-list">
+                <li>
+                  <strong>Band 1 — Live Reference:</strong> immediate predictions at an
+                  explicitly declared developed-biofilm reference state (not a computed steady
+                  state), synchronized with 3D/2D reactor geometry and polarization diagnostics.
+                </li>
+                <li>
+                  <strong>Band 2 — Time-Dependent Experiment:</strong> separate multi-day run
+                  from fresh inoculation, partly developed, or mature initial states with
+                  run/pause/reset/seek, speed control, COD, Coulombic efficiency (CE), and
+                  energy trajectories.
+                </li>
+              </ul>
+            </section>
+
+            <section class="initial-entry-card">
+              <h2>Open SI Catalogs &amp; Local-First Research Tools</h2>
+              <ul class="initial-entry-list">
+                <li>
+                  Typed SI catalogs for anode/cathode materials, surface treatments, GDLs,
+                  separators, and microbes with explicit provenance and applicability notes.
+                </li>
+                <li>
+                  Local-first custom electrode material profiles, 1D/2D parameter sweeps,
+                  uncertainty sampling, local CSV calibration, and versioned manifests — running
+                  strictly in your browser with zero upload of private laboratory data.
+                </li>
+              </ul>
+            </section>
+          </div>
+
+          <section class="initial-entry-pl" lang="pl">
+            <h2>MFC Lab — Laboratorium Mikrobiologicznych Ogniw Paliwowych (PL)</h2>
+            <p>
+              MFC Lab to działające lokalnie w przeglądarce interaktywne laboratorium 3D i 2D
+              mikrobiologicznych ogniw paliwowych (jedno-komorowe ogniwo z katodą powietrzną
+              oraz dwukomorowe ogniwo H-Cell). Aplikacja udostępnia trzy poziomy modelu:
+              <strong>L0</strong> (wzorzec analityczny), <strong>L1</strong> (sprzężona
+              elektrochemia, transport tlenu przez GDL, rozkład strat omowych i 4-stanowy
+              biofilm elektrogenny, bilans ChZT) oraz <strong>L2</strong> (jawny jednowymiarowy
+              solver FVM porowatej anody ze spadkiem w matrycy Δφ_s).
+            </p>
+            <p>
+              Górny panel prezentuje natychmiastowy stan referencyjny rozwiniętego biofilmu, a
+              oddzielna sekcja poniżej prowadzi wielodniowy eksperyment zależny od czasu od
+              świeżego zaszczepienia do fazy dojrzałej. Wbudowane presety mają charakter
+              <strong>ilustracyjny</strong> i nie stanowią walidacji eksperymentalnej. Pełne
+              równania, katalogi SI, źródła literaturowe i znane ograniczenia znajdują się w
+              <a href="/docs/?lang=pl">Dokumentacji Naukowej i Technicznej (/docs/)</a>.
+            </p>
+          </section>
+
+          <footer class="initial-entry-footer">
+            <span>mfc-lab.roleplayingtech.com · Static local-first scientific web application</span>
+            <nav aria-label="Entry links">
+              <a href="/docs/">Scientific Reference (EN)</a>
+              <a href="/docs/?lang=pl" lang="pl">Dokumentacja (PL)</a>
+              <a href="/sitemap.xml">Sitemap</a>
+            </nav>
+          </footer>
+        </div>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
