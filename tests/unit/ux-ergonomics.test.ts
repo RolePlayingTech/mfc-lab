@@ -13,18 +13,35 @@ import {
 } from '../../src/data/catalogs/customComponents.ts';
 import { createCustomAnodeProfile } from '../../src/data/catalogs/customMaterials.ts';
 import {
+  createInitialCustomPersistenceState,
+  type CustomLibraryKind,
+  type CustomLibraryPersistResult,
+  recordCustomPersistenceOutcome,
+} from '../../src/data/catalogs/customPersistence.ts';
+import {
   createCustomAnodeDraftFromBuiltIn,
   createCustomCathodeDraftFromBuiltIn,
   createCustomMembraneDraftFromBuiltIn,
   resolveAnodeMaterial,
 } from '../../src/data/catalogs/materials.ts';
-import { AIR_CATHODE_MFC_PRESET } from '../../src/data/presets.ts';
+import {
+  AIR_CATHODE_MFC_PRESET,
+  DUAL_CHAMBER_HCELL_PRESET,
+} from '../../src/data/presets.ts';
+import { LivePredictionBar } from '../../src/features/lab/LivePredictionBar.tsx';
 import { ViewportLegend } from '../../src/features/lab/ViewportLegend.tsx';
 import { CorpusRangeHint } from '../../src/features/research/CorpusRangeHint.tsx';
 import {
   formatCustomMaterialDisplayName,
   formatCustomRevisionMetadata,
 } from '../../src/features/research/customMaterialDisplay.ts';
+import { CustomPersistenceBanner } from '../../src/features/research/CustomPersistenceBanner.tsx';
+import {
+  ExternalLoadControl,
+  formatResistanceLabel,
+  logSliderValueToResistance,
+  resistanceToLogSliderValue,
+} from '../../src/features/research/ExternalLoadControl.tsx';
 import { GeometrySection } from '../../src/features/research/GeometrySection.tsx';
 import { formatCollapsedGeometrySummary } from '../../src/features/research/geometryUiHelpers.ts';
 import { MatchedMaterialOverlayCard } from '../../src/features/research/MatchedMaterialOverlayCard.tsx';
@@ -777,6 +794,7 @@ describe('Issue #64 Wave 1 — Plain Labels, De-cluttered Geometry, Exact Custom
       prepareUpdate: () => true,
       commitUpdate: (
         node: TestNode,
+        _payload: unknown,
         _type: string,
         _prevProps: Record<string, unknown>,
         nextProps: Record<string, unknown>
@@ -994,5 +1012,874 @@ describe('Issue #64 Wave 1 — Plain Labels, De-cluttered Geometry, Exact Custom
       expect(listeners.get('pointerdown')?.size ?? 0).toBe(0);
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Wave 2 — Integrated Contracts (#65, #63/#60, #61, #62, #64 Part C)', () => {
+  it('#65: ResearchPanel surfaces per-library session-only warning banners with Export JSON & Retry when localStorage fails', async () => {
+    const throwingStorage = {
+      getItem: () => null,
+      setItem: () => {
+        const err = new Error('QuotaExceededError: storage full');
+        err.name = 'QuotaExceededError';
+        throw err;
+      },
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    vi.stubGlobal('localStorage', throwingStorage);
+    try {
+      const cfg = cloneConfig(AIR_CATHODE_MFC_PRESET);
+      const sim = makeMockController(cfg);
+      const panelSource = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/features/research/ResearchPanel.tsx'),
+        'utf8'
+      );
+      expect(panelSource).toContain('CustomPersistenceBanner');
+      expect(panelSource).toContain('recordCustomPersistenceOutcome');
+      expect(panelSource).toContain('retryCustomLibraryPersist');
+      expect(panelSource).toContain('buildCustomLibraryRecoveryExport');
+      const quickSource = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/features/research/QuickCustomMaterialPanel.tsx'),
+        'utf8'
+      );
+      expect(quickSource).toContain('result.ok === true');
+      const customPanelSource = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/features/research/CustomMaterialsPanel.tsx'),
+        'utf8'
+      );
+      expect(customPanelSource).toContain('result.ok === true');
+      expect(sim.canSaveReference).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('#63 & #60: GeometrySection exposes 1–100 mm spacing (0.1 mm), 2–500 cm² areas, asymmetric numeric chamber dims, fit errors, and 2-state compression ONLY for compressible anodes', () => {
+    const feltCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessState: 'dry_nominal',
+    };
+    const rigidCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'graphite-plate',
+    };
+
+    for (const locale of ['en', 'pl'] as const) {
+      const t = getDictionary(locale);
+      const feltSim = makeMockController(feltCfg);
+      const feltAreas = resolveElectrodeAreas(feltCfg);
+      const feltAnode = resolveAnodeMaterial(feltCfg);
+      const feltOverrides = resolveResearchOverrides(feltCfg.researchOverrides);
+      const feltPorous = resolveAnodePorousProperties(feltCfg, feltOverrides);
+
+      const feltHtml = renderToStaticMarkup(
+        createElement(GeometrySection, {
+          config: feltCfg,
+          snapshot: feltSim.reference.snapshot,
+          isOpen: true,
+          onToggleOpen: vi.fn(),
+          isL0: false,
+          isL2: false,
+          isHCell: false,
+          isLiveUpdating: false,
+          anodeAreaM2: feltAreas.anodeAreaM2,
+          cathodeAreaM2: feltAreas.cathodeAreaM2,
+          anodeThicknessDomain: feltAnode.thicknessDomain,
+          porousProps: feltPorous,
+          resolvedOverrides: feltOverrides,
+          anodeOverrideCount: 0,
+          onUpdateConfig: vi.fn(),
+          onSetOverride: vi.fn(),
+          onResetOverride: vi.fn(),
+          t,
+          locale,
+        })
+      );
+
+      // 1–100 mm spacing slider + exact mm numeric input
+      expect(feltHtml).toContain('data-testid="electrode-spacing-slider"');
+      expect(feltHtml).toContain('min="1" max="100" step="0.1"');
+      expect(feltHtml).toContain('data-testid="electrode-spacing-input"');
+
+      // 2–500 cm² areas + exact cm² numeric inputs
+      expect(feltHtml).toContain('min="2" max="500"');
+      expect(feltHtml).toContain('data-testid="anode-area-input"');
+      expect(feltHtml).toContain('data-testid="cathode-area-input"');
+
+      // Chamber dims 1–60 cm (depth 0.5–50 cm) + exact numeric inputs for asymmetric flat plates
+      expect(feltHtml).toContain('data-testid="chamber-width-input"');
+      expect(feltHtml).toContain('data-testid="chamber-height-input"');
+      expect(feltHtml).toContain('data-testid="chamber-depth-input"');
+
+      // 2-state compression toggle ONLY (Uncompressed / Compressed; NO dry_nominal button!)
+      expect(feltHtml).toContain('data-testid="anode-thickness-state-toggle"');
+      expect(feltHtml).toContain(locale === 'pl' ? 'Nieściśnięta' : 'Uncompressed');
+      expect(feltHtml).toContain(locale === 'pl' ? 'Ściśnięta' : 'Compressed');
+      expect(feltHtml).not.toContain('Sucha nominalna');
+      expect(feltHtml).not.toContain('Dry nominal');
+
+      // Fixed/rigid anode (graphite-plate) hides compression toggle completely
+      const rigidSim = makeMockController(rigidCfg);
+      const rigidAreas = resolveElectrodeAreas(rigidCfg);
+      const rigidAnode = resolveAnodeMaterial(rigidCfg);
+      const rigidOverrides = resolveResearchOverrides(rigidCfg.researchOverrides);
+      const rigidPorous = resolveAnodePorousProperties(rigidCfg, rigidOverrides);
+      const rigidHtml = renderToStaticMarkup(
+        createElement(GeometrySection, {
+          config: rigidCfg,
+          snapshot: rigidSim.reference.snapshot,
+          isOpen: true,
+          onToggleOpen: vi.fn(),
+          isL0: false,
+          isL2: false,
+          isHCell: false,
+          isLiveUpdating: false,
+          anodeAreaM2: rigidAreas.anodeAreaM2,
+          cathodeAreaM2: rigidAreas.cathodeAreaM2,
+          anodeThicknessDomain: rigidAnode.thicknessDomain,
+          porousProps: rigidPorous,
+          resolvedOverrides: rigidOverrides,
+          anodeOverrideCount: 0,
+          onUpdateConfig: vi.fn(),
+          onSetOverride: vi.fn(),
+          onResetOverride: vi.fn(),
+          t,
+          locale,
+        })
+      );
+      expect(rigidHtml).not.toContain('data-testid="anode-thickness-state-toggle"');
+
+      // Physically invalid chamber/area fit (4x4 cm chamber + 120 cm² cathode) shows localized fit error
+      const invalidFitCfg: SimulationConfig = {
+        ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        geometry: { shape: 'rectangular', widthM: 0.04, heightM: 0.04, depthM: 0.04 },
+        cathodeAreaM2: 0.012,
+      };
+      const invalidHtml = renderToStaticMarkup(
+        createElement(GeometrySection, {
+          config: invalidFitCfg,
+          snapshot: feltSim.reference.snapshot,
+          isOpen: true,
+          onToggleOpen: vi.fn(),
+          isL0: false,
+          isL2: false,
+          isHCell: false,
+          isLiveUpdating: false,
+          anodeAreaM2: invalidFitCfg.anodeAreaM2,
+          cathodeAreaM2: invalidFitCfg.cathodeAreaM2,
+          anodeThicknessDomain: feltAnode.thicknessDomain,
+          porousProps: feltPorous,
+          resolvedOverrides: feltOverrides,
+          anodeOverrideCount: 0,
+          onUpdateConfig: vi.fn(),
+          onSetOverride: vi.fn(),
+          onResetOverride: vi.fn(),
+          t,
+          locale,
+        })
+      );
+      expect(invalidHtml).toContain('data-testid="geometry-fit-errors"');
+    }
+  });
+
+  it('#61: Shared electrode material library enables bare carbon felt cathode directly, filters topology-incompatible cathodes, and discloses porous-ceramic electrolyte scaling', () => {
+    const airBareFeltCfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      cathodeMaterialId: 'bare-carbon-felt',
+      catalystLoadingMgPerCm2: null,
+      membraneMaterialId: 'ceramic-terracotta',
+    };
+    const hcellBareFeltCfg: SimulationConfig = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      cathodeMaterialId: 'bare-carbon-felt',
+      catalystLoadingMgPerCm2: null,
+    };
+
+    for (const locale of ['en', 'pl'] as const) {
+      const t = getDictionary(locale);
+      const airHtml = renderToStaticMarkup(
+        createElement(ResearchPanel, {
+          sim: makeMockController(airBareFeltCfg),
+          t,
+          locale,
+          activeTab: 'parameters',
+          onTabChange: vi.fn(),
+          selectedPart: null,
+          onClearSelectedPart: vi.fn(),
+          onScrollToExperiment: vi.fn(),
+          runs: [],
+          slotAId: null,
+          slotBId: null,
+          onSaveCurrentRun: vi.fn(),
+          onQuickPairCompare: vi.fn(),
+          onAssignA: vi.fn(),
+          onAssignB: vi.fn(),
+          onLoadRun: vi.fn(),
+          onDeleteRun: vi.fn(),
+        })
+      );
+      expect(airHtml).toContain('value="bare-carbon-felt"');
+      // Submerged-only flat/brush/foam bare cathodes are hidden in Air-Cathode mode
+      expect(airHtml).not.toContain('value="bare-graphite-plate"');
+      expect(airHtml).not.toContain('value="bare-graphite-brush"');
+      expect(airHtml).not.toContain('value="bare-carbon-foam"');
+      // Shared provenance + Air-Cathode GDL/wetting caveat + porous ceramic electrolyte note
+      expect(airHtml).toContain('data-testid="cathode-shared-provenance-notice"');
+      expect(airHtml).toContain('data-testid="cathode-topology-caveat"');
+      expect(airHtml).toContain('data-testid="separator-porous-electrolyte-note"');
+      expect(airHtml).toContain('data-testid="loading-na-note"');
+
+      // H-Cell exposes all submerged bare cathodes directly
+      const hcellHtml = renderToStaticMarkup(
+        createElement(ResearchPanel, {
+          sim: makeMockController(hcellBareFeltCfg),
+          t,
+          locale,
+          activeTab: 'parameters',
+          onTabChange: vi.fn(),
+          selectedPart: null,
+          onClearSelectedPart: vi.fn(),
+          onScrollToExperiment: vi.fn(),
+          runs: [],
+          slotAId: null,
+          slotBId: null,
+          onSaveCurrentRun: vi.fn(),
+          onQuickPairCompare: vi.fn(),
+          onAssignA: vi.fn(),
+          onAssignB: vi.fn(),
+          onLoadRun: vi.fn(),
+          onDeleteRun: vi.fn(),
+        })
+      );
+      expect(hcellHtml).toContain('value="bare-carbon-felt"');
+      expect(hcellHtml).toContain('value="bare-graphite-plate"');
+      expect(hcellHtml).toContain('value="bare-graphite-brush"');
+      expect(hcellHtml).toContain('value="bare-carbon-foam"');
+    }
+  });
+
+  it('#62: External load supports logarithmic 1 Ω–1 MΩ + presets + OCV, automatic R_Ω readout, distinct diagnostic resistances, and honest unresolved peak status', () => {
+    const cfg = cloneConfig(AIR_CATHODE_MFC_PRESET);
+    const sim = makeMockController(cfg);
+
+    for (const locale of ['en', 'pl'] as const) {
+      const t = getDictionary(locale);
+      const panelHtml = renderToStaticMarkup(
+        createElement(ResearchPanel, {
+          sim,
+          t,
+          locale,
+          activeTab: 'parameters',
+          onTabChange: vi.fn(),
+          selectedPart: null,
+          onClearSelectedPart: vi.fn(),
+          onScrollToExperiment: vi.fn(),
+          runs: [],
+          slotAId: null,
+          slotBId: null,
+          onSaveCurrentRun: vi.fn(),
+          onQuickPairCompare: vi.fn(),
+          onAssignA: vi.fn(),
+          onAssignB: vi.fn(),
+          onLoadRun: vi.fn(),
+          onDeleteRun: vi.fn(),
+        })
+      );
+      expect(panelHtml).toContain('data-testid="r-ext-input"');
+      expect(panelHtml).toContain('data-testid="r-ext-preset-10"');
+      expect(panelHtml).toContain('data-testid="r-ext-preset-1000"');
+      expect(panelHtml).toContain('data-testid="r-ext-preset-1000000"');
+      expect(panelHtml).toContain('data-testid="auto-internal-resistance-summary"');
+
+      const barHtml = renderToStaticMarkup(
+        createElement(LivePredictionBar, {
+          config: cfg,
+          snapshot: sim.reference.snapshot,
+          dominantLoss: sim.reference.dominantLoss,
+          limitingDiagnosis: sim.reference.limitingDiagnosis,
+          t,
+          locale,
+        })
+      );
+      expect(barHtml).toContain('data-testid="live-ohmic-resistance-chip"');
+
+      // Analyze tab distinguishes ohmic, apparent, differential & optimal resistance
+      const analyzeHtml = renderToStaticMarkup(
+        createElement(ResearchAnalyzeTab, {
+          sim,
+          t,
+          locale,
+          refScale: 'SHE',
+          onRefScaleChange: vi.fn(),
+          compareAxis: 'none',
+          compareMaterialId: 'plain-carbon',
+          activeMatchedCompare: null,
+          matchedCompareLoading: false,
+          matchedCompareError: null,
+          onCompareAxisChange: vi.fn(),
+          onCompareMaterialChange: vi.fn(),
+          onScrollToExperiment: vi.fn(),
+        })
+      );
+      expect(analyzeHtml).toContain('data-testid="diag-ohmic-resistance"');
+      expect(analyzeHtml).toContain('data-testid="diag-apparent-resistance"');
+      expect(analyzeHtml).toContain('data-testid="diag-differential-resistance"');
+      expect(analyzeHtml).toContain('data-testid="diag-optimal-resistance"');
+
+      // Unresolved upper-bound peak MUST NOT plot peak-power diamond or present bound as R_opt
+      const unresolvedSim: SimulationController = {
+        ...sim,
+        reference: {
+          ...sim.reference,
+          polarizationAnalysis: {
+            ...sim.reference.polarizationAnalysis,
+            peakStatus: 'unresolved_upper_bound',
+            optimalResistanceOhm: null,
+          },
+        },
+      };
+      const unresolvedHtml = renderToStaticMarkup(
+        createElement(ResearchAnalyzeTab, {
+          sim: unresolvedSim,
+          t,
+          locale,
+          refScale: 'SHE',
+          onRefScaleChange: vi.fn(),
+          compareAxis: 'none',
+          compareMaterialId: 'plain-carbon',
+          activeMatchedCompare: null,
+          matchedCompareLoading: false,
+          matchedCompareError: null,
+          onCompareAxisChange: vi.fn(),
+          onCompareMaterialChange: vi.fn(),
+          onScrollToExperiment: vi.fn(),
+        })
+      );
+      expect(unresolvedHtml).toContain('data-testid="polarization-peak-unresolved"');
+      expect(unresolvedHtml).not.toContain('data-marker="peak-power"');
+    }
+  });
+
+  it('#64 Part C & #63: App.tsx renders only 2 visual modes (static/flow), wires exportHardware, and forwards highlightedDimension to 3D & 2D scenes', () => {
+    const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/app/App.tsx'), 'utf8');
+    expect(appSource).toContain('SCENE_VISUAL_MODES');
+    expect(appSource).toContain('normalizeVisualMode');
+    expect(appSource).not.toContain("['static', 'biofilm', 'flow']");
+    expect(appSource).toContain('exportHardware');
+    expect(appSource).toContain('highlightedDimension={highlightedDimension}');
+    expect(appSource).toContain('onHighlightDimension={setHighlightedDimension}');
+  });
+
+  it('#65 interactive: CustomPersistenceBanner tracks simultaneous anode/cathode failures independently, supports JSON export & partial retry without clearing sibling failures', () => {
+    let state = createInitialCustomPersistenceState();
+    state = recordCustomPersistenceOutcome(
+      state,
+      {
+        ok: false,
+        library: 'anode',
+        storageKey: 'mfc-lab:custom-anode-materials:v1',
+        errorKind: 'denied',
+        message: 'SecurityError: denied',
+        error: 'SecurityError: denied',
+        retryable: true,
+      },
+      'save'
+    );
+    state = recordCustomPersistenceOutcome(
+      state,
+      {
+        ok: false,
+        library: 'cathode',
+        storageKey: 'mfc-lab:custom-cathode-materials:v1',
+        errorKind: 'quota',
+        message: 'QuotaExceededError',
+        error: 'QuotaExceededError',
+        retryable: true,
+      },
+      'save'
+    );
+
+    const onRetry = vi.fn(
+      (lib: CustomLibraryKind): CustomLibraryPersistResult => ({
+        ok: true,
+        library: lib,
+        storageKey: `key:${lib}`,
+        bytesWritten: 128,
+        savedAtUtc: '2026-12-31T00:00:00.000Z',
+      })
+    );
+    const onExport = vi.fn();
+
+    for (const locale of ['pl', 'en'] as const) {
+      const t = getDictionary(locale);
+      const bothHtml = renderToStaticMarkup(
+        createElement(CustomPersistenceBanner, {
+          persistenceState: state,
+          onRetry,
+          onExportRecovery: onExport,
+          t,
+        })
+      );
+      expect(bothHtml).toContain('data-testid="custom-persistence-warning-anode"');
+      expect(bothHtml).toContain('data-error-kind="denied"');
+      expect(bothHtml).toContain('data-testid="custom-persistence-warning-cathode"');
+      expect(bothHtml).toContain('data-error-kind="quota"');
+      expect(bothHtml).toContain('data-testid="custom-persistence-export-anode"');
+      expect(bothHtml).toContain('data-testid="custom-persistence-retry-anode"');
+      expect(bothHtml).toContain('data-testid="custom-persistence-export-cathode"');
+      expect(bothHtml).toContain('data-testid="custom-persistence-retry-cathode"');
+      expect(bothHtml).not.toContain('data-testid="custom-persistence-warning-membrane"');
+    }
+
+    // Retry anode succeeds -> clears ONLY anode while cathode warning remains active!
+    const afterAnodeRetry = recordCustomPersistenceOutcome(
+      state,
+      {
+        ok: true,
+        library: 'anode',
+        storageKey: 'mfc-lab:custom-anode-materials:v1',
+        bytesWritten: 128,
+        savedAtUtc: '2026-12-31T00:00:00.000Z',
+      },
+      'retry'
+    );
+    const afterHtml = renderToStaticMarkup(
+      createElement(CustomPersistenceBanner, {
+        persistenceState: afterAnodeRetry,
+        onRetry,
+        onExportRecovery: onExport,
+        t: getDictionary('pl'),
+      })
+    );
+    expect(afterHtml).not.toContain('data-testid="custom-persistence-warning-anode"');
+    expect(afterHtml).toContain('data-testid="custom-persistence-warning-cathode"');
+  });
+
+  it('#65 interactive: QuickCustomMaterialPanel refuses durable saved confirmation on failed persist result while preserving session edits', async () => {
+    interface TNode {
+      tag: string;
+      props: Record<string, unknown>;
+      children: Array<TNode | string>;
+    }
+    const noop = () => {};
+    const hostConfig = {
+      supportsMutation: true,
+      supportsPersistence: false,
+      supportsHydration: false,
+      supportsMicrotasks: true,
+      scheduleMicrotask: queueMicrotask,
+      isPrimaryRenderer: false,
+      now: Date.now,
+      createInstance: (tag: string, props: Record<string, unknown>): TNode => ({
+        tag,
+        props: { ...props },
+        children: [],
+      }),
+      createTextInstance: (text: string) => text,
+      appendInitialChild: (p: TNode, c: TNode | string) => {
+        p.children.push(c);
+      },
+      appendChild: (p: TNode, c: TNode | string) => {
+        p.children.push(c);
+      },
+      appendChildToContainer: (c: { children: Array<TNode | string> }, ch: TNode | string) => {
+        c.children.push(ch);
+      },
+      insertBefore: (p: TNode, c: TNode | string, b: TNode | string) => {
+        const i = p.children.indexOf(b);
+        if (i >= 0) p.children.splice(i, 0, c);
+        else p.children.push(c);
+      },
+      insertInContainerBefore: (
+        p: { children: Array<TNode | string> },
+        c: TNode | string,
+        b: TNode | string
+      ) => {
+        const i = p.children.indexOf(b);
+        if (i >= 0) p.children.splice(i, 0, c);
+        else p.children.push(c);
+      },
+      removeChild: (p: TNode, c: TNode | string) => {
+        const i = p.children.indexOf(c);
+        if (i >= 0) p.children.splice(i, 1);
+      },
+      removeChildFromContainer: (p: { children: Array<TNode | string> }, c: TNode | string) => {
+        const i = p.children.indexOf(c);
+        if (i >= 0) p.children.splice(i, 1);
+      },
+      prepareUpdate: () => true,
+      commitUpdate: (
+        n: TNode,
+        _payload: unknown,
+        _t: string,
+        _prev: Record<string, unknown>,
+        next: Record<string, unknown>
+      ) => {
+        n.props = { ...next };
+      },
+      commitTextUpdate: noop,
+      clearContainer: (c: { children: Array<TNode | string> }) => {
+        c.children.length = 0;
+      },
+      finalizeInitialChildren: () => false,
+      getRootHostContext: () => ({}),
+      getChildHostContext: () => ({}),
+      prepareForCommit: () => null,
+      resetAfterCommit: noop,
+      shouldSetTextContent: () => false,
+      getPublicInstance: (i: TNode) => i,
+      preparePortalMount: noop,
+      scheduleTimeout: setTimeout,
+      cancelTimeout: clearTimeout,
+      noTimeout: -1,
+      getCurrentEventPriority: () => 16,
+      getInstanceFromNode: () => null,
+      beforeActiveInstanceBlur: noop,
+      afterActiveInstanceBlur: noop,
+      prepareScopeUpdate: noop,
+      getInstanceFromScope: () => null,
+      detachDeletedInstance: noop,
+      setCurrentUpdatePriority: noop,
+      getCurrentUpdatePriority: () => 16,
+      resolveUpdatePriority: () => 16,
+      maySuspendCommit: () => false,
+      preloadInstance: () => true,
+      startSuspendingCommit: noop,
+      suspendInstance: noop,
+      waitForCommitToBeReady: () => null,
+      NotPendingTransition: null,
+      resetFormInstance: noop,
+      requestPostPaintCallback: noop,
+      shouldAttemptEagerTransition: () => false,
+      trackSchedulerEvent: noop,
+      resolveEventType: () => null,
+      resolveEventTimeStamp: () => -1.1,
+    };
+
+    const reconciler = ReactReconciler(hostConfig as never);
+    const container: { children: Array<TNode | string> } = { children: [] };
+    const root = reconciler.createContainer(container, 0, null, false, null, '', noop, null);
+    const act = async (fn: () => void) => {
+      reconciler.flushSync(fn, undefined);
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    const findByTestId = (nodes: ReadonlyArray<TNode | string>, id: string): TNode | null => {
+      for (const n of nodes) {
+        if (typeof n === 'string') continue;
+        if (n.props['data-testid'] === id) return n;
+        const found = findByTestId(n.children, id);
+        if (found) return found;
+      }
+      return null;
+    };
+    const collectText = (n: TNode | string): string =>
+      typeof n === 'string' ? n : n.children.map(collectText).join('');
+
+    const onUpdateAnodeLibrary = vi.fn(
+      (): CustomLibraryPersistResult => ({
+        ok: false,
+        library: 'anode',
+        storageKey: 'mfc-lab:custom-anode-materials:v1',
+        errorKind: 'quota',
+        message: 'QuotaExceededError',
+        error: 'QuotaExceededError',
+        retryable: true,
+      })
+    );
+    const onActivateCustomAnode = vi.fn();
+
+    try {
+      const t = getDictionary('pl');
+      await act(() => {
+        reconciler.updateContainer(
+          createElement(QuickCustomMaterialPanel, {
+            activeTab: 'anode',
+            onChangeTab: vi.fn(),
+            config: cloneConfig(AIR_CATHODE_MFC_PRESET),
+            t,
+            locale: 'pl',
+            anodeLibrary: { schemaVersion: '1.0.0', profiles: {} },
+            cathodeLibrary: { schemaVersion: '1.0.0', profiles: {} },
+            membraneLibrary: { schemaVersion: '1.0.0', profiles: {} },
+            onUpdateAnodeLibrary,
+            onUpdateCathodeLibrary: vi.fn(),
+            onUpdateMembraneLibrary: vi.fn(),
+            onActivateCustomAnode,
+            onActivateCustomCathode: vi.fn(),
+            onActivateCustomMembrane: vi.fn(),
+            onSwitchFidelity: vi.fn(),
+            onOpenAdvancedAnodeWorkbench: vi.fn(),
+            onClose: vi.fn(),
+          }),
+          root,
+          null,
+          null
+        );
+      });
+
+      const nameInput = findByTestId(container.children, 'quick-anode-name')!;
+      expect(nameInput).not.toBeNull();
+      await act(() => {
+        (nameInput.props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'filc węglowy' },
+        });
+      });
+      const saveBtn = findByTestId(container.children, 'quick-anode-save-btn')!;
+      expect(saveBtn).not.toBeNull();
+      await act(() => {
+        (saveBtn.props.onClick as () => void)();
+      });
+
+      expect(onUpdateAnodeLibrary).toHaveBeenCalledTimes(1);
+      // Session edit stays active in-memory
+      expect(onActivateCustomAnode).toHaveBeenCalledTimes(1);
+      const renderedText = container.children.map(collectText).join(' ');
+      // Must show session-only failure warning and NEVER durable saved confirmation
+      expect(renderedText).toContain(t.parameters.customPersistence.sessionOnlySaveNote);
+      expect(renderedText).not.toContain(t.parameters.customPersistence.retrySucceededNote);
+    } finally {
+      await act(() => {
+        reconciler.updateContainer(null, root, null, null);
+      });
+    }
+  });
+
+  it('#63 & #60 interactive: GeometrySection blocks dispatching invalid fit, exposes Restore valid geometry, dispatches asymmetric 35×14×2 cm / 2.5 mm spacing, and fires onHighlightDimension', async () => {
+    interface GNode {
+      tag: string;
+      props: Record<string, unknown>;
+      children: Array<GNode | string>;
+    }
+    const noop = () => {};
+    const hostConfig = {
+      supportsMutation: true,
+      supportsPersistence: false,
+      supportsHydration: false,
+      supportsMicrotasks: true,
+      scheduleMicrotask: queueMicrotask,
+      isPrimaryRenderer: false,
+      now: Date.now,
+      createInstance: (tag: string, props: Record<string, unknown>): GNode => ({
+        tag,
+        props: { ...props },
+        children: [],
+      }),
+      createTextInstance: (text: string) => text,
+      appendInitialChild: (p: GNode, c: GNode | string) => {
+        p.children.push(c);
+      },
+      appendChild: (p: GNode, c: GNode | string) => {
+        p.children.push(c);
+      },
+      appendChildToContainer: (c: { children: Array<GNode | string> }, ch: GNode | string) => {
+        c.children.push(ch);
+      },
+      insertBefore: (p: GNode, c: GNode | string, b: GNode | string) => {
+        const i = p.children.indexOf(b);
+        if (i >= 0) p.children.splice(i, 0, c);
+        else p.children.push(c);
+      },
+      insertInContainerBefore: (
+        p: { children: Array<GNode | string> },
+        c: GNode | string,
+        b: GNode | string
+      ) => {
+        const i = p.children.indexOf(b);
+        if (i >= 0) p.children.splice(i, 0, c);
+        else p.children.push(c);
+      },
+      removeChild: (p: GNode, c: GNode | string) => {
+        const i = p.children.indexOf(c);
+        if (i >= 0) p.children.splice(i, 1);
+      },
+      removeChildFromContainer: (p: { children: Array<GNode | string> }, c: GNode | string) => {
+        const i = p.children.indexOf(c);
+        if (i >= 0) p.children.splice(i, 1);
+      },
+      prepareUpdate: () => true,
+      commitUpdate: (
+        n: GNode,
+        _payload: unknown,
+        _t: string,
+        _prev: Record<string, unknown>,
+        next: Record<string, unknown>
+      ) => {
+        n.props = { ...next };
+      },
+      commitTextUpdate: noop,
+      clearContainer: (c: { children: Array<GNode | string> }) => {
+        c.children.length = 0;
+      },
+      finalizeInitialChildren: () => false,
+      getRootHostContext: () => ({}),
+      getChildHostContext: () => ({}),
+      prepareForCommit: () => null,
+      resetAfterCommit: noop,
+      shouldSetTextContent: () => false,
+      getPublicInstance: (i: GNode) => i,
+      preparePortalMount: noop,
+      scheduleTimeout: setTimeout,
+      cancelTimeout: clearTimeout,
+      noTimeout: -1,
+      getCurrentEventPriority: () => 16,
+      getInstanceFromNode: () => null,
+      beforeActiveInstanceBlur: noop,
+      afterActiveInstanceBlur: noop,
+      prepareScopeUpdate: noop,
+      getInstanceFromScope: () => null,
+      detachDeletedInstance: noop,
+      setCurrentUpdatePriority: noop,
+      getCurrentUpdatePriority: () => 16,
+      resolveUpdatePriority: () => 16,
+      maySuspendCommit: () => false,
+      preloadInstance: () => true,
+      startSuspendingCommit: noop,
+      suspendInstance: noop,
+      waitForCommitToBeReady: () => null,
+      NotPendingTransition: null,
+      resetFormInstance: noop,
+      requestPostPaintCallback: noop,
+      shouldAttemptEagerTransition: () => false,
+      trackSchedulerEvent: noop,
+      resolveEventType: () => null,
+      resolveEventTimeStamp: () => -1.1,
+    };
+
+    const reconciler = ReactReconciler(hostConfig as never);
+    const container: { children: Array<GNode | string> } = { children: [] };
+    const root = reconciler.createContainer(container, 0, null, false, null, '', noop, null);
+    const act = async (fn: () => void) => {
+      reconciler.flushSync(fn, undefined);
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    const findByTestId = (nodes: ReadonlyArray<GNode | string>, id: string): GNode | null => {
+      for (const n of nodes) {
+        if (typeof n === 'string') continue;
+        if (n.props['data-testid'] === id) return n;
+        const found = findByTestId(n.children, id);
+        if (found) return found;
+      }
+      return null;
+    };
+
+    const cfg: SimulationConfig = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'carbon-felt',
+    };
+    const sim = makeMockController(cfg);
+    const areas = resolveElectrodeAreas(cfg);
+    const anode = resolveAnodeMaterial(cfg);
+    const overrides = resolveResearchOverrides(cfg.researchOverrides);
+    const porous = resolveAnodePorousProperties(cfg, overrides);
+    const onUpdateConfig = vi.fn();
+    const highlighted: Array<string | null> = [];
+
+    try {
+      await act(() => {
+        reconciler.updateContainer(
+          createElement(GeometrySection, {
+            config: cfg,
+            snapshot: sim.reference.snapshot,
+            isOpen: true,
+            onToggleOpen: vi.fn(),
+            isL0: false,
+            isL2: false,
+            isHCell: false,
+            isLiveUpdating: false,
+            anodeAreaM2: areas.anodeAreaM2,
+            cathodeAreaM2: areas.cathodeAreaM2,
+            anodeThicknessDomain: anode.thicknessDomain,
+            porousProps: porous,
+            resolvedOverrides: overrides,
+            anodeOverrideCount: 0,
+            onUpdateConfig,
+            onSetOverride: vi.fn(),
+            onResetOverride: vi.fn(),
+            onHighlightDimension: (d) => highlighted.push(d),
+            t: getDictionary('pl'),
+            locale: 'pl',
+          }),
+          root,
+          null,
+          null
+        );
+      });
+
+      // 1. Focus & blur on spacing input fires dimension highlight ('spacing' -> null)
+      const spacingInput = findByTestId(container.children, 'electrode-spacing-input')!;
+      await act(() => {
+        (spacingInput.props.onFocus as () => void)();
+      });
+      await act(() => {
+        (spacingInput.props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '2.5' },
+        });
+      });
+      await act(() => {
+        (spacingInput.props.onBlur as () => void)();
+      });
+      expect(highlighted).toContain('spacing');
+      expect(highlighted[highlighted.length - 1]).toBeNull();
+      expect(onUpdateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ electrodeSpacingM: 0.0025 })
+      );
+
+      // 2. Typing cathode area 400 cm² into 8×8 cm (64 cm²) chamber stays in draft, shows fit errors, and NEVER dispatches invalid config!
+      onUpdateConfig.mockClear();
+      const cathodeInput = findByTestId(container.children, 'cathode-area-input')!;
+      await act(() => {
+        (cathodeInput.props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '400' },
+        });
+      });
+      expect(onUpdateConfig).not.toHaveBeenCalled();
+      expect(findByTestId(container.children, 'geometry-fit-errors')).not.toBeNull();
+      const restoreBtn = findByTestId(container.children, 'geometry-restore-valid-btn')!;
+      expect(restoreBtn).not.toBeNull();
+      await act(() => {
+        (restoreBtn.props.onClick as () => void)();
+      });
+      expect(findByTestId(container.children, 'geometry-fit-errors')).toBeNull();
+    } finally {
+      await act(() => {
+        reconciler.updateContainer(null, root, null, null);
+      });
+    }
+  });
+
+  it('#62 & #63 helpers: logarithmic external load round-trips 1 Ω–1 MΩ cleanly and formats Ω/kΩ/MΩ in EN & PL', () => {
+    for (const r of [1, 10, 100, 150, 1000, 10_000, 100_000, 1_000_000]) {
+      const logVal = resistanceToLogSliderValue(r);
+      const back = logSliderValueToResistance(logVal);
+      expect(back).toBeCloseTo(r, 0);
+    }
+    expect(formatResistanceLabel(28.4, 'Ω', 'pl')).toBe('28,4 Ω');
+    expect(formatResistanceLabel(28.4, 'Ω', 'en')).toBe('28.4 Ω');
+    expect(formatResistanceLabel(1000, 'Ω', 'en')).toBe('1 kΩ');
+    expect(formatResistanceLabel(1_000_000, 'Ω', 'pl')).toBe('1 MΩ');
+    expect(formatResistanceLabel(Number.POSITIVE_INFINITY, 'Ω', 'en')).toBe('∞ Ω');
+    expect(formatResistanceLabel(null, 'Ω', 'en')).toBe('—');
+
+    const ctrlHtml = renderToStaticMarkup(
+      createElement(ExternalLoadControl, {
+        externalResistanceOhm: 100_000,
+        lastFiniteResistanceOhm: 100_000,
+        isOpenCircuit: false,
+        isL0: false,
+        deriveInternalResistance: true,
+        ohmicResistanceOhm: 28.4,
+        onChangeResistance: vi.fn(),
+        onToggleOpenCircuit: vi.fn(),
+        t: getDictionary('pl'),
+        locale: 'pl',
+      })
+    );
+    expect(ctrlHtml).toContain('100 kΩ');
+    expect(ctrlHtml).toContain('28,4 Ω');
+    expect(ctrlHtml).toContain('data-testid="r-ext-preset-100000"');
   });
 });

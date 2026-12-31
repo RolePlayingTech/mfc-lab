@@ -256,6 +256,14 @@ export function SeparatorSelector({
           </div>
         </dl>
       )}
+      {resolved.present && resolved.conductionMechanism === 'porous_electrolyte' && (
+        <small
+          className="catalog-note separator-porous-note"
+          data-testid="separator-porous-electrolyte-note"
+        >
+          {s.porousElectrolyteNote}
+        </small>
+      )}
       {resolved.present && (
         <small className="catalog-note separator-caveat" data-testid="separator-not-modelled-note">
           {s.notModelledNote}

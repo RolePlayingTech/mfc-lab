@@ -20,14 +20,17 @@ import type { AppMode, Locale, TranslationDictionary } from '../i18n/types.ts';
 import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
 import { resolveAtomicScenePair } from '../scene/sceneCopy.ts';
 import { WebGLErrorBoundary } from '../scene/WebGLErrorBoundary.tsx';
-import type {
-  CameraPreset,
-  GraphicsQualityPreference,
-  ReactorPartId,
-  SceneExportHandle,
-  SceneVisualMode,
-  ShowcaseDirectorState,
-  StudioTheme,
+import {
+  normalizeVisualMode,
+  SCENE_VISUAL_MODES,
+  type CameraPreset,
+  type CanonicalVisualMode,
+  type GraphicsQualityPreference,
+  type HighlightedDimension,
+  type ReactorPartId,
+  type SceneExportHandle,
+  type ShowcaseDirectorState,
+  type StudioTheme,
 } from '../scene/types.ts';
 import { cloneConfig, validateConfig } from '../simulation/engine.ts';
 import {
@@ -424,7 +427,12 @@ function LabWorkspace({
   const [mobilePeek3D, setMobilePeek3D] = useState(false);
   const [researchTab, setResearchTab] = useState<ResearchTabId>('parameters');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('overview');
-  const [visualMode, setVisualMode] = useState<SceneVisualMode>('flow');
+  const [visualMode, setVisualMode] = useState<CanonicalVisualMode>(() =>
+    normalizeVisualMode('flow')
+  );
+  const [highlightedDimension, setHighlightedDimension] = useState<HighlightedDimension | null>(
+    null
+  );
   const [sceneSource, setSceneSource] = useState<'reference' | 'experiment'>('reference');
   const [selectedPart, setSelectedPart] = useState<ReactorPartId | null>(null);
   const [webglSupported, setWebglSupported] = useState<boolean>(() => isWebGLAvailable());
@@ -597,7 +605,9 @@ function LabWorkspace({
       if (exportBlocked || use2D || !webglSupported) return false;
       const handle = sceneRef.current;
       if (!handle) return false;
-      if (format === 'stl') {
+      if (handle.exportHardware) {
+        handle.exportHardware(format);
+      } else if (format === 'stl') {
         handle.exportSTL();
       } else {
         handle.exportOBJ();
@@ -1191,14 +1201,20 @@ function LabWorkspace({
               <div className="toolbar-left">
                 {!use2D && (
                   <>
-                    <div className="segmented" role="group" aria-label={t.visualModes.groupLabel}>
-                      {(['static', 'biofilm', 'flow'] as const).map((vm) => (
+                    <div
+                      className="segmented"
+                      role="group"
+                      aria-label={t.visualModes.groupLabel}
+                      data-testid="visual-mode-toggle"
+                    >
+                      {SCENE_VISUAL_MODES.map((vm) => (
                         <button
                           key={vm}
                           type="button"
+                          data-visual-mode={vm}
                           className={visualMode === vm ? 'active' : ''}
                           aria-pressed={visualMode === vm}
-                          onClick={() => setVisualMode(vm)}
+                          onClick={() => setVisualMode(normalizeVisualMode(vm))}
                         >
                           {t.visualModes[vm]}
                         </button>
@@ -1316,6 +1332,8 @@ function LabWorkspace({
                 config={sceneConfig}
                 snapshot={sceneSnapshot}
                 studioTheme={studioTheme}
+                visualMode={visualMode}
+                highlightedDimension={highlightedDimension}
                 selectedPart={selectedPart}
                 onSelectPart={handleSelectReactorPart}
                 t={t}
@@ -1332,6 +1350,8 @@ function LabWorkspace({
                     config={sceneConfig}
                     snapshot={sceneSnapshot}
                     studioTheme={studioTheme}
+                    visualMode={visualMode}
+                    highlightedDimension={highlightedDimension}
                     selectedPart={selectedPart}
                     onSelectPart={handleSelectReactorPart}
                     t={t}
@@ -1360,6 +1380,7 @@ function LabWorkspace({
                     snapshot={sceneSnapshot}
                     cameraPreset={cameraPreset}
                     visualMode={visualMode}
+                    highlightedDimension={highlightedDimension}
                     studioTheme={studioTheme}
                     selectedPart={selectedPart}
                     onSelectPart={handleSelectReactorPart}
@@ -1494,6 +1515,7 @@ function LabWorkspace({
                 onTabChange={setResearchTab}
                 selectedPart={sidePanelSelectedPart}
                 onClearSelectedPart={() => setSelectedPart(null)}
+                onHighlightDimension={setHighlightedDimension}
                 onScrollToExperiment={scrollToExperiment}
                 runs={runs}
                 slotAId={slotAId}

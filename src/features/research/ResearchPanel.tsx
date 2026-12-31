@@ -23,6 +23,15 @@ import {
   saveCustomAnodeLibrary,
 } from '../../data/catalogs/customMaterials.ts';
 import {
+  buildCustomLibraryRecoveryExport,
+  createInitialCustomPersistenceState,
+  type CustomLibraryKind,
+  type CustomLibraryPersistenceState,
+  type CustomLibraryPersistResult,
+  recordCustomPersistenceOutcome,
+  retryCustomLibraryPersist,
+} from '../../data/catalogs/customPersistence.ts';
+import {
   ANODE_MATERIALS,
   ANODE_SURFACE_TREATMENTS,
   CATHODE_MATERIALS,
@@ -30,6 +39,8 @@ import {
   getCathodeAssemblyPreset,
   getCathodeAssemblyPresetsForTopology,
   getCathodeMaterial,
+  getCathodesForTopology,
+  getCathodeTopologySupport,
   getDefaultGdlForTopology,
   getGdl,
   getGdlsForTopology,
@@ -39,6 +50,7 @@ import {
   resolveCathodeMaterial,
   resolveMembraneMaterial,
 } from '../../data/catalogs/materials.ts';
+import { findSharedMaterialByRoleCatalogId } from '../../data/catalogs/sharedMaterials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../data/catalogs/microbes.ts';
 import {
   deriveTafelSlopeMvPerDecade,
@@ -86,7 +98,10 @@ import {
   formatCustomRevisionMetadata,
 } from './customMaterialDisplay.ts';
 import { CUSTOM_MATERIALS_I18N } from './customMaterialsI18n.ts';
+import { CustomPersistenceBanner } from './CustomPersistenceBanner.tsx';
+import { ExternalLoadControl, formatResistanceLabel } from './ExternalLoadControl.tsx';
 import { GeometrySection } from './GeometrySection.tsx';
+import type { GeometryHighlightDimension } from './geometryUiHelpers.ts';
 import type { MatchedOverlayAxis } from './MatchedMaterialOverlayCard.tsx';
 import { ProvenanceDrawer } from './ProvenanceDrawer.tsx';
 import {
@@ -143,6 +158,7 @@ interface ResearchPanelProps {
   onTabChange: (tab: ResearchTabId) => void;
   selectedPart: ReactorPartId | null;
   onClearSelectedPart: () => void;
+  onHighlightDimension?: (dim: GeometryHighlightDimension | null) => void;
   onScrollToExperiment: () => void;
   runs: SavedRun[];
   slotAId: string | null;
@@ -394,6 +410,7 @@ export function ResearchPanel({
   onTabChange,
   selectedPart,
   onClearSelectedPart,
+  onHighlightDimension,
   onScrollToExperiment,
   runs,
   slotAId,
@@ -419,6 +436,9 @@ export function ResearchPanel({
   );
   const [customMembraneLibrary, setCustomMembraneLibrary] = useState<CustomMembraneLibraryStore>(() =>
     loadCustomMembraneLibrary()
+  );
+  const [customPersistence, setCustomPersistence] = useState<CustomLibraryPersistenceState>(() =>
+    createInitialCustomPersistenceState()
   );
   const [customWorkbenchOpen, setCustomWorkbenchOpen] = useState(false);
   const [quickCustomOpen, setQuickCustomOpen] = useState(false);
@@ -497,19 +517,52 @@ export function ResearchPanel({
     setCompareMaterialId(nextId);
   };
 
-  const handleUpdateCustomLibrary = (nextStore: CustomAnodeLibraryStore) => {
+  const handleUpdateCustomLibrary = (
+    nextStore: CustomAnodeLibraryStore
+  ): CustomLibraryPersistResult => {
     setCustomAnodeLibrary(nextStore);
-    saveCustomAnodeLibrary(nextStore);
+    const result = saveCustomAnodeLibrary(nextStore);
+    setCustomPersistence((prev) => recordCustomPersistenceOutcome(prev, result, 'save'));
+    return result;
   };
 
-  const handleUpdateCustomCathodeLibrary = (nextStore: CustomCathodeLibraryStore) => {
+  const handleUpdateCustomCathodeLibrary = (
+    nextStore: CustomCathodeLibraryStore
+  ): CustomLibraryPersistResult => {
     setCustomCathodeLibrary(nextStore);
-    saveCustomCathodeLibrary(nextStore);
+    const result = saveCustomCathodeLibrary(nextStore);
+    setCustomPersistence((prev) => recordCustomPersistenceOutcome(prev, result, 'save'));
+    return result;
   };
 
-  const handleUpdateCustomMembraneLibrary = (nextStore: CustomMembraneLibraryStore) => {
+  const handleUpdateCustomMembraneLibrary = (
+    nextStore: CustomMembraneLibraryStore
+  ): CustomLibraryPersistResult => {
     setCustomMembraneLibrary(nextStore);
-    saveCustomMembraneLibrary(nextStore);
+    const result = saveCustomMembraneLibrary(nextStore);
+    setCustomPersistence((prev) => recordCustomPersistenceOutcome(prev, result, 'save'));
+    return result;
+  };
+
+  const handleRetryCustomLibrary = (library: CustomLibraryKind): CustomLibraryPersistResult => {
+    const store =
+      library === 'anode'
+        ? customAnodeLibrary
+        : library === 'cathode'
+          ? customCathodeLibrary
+          : customMembraneLibrary;
+    const { result, nextState } = retryCustomLibraryPersist(library, store, customPersistence);
+    setCustomPersistence(nextState);
+    return result;
+  };
+
+  const handleExportCustomRecovery = (library: CustomLibraryKind) => {
+    const payload = buildCustomLibraryRecoveryExport(library, {
+      anode: customAnodeLibrary,
+      cathode: customCathodeLibrary,
+      membrane: customMembraneLibrary,
+    });
+    downloadBlobSafe(payload.filename, payload.content, payload.mimeType);
   };
 
   const activeCustomRevisions = useMemo(
@@ -950,7 +1003,7 @@ export function ResearchPanel({
               <div className="setup-card-summary" data-testid="setup-section-summary-fidelity">
                 {config.fidelity} ·{' '}
                 {Number.isFinite(config.externalResistanceOhm)
-                  ? `${formatFixedLocale(config.externalResistanceOhm, 0, locale)} ${t.units.ohms}`
+                  ? formatResistanceLabel(config.externalResistanceOhm, t.units.ohms, locale)
                   : mc.setupGroups.openCircuitShort}{' '}
                 · {formatFixedLocale(tempC, 0, locale)} {t.units.celsius} · pH{' '}
                 {formatFixedLocale(config.ph, 1, locale)} · {formatFixedLocale(codMgL, 0, locale)}{' '}
@@ -1037,53 +1090,23 @@ export function ResearchPanel({
               </button>
             </div>
 
-            <div className="slider-field">
-              <div className="slider-header">
-                <span>{t.parameters.externalResistance}</span>
-                <div className="header-right-inline">
-                  <strong>
-                    {isOpenCircuit
-                      ? t.parameters.openCircuitToggle
-                      : `${Math.round(config.externalResistanceOhm)} ${t.units.ohms}`}
-                  </strong>
-                  <button
-                    type="button"
-                    className={`btn-snap ocv-toggle ${isOpenCircuit ? 'active' : ''}`}
-                    aria-pressed={isOpenCircuit}
-                    onClick={handleToggleOcv}
-                  >
-                    {t.parameters.openCircuitToggle}
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                aria-label={t.parameters.externalResistance}
-                data-testid="r-ext-slider"
-                min={10}
-                max={3000}
-                step={10}
-                disabled={isOpenCircuit}
-                value={isOpenCircuit ? lastFiniteResistanceOhm : config.externalResistanceOhm}
-                onChange={(e) => {
-                  const nextResistance = Number(e.target.value);
-                  if (Number.isFinite(nextResistance)) {
-                    setLastFiniteResistanceOhm(nextResistance);
-                  }
-                  sim.updateLiveConfig({ externalResistanceOhm: nextResistance });
-                }}
-              />
-              <CorpusRangeHint
-                range={CORPUS_RANGES.externalResistanceOhm}
-                snapLabel={t.parameters.snapMedian}
-                locale={locale}
-                onSnapMedian={() => {
-                  const median = CORPUS_RANGES.externalResistanceOhm.p50;
-                  setLastFiniteResistanceOhm(median);
-                  sim.updateLiveConfig({ externalResistanceOhm: median });
-                }}
-              />
-            </div>
+            <ExternalLoadControl
+              externalResistanceOhm={config.externalResistanceOhm}
+              lastFiniteResistanceOhm={lastFiniteResistanceOhm}
+              isOpenCircuit={isOpenCircuit}
+              isL0={isL0}
+              deriveInternalResistance={config.deriveInternalResistance}
+              ohmicResistanceOhm={snapshot.outputs.ohmicResistanceOhm}
+              onChangeResistance={(nextResistance) => {
+                if (Number.isFinite(nextResistance)) {
+                  setLastFiniteResistanceOhm(nextResistance);
+                }
+                sim.updateLiveConfig({ externalResistanceOhm: nextResistance });
+              }}
+              onToggleOpenCircuit={handleToggleOcv}
+              t={t}
+              locale={locale}
+            />
 
             {isL0 && (
               <label className="slider-field">
@@ -1424,6 +1447,13 @@ export function ResearchPanel({
               </button>
             </div>
 
+            <CustomPersistenceBanner
+              persistenceState={customPersistence}
+              onRetry={handleRetryCustomLibrary}
+              onExportRecovery={handleExportCustomRecovery}
+              t={t}
+            />
+
             {openSetupGroups.materials && (
               <>
             <div ref={quickCustomAnchorRef}>
@@ -1753,42 +1783,128 @@ export function ResearchPanel({
                   {t.parameters.customMaterialActions.addCustom}
                 </button>
               </div>
-              <select
-                id="select-cathode-material"
-                data-testid="cathode-catalyst-select"
-                disabled={isL0}
-                value={config.cathodeMaterialId}
-                onChange={(e) => handleCathodeMaterialChange(e.target.value)}
-              >
-                {(activeCustomCathodeRevisions.length > 0 || isCustomCathodeActive) && (
-                  <optgroup label={locale === 'pl' ? 'Własne materiały katody' : 'Custom cathode materials'}>
-                    {activeCustomCathodeRevisions.map((rev) => (
-                      <option key={rev.profileId} value={rev.profileId}>
-                        {formatCustomMaterialDisplayName(rev.name)}
-                      </option>
-                    ))}
-                    {isCustomCathodeActive &&
-                      config.customCathodeProfile &&
-                      !activeCustomCathodeRevisions.some(
-                        (r) => r.profileId === config.customCathodeProfile?.profileId
-                      ) && (
-                        <option
-                          key={config.customCathodeProfile.profileId}
-                          value={config.customCathodeProfile.profileId}
+              {(() => {
+                const topologyCathodes = getCathodesForTopology(config.topology);
+                const visibleBuiltInCathodes =
+                  !isCustomCathodeActive &&
+                  !topologyCathodes.some((m) => m.id === config.cathodeMaterialId)
+                    ? [
+                        ...topologyCathodes,
+                        ...CATHODE_MATERIALS.filter((m) => m.id === config.cathodeMaterialId),
+                      ]
+                    : topologyCathodes;
+                const bareCathodes = visibleBuiltInCathodes.filter(
+                  (m) => m.referenceLoadingMgPerCm2.value === null && m.chemistryClass !== 'biocathode'
+                );
+                const catalyzedCathodes = visibleBuiltInCathodes.filter(
+                  (m) => m.referenceLoadingMgPerCm2.value !== null || m.chemistryClass === 'biocathode'
+                );
+                const cathodeSupport = getCathodeTopologySupport(
+                  config.cathodeMaterialId,
+                  config.topology,
+                  config.customCathodeProfile
+                );
+                const sharedCathodeRecord = isCustomCathodeActive
+                  ? null
+                  : findSharedMaterialByRoleCatalogId('cathode', config.cathodeMaterialId);
+
+                return (
+                  <>
+                    <select
+                      id="select-cathode-material"
+                      data-testid="cathode-catalyst-select"
+                      disabled={isL0}
+                      value={config.cathodeMaterialId}
+                      onChange={(e) => handleCathodeMaterialChange(e.target.value)}
+                    >
+                      {(activeCustomCathodeRevisions.length > 0 || isCustomCathodeActive) && (
+                        <optgroup
+                          label={
+                            locale === 'pl' ? 'Własne materiały katody' : 'Custom cathode materials'
+                          }
                         >
-                          {formatCustomMaterialDisplayName(config.customCathodeProfile.name)}
-                        </option>
+                          {activeCustomCathodeRevisions.map((rev) => (
+                            <option key={rev.profileId} value={rev.profileId}>
+                              {formatCustomMaterialDisplayName(rev.name)}
+                            </option>
+                          ))}
+                          {isCustomCathodeActive &&
+                            config.customCathodeProfile &&
+                            !activeCustomCathodeRevisions.some(
+                              (r) => r.profileId === config.customCathodeProfile?.profileId
+                            ) && (
+                              <option
+                                key={config.customCathodeProfile.profileId}
+                                value={config.customCathodeProfile.profileId}
+                              >
+                                {formatCustomMaterialDisplayName(config.customCathodeProfile.name)}
+                              </option>
+                            )}
+                        </optgroup>
                       )}
-                  </optgroup>
-                )}
-                <optgroup label={t.parameters.cathodeMaterial}>
-                  {CATHODE_MATERIALS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {t.research.materialLabels.cathodes[m.id]?.name ?? m.name}
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
+                      {bareCathodes.length > 0 && (
+                        <optgroup label={t.parameters.sharedLibrary.cathodeBareGroup}>
+                          {bareCathodes.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {t.research.materialLabels.cathodes[m.id]?.name ?? m.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {catalyzedCathodes.length > 0 && (
+                        <optgroup label={t.parameters.sharedLibrary.cathodeCatalyzedGroup}>
+                          {catalyzedCathodes.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {t.research.materialLabels.cathodes[m.id]?.name ?? m.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+
+                    {(sharedCathodeRecord || cathodeSupport.isBareElectrode) &&
+                      !isCustomCathodeActive && (
+                        <div
+                          className="shared-lib-provenance-row"
+                          data-testid="cathode-shared-provenance-notice"
+                          data-shared-material-id={sharedCathodeRecord?.id ?? undefined}
+                        >
+                          <span
+                            className={`prov-status-badge ${
+                              sharedCathodeRecord?.cathodeRole.provenanceBadge === 'literature_backed'
+                                ? 'prov-status-literature_range'
+                                : 'prov-status-illustrative'
+                            }`}
+                          >
+                            {sharedCathodeRecord?.cathodeRole.provenanceBadge === 'literature_backed'
+                              ? t.parameters.sharedLibrary.provenanceLiterature
+                              : t.parameters.sharedLibrary.provenanceIllustrative}
+                          </span>
+                          {cathodeSupport.isBareElectrode && (
+                            <small className="catalog-note" style={{ margin: 0 }}>
+                              {t.parameters.sharedLibrary.bareRoleNotice}
+                            </small>
+                          )}
+                        </div>
+                      )}
+
+                    {(!cathodeSupport.supported || cathodeSupport.caveat) && (
+                      <div
+                        className="inline-warn"
+                        role="status"
+                        data-testid="cathode-topology-caveat"
+                      >
+                        {!cathodeSupport.supported
+                          ? t.parameters.sharedLibrary.submergedOnlyWarning
+                          : config.cathodeMaterialId === 'bare-carbon-felt' &&
+                              config.topology === 'air-cathode-mfc'
+                            ? t.parameters.sharedLibrary.airCathodeBareFeltCaveat
+                            : cathodeSupport.caveat}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {isCustomCathodeActive && config.customCathodeProfile && (
                 <div
                   className="custom-mat-badges"
@@ -2649,6 +2765,7 @@ export function ResearchPanel({
             onUpdateConfig={(patch) => sim.updateLiveConfig(patch)}
             onSetOverride={handleSetOverride}
             onResetOverride={handleResetOverride}
+            onHighlightDimension={onHighlightDimension}
             t={t}
             locale={locale}
           />

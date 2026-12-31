@@ -7,6 +7,7 @@ import type {
   DerivedOhmicBreakdown,
   L2SpatialProfile,
   LossBreakdown,
+  PolarizationPeakStatus,
   PolarizationPoint,
   SensitivityBar,
   SolverStatus,
@@ -47,7 +48,9 @@ interface PolarizationChartProps {
   powerLabel: string;
   operatingPoint?: OperatingPointMarker;
   peakPowerPoint?: OperatingPointMarker;
+  peakStatus?: PolarizationPeakStatus;
   comparePeakPowerPoint?: OperatingPointMarker;
+  comparePeakStatus?: PolarizationPeakStatus;
   anodeAreaCm2?: number;
   cathodeAreaCm2?: number;
   frozenStateCaption?: boolean;
@@ -66,7 +69,16 @@ function formatResistanceCompact(
 ): string {
   if (rOhm === undefined || rOhm === null) return '—';
   if (!Number.isFinite(rOhm)) return `∞ ${ohmUnit}`;
-  if (rOhm >= 1000) return `${formatFixedLocale(rOhm / 1000, 2, locale)} k${ohmUnit}`;
+  if (rOhm >= 1_000_000) {
+    const val = rOhm / 1_000_000;
+    const isWhole = Math.abs(val - Math.round(val)) < 1e-3;
+    return `${formatFixedLocale(val, isWhole ? 0 : 2, locale)} M${ohmUnit}`;
+  }
+  if (rOhm >= 1000) {
+    const val = rOhm / 1000;
+    const isWhole = Math.abs(val - Math.round(val)) < 1e-3;
+    return `${formatFixedLocale(val, isWhole ? 0 : val >= 100 ? 0 : 2, locale)} k${ohmUnit}`;
+  }
   return `${formatFixedLocale(rOhm, rOhm >= 100 ? 0 : 1, locale)} ${ohmUnit}`;
 }
 
@@ -78,7 +90,9 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
   powerLabel,
   operatingPoint,
   peakPowerPoint,
+  peakStatus,
   comparePeakPowerPoint,
+  comparePeakStatus,
   anodeAreaCm2,
   cathodeAreaCm2,
   frozenStateCaption = false,
@@ -162,14 +176,35 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
 
   const main = buildPaths(points);
   const cmp = comparePoints && comparePoints.length > 1 ? buildPaths(comparePoints) : null;
-  const showPeakMarker = Boolean(peakPowerPoint && peakPowerPoint.powerDensityWpm2 > 1e-9);
+  const peakIsUnresolved = peakStatus !== undefined && peakStatus !== 'resolved_interior';
+  const showPeakMarker = Boolean(
+    !peakIsUnresolved &&
+      peakPowerPoint &&
+      peakPowerPoint.powerDensityWpm2 > 1e-9 &&
+      peakPowerPoint.externalResistanceOhm !== null
+  );
   const showCmpPeakMarker = Boolean(
-    cmp && comparePeakPowerPoint && comparePeakPowerPoint.powerDensityWpm2 > 1e-9
+    cmp &&
+      (comparePeakStatus === undefined || comparePeakStatus === 'resolved_interior') &&
+      comparePeakPowerPoint &&
+      comparePeakPowerPoint.powerDensityWpm2 > 1e-9 &&
+      comparePeakPowerPoint.externalResistanceOhm !== null
   );
   const loadMatchPct =
-    operatingPoint && peakPowerPoint && peakPowerPoint.powerDensityWpm2 > 1e-9
+    showPeakMarker &&
+    operatingPoint &&
+    peakPowerPoint &&
+    peakPowerPoint.powerDensityWpm2 > 1e-9
       ? Math.min(100, Math.max(0, (operatingPoint.powerDensityWpm2 / peakPowerPoint.powerDensityWpm2) * 100))
       : null;
+  const unresolvedPeakText =
+    peakStatus === 'unresolved_upper_bound'
+      ? t.research.diagnostics.peakUnresolvedUpper
+      : peakStatus === 'unresolved_lower_bound'
+        ? t.research.diagnostics.peakUnresolvedLower
+        : peakStatus === 'no_valid_operating_point'
+          ? t.research.diagnostics.peakUnresolvedNone
+          : null;
 
   const selectedPoint =
     selectedIdx !== null && selectedIdx >= 0 && selectedIdx < points.length
@@ -513,7 +548,7 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
         </div>
       )}
 
-      {(frozenStateCaption || showPeakMarker) && (
+      {(frozenStateCaption || showPeakMarker || peakIsUnresolved) && (
         <div className="chart-caption-strip" data-testid="polarization-caption-strip">
           {frozenStateCaption && (
             <span className="prov-chip">{t.research.diagnostics.frozenStateSweepBadge}</span>
@@ -542,6 +577,15 @@ export const PolarizationChart = /*#__PURE__*/ memo(function PolarizationChart({
               {loadMatchPct !== null
                 ? ` (${t.research.diagnostics.loadMatchPrefix}: ${formatFixedLocale(loadMatchPct, 0, locale)}%)`
                 : ''}
+            </span>
+          )}
+          {peakIsUnresolved && unresolvedPeakText && (
+            <span
+              className="prov-status-badge prov-status-illustrative"
+              data-testid="polarization-peak-unresolved"
+              data-peak-status={peakStatus}
+            >
+              {unresolvedPeakText}
             </span>
           )}
         </div>

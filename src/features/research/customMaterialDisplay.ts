@@ -1,17 +1,12 @@
+import { formatCustomMaterialDisplayName } from '../../data/catalogs/customPersistence.ts';
 import type { Locale } from '../../i18n/types.ts';
 
 /**
- * Returns the exact user-entered custom material name for everyday selectors,
- * active badges, and comparisons — never appending `(rev-1-...)`, hashes, counts,
- * prefixes, or arbitrary casing transformations (Issue #64 Part B).
- *
- * Immutable identity (`profileId`, `revisionId`, `revisionNumber`, `contentHash`)
- * remains preserved underneath and inspectable via optional details, revision
- * history, saved runs, and exports.
+ * Re-exported from the single canonical `#65` persistence contract so selectors,
+ * active cards, saved runs, and comparisons all display exact user-entered names
+ * with zero appended `(rev-1-...)` suffixes, hashes, or counts (#64 Part B).
  */
-export function formatCustomMaterialDisplayName(name: string): string {
-  return name;
-}
+export { formatCustomMaterialDisplayName };
 
 export interface CustomRevisionIdentityLike {
   readonly profileId: string;

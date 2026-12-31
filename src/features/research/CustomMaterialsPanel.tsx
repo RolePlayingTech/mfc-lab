@@ -32,6 +32,11 @@ import {
   VALID_CUSTOM_THICKNESS_BASES,
   validateCustomAnodeProfile,
 } from '../../data/catalogs/customMaterials.ts';
+import type {
+  CustomLibraryKind,
+  CustomLibraryPersistenceState,
+  CustomLibraryPersistResult,
+} from '../../data/catalogs/customPersistence.ts';
 import {
   ANODE_MATERIALS,
   createCustomAnodeDraftFromBuiltIn,
@@ -59,11 +64,15 @@ import {
   formatCustomMaterialCompareCsv,
 } from '../shared/exportUtils.ts';
 import { CUSTOM_MATERIALS_I18N, type CustomMaterialsDictionary } from './customMaterialsI18n.ts';
+import { CustomPersistenceBanner } from './CustomPersistenceBanner.tsx';
 import { downloadBlobSafe, MAX_IMPORT_FILE_BYTES } from './researchI18n.ts';
 
 interface CustomMaterialsPanelProps {
   library: CustomAnodeLibraryStore;
-  onUpdateLibrary: (nextStore: CustomAnodeLibraryStore) => void;
+  onUpdateLibrary: (nextStore: CustomAnodeLibraryStore) => CustomLibraryPersistResult | void;
+  persistenceState?: CustomLibraryPersistenceState;
+  onRetryPersist?: (library: CustomLibraryKind) => CustomLibraryPersistResult;
+  onExportRecovery?: (library: CustomLibraryKind) => void;
   config: SimulationConfig;
   onActivateCustomAnode: (revision: CustomAnodeProfileRevision) => void;
   onSwitchToAirCathode?: () => void;
@@ -255,6 +264,9 @@ export function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs):
 export function CustomMaterialsPanel({
   library,
   onUpdateLibrary,
+  persistenceState,
+  onRetryPersist,
+  onExportRecovery,
   config,
   onActivateCustomAnode,
   onSwitchToAirCathode,
@@ -391,10 +403,17 @@ export function CustomMaterialsPanel({
       setEditorErrors([err instanceof Error ? err.message : String(err)]);
       return;
     }
-    onUpdateLibrary(nextStore);
+    const result = onUpdateLibrary(nextStore);
     setEditorErrors([]);
     setEditorOpen(false);
     setEditingBaseRev(null);
+    if (result && result.ok === true) {
+      setImportErrors([]);
+      setImportSuccess(t.parameters.customPersistence.retrySucceededNote);
+    } else {
+      setImportSuccess(null);
+      setImportErrors([t.parameters.customPersistence.sessionOnlySaveNote]);
+    }
 
     if (activateAfterSave) {
       onActivateCustomAnode(revision);
@@ -568,12 +587,17 @@ export function CustomMaterialsPanel({
       for (const rev of res.imported) {
         nextStore = upsertCustomAnodeRevisionInStore(nextStore, rev);
       }
-      onUpdateLibrary(nextStore);
+      const result = onUpdateLibrary(nextStore);
       const skippedPart =
         res.skippedDuplicates > 0
           ? ` (${res.skippedDuplicates} ${dict.importSkippedSuffix})`
           : '';
-      setImportSuccess(`${dict.importSuccessPrefix}: ${res.imported.length}${skippedPart}.`);
+      if (result && result.ok === true) {
+        setImportSuccess(`${dict.importSuccessPrefix}: ${res.imported.length}${skippedPart}.`);
+      } else {
+        setImportSuccess(null);
+        setImportErrors([t.parameters.customPersistence.sessionOnlySaveNote]);
+      }
     } catch {
       setImportErrors([t.warnings.invalidManifest]);
     }
@@ -603,6 +627,16 @@ export function CustomMaterialsPanel({
       <p className="catalog-note" style={{ margin: '2px 0 6px' }}>
         {dict.subtitle}
       </p>
+
+      {persistenceState && onRetryPersist && onExportRecovery && (
+        <CustomPersistenceBanner
+          persistenceState={persistenceState}
+          libraries={['anode']}
+          onRetry={onRetryPersist}
+          onExportRecovery={onExportRecovery}
+          t={t}
+        />
+      )}
 
       {isHCell && (
         <div className="inline-info custom-mat-hcell-banner" data-testid="custom-mat-hcell-banner">
@@ -832,11 +866,15 @@ export function CustomMaterialsPanel({
                     type="button"
                     className="btn-small"
                     data-testid={`custom-mat-archive-${rev.profileId}`}
-                    onClick={() =>
-                      onUpdateLibrary(
+                    onClick={() => {
+                      const result = onUpdateLibrary(
                         setCustomAnodeArchivedInStore(library, rev.profileId, !rev.archived)
-                      )
-                    }
+                      );
+                      if (!(result && result.ok === true)) {
+                        setImportSuccess(null);
+                        setImportErrors([t.parameters.customPersistence.sessionOnlySaveNote]);
+                      }
+                    }}
                   >
                     {rev.archived ? dict.unarchiveBtn : dict.archiveBtn}
                   </button>

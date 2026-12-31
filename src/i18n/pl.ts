@@ -136,9 +136,11 @@ export const pl: TranslationDictionary = {
     anodeThicknessStateLabel: 'Stan ściśnięcia anody',
     anodeThicknessStates: {
       dry_nominal: 'Sucha nominalna',
-      wet_uncompressed: 'Mokra luźna',
+      wet_uncompressed: 'Nieściśnięta',
       compressed_in_cell: 'Ściśnięta',
     },
+    anodeEffectiveThicknessLabel: 'Grubość efektywna',
+    anodeNominalSuffix: 'nominalnie',
     anodeActiveFacesLabel: 'Aktywne strony anody',
     anodeActiveFaceOne: '1 strona (front)',
     anodeActiveFaceTwo: '2 strony (obie)',
@@ -239,6 +241,8 @@ export const pl: TranslationDictionary = {
       thicknessLawNote:
         'Model: ASR(L) = ASR_ref·[φ + (1−φ)·L/L_ref], k_O₂(L) = k_O₂,ref·L_ref/L przy stałym stanie materiału. φ to część oporu referencyjnego niezależna od grubości.',
       schematicNote: 'Grubość separatora w widoku 3D/2D jest schematyczna, nie w skali.',
+      porousElectrolyteNote:
+        'Porowaty separator ceramiczny: opór jonowy ASR skaluje się odwrotnie do przewodności elektrolitu σ(T) (pory wypełnione elektrolitem, nie gęsta membrana jonowymienna).',
     },
     microbeSpecies: 'Dominujący mikroorganizm elektrogenny',
     electrogenStrengths: {
@@ -324,6 +328,84 @@ export const pl: TranslationDictionary = {
         'Rozstaw elektrod to szczelina cieczy między aktywnymi powierzchniami anody i katody (d_ac), inna niż całkowita głębokość komory. W trybie stałej głębokości komory pogrubienie anody zmniejsza efektywną szczelinę.',
       helpLiquidVsSolid:
         'Objętość cieczy to robocza objętość elektrolitu po odjęciu objętości stałego materiału elektrody (bez porów wypełnionych cieczą). Objętość komory oznacza pustą objętość wewnętrzną komory anodowej.',
+      fitErrorsTitle: 'Niezgodność geometrii — solwer zachowuje ostatnią poprawną konfigurację',
+      fitWarningsTitle: 'Uwaga geometryczna',
+      restoreValidGeometry: 'Przywróć poprawną geometrię',
+      exactValueAriaPrefix: 'Dokładna wartość dla',
+      maxFaceAreaHint: 'maks. ścianka',
+      fitIssueMessages: {
+        invalid_chamber_dimensions:
+          'Wymiary komory muszą mieścić się w obsługiwanym zakresie fizycznym (szerokość/wysokość 1–60 cm, głębokość 0,5–50 cm).',
+        invalid_electrode_area:
+          'Powierzchnia elektrody musi mieścić się w obsługiwanym zakresie dodatnim (zwykły zakres 2–500 cm²).',
+        electrode_spacing_below_min:
+          'Rozstaw elektrod musi wynosić co najmniej 1,0 mm (układy bezszczelinowe MEA poniżej 1 mm nie są tu modelowane).',
+        fixed_depth_electrode_overlap:
+          'W trybie stałej głębokości komory efektywna grubość anody jest równa lub większa od zadanego rozstawu — brak wolnej szczeliny cieczy.',
+        fixed_depth_gap_below_min:
+          'W trybie stałej głębokości komory pozostała szczelina cieczy po odjęciu grubości anody spada poniżej minimum 1,0 mm.',
+        anode_thickness_exceeds_chamber_depth:
+          'Efektywna grubość anody przekracza wewnętrzną głębokość komory. Zwiększ głębokość komory lub zmniejsz grubość anody.',
+        anode_exceeds_chamber_face:
+          'Powierzchnia płaskiej anody przekracza dostępną powierzchnię wewnętrzną ścianki komory. Powiększ szerokość/wysokość komory lub zmniejsz powierzchnię anody.',
+        cathode_exceeds_chamber_face:
+          'Powierzchnia płaskiej katody przekracza dostępną ściankę komory. Powiększ szerokość/wysokość komory lub zmniejsz powierzchnię katody.',
+        anode_bulk_volume_exceeds_chamber:
+          'Objętość gabarytowa porowatej anody przekracza wewnętrzną objętość komory.',
+        insufficient_liquid_volume:
+          'Wypieranie objętości przez stały materiał elektrody pozostawia mniej niż 5% wolnej objętości roboczej cieczy.',
+        separator_thickness_exceeds_chamber_depth:
+          'Grubość separatora przekracza wewnętrzną głębokość komory.',
+        electrode_spacing_exceeds_chamber_depth:
+          'Rozstaw elektrod przekracza wewnętrzną głębokość komory. Zwiększ głębokość komory lub zmniejsz rozstaw.',
+        tight_spacing_oxygen_crossover:
+          'Mały rozstaw elektrod (< 10 mm) może zwiększać przenikanie tlenu do anody zależnie od warstwy GDL i separatora.',
+        sub_3mm_close_spacing_applicability:
+          'Bardzo mały rozstaw (< 3 mm): jednowymiarowe założenie dobrze wymieszanego elektrolitu ma charakter przybliżony i pomija lokalne warstwy przyścienne przy separatorze i katodzie.',
+        large_or_asymmetric_electrode_1d_assumption:
+          'Duża lub silnie asymetryczna geometria elektrody: jednorodny rozkład prądu 1D jest przybliżeniem (spadki potencjału w płaszczyźnie arkusza nie są modelowane).',
+        chamber_volume_geometry_mismatch:
+          'Zadeklarowana objętość komory różni się od objętości geometrycznej wynikającej z jej wymiarów.',
+      },
+    },
+    externalLoadControls: {
+      exactInputLabel: 'Dokładne obciążenie (Ω)',
+      presetsGroupAria: 'Standardowe wartości obciążenia zewnętrznego',
+      autoOhmicSummaryPrefix: 'Automatyczne R_Ω',
+      autoOhmicManualPrefix: 'Ręczne R_int',
+      logRangeNote: 'Skala logarytmiczna 1 Ω – 1 MΩ (bez ręcznego wpisywania R_int)',
+    },
+    sharedLibrary: {
+      cathodeBareGroup: 'Gołe elektrody (bez katalizatora)',
+      cathodeCatalyzedGroup: 'Katody z katalizatorem i biokatody',
+      provenanceLiterature: 'Wspólny materiał literaturowy',
+      provenanceIllustrative: 'Poglądowa kinetyka ORR bez katalizatora',
+      bareRoleNotice:
+        'Elektroda monolityczna / bez katalizatora (obciążenie nd.): używa parametrów ORR właściwych dla katody — bez kopiowania kinetyki anody ani skalowania z BET.',
+      airCathodeBareFeltCaveat:
+        'Uwaga dla katody powietrznej: goły filc węglowy nie jest samodzielną suchą katodą gazowo-dyfuzyjną (Carvalho i in., Energies 2023) — wymaga podparcia warstwą GDL/zwilżania lub pracy jako katoda zanurzona w H-Cell.',
+      submergedOnlyWarning:
+        'Wybrana goła katoda jest konstrukcyjnie niezgodna z płaskim oknem GDL katody powietrznej (tylko zanurzony H-Cell). Przełącz na H-Cell lub wybierz materiał katody powietrznej.',
+    },
+    customPersistence: {
+      bannerTitle: 'Zapis w przeglądarce nie powiódł się — zmiany działają tylko w bieżącej sesji',
+      sessionOnlyBadge: 'Tylko sesja',
+      sessionOnlySaveNote:
+        'Zachowano wyłącznie w pamięci sesji — zapis w przeglądarce nie powiódł się. Wyeksportuj kopię JSON lub ponów zapis przed odświeżeniem.',
+      exportJsonBtn: 'Eksportuj kopię JSON',
+      retrySaveBtn: 'Ponów zapis',
+      retrySucceededNote: 'Zapisano poprawnie w pamięci przeglądarki.',
+      libraries: {
+        anode: 'Własne anody',
+        cathode: 'Własne katody',
+        membrane: 'Własne separatory',
+      },
+      errorKinds: {
+        denied: 'Przeglądarka odmówiła dostępu do pamięci lokalnej (tryb prywatny lub ograniczenia dostępu).',
+        quota: 'Przekroczono limit miejsca w pamięci przeglądarki.',
+        serialization: 'Nie udało się zserializować danych biblioteki do zapisu.',
+        unknown: 'Nieoczekiwany błąd zapisu w pamięci przeglądarki.',
+      },
     },
     customMaterialActions: {
       addCustom: '+ Dodaj własny',
@@ -383,7 +465,12 @@ export const pl: TranslationDictionary = {
     effectiveConductivity: 'Efektywna przewodność σ(T)',
     bioTempActivity: 'Aktywność biologiczna f_bio(T)',
     bioPhActivity: 'Aktywność biologiczna f_bio(pH_a)',
-    internalResistance: 'Rezystancja omowa wewnętrzna',
+    internalResistance: 'Rezystancja omowa wewnętrzna (R_Ω)',
+    ohmicResistanceShort: 'R_Ω',
+    apparentInternalResistance: 'Rezystancja pozorna punktu pracy ((E_emf − V)/I)',
+    differentialPolarizationResistance: 'Rezystancja różniczkowa polaryzacji (−dV/dI)',
+    porousAnodeOhmicEquivalent: 'Ekwiwalent omowy porowatej anody L2',
+    optimalLoadResistance: 'Obciążenie mocy maks. (R_opt)',
     areaToVolume: 'Powierzchnia / Objętość (A/V)',
     electrodeAreaRatio: 'Stosunek powierzchni katody do anody (A_c/A_a)',
   },
@@ -564,6 +651,11 @@ export const pl: TranslationDictionary = {
           description: 'Nietkana mata z włókien węglowych. Ma większą porowatość niż tkanina węglowa, ale mniejszą przewodność. Stosowana między innymi w reaktorach przepływowych, w których ważny jest transport masy.',
           warnings: [],
         },
+        'carbon-foam': {
+          name: 'Pianka węglowa',
+          description: 'Otwartoporowaty szkielet z pianki węglowej sp² badany jako niedroga elektroda 3D MFC obok filcu i tkaniny węglowej (Asensio i in. 2017). Parametry kinetyczne pozostają jawnie poglądowe.',
+          warnings: [],
+        },
         gac: {
           name: 'Węgiel aktywny granulowany (GAC)',
           description: 'Złoże granulek węglowych. Ma dużą powierzchnię mikroporów mierzoną metodą BET, ale większość tych mikroporów jest niedostępna dla bakterii. Dostępne są głównie powierzchnie zewnętrzne i większe pory.',
@@ -742,6 +834,77 @@ export const pl: TranslationDictionary = {
           supportMaterial: 'Lita miedź',
           preparationMethod: 'Gotowa elektroda metalowa bez dodatkowej obróbki',
         },
+        'bare-carbon-felt': {
+          name: 'Filc węglowy (goły, bez katalizatora)',
+          description: 'Goły nietkany filc węglowy bez naniesionego katalizatora. Umożliwia zastosowanie filcu węglowego na obu elektrodach w zanurzonym, napowietrzanym reaktorze H-Cell (kontekst literaturowy Asensio i in. 2017). Niekatalizowana redukcja tlenu na węglu biegnie głównie powolną dwuelektronową ścieżką nadtlenkową (solwer stosuje globalny pułap 4e⁻); parametry i_0,c oraz α_c to jawnie poglądowe wartości odniesienia dla gołego węgla, niekopiowane z kinetyki anody ani z powierzchni BET.',
+          warnings: [
+            'Niekatalizowana reakcja ORR na gołym węglu jest powolna (dominuje ścieżka dwuelektronowa; solwer stosuje globalny pułap 4e⁻). Parametry są jawnie poglądowymi szacunkami, nie skalibrowanym dopasowaniem.',
+            'W trybie katody powietrznej goły filc węglowy nie działa jako samodzielna sucha katoda gazowo-dyfuzyjna (Carvalho i in., Energies 2023); wymaga podparcia warstwą GDL/zwilżania lub pracy zanurzonej w H-Cell.',
+          ],
+          formulationName: 'Goły filc węglowy z prekursora PAN jako katoda (monolityczny, bez katalizatora)',
+          supportMaterial: 'Monolityczny filc węglowy z PAN',
+          preparationMethod: 'Goły nietkany filc węglowy w stanie dostawy (bez warstwy katalitycznej)',
+        },
+        'bare-carbon-paper': {
+          name: 'Papier węglowy (goły, bez katalizatora)',
+          description: 'Goły arkusz papieru węglowego Toray bez warstwy katalitycznej. Gładki, powtarzalny materiał odniesienia o powolnej dwuelektronowej reakcji ORR na węglu; parametry kinetyczne mają charakter jawnie poglądowy.',
+          warnings: [
+            'Powolna niekatalizowana reakcja ORR 2e⁻ na węglu (poglądowy punkt odniesienia); kruchy arkusz wymaga podparcia GDL w katodzie powietrznej.',
+          ],
+          formulationName: 'Goły papier węglowy Toray jako katoda (monolityczny, bez katalizatora)',
+          supportMaterial: 'Monolityczny papier węglowy Toray',
+          preparationMethod: 'Goły arkusz papieru węglowego w stanie dostawy (bez warstwy katalitycznej)',
+        },
+        'bare-graphite-plate': {
+          name: 'Płyta grafitowa (goła, bez katalizatora)',
+          description: 'Płaska, lita płyta grafitowa bez katalizatora do badań porównawczych w zanurzonym, napowietrzanym reaktorze H-Cell. Nieprzepuszczalna (ε = 0) — konstrukcyjnie nieodpowiednia jako katoda powietrzna gazowo-dyfuzyjna. Powolna niekatalizowana reakcja ORR 2e⁻; kinetyka jawnie poglądowa.',
+          warnings: [
+            'Wyłącznie zanurzony H-Cell: nieprzepuszczalna lita płyta grafitowa nie może pracować jako gazowo-dyfuzyjna katoda powietrzna.',
+          ],
+          formulationName: 'Lita, goła polikrystaliczna płyta grafitowa jako katoda (tylko zanurzony H-Cell)',
+          supportMaterial: 'Monolityczna lita płyta grafitowa',
+          preparationMethod: 'Obrabiany mechanicznie lity blok grafitu w stanie dostawy (bez katalizatora)',
+        },
+        'bare-graphite-brush': {
+          name: 'Szczotka grafitowa (goła, bez katalizatora)',
+          description: 'Goła trójwymiarowa szczotka ze skręconych włókien grafitowych do zanurzonych, napowietrzanych komór H-Cell. Duża makroskopowa powierzchnia włókien nieznacznie obniża nadpotencjał względem płaskiej płyty bez skrótu BET, lecz sama reakcja ORR na gołym węglu pozostaje powolna (poglądowo). Niezgodna z płaskim oknem GDL katody powietrznej.',
+          warnings: [
+            'Wyłącznie zanurzony H-Cell: przestrzenna szczotka grafitowa jest konstrukcyjnie niezgodna z płaskim oknem GDL katody powietrznej.',
+          ],
+          formulationName: 'Goła szczotka ze skręconych włókien grafitowych na rdzeniu Ti (tylko zanurzony H-Cell)',
+          supportMaterial: 'Monolityczna szczotka z włókien grafitowych (rdzeń Ti)',
+          preparationMethod: 'Goła szczotka grafitowa w stanie dostawy (bez powłoki katalitycznej)',
+        },
+        'bare-carbon-foam': {
+          name: 'Pianka węglowa (goła, bez katalizatora)',
+          description: 'Goła otwartoporowata pianka węglowa sp² jako katoda do zanurzonych, napowietrzanych reaktorów H-Cell (badana obok filcu i tkaniny w pracy Asensio i in. 2017). Powolna niekatalizowana reakcja ORR 2e⁻; parametry kinetyczne są jawnie poglądowe.',
+          warnings: [
+            'Wyłącznie zanurzony H-Cell: otwartoporowata goła pianka węglowa nie ma hydrofobowej bariery GDL do samodzielnej pracy jako katoda powietrzna.',
+          ],
+          formulationName: 'Goła otwartoporowata pianka węglowa sp² jako katoda (tylko zanurzony H-Cell)',
+          supportMaterial: 'Monolityczna otwartoporowata pianka węglowa / RVC',
+          preparationMethod: 'Goła otwartoporowata pianka węglowa w stanie dostawy (bez warstwy katalitycznej)',
+        },
+        'bare-biochar-cathode': {
+          name: 'Biowęgiel (goły, bez katalizatora)',
+          description: 'Niedrogi biowęgiel z pirolizy biomasy używany jako niekatalizowany materiał katodowy. Wysoka powierzchnia BET N₂ (100–600 m²/g) ma wyłącznie charakter informacyjny i NIGDY nie jest przeliczana na ECSA ani aktywność kinetyczną; mniejsza przewodność daje wyższy opór powierzchniowy ASR (poglądowo). Właściwości silnie zależą od surowca, temperatury pirolizy i domieszkowania heteroatomami.',
+          warnings: [
+            'Opór ASR i kinetyka ORR gołego biowęgla silnie zależą od surowca i temperatury pirolizy; wysoki wynik BET N₂ ma charakter wyłącznie informacyjny (nie jest sprzężony z kinetyką ORR).',
+          ],
+          formulationName: 'Katoda z pirolizowanego biowęgla z biomasy (węgiel bez katalizatora, poglądowo)',
+          supportMaterial: 'Biowęgiel z pirolizy biomasy + spoiwo / kolektor prądu',
+          preparationMethod: 'Niekatalizowany biowęgiel sprasowany na kolektorze prądu',
+        },
+        'bare-nickel-foam': {
+          name: 'Pianka niklowa (goły metal, bez katalizatora)',
+          description: 'Goła otwartoporowata metaliczna pianka niklowa jako katoda. Zapewnia bardzo wysoką przewodność elektronową (1,43×10⁷ S/m litego Ni) i niski opór ASR, ale ograniczoną samoistną aktywność ORR w obojętnym pH bez warstwy katalitycznej; podatna na pasywację, porastanie i wymywanie jonów Ni²⁺ przy zakwaszeniu (poglądowo).',
+          warnings: [
+            'Ograniczona aktywność ORR gołego metalu w obojętnym pH; ryzyko pasywacji tlenkowej i wymywania Ni²⁺ w korozyjnym lub kwaśnym katolicie — zwykle stosowana jako nośnik katalizatora.',
+          ],
+          formulationName: 'Goła otwartoporowata metaliczna pianka niklowa jako katoda (bez powłoki katalitycznej)',
+          supportMaterial: 'Monolityczna otwartoporowata pianka niklowa',
+          preparationMethod: 'Goła metaliczna pianka Ni w stanie dostawy (bez warstwy katalitycznej)',
+        },
       },
       treatments: {
         none: {
@@ -828,6 +991,10 @@ export const pl: TranslationDictionary = {
         'hcell-ptc-submerged': {
           name: 'H-Cell, katoda zanurzona: Pt/C (0,5 mg/cm²) w napowietrzanym katolicie',
           description: 'Standardowa zanurzona katoda Pt/C w układzie dwukomorowym, bez warstwy GDL od strony powietrza.',
+        },
+        'hcell-bare-carbon-felt-submerged': {
+          name: 'H-Cell, katoda zanurzona: goły filc węglowy (bez katalizatora)',
+          description: 'Niedroga niekatalizowana katoda z gołego filcu węglowego zanurzona w napowietrzanym katolicie H-Cell (zerowe obciążenie katalizatorem; jawnie poglądowy punkt odniesienia ORR gołego węgla).',
         },
       },
       gdlArchitectures: {
@@ -1037,6 +1204,10 @@ export const pl: TranslationDictionary = {
       fixedLoadMarkerLabel: 'Zadane R_ext',
       peakPowerMarkerLabel: 'Moc maks. (P_max)',
       loadMatchPrefix: 'Dopasowanie obciążenia',
+      peakUnresolvedUpper: 'Nierozwiązane maksimum (> 1 MΩ, górna granica)',
+      peakUnresolvedLower: 'Nierozwiązane maksimum (< 1 Ω, dolna granica)',
+      peakUnresolvedNone: 'Brak poprawnego maksimum mocy',
+      peakUnresolvedShort: 'Poza zakresem',
       halfCellChartTitle: 'Polaryzacja półogniw (E_cat i E_an)',
       halfCellEquationCaption: 'V_cell = E_cat,op − E_an,op − I·R_Ω (− ΔV_res)',
       halfCellCathodeSeries: 'E_cat,op',
