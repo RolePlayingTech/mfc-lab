@@ -5,6 +5,10 @@ import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { compareRuns } from '../../simulation/analytics.ts';
 import type { SavedRun } from '../../simulation/types.ts';
 import { PolarizationChart } from './AnalysisMiniCharts.tsx';
+import {
+  formatCustomMaterialDisplayName,
+  formatCustomRevisionMetadata,
+} from './customMaterialDisplay.ts';
 
 interface RunsCompareTabProps {
   runs: SavedRun[];
@@ -200,15 +204,45 @@ export function RunsCompareTab({
                 run.config.customAnodeProfile
               );
               const cathode = resolveCathodeMaterial(run.config);
-              const anodeLabel = t.research.materialLabels.anodes[anode.id]?.name ?? anode.name;
-              const customRevBadge = run.config.customAnodeProfile
-                ? ` [${run.config.customAnodeProfile.revisionId}]`
-                : '';
-              const cathodeLabel =
-                t.research.materialLabels.cathodes[cathode.id]?.name ?? cathode.name;
+              const anodeLabel = run.config.customAnodeProfile
+                ? formatCustomMaterialDisplayName(run.config.customAnodeProfile.name)
+                : (t.research.materialLabels.anodes[anode.id]?.name ?? anode.name);
+              const cathodeLabel = run.config.customCathodeProfile
+                ? formatCustomMaterialDisplayName(run.config.customCathodeProfile.name)
+                : (t.research.materialLabels.cathodes[cathode.id]?.name ?? cathode.name);
+              const customRevEntries = [
+                ...(run.config.customAnodeProfile
+                  ? [
+                      `${t.parameters.anodeMaterial}: ${formatCustomRevisionMetadata(run.config.customAnodeProfile, locale)}`,
+                    ]
+                  : []),
+                ...(run.config.customCathodeProfile
+                  ? [
+                      `${t.parameters.cathodeMaterial}: ${formatCustomRevisionMetadata(run.config.customCathodeProfile, locale)}`,
+                    ]
+                  : []),
+                ...(run.config.customMembraneProfile
+                  ? [
+                      `${t.parameters.membraneType}: ${formatCustomRevisionMetadata(run.config.customMembraneProfile, locale)}`,
+                    ]
+                  : []),
+              ];
               const isExpRun = run.kind === 'experiment' || (run.history && run.history.length > 1);
               return (
-                <div className="run-item" key={run.id} data-testid={`saved-run-item-${run.id}`}>
+                <div
+                  className="run-item"
+                  key={run.id}
+                  data-testid={`saved-run-item-${run.id}`}
+                  data-custom-anode-profile-id={run.config.customAnodeProfile?.profileId ?? undefined}
+                  data-custom-anode-revision-id={run.config.customAnodeProfile?.revisionId ?? undefined}
+                  data-custom-anode-content-hash={run.config.customAnodeProfile?.contentHash ?? undefined}
+                  data-custom-cathode-profile-id={run.config.customCathodeProfile?.profileId ?? undefined}
+                  data-custom-cathode-revision-id={run.config.customCathodeProfile?.revisionId ?? undefined}
+                  data-custom-cathode-content-hash={run.config.customCathodeProfile?.contentHash ?? undefined}
+                  data-custom-membrane-profile-id={run.config.customMembraneProfile?.profileId ?? undefined}
+                  data-custom-membrane-revision-id={run.config.customMembraneProfile?.revisionId ?? undefined}
+                  data-custom-membrane-content-hash={run.config.customMembraneProfile?.contentHash ?? undefined}
+                >
                   <div className="run-item-head">
                     <strong>{run.name}</strong>
                     <span className="pill">
@@ -220,12 +254,20 @@ export function RunsCompareTab({
                     <span className="pill">
                       {isExpRun ? t.research.runs.kindExperiment : t.research.runs.kindReference}
                     </span>{' '}
-                    {t.topologies[run.config.topology].shortName} · {anodeLabel}
-                    {customRevBadge} / {cathodeLabel}
+                    {t.topologies[run.config.topology].shortName} · {anodeLabel} / {cathodeLabel}
                     {isExpRun
                       ? ` · ${formatFixedLocale(run.snapshot.state.timeS / 86400, 1, locale)} ${t.experiment.daysUnit}`
                       : ''}
                   </div>
+                  {customRevEntries.length > 0 && (
+                    <details
+                      className="custom-rev-details"
+                      data-testid={`saved-run-rev-details-${run.id}`}
+                    >
+                      <summary>{t.parameters.customMaterialActions.versionDetailsToggle}</summary>
+                      <span>{customRevEntries.join(' · ')}</span>
+                    </details>
+                  )}
                   <div className="run-item-buttons">
                     <button
                       type="button"

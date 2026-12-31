@@ -31,6 +31,7 @@ import { MatchedMaterialOverlayCard } from '../../src/features/research/MatchedM
 import { QuickCustomMaterialPanel } from '../../src/features/research/QuickCustomMaterialPanel.tsx';
 import { ResearchAnalyzeTab } from '../../src/features/research/ResearchAnalyzeTab.tsx';
 import { ResearchPanel } from '../../src/features/research/ResearchPanel.tsx';
+import { RunsCompareTab } from '../../src/features/research/RunsCompareTab.tsx';
 import { SeparatorSelector } from '../../src/features/research/SeparatorSelector.tsx';
 import { getDictionary } from '../../src/i18n/index.ts';
 import {
@@ -517,6 +518,39 @@ describe('Issue #64 Wave 1 — Plain Labels, De-cluttered Geometry, Exact Custom
       );
       expect(matchHtml).toContain('>filc węglowy</option>');
       expect(matchHtml).not.toContain(`filc węglowy (${customAnode.revisionId})`);
+
+      // RunsCompareTab saved run shows exact custom anode/cathode names without inline [rev-...] suffix,
+      // while preserving immutable revision identity on data-* attributes and optional collapsed <details>
+      const runsHtml = renderToStaticMarkup(
+        createElement(RunsCompareTab, {
+          runs: [
+            {
+              id: 'run-custom-1',
+              name: 'Test Custom Run',
+              createdAt: '2026-12-31T00:00:00.000Z',
+              kind: 'reference',
+              config: cfg,
+              snapshot: sim.reference.snapshot,
+              polarization: sim.reference.polarization,
+            },
+          ],
+          slotAId: null,
+          slotBId: null,
+          onSaveCurrent: vi.fn(),
+          onQuickPairCompare: vi.fn(),
+          onAssignA: vi.fn(),
+          onAssignB: vi.fn(),
+          onLoadRun: vi.fn(),
+          onDeleteRun: vi.fn(),
+          t,
+          locale,
+        })
+      );
+      expect(runsHtml).toContain('· filc węglowy / filc węglowy');
+      expect(runsHtml).not.toContain(`filc węglowy [${customAnode.revisionId}]`);
+      expect(runsHtml).toContain(`data-custom-anode-revision-id="${customAnode.revisionId}"`);
+      expect(runsHtml).toContain(`data-custom-cathode-revision-id="${customCathode.revisionId}"`);
+      expect(runsHtml).toContain('data-testid="saved-run-rev-details-run-custom-1"');
     }
   });
 
