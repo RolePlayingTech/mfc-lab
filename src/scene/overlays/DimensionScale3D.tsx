@@ -1,13 +1,30 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Locale } from '../../i18n/types.ts';
-import type {
-  MacroClampedDimensionKey,
-  MacroGeometryScaleStatus,
+import type { SimulationConfig } from '../../simulation/types.ts';
+import {
+  computeAirCathodeLayout,
+  computeDualChamberLayout,
+  type MacroClampedDimensionKey,
+  type MacroGeometryScaleStatus,
 } from '../reactors/sharedHardware.tsx';
 import { formatLocaleFixed, SCENE_COPY, type SceneCopyStrings } from '../sceneCopy.ts';
-import type { CameraPreset } from '../types.ts';
+import type { CameraPreset, HighlightedDimension, StudioTheme } from '../types.ts';
+import {
+  formatSpacingDisplay,
+  type HighlightedDimensionDescriptor,
+  resolveHighlightedDimensionDescriptor,
+} from './dimensionHighlight.ts';
+
+export {
+  formatExactMillimetreOrCm,
+  formatSpacingDisplay,
+  type HighlightedDimensionAxis,
+  type HighlightedDimensionDescriptor,
+  resolveDisplayedEffectiveSpacingM,
+  resolveHighlightedDimensionDescriptor,
+} from './dimensionHighlight.ts';
 
 export type ScaleBarMode = 'physical' | 'nominal' | 'schematic-micro';
 
@@ -791,7 +808,7 @@ export function DimensionScaleHud({
         </span>
         <span className="studio-scale-sep">·</span>
         <span>
-          d<sub>ac</sub> {formatLocaleFixed(spacingCm, 1, locale)} cm
+          d<sub>ac</sub> {formatSpacingDisplay(spacingCm / 100, locale)}
         </span>
         {biofilmCoverage > 0 && (
           <>
@@ -805,6 +822,496 @@ export function DimensionScaleHud({
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+export interface DimensionHighlight3DGeometry {
+  readonly dimension: HighlightedDimension;
+  readonly start: readonly [number, number, number];
+  readonly end: readonly [number, number, number];
+  readonly witnessLines: ReadonlyArray<
+    readonly [readonly [number, number, number], readonly [number, number, number]]
+  >;
+  readonly axis: 'X' | 'Y' | 'Z';
+  /** Outward caliper arrows point inward from outside when span is very thin (e.g. thin anode). */
+  readonly externalCalipers: boolean;
+}
+
+/**
+ * Pure deterministic 3D dimension-arrow & witness-line endpoint calculation for all 5 geometry
+ * dimensions across Air-Cathode and Dual-Chamber H-Cell layouts (#63 / #60).
+ * Visually distinguishes chamber depth (wall-to-wall), active-surface-to-cathode gap, and
+ * physical anode thickness.
+ */
+export function computeDimensionHighlight3DGeometry(
+  config: SimulationConfig,
+  dimension: HighlightedDimension,
+  cameraPreset: CameraPreset = 'overview',
+  explodeOverride?: number
+): DimensionHighlight3DGeometry {
+  if (config.topology === 'air-cathode-mfc') {
+    const l = computeAirCathodeLayout(config, cameraPreset, explodeOverride);
+    const frontZ = l.halfZ + 0.16;
+    const topY = l.halfH + 0.19;
+    const leftX = -l.halfX - 0.18;
+
+    switch (dimension) {
+      case 'width':
+        return {
+          dimension,
+          axis: 'Z',
+          start: [l.halfX + 0.16, topY, -l.halfZ],
+          end: [l.halfX + 0.16, topY, l.halfZ],
+          witnessLines: [
+            [
+              [l.halfX, l.halfH, -l.halfZ],
+              [l.halfX + 0.2, topY, -l.halfZ],
+            ],
+            [
+              [l.halfX, l.halfH, l.halfZ],
+              [l.halfX + 0.2, topY, l.halfZ],
+            ],
+          ],
+          externalCalipers: false,
+        };
+      case 'height':
+        return {
+          dimension,
+          axis: 'Y',
+          start: [leftX, -l.halfH, frontZ],
+          end: [leftX, l.halfH, frontZ],
+          witnessLines: [
+            [
+              [-l.halfX, -l.halfH, l.halfZ],
+              [leftX - 0.04, -l.halfH, frontZ],
+            ],
+            [
+              [-l.halfX, l.halfH, l.halfZ],
+              [leftX - 0.04, l.halfH, frontZ],
+            ],
+          ],
+          externalCalipers: false,
+        };
+      case 'depth':
+        return {
+          dimension,
+          axis: 'X',
+          start: [-l.halfX, topY, frontZ],
+          end: [l.halfX, topY, frontZ],
+          witnessLines: [
+            [
+              [-l.halfX, l.halfH, l.halfZ],
+              [-l.halfX, topY + 0.04, frontZ],
+            ],
+            [
+              [l.halfX, l.halfH, l.halfZ],
+              [l.halfX, topY + 0.04, frontZ],
+            ],
+          ],
+          externalCalipers: false,
+        };
+      case 'spacing': {
+        const anodeFaceX = l.anodeX + l.anodeHalfX;
+        const cathodeFaceX = Math.max(anodeFaceX + 0.04, l.cathodeX - 0.042);
+        const dimY = Math.min(l.halfH - 0.12, l.anodeSide * 0.5 + 0.16);
+        const dimZ = frontZ + 0.06;
+        return {
+          dimension,
+          axis: 'X',
+          start: [anodeFaceX, dimY, dimZ],
+          end: [cathodeFaceX, dimY, dimZ],
+          witnessLines: [
+            [
+              [anodeFaceX, 0, 0],
+              [anodeFaceX, dimY, dimZ],
+            ],
+            [
+              [cathodeFaceX, 0, 0],
+              [cathodeFaceX, dimY, dimZ],
+            ],
+          ],
+          externalCalipers: cathodeFaceX - anodeFaceX < 0.22,
+        };
+      }
+      case 'anodeThickness': {
+        const backX = l.anodeX - l.anodeHalfX;
+        const faceX = l.anodeX + l.anodeHalfX;
+        const dimY = l.anodeSide * 0.5 + 0.18;
+        const dimZ = frontZ;
+        return {
+          dimension,
+          axis: 'X',
+          start: [backX, dimY, dimZ],
+          end: [faceX, dimY, dimZ],
+          witnessLines: [
+            [
+              [backX, l.anodeSide * 0.45, 0],
+              [backX, dimY + 0.04, dimZ],
+            ],
+            [
+              [faceX, l.anodeSide * 0.45, 0],
+              [faceX, dimY + 0.04, dimZ],
+            ],
+          ],
+          externalCalipers: faceX - backX < 0.24,
+        };
+      }
+    }
+  }
+
+  // Dual-Chamber H-Cell: width/height/depth span strictly the ANODE chamber (left),
+  // spacing spans active anode face -> cathode face across the membrane.
+  const l = computeDualChamberLayout(config, cameraPreset, explodeOverride);
+  const anodeLeftX = l.leftCenterX - l.halfCellLenX * 0.5;
+  const anodeRightWallX = l.leftCenterX + l.halfCellLenX * 0.5;
+  const frontZ = l.halfZ + 0.16;
+  const topY = l.halfH + 0.19;
+
+  switch (dimension) {
+    case 'width':
+      return {
+        dimension,
+        axis: 'Z',
+        start: [anodeLeftX - 0.16, topY, -l.halfZ],
+        end: [anodeLeftX - 0.16, topY, l.halfZ],
+        witnessLines: [
+          [
+            [anodeLeftX, l.halfH, -l.halfZ],
+            [anodeLeftX - 0.2, topY, -l.halfZ],
+          ],
+          [
+            [anodeLeftX, l.halfH, l.halfZ],
+            [anodeLeftX - 0.2, topY, l.halfZ],
+          ],
+        ],
+        externalCalipers: false,
+      };
+    case 'height':
+      return {
+        dimension,
+        axis: 'Y',
+        start: [anodeLeftX - 0.18, -l.halfH, frontZ],
+        end: [anodeLeftX - 0.18, l.halfH, frontZ],
+        witnessLines: [
+          [
+            [anodeLeftX, -l.halfH, l.halfZ],
+            [anodeLeftX - 0.22, -l.halfH, frontZ],
+          ],
+          [
+            [anodeLeftX, l.halfH, l.halfZ],
+            [anodeLeftX - 0.22, l.halfH, frontZ],
+          ],
+        ],
+        externalCalipers: false,
+      };
+    case 'depth':
+      return {
+        dimension,
+        axis: 'X',
+        start: [anodeLeftX, topY, frontZ],
+        end: [anodeRightWallX, topY, frontZ],
+        witnessLines: [
+          [
+            [anodeLeftX, l.halfH, l.halfZ],
+            [anodeLeftX, topY + 0.04, frontZ],
+          ],
+          [
+            [anodeRightWallX, l.halfH, l.halfZ],
+            [anodeRightWallX, topY + 0.04, frontZ],
+          ],
+        ],
+        externalCalipers: false,
+      };
+    case 'spacing': {
+      const anodeFaceX = l.anodeX + l.anodeHalfX;
+      const cathodeFaceX = Math.max(anodeFaceX + 0.08, l.cathodeX - 0.045);
+      const dimY = Math.min(l.halfH - 0.1, l.anodeSide * 0.5 + 0.16);
+      const dimZ = frontZ + 0.06;
+      return {
+        dimension,
+        axis: 'X',
+        start: [anodeFaceX, dimY, dimZ],
+        end: [cathodeFaceX, dimY, dimZ],
+        witnessLines: [
+          [
+            [anodeFaceX, 0, 0],
+            [anodeFaceX, dimY, dimZ],
+          ],
+          [
+            [cathodeFaceX, 0, 0],
+            [cathodeFaceX, dimY, dimZ],
+          ],
+        ],
+        externalCalipers: cathodeFaceX - anodeFaceX < 0.22,
+      };
+    }
+    case 'anodeThickness': {
+      const backX = l.anodeX - l.anodeHalfX;
+      const faceX = l.anodeX + l.anodeHalfX;
+      const dimY = l.anodeSide * 0.5 + 0.18;
+      const dimZ = frontZ;
+      return {
+        dimension,
+        axis: 'X',
+        start: [backX, dimY, dimZ],
+        end: [faceX, dimY, dimZ],
+        witnessLines: [
+          [
+            [backX, l.anodeSide * 0.45, 0],
+            [backX, dimY + 0.04, dimZ],
+          ],
+          [
+            [faceX, l.anodeSide * 0.45, 0],
+            [faceX, dimY + 0.04, dimZ],
+          ],
+        ],
+        externalCalipers: faceX - backX < 0.24,
+      };
+    }
+  }
+}
+
+const CONE_UP = new THREE.Vector3(0, 1, 0);
+const NO_RAYCAST_DIM = () => null;
+
+/**
+ * Interactive 3D CAD-style dimension arrow, axis line, and witness projections inside `<Canvas>` (#63/#60).
+ * Strictly marked `excludeFromCadExport: true` so STL/OBJ hardware exports never capture overlay geometry,
+ * and strictly disposes all Three.js BufferGeometries on prop change or unmount.
+ */
+export function DimensionHighlight3D({
+  config,
+  highlightedDimension,
+  cameraPreset,
+  explodeOverride,
+  studioTheme,
+}: {
+  config: SimulationConfig;
+  highlightedDimension: HighlightedDimension | null | undefined;
+  cameraPreset: CameraPreset;
+  explodeOverride?: number;
+  studioTheme: StudioTheme;
+}) {
+  const geomSpec = useMemo(
+    () =>
+      highlightedDimension
+        ? computeDimensionHighlight3DGeometry(
+            config,
+            highlightedDimension,
+            cameraPreset,
+            explodeOverride
+          )
+        : null,
+    [config, highlightedDimension, cameraPreset, explodeOverride]
+  );
+
+  const built = useMemo(() => {
+    if (!geomSpec) return null;
+    const startV = new THREE.Vector3(...geomSpec.start);
+    const endV = new THREE.Vector3(...geomSpec.end);
+    const delta = new THREE.Vector3().subVectors(endV, startV);
+    const len = delta.length();
+    if (len < 1e-5) return null;
+    const dir = delta.clone().divideScalar(len);
+    const negDir = dir.clone().negate();
+
+    // Main line (plus outer caliper extensions when span is narrow, e.g. thin anode)
+    const shaftPts: number[] = [];
+    if (geomSpec.externalCalipers) {
+      const ext = 0.24;
+      const extStart = startV.clone().addScaledVector(negDir, ext);
+      const extEnd = endV.clone().addScaledVector(dir, ext);
+      shaftPts.push(extStart.x, extStart.y, extStart.z, startV.x, startV.y, startV.z);
+      shaftPts.push(startV.x, startV.y, startV.z, endV.x, endV.y, endV.z);
+      shaftPts.push(endV.x, endV.y, endV.z, extEnd.x, extEnd.y, extEnd.z);
+    } else {
+      shaftPts.push(startV.x, startV.y, startV.z, endV.x, endV.y, endV.z);
+    }
+    const shaftGeo = new THREE.BufferGeometry();
+    shaftGeo.setAttribute('position', new THREE.Float32BufferAttribute(shaftPts, 3));
+
+    // Witness projection lines from actual reactor surface/wall to the dimension bar
+    const witnessPts: number[] = [];
+    for (const [a, b] of geomSpec.witnessLines) {
+      witnessPts.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+    const witnessGeo = new THREE.BufferGeometry();
+    witnessGeo.setAttribute('position', new THREE.Float32BufferAttribute(witnessPts, 3));
+
+    // Solid slender shaft cylinder along span for high visibility at all DPRs
+    const mid = startV.clone().add(endV).multiplyScalar(0.5);
+    const shaftQuat = new THREE.Quaternion().setFromUnitVectors(CONE_UP, dir);
+    const startConeQuat = new THREE.Quaternion().setFromUnitVectors(
+      CONE_UP,
+      geomSpec.externalCalipers ? dir : negDir
+    );
+    const endConeQuat = new THREE.Quaternion().setFromUnitVectors(
+      CONE_UP,
+      geomSpec.externalCalipers ? negDir : dir
+    );
+
+    const coneLen = 0.085;
+    const startConePos = geomSpec.externalCalipers
+      ? startV.clone().addScaledVector(negDir, coneLen * 0.52)
+      : startV.clone().addScaledVector(dir, coneLen * 0.5);
+    const endConePos = geomSpec.externalCalipers
+      ? endV.clone().addScaledVector(dir, coneLen * 0.52)
+      : endV.clone().addScaledVector(negDir, coneLen * 0.5);
+
+    const barCylinderGeo = new THREE.CylinderGeometry(0.011, 0.011, Math.max(0.02, len), 8);
+    const coneGeo = new THREE.ConeGeometry(0.036, coneLen, 10);
+
+    return {
+      shaftGeo,
+      witnessGeo,
+      barCylinderGeo,
+      coneGeo,
+      mid,
+      shaftQuat,
+      startConePos,
+      startConeQuat,
+      endConePos,
+      endConeQuat,
+    };
+  }, [geomSpec]);
+
+  const witnessLineRef = useRef<THREE.LineSegments>(null);
+
+  useEffect(() => {
+    witnessLineRef.current?.computeLineDistances();
+  }, [built]);
+
+  useEffect(() => {
+    return () => {
+      if (!built) return;
+      built.shaftGeo.dispose();
+      built.witnessGeo.dispose();
+      built.barCylinderGeo.dispose();
+      built.coneGeo.dispose();
+    };
+  }, [built]);
+
+  if (!built || !geomSpec) return null;
+
+  const accentColor = studioTheme === 'dark' ? '#fbbf24' : '#d97706';
+  const witnessColor = studioTheme === 'dark' ? '#fde68a' : '#b45309';
+
+  return (
+    <group
+      name={`dimension_highlight_${geomSpec.dimension}`}
+      userData={{ excludeFromCadExport: true }}
+    >
+      {/* Solid high-contrast dimension bar */}
+      <mesh
+        geometry={built.barCylinderGeo}
+        position={built.mid}
+        quaternion={built.shaftQuat}
+        raycast={NO_RAYCAST_DIM}
+        userData={{ excludeFromCadExport: true }}
+      >
+        <meshBasicMaterial color={accentColor} depthTest={false} transparent opacity={0.95} />
+      </mesh>
+
+      {/* Extension lines for narrow spans */}
+      <lineSegments
+        geometry={built.shaftGeo}
+        raycast={NO_RAYCAST_DIM}
+        userData={{ excludeFromCadExport: true }}
+      >
+        <lineBasicMaterial color={accentColor} depthTest={false} transparent opacity={0.95} />
+      </lineSegments>
+
+      {/* Opposing arrowheads */}
+      <mesh
+        geometry={built.coneGeo}
+        position={built.startConePos}
+        quaternion={built.startConeQuat}
+        raycast={NO_RAYCAST_DIM}
+        userData={{ excludeFromCadExport: true }}
+      >
+        <meshBasicMaterial color={accentColor} depthTest={false} />
+      </mesh>
+      <mesh
+        geometry={built.coneGeo}
+        position={built.endConePos}
+        quaternion={built.endConeQuat}
+        raycast={NO_RAYCAST_DIM}
+        userData={{ excludeFromCadExport: true }}
+      >
+        <meshBasicMaterial color={accentColor} depthTest={false} />
+      </mesh>
+
+      {/* Dashed witness projection lines anchoring exact physical faces */}
+      <lineSegments
+        ref={witnessLineRef}
+        geometry={built.witnessGeo}
+        raycast={NO_RAYCAST_DIM}
+        userData={{ excludeFromCadExport: true }}
+      >
+        <lineDashedMaterial
+          color={witnessColor}
+          dashSize={0.055}
+          gapSize={0.04}
+          depthTest={false}
+          transparent
+          opacity={0.85}
+        />
+      </lineSegments>
+    </group>
+  );
+}
+
+/**
+ * Accessible on-canvas HUD readout paired with `DimensionHighlight3D` (#63 / #60).
+ * Displays exact real numeric value, axis orientation, chamber-depth vs active-surface-gap
+ * explanation, and explicit visual-clamping disclosure whenever 3D rendering clamps that dimension.
+ */
+export function DimensionHighlightHud({
+  config,
+  highlightedDimension,
+  locale,
+  macroScaleStatus,
+}: {
+  config: SimulationConfig;
+  highlightedDimension: HighlightedDimension | null | undefined;
+  locale: Locale;
+  macroScaleStatus?: MacroGeometryScaleStatus;
+}) {
+  if (!highlightedDimension) return null;
+
+  const descriptor: HighlightedDimensionDescriptor = resolveHighlightedDimensionDescriptor(
+    config,
+    highlightedDimension,
+    locale,
+    macroScaleStatus
+  );
+
+  return (
+    <div
+      className={`studio-dim-highlight-hud${descriptor.isOverlapping ? ' is-overlap' : ''}`}
+      data-testid="dimension-highlight-hud"
+      data-highlighted-dimension={descriptor.dimension}
+      data-dimension-axis={descriptor.axis}
+      data-dimension-clamped={descriptor.isClampedIn3D ? 'true' : 'false'}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="studio-dim-highlight-row">
+        <span className="studio-dim-axis-chip" aria-hidden="true">
+          {descriptor.axis === 'D' ? '⌀' : `${descriptor.axis}↔`}
+        </span>
+        <span className="studio-dim-title">{descriptor.title}</span>
+        <strong className="studio-dim-value" data-testid="dimension-highlight-value">
+          {descriptor.formattedValue}
+        </strong>
+      </div>
+      <div className="studio-dim-note">{descriptor.distinctionNote}</div>
+      {descriptor.isClampedIn3D && descriptor.clampDisclosure && (
+        <div className="studio-dim-clamp" data-testid="dimension-highlight-clamp-notice">
+          {descriptor.clampDisclosure}
+        </div>
+      )}
     </div>
   );
 }

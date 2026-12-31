@@ -11,13 +11,15 @@ import type { SimulationConfig, SimulationSnapshot } from '../../simulation/type
 import type { ProceduralTexturePool } from '../materials/proceduralTextures.ts';
 import { L2FieldSlice3D } from '../overlays/L2FieldSlice3D.tsx';
 import { separatorSchematicThickness } from '../separatorSchematic.ts';
-import type {
-  CameraPreset,
-  GraphicsQuality,
-  L2FieldKey,
-  ReactorPartId,
-  SceneVisualMode,
-  StudioTheme,
+import {
+  type CameraPreset,
+  type GraphicsQuality,
+  type L2FieldKey,
+  normalizeVisualMode,
+  type ReactorPartId,
+  resolveFlowVisualActivity,
+  type SceneVisualMode,
+  type StudioTheme,
 } from '../types.ts';
 import { useDisposeGroupOnUnmount } from '../webglLifecycle.ts';
 import type { ExplodeAnimState } from './AirCathodeAssembly.tsx';
@@ -160,6 +162,12 @@ export function DualChamberAssembly({
   const rootGroupRef = useRef<THREE.Group>(null);
   useDisposeGroupOnUnmount(rootGroupRef);
 
+  const normalizedVisualMode = normalizeVisualMode(visualMode);
+  const flowActivity = useMemo(
+    () => resolveFlowVisualActivity(config, snapshot, normalizedVisualMode),
+    [config, snapshot, normalizedVisualMode]
+  );
+
   const anodeMat = getAnodeMaterial(config.anodeMaterialId, config.customAnodeProfile);
   const cathodeMat = getCathodeMaterial(config.cathodeMaterialId, config.customCathodeProfile);
   const membraneMat = getMembraneMaterial(config.membraneMaterialId, config.customMembraneProfile);
@@ -287,7 +295,10 @@ export function DualChamberAssembly({
     <group
       ref={rootGroupRef}
       name="dual_chamber_hcell_reactor"
-      userData={{ reactorScaleUnitsPerM: layout.scale }}
+      userData={{
+        reactorScaleUnitsPerM: layout.scale,
+        clampedDimensions: layout.scaleStatus.clampedDimensions,
+      }}
     >
       {/* Precision anodized-aluminum laboratory benchtop baseplate */}
       <group position={[0, baseY - 0.05, 0.24]} name="lab_baseplate">
@@ -404,9 +415,7 @@ export function DualChamberAssembly({
           <meshStandardMaterial
             color={anolyteColorHex}
             transparent
-            opacity={
-              isMicroscope ? 0.07 : hideFrontWall ? 0.16 : visualMode === 'biofilm' ? 0.16 : 0.24
-            }
+            opacity={isMicroscope ? 0.07 : 0.16}
             roughness={0.15}
             depthWrite={false}
           />
@@ -625,7 +634,7 @@ export function DualChamberAssembly({
           coverage={snapshot.biofilmCoverage}
           biofilmThicknessUm={snapshot.biofilmThicknessUm}
           seed={config.seed}
-          visualMode={visualMode}
+          visualMode={normalizedVisualMode}
           cameraPreset={cameraPreset}
           selected={selectedPart === 'biofilm'}
           hovered={hoveredPart === 'biofilm'}
@@ -661,6 +670,8 @@ export function DualChamberAssembly({
           halfH={halfH}
           selected={selectedPart === 'cathodeElectrode'}
           hovered={hoveredPart === 'cathodeElectrode'}
+          quality={quality}
+          seed={config.seed}
           texturePool={texturePool}
         />
       </group>
@@ -682,7 +693,7 @@ export function DualChamberAssembly({
           outletDirection={-1}
           baseY={baseY}
           flowRateM3PerS={config.flowRateM3PerS}
-          visualMode={visualMode}
+          visualMode={normalizedVisualMode}
           selected={selectedPart === 'tubing'}
           hovered={hoveredPart === 'tubing'}
           onSelect={() => onSelectPart('tubing')}
@@ -697,7 +708,7 @@ export function DualChamberAssembly({
           outletDirection={1}
           baseY={baseY}
           flowRateM3PerS={config.flowRateM3PerS}
-          visualMode={visualMode}
+          visualMode={normalizedVisualMode}
           selected={selectedPart === 'tubing'}
           hovered={hoveredPart === 'tubing'}
           onSelect={() => onSelectPart('tubing')}
@@ -717,7 +728,7 @@ export function DualChamberAssembly({
         voltageV={snapshot.outputs.voltageV}
         externalResistanceOhm={config.externalResistanceOhm}
         powerDensityMWPerM2={snapshot.powerDensityMWPerM2}
-        visualMode={visualMode}
+        visualMode={normalizedVisualMode}
         selected={selectedPart === 'externalCircuit'}
         hovered={hoveredPart === 'externalCircuit'}
         onSelect={() => onSelectPart('externalCircuit')}
@@ -735,7 +746,7 @@ export function DualChamberAssembly({
         spanY={ionSpan}
         spanZ={ionSpan}
         currentA={snapshot.outputs.currentA}
-        visualMode={visualMode}
+        visualMode={normalizedVisualMode}
         seed={config.seed}
         reducedMotion={reducedMotion}
       />
@@ -746,7 +757,7 @@ export function DualChamberAssembly({
         spanX={halfCellLenX * 0.72}
         spanY={chamberH}
         spanZ={chamberZ * 0.72}
-        active={visualMode === 'flow'}
+        active={flowActivity.cathodeAerationBubbles}
         seed={config.seed}
         reducedMotion={reducedMotion}
       />

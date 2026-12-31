@@ -9,12 +9,13 @@ import { resolveElectrodeAreas } from '../../simulation/engine.ts';
 import type { SimulationConfig } from '../../simulation/types.ts';
 import type { ProceduralTexturePool } from '../materials/proceduralTextures.ts';
 import { formatLocaleFixed, SCENE_COPY } from '../sceneCopy.ts';
-import type {
-  CameraPreset,
-  GraphicsQuality,
-  ReactorPartId,
-  SceneVisualMode,
-  StudioTheme,
+import {
+  type CameraPreset,
+  type GraphicsQuality,
+  normalizeVisualMode,
+  type ReactorPartId,
+  type SceneVisualMode,
+  type StudioTheme,
 } from '../types.ts';
 
 /** Deterministic PRNG (Mulberry32) so 3D visual placement never uses Math.random() */
@@ -243,8 +244,8 @@ export function computeAirCathodeLayout(
   const axialChamberLengthM =
     config.geometry.shape === 'cylindrical' ? config.geometry.heightM : config.geometry.depthM;
   const physicalSurfaceGapM = isFixedDepth
-    ? Math.max(0.003, axialChamberLengthM - effectiveAnodeThicknessM)
-    : Math.max(0.001, config.electrodeSpacingM);
+    ? Math.max(0.0005, axialChamberLengthM - effectiveAnodeThicknessM)
+    : Math.max(0.0005, config.electrodeSpacingM);
   const renderedSurfaceGapScene = Math.max(0, spacingScene - anodeHalfX);
 
   const scaleStatus = buildMacroGeometryScaleStatus(scale, explode, [
@@ -1250,13 +1251,14 @@ export function ExternalResistorAssembly({
   const scratchObj = useMemo(() => new THREE.Object3D(), []);
   const scratchPos = useMemo(() => new THREE.Vector3(), []);
 
+  const normalizedVisualMode = normalizeVisualMode(visualMode);
   useEffect(() => {
     staticPlacedRef.current = false;
-  }, [electronPathPoints, visualMode, currentA, reducedMotion]);
+  }, [electronPathPoints, normalizedVisualMode, currentA, reducedMotion]);
 
   useFrame((_, delta) => {
     const mesh = pulseMeshRef.current;
-    const showPulses = visualMode === 'flow' && currentA > 1e-6;
+    const showPulses = normalizedVisualMode === 'flow' && currentA > 1e-6;
     const speed = Math.min(0.6, 0.08 + Math.sqrt(Math.max(0, currentA * 1000)) * 0.11);
 
     // Subtle current-scaled pulse on the physical status LED dome
@@ -1265,7 +1267,7 @@ export function ExternalResistorAssembly({
       if (currentA > 1e-6) {
         const baseGlow = THREE.MathUtils.clamp(0.75 + Math.sqrt(currentA * 1000) * 0.45, 0.8, 2.2);
         const mod =
-          visualMode === 'flow' && !reducedMotion
+          normalizedVisualMode === 'flow' && !reducedMotion
             ? 0.85 + 0.15 * Math.sin(pulsePhaseRef.current * Math.PI * 6)
             : 1;
         ledMat.emissiveIntensity = baseGlow * mod;
@@ -1529,14 +1531,15 @@ export function SiliconeTubingPort({
   const scratchObj = useMemo(() => new THREE.Object3D(), []);
   const scratchPos = useMemo(() => new THREE.Vector3(), []);
 
+  const normalizedVisualMode = normalizeVisualMode(visualMode);
   useEffect(() => {
     staticPlacedRef.current = false;
-  }, [curve, visualMode, flowRateM3PerS, reducedMotion]);
+  }, [curve, normalizedVisualMode, flowRateM3PerS, reducedMotion]);
 
   useFrame((_, delta) => {
     const mesh = tracerRef.current;
     if (!mesh) return;
-    const active = visualMode === 'flow' && flowRateM3PerS > 1e-12;
+    const active = normalizedVisualMode === 'flow' && flowRateM3PerS > 1e-12;
     if (!active) {
       if (mesh.visible) mesh.visible = false;
       return;
@@ -1767,13 +1770,12 @@ export function BiofilmColonies({
   const colonyRef = useRef<THREE.InstancedMesh>(null);
   const fiberRef = useRef<THREE.InstancedMesh>(null);
 
-  // Visually clear EPS hydrogel thickness tracking real biofilmThicknessUm (explicitly magnified in macro)
+  // Visually clear EPS hydrogel thickness tracking real biofilmThicknessUm (improved visibility in both Static & Flow)
   const epsThicknessScene = useMemo(() => {
     if (coverage <= 0 || biofilmThicknessUm <= 0.1) return 0;
     const norm = Math.min(1.6, Math.max(0.08, biofilmThicknessUm / 100));
-    const modeBoost = visualMode === 'biofilm' ? 1.22 : 1.0;
-    return THREE.MathUtils.clamp((0.008 + norm * 0.028) * modeBoost, 0.007, 0.056);
-  }, [coverage, biofilmThicknessUm, visualMode]);
+    return THREE.MathUtils.clamp((0.008 + norm * 0.028) * 1.22, 0.008, 0.056);
+  }, [coverage, biofilmThicknessUm]);
 
   // Multi-cell micro-colony cluster centers + anchored bacillus cells
   const cells = useMemo(() => {
@@ -1834,6 +1836,9 @@ export function BiofilmColonies({
 
   const scratch = useMemo(() => new THREE.Object3D(), []);
 
+  const _normalizedBiofilmMode = normalizeVisualMode(visualMode);
+  void _normalizedBiofilmMode;
+
   useEffect(() => {
     const mesh = colonyRef.current;
     if (!mesh) return;
@@ -1847,7 +1852,7 @@ export function BiofilmColonies({
       return;
     }
 
-    const olive = new THREE.Color(selected ? '#84cc16' : visualMode === 'biofilm' ? '#65a30d' : '#4d7c0f');
+    const olive = new THREE.Color(selected ? '#84cc16' : '#65a30d');
     const amber = new THREE.Color(selected ? '#38bdf8' : '#78712c');
     const col = new THREE.Color();
 
@@ -1888,7 +1893,7 @@ export function BiofilmColonies({
     }
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [centerX, coverage, cells, colonyCount, scratch, visualMode, shape, brushRadius, epsThicknessScene, selected]);
+  }, [centerX, coverage, cells, colonyCount, scratch, shape, brushRadius, epsThicknessScene, selected]);
 
   useEffect(() => {
     const mesh = fiberRef.current;
@@ -1909,15 +1914,11 @@ export function BiofilmColonies({
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }, [centerX, isMicro, shape, microFibers, fiberCount, scratch]);
 
-  const biofilmBoost = visualMode === 'biofilm';
+  // Consistent enhanced biofilm visibility in BOTH Static and Flow modes (#64 Part C)
   const epsOpacity =
     coverage <= 0
       ? 0
-      : THREE.MathUtils.clamp(
-          (isMicro ? 0.24 : biofilmBoost ? 0.48 : 0.34) * (0.35 + coverage * 0.75),
-          0.1,
-          0.62
-        );
+      : THREE.MathUtils.clamp((isMicro ? 0.24 : 0.48) * (0.35 + coverage * 0.75), 0.1, 0.62);
 
   return (
     <group
@@ -1955,9 +1956,9 @@ export function BiofilmColonies({
             <cylinderGeometry args={[1, 1, 1, 20, 1, true]} />
             {quality === 'eco' ? (
               <meshStandardMaterial
-                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                color={selected ? '#84cc16' : '#65a30d'}
                 emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
-                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : 0.26}
                 transparent
                 opacity={epsOpacity}
                 roughness={0.32}
@@ -1966,9 +1967,9 @@ export function BiofilmColonies({
               />
             ) : (
               <meshPhysicalMaterial
-                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                color={selected ? '#84cc16' : '#65a30d'}
                 emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
-                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : 0.26}
                 transparent
                 opacity={epsOpacity}
                 roughness={0.28}
@@ -1989,9 +1990,9 @@ export function BiofilmColonies({
             <boxGeometry args={[1, 1, 1]} />
             {quality === 'eco' ? (
               <meshStandardMaterial
-                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                color={selected ? '#84cc16' : '#65a30d'}
                 emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
-                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : 0.26}
                 transparent
                 opacity={epsOpacity}
                 roughness={0.32}
@@ -1999,9 +2000,9 @@ export function BiofilmColonies({
               />
             ) : (
               <meshPhysicalMaterial
-                color={selected ? '#84cc16' : biofilmBoost ? '#65a30d' : '#5f7a24'}
+                color={selected ? '#84cc16' : '#65a30d'}
                 emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#2d3f0d'}
-                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : biofilmBoost ? 0.28 : 0.1}
+                emissiveIntensity={selected ? 0.45 : hovered ? 0.26 : 0.26}
                 transparent
                 opacity={epsOpacity}
                 roughness={0.26}
@@ -2040,8 +2041,8 @@ export function BiofilmColonies({
         <capsuleGeometry args={[0.45, 0.95, 5, 8]} />
         <meshStandardMaterial
           color="#ffffff"
-          emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : biofilmBoost ? '#365314' : '#1a2e05'}
-          emissiveIntensity={selected ? 0.5 : hovered ? 0.28 : biofilmBoost ? 0.32 : 0.12}
+          emissive={selected ? '#0284c7' : hovered ? '#0ea5e9' : '#365314'}
+          emissiveIntensity={selected ? 0.5 : hovered ? 0.28 : 0.28}
           roughness={0.44}
           metalness={0.05}
         />
@@ -2086,14 +2087,15 @@ export function IonTransportStream({
     }));
   }, [seed, spanY, spanZ]);
 
+  const normalizedVisualMode = normalizeVisualMode(visualMode);
   useEffect(() => {
     staticPlacedRef.current = false;
-  }, [startX, endX, lanes, visualMode, currentA, reducedMotion]);
+  }, [startX, endX, lanes, normalizedVisualMode, currentA, reducedMotion]);
 
   useFrame((_, delta) => {
     const mesh = ref.current;
     if (!mesh) return;
-    const show = visualMode === 'flow' && currentA > 1e-6;
+    const show = normalizedVisualMode === 'flow' && currentA > 1e-6;
     if (!show) {
       if (mesh.visible) mesh.visible = false;
       return;
