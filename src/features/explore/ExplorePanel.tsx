@@ -140,6 +140,7 @@ export const ExplorePanel = memo(function ExplorePanel({
           <CorpusRangeHint
             range={CORPUS_RANGES.temperatureC}
             snapLabel={t.parameters.snapMedian}
+            locale={locale}
             onSnapMedian={() =>
               sim.updateLiveConfig({
                 temperatureK: UnitConversions.celsiusToKelvin(CORPUS_RANGES.temperatureC.p50),

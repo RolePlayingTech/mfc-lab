@@ -43,6 +43,10 @@ import {
   formatFixedLocale,
   formatSignedLocale,
 } from '../../i18n/format.ts';
+import {
+  formatCustomMaterialDisplayName,
+  formatCustomRevisionMetadata,
+} from './customMaterialDisplay.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { computeMatchedMaterialComparison } from '../../simulation/analytics.ts';
 import { serializeSimulationJson } from '../../simulation/serialization.ts';
@@ -720,12 +724,9 @@ export function CustomMaterialsPanel({
                       style={{ backgroundColor: rev.color }}
                       aria-hidden="true"
                     />
-                    <strong>{rev.name}</strong>
+                    <strong>{formatCustomMaterialDisplayName(rev.name)}</strong>
                   </div>
                   <div className="custom-mat-badges">
-                    <span className="prov-chip" data-testid={`custom-mat-rev-${rev.profileId}`}>
-                      {dict.revisionBadgePrefix} {rev.revisionNumber} · #{rev.contentHash.slice(0, 6)}
-                    </span>
                     {rev.isIllustrativeTemplate && (
                       <span className="prov-status-badge prov-status-illustrative">
                         {dict.illustrativeTemplateBadge}
@@ -741,6 +742,13 @@ export function CustomMaterialsPanel({
                         {dict.activeInLabLabel}
                       </span>
                     )}
+                    <details
+                      className="custom-rev-details"
+                      data-testid={`custom-mat-rev-${rev.profileId}`}
+                    >
+                      <summary>{t.parameters.customMaterialActions.versionDetailsToggle}</summary>
+                      <span>{formatCustomRevisionMetadata(rev, locale)}</span>
+                    </details>
                   </div>
                 </div>
 
@@ -1369,7 +1377,7 @@ export function CustomMaterialsPanel({
         <div className="custom-mat-subcard" data-testid="custom-mat-compare-card">
           <div className="row-between">
             <strong>
-              {dict.compareTitle}: {compareSourceRev.name} ({compareSourceRev.revisionId})
+              {dict.compareTitle}: {formatCustomMaterialDisplayName(compareSourceRev.name)}
             </strong>
             <button
               type="button"
@@ -1402,7 +1410,7 @@ export function CustomMaterialsPanel({
                     .filter((r) => r.profileId !== compareSourceRev.profileId)
                     .map((r) => (
                       <option key={r.profileId} value={r.profileId}>
-                        {r.name} ({r.revisionId})
+                        {formatCustomMaterialDisplayName(r.name)}
                       </option>
                     ))}
                 </optgroup>

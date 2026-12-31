@@ -18,7 +18,7 @@ import { formatFixedLocale } from '../i18n/format.ts';
 import { detectInitialLocale, getDictionary } from '../i18n/index.ts';
 import type { AppMode, Locale, TranslationDictionary } from '../i18n/types.ts';
 import { Reactor2DFallback } from '../scene/Reactor2DFallback.tsx';
-import { resolveAtomicScenePair, SCENE_COPY } from '../scene/sceneCopy.ts';
+import { resolveAtomicScenePair } from '../scene/sceneCopy.ts';
 import { WebGLErrorBoundary } from '../scene/WebGLErrorBoundary.tsx';
 import type {
   CameraPreset,
@@ -37,6 +37,7 @@ import {
 } from '../simulation/serialization.ts';
 import type { ReactorTopology, SavedRun, SimulationConfig } from '../simulation/types.ts';
 import { useSimulationWorker } from '../worker/useSimulationWorker.ts';
+import { Export3DMenu, type Export3DFormat } from './Export3DMenu.tsx';
 import { MOBILE_COPY } from './mobileCopy.ts';
 
 declare const __MFC_LAB_BUILD_SHA__: string | undefined;
@@ -531,7 +532,6 @@ function LabWorkspace({
 
   const t = getDictionary(locale);
   const mc = MOBILE_COPY[locale];
-  const sc = SCENE_COPY[locale];
   const sim = useSimulationWorker(DEFAULT_MFC_CONFIG);
 
   const liveCfg = sim.liveConfig;
@@ -591,9 +591,21 @@ function LabWorkspace({
 
   const exportBlocked =
     sim.workerHealth === 'fatal' || (sceneSource === 'reference' && !sim.canSaveReference);
-  const exportDisclaimerTitle = exportBlocked
-    ? `${mc.workerRecovery.exportBlockedTitle} — ${sc.exportSchematicDisclaimer}`
-    : `${sc.exportHardwareTitle} — ${sc.exportSchematicDisclaimer}`;
+
+  const handleExport3DFormat = useCallback(
+    (format: Export3DFormat): boolean => {
+      if (exportBlocked || use2D || !webglSupported) return false;
+      const handle = sceneRef.current;
+      if (!handle) return false;
+      if (format === 'stl') {
+        handle.exportSTL();
+      } else {
+        handle.exportOBJ();
+      }
+      return true;
+    },
+    [exportBlocked, use2D, webglSupported]
+  );
 
   const scrollToExperiment = useCallback(() => {
     if (isCompactViewport) {
@@ -750,7 +762,11 @@ function LabWorkspace({
 
   const brandBlock = (
     <div className="brand">
-      <strong>{t.app.title}</strong>
+      {isDocsOpen || isShowcase ? (
+        <span className="brand-title">{t.app.title}</span>
+      ) : (
+        <h1 className="brand-title">{t.app.title}</h1>
+      )}
       <span className="subtitle">{t.topologies[liveCfg.topology].name}</span>
       <span className="mobile-brand-summary" aria-hidden="true">
         {mc.topologyCompact[liveCfg.topology]} · {liveCfg.fidelity}
@@ -1215,30 +1231,15 @@ function LabWorkspace({
               </div>
 
               <div className="toolbar-right">
-                {!use2D && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn-small"
-                      data-testid="export-stl-btn"
-                      disabled={exportBlocked}
-                      title={exportDisclaimerTitle}
-                      onClick={() => sceneRef.current?.exportSTL()}
-                    >
-                      {t.visualModes.exportStl}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-small"
-                      data-testid="export-obj-btn"
-                      disabled={exportBlocked}
-                      title={exportDisclaimerTitle}
-                      onClick={() => sceneRef.current?.exportOBJ()}
-                    >
-                      {t.visualModes.exportObj}
-                    </button>
-                  </>
-                )}
+                <Export3DMenu
+                  use2D={use2D}
+                  webglSupported={webglSupported}
+                  exportBlocked={exportBlocked}
+                  blockedReason={mc.workerRecovery.exportBlockedTitle}
+                  onExportFormat={handleExport3DFormat}
+                  onSwitchTo3D={webglSupported ? () => setUse2D(false) : undefined}
+                  t={t}
+                />
                 <button
                   type="button"
                   className="btn-small"

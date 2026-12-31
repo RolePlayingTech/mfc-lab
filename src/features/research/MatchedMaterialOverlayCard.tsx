@@ -9,6 +9,7 @@ import type {
   MatchedMaterialCompareResult,
   SimulationConfig,
 } from '../../simulation/types.ts';
+import { formatCustomMaterialDisplayName } from './customMaterialDisplay.ts';
 
 export type MatchedOverlayAxis = 'none' | MatchedMaterialCompareKind;
 
@@ -122,7 +123,7 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
                 <optgroup label={locale === 'pl' ? 'Własne anody' : 'Custom anodes'}>
                   {customAnodes.map((rev) => (
                     <option key={rev.profileId} value={rev.profileId}>
-                      {rev.name} ({rev.revisionId})
+                      {formatCustomMaterialDisplayName(rev.name)}
                     </option>
                   ))}
                 </optgroup>
@@ -131,7 +132,7 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
                 <optgroup label={locale === 'pl' ? 'Własne katody' : 'Custom cathodes'}>
                   {customCathodes.map((rev) => (
                     <option key={rev.profileId} value={rev.profileId}>
-                      {rev.name} ({rev.revisionId})
+                      {formatCustomMaterialDisplayName(rev.name)}
                     </option>
                   ))}
                 </optgroup>
@@ -165,7 +166,10 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
               )}
 
               <div className="compare-badges" style={{ marginTop: 7, marginBottom: 6 }}>
-                <span className="pill pill-a">
+                <span
+                  className="pill pill-a"
+                  data-custom-revision-id={result.sideA.customRevisionId ?? undefined}
+                >
                   {mc.activeBaselineTag}:{' '}
                   {formatOverlayBadgeName(
                     materialLabels[result.sideA.materialId]?.name ?? result.sideA.materialName,
@@ -175,9 +179,11 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
                     mc.bareCatalystTag,
                     locale
                   )}
-                  {result.sideA.customRevisionId ? ` [${result.sideA.customRevisionId}]` : ''}
                 </span>
-                <span className="pill pill-b">
+                <span
+                  className="pill pill-b"
+                  data-custom-revision-id={result.sideB.customRevisionId ?? undefined}
+                >
                   {mc.overlayTag}:{' '}
                   {formatOverlayBadgeName(
                     materialLabels[result.sideB.materialId]?.name ?? result.sideB.materialName,
@@ -187,7 +193,6 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
                     mc.bareCatalystTag,
                     locale
                   )}
-                  {result.sideB.customRevisionId ? ` [${result.sideB.customRevisionId}]` : ''}
                 </span>
               </div>
 

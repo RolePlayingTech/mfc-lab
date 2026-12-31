@@ -740,9 +740,11 @@
 }
 
 .compact-toggle button {
-  padding: 2px 7px;
+  padding: 3px 7px;
   font-size: 0.72rem;
-  min-height: 24px;
+  line-height: 1.2;
+  white-space: normal;
+  min-height: 26px;
 }
 
 .quick-field input[type="text"],
@@ -792,6 +794,139 @@
   background: var(--surface);
   color: var(--text);
   font-size: 0.76rem;
+}
+
+/* Progressive-disclosure literature corpus reference (#64 Part A) */
+.corpus-hint-drawer {
+  margin-top: 2px;
+}
+
+.corpus-hint-summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.69rem;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.corpus-hint-summary::-webkit-details-marker {
+  display: none;
+}
+
+.corpus-hint-summary::before {
+  content: '▸';
+  font-size: 0.64rem;
+  display: inline-block;
+  transition: transform 0.14s ease;
+}
+
+.corpus-hint-drawer[open] > .corpus-hint-summary::before {
+  transform: rotate(90deg);
+}
+
+.corpus-hint-drawer[open] > .corpus-hint-summary {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.corpus-hint-body {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.corpus-hint-explanation {
+  font-size: 0.67rem;
+  line-height: 1.36;
+  color: var(--muted);
+}
+
+/* Reorganized Reactor Chamber & Electrodes sub-groups (#64 Part A & #63) */
+.geometry-subgroup {
+  margin-top: 8px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.geometry-subgroup:first-of-type {
+  margin-top: 6px;
+}
+
+.geometry-subgroup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.geometry-subgroup-header h4 {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.geometry-axis-hint {
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.chamber-volume-line {
+  margin-top: 4px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chamber-volume-line strong {
+  color: var(--text);
+}
+
+/* Optional immutable version details disclosure for custom profiles (#64 Part B) */
+.custom-rev-details {
+  display: inline-flex;
+  flex-direction: column;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+.custom-rev-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  list-style: none;
+}
+
+.custom-rev-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.custom-rev-details[open] > span {
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.66rem;
+  color: var(--text);
 }
 
 .quick-custom-l2-box {

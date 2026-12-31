@@ -63,6 +63,17 @@ export interface TranslationDictionary {
     hide: string;
     exportStl: string;
     exportObj: string;
+    export3DMenu: string;
+    export3DMenuAria: string;
+    exportStlDesc: string;
+    exportObjDesc: string;
+    export3DDisclaimer: string;
+    export3DUnavailableWebgl: string;
+    export3DUnavailable2D: string;
+    export3DSwitchTo3D: string;
+    export3DErrorNotReady: string;
+    export3DErrorRetry: string;
+    export3DDismissError: string;
     resetCamera: string;
     sceneSourceLabel: string;
     sceneLiveReference: string;
@@ -264,6 +275,43 @@ export interface TranslationDictionary {
     deriveResistance: string;
     snapMedian: string;
     corpusRangePrefix: string;
+    corpusDisclosure: {
+      summaryLabel: string;
+      medianShort: string;
+      explanation: string;
+    };
+    geometryGroups: {
+      chamberTitle: string;
+      electrodesTitle: string;
+      singleChamberScope: string;
+      hcellAnodeChamberScope: string;
+      chamberDiameter: string;
+      chamberNominalVolume: string;
+      anodeChamberNominalVolume: string;
+      widthAxisHint: string;
+      heightAxisHint: string;
+      depthAxisHint: string;
+      spacingHint: string;
+      collapsedGapLabel: string;
+      collapsedEffGapLabel: string;
+      helpTitle: string;
+      helpProjectedArea: string;
+      helpGapVsDepth: string;
+      helpLiquidVsSolid: string;
+    };
+    customMaterialActions: {
+      addCustom: string;
+      addCustomMaterial: string;
+      closeCustomCreator: string;
+      addCustomAnodeAria: string;
+      addCustomCathodeAria: string;
+      addCustomMembraneAria: string;
+      advancedAnodeWorkbench: string;
+      versionDetailsToggle: string;
+      revisionLabel: string;
+      contentHashLabel: string;
+      profileIdLabel: string;
+    };
   };
   metrics: {
     voltage: string;
@@ -311,6 +359,7 @@ export interface TranslationDictionary {
     bioPhActivity: string;
     internalResistance: string;
     areaToVolume: string;
+    electrodeAreaRatio: string;
   };
   reference: {
     barAriaLabel: string;

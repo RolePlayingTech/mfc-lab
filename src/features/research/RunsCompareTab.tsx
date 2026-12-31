@@ -1,5 +1,5 @@
 import { MOBILE_COPY } from '../../app/mobileCopy.ts';
-import { getAnodeMaterial, getCathodeMaterial } from '../../data/catalogs/materials.ts';
+import { getAnodeMaterial, resolveCathodeMaterial } from '../../data/catalogs/materials.ts';
 import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { compareRuns } from '../../simulation/analytics.ts';
@@ -199,7 +199,7 @@ export function RunsCompareTab({
                 run.config.anodeMaterialId,
                 run.config.customAnodeProfile
               );
-              const cathode = getCathodeMaterial(run.config.cathodeMaterialId);
+              const cathode = resolveCathodeMaterial(run.config);
               const anodeLabel = t.research.materialLabels.anodes[anode.id]?.name ?? anode.name;
               const customRevBadge = run.config.customAnodeProfile
                 ? ` [${run.config.customAnodeProfile.revisionId}]`
