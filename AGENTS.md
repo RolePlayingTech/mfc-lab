@@ -4,6 +4,8 @@ These rules apply to **every iteration**, including small bug fixes, refactors, 
 
 ## Active handoff · 2026-12-31
 
+For the SFarm / Antigravity Swarm iteration, follow [dispatch, QA reproductions and performance acceptance](docs/ROADMAP.md#swarm-execution-and-acceptance). Scope is #60–65, remaining related #45/#33, #59 and QA #25/#29/#28. The lead may choose team size, architecture, sequence of independent work and remedies. Assign one writer per shared path, record a baseline before changes and require independent review. Finish all unblocked slices. A performance report must include actual interaction latency and complete samples for the budgets it claims. This run excludes deployment, host changes, deferred tickets and new feature proposals. This bounded scope takes precedence over the general autonomy loop below.
+
 Start with the [current queue and audit](docs/ROADMAP.md#iteration-2026-12-31). Reconcile open issues and latest comments against HEAD before editing. The December 20 plan is historical. For a general iteration, protect existing user data first (#65), then tackle the geometry contract (#63/#60) before dependent screens. Keep each slice independently reviewable. Owner-scoped tasks still take precedence.
 
 - Reproduce each defect with a failing regression before changing behavior. Record the baseline SHA, fixture, expected vs actual outcome and exact passing command after the fix. Separate code inspection, measured results and owner/device checks.
