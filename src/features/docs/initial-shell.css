@@ -1,0 +1,257 @@
+/* Scoped initial-entry stylesheet for static / and /docs/ HTML before React mounts #root.
+   All selectors stay strictly under .initial-entry* to guarantee zero leakage into the mounted
+   interactive workspace and full compliance with strict zero-unsafe-inline CSP (style-src 'self'). */
+
+.initial-entry {
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background: #f6f7f5;
+  color: #0f172a;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px))
+    calc(32px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
+  line-height: 1.55;
+}
+
+.initial-entry-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.initial-entry-header {
+  background: #ffffff;
+  border: 1px solid #d8e0e8;
+  border-top: 4px solid #0f766e;
+  border-radius: 10px;
+  padding: 20px 22px;
+}
+
+.initial-entry-kicker {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #0f766e;
+}
+
+.initial-entry-title {
+  margin: 0 0 10px;
+  font-size: clamp(1.35rem, 3.2vw, 1.95rem);
+  line-height: 1.22;
+  color: #0f172a;
+}
+
+.initial-entry-lead {
+  margin: 0;
+  font-size: 0.98rem;
+  color: #334155;
+  max-width: 72ch;
+}
+
+.initial-entry-actions {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.initial-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 13px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.initial-entry-btn:hover {
+  background: #eef3f8;
+  border-color: #0f766e;
+}
+
+.initial-entry-btn:focus-visible,
+.initial-entry a:focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: 2px;
+}
+
+.initial-entry-btn-primary {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+
+.initial-entry-btn-primary:hover {
+  background: #115e59;
+  border-color: #115e59;
+}
+
+.initial-entry-noscript {
+  display: block;
+  background: #eef3f8;
+  border: 1px solid #93c5fd;
+  border-left: 4px solid #1d4ed8;
+  border-radius: 8px;
+  padding: 14px 16px;
+  color: #0f172a;
+  font-size: 0.92rem;
+}
+
+.initial-entry-noscript p {
+  margin: 0 0 8px;
+}
+
+.initial-entry-noscript p:last-child {
+  margin-bottom: 0;
+}
+
+.initial-entry-notice {
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #b45309;
+  border-radius: 8px;
+  padding: 14px 16px;
+  color: #78350f;
+  font-size: 0.92rem;
+}
+
+.initial-entry-notice strong {
+  color: #78350f;
+}
+
+.initial-entry-notice p {
+  margin: 6px 0 0;
+}
+
+.initial-entry-notice a {
+  color: #78350f;
+  font-weight: 600;
+}
+
+.initial-entry-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.initial-entry-card {
+  background: #ffffff;
+  border: 1px solid #d8e0e8;
+  border-radius: 9px;
+  padding: 16px 18px;
+  min-width: 0;
+}
+
+.initial-entry-card h2 {
+  margin: 0 0 8px;
+  font-size: 1.02rem;
+  color: #0f172a;
+}
+
+.initial-entry-card p {
+  margin: 0 0 8px;
+  font-size: 0.91rem;
+  color: #334155;
+}
+
+.initial-entry-card p:last-child {
+  margin-bottom: 0;
+}
+
+.initial-entry-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.9rem;
+  color: #334155;
+}
+
+.initial-entry-list li {
+  margin-bottom: 6px;
+}
+
+.initial-entry-list li:last-child {
+  margin-bottom: 0;
+}
+
+.initial-entry-pl {
+  background: #ffffff;
+  border: 1px solid #d8e0e8;
+  border-radius: 9px;
+  padding: 16px 18px;
+}
+
+.initial-entry-pl h2 {
+  margin: 0 0 8px;
+  font-size: 1.02rem;
+  color: #0f172a;
+}
+
+.initial-entry-pl p {
+  margin: 0 0 8px;
+  font-size: 0.91rem;
+  color: #334155;
+}
+
+.initial-entry-pl p:last-child {
+  margin-bottom: 0;
+}
+
+.initial-entry-pl a {
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.initial-entry-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 8px;
+  border-top: 1px solid #d8e0e8;
+  font-size: 0.82rem;
+  color: #475569;
+}
+
+.initial-entry-footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.initial-entry-footer a {
+  color: #0f766e;
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .initial-entry-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .initial-entry-header,
+  .initial-entry-card,
+  .initial-entry-pl {
+    padding: 14px;
+  }
+
+  .initial-entry-actions {
+    flex-direction: column;
+  }
+
+  .initial-entry-btn {
+    width: 100%;
+  }
+}

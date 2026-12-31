@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -1189,5 +1191,320 @@ describe('Public Scientific Documentation — Freshness, Coverage, DOM & Routing
     expect(codeHtml).toContain('fixed_chamber_depth');
     expect(codeHtml).toContain('substrate_depleted_nernst_floor');
     expect(codeHtml).toContain('<sub class="math-sub">');
+  });
+});
+
+function extractVisibleBodyText(html: string): string {
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*)<\/body>/i);
+  const body = bodyMatch ? bodyMatch[1] : html;
+  return body
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractRootInnerHtml(html: string): string {
+  const m = html.match(/<div\s+id="root"[^>]*>([\s\S]*)<\/div>\s*<script\b/i);
+  return m ? m[1].trim() : '';
+}
+
+function readPngHeader(filePath: string): {
+  readonly signatureOk: boolean;
+  readonly ihdrOk: boolean;
+  readonly width: number;
+  readonly height: number;
+  readonly bytes: number;
+} {
+  const buf = fs.readFileSync(filePath);
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const signatureOk = buf.length >= 24 && buf.subarray(0, 8).equals(pngSig);
+  const ihdrOk = buf.length >= 24 && buf.subarray(12, 16).toString('ascii') === 'IHDR';
+  return {
+    signatureOk,
+    ihdrOk,
+    width: buf.length >= 24 ? buf.readUInt32BE(16) : 0,
+    height: buf.length >= 24 ? buf.readUInt32BE(20) : 0,
+    bytes: buf.length,
+  };
+}
+
+describe('Web Discoverability, Initial HTML, Share Asset & Static Smoke Gate (#59)', () => {
+  it('exposes substantive, accessible, CSP-safe initial HTML inside #root on / and /docs/ with honest bilingual canonical metadata', () => {
+    const rootHtml = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+    const docsHtml = fs.readFileSync(path.join(REPO_ROOT, 'docs/index.html'), 'utf8');
+
+    // Honest single bilingual canonical: primary <html lang="en"> matches English title/description;
+    // Polish summary explicitly tagged lang="pl" with zero fake hreflang links.
+    expect(rootHtml).toMatch(/<html\s+lang="en">/i);
+    expect(docsHtml).toMatch(/<html\s+lang="en">/i);
+    expect(rootHtml).not.toMatch(/rel="alternate"\s+hreflang=/i);
+    expect(docsHtml).not.toMatch(/rel="alternate"\s+hreflang=/i);
+    expect(rootHtml).toContain('property="og:locale" content="en_US"');
+    expect(rootHtml).toContain('property="og:locale:alternate" content="pl_PL"');
+    expect(docsHtml).toContain('property="og:locale" content="en_US"');
+    expect(docsHtml).toContain('property="og:locale:alternate" content="pl_PL"');
+
+    // Both entry HTML files load scoped external initial stylesheet (zero inline <style>/<script>)
+    for (const [label, html] of [
+      ['index.html', rootHtml],
+      ['docs/index.html', docsHtml],
+    ] as const) {
+      expect(html, `${label} must link initial-shell.css`).toContain(
+        'href="/src/features/docs/initial-shell.css"'
+      );
+      expect(html, `${label} must have zero inline <style>`).not.toMatch(/<style[\s>]/i);
+      expect(html, `${label} must have zero inline <script>`).not.toMatch(
+        /<script(?![^>]*\bsrc=)[^>]*>/i
+      );
+      expect(html, `${label} must not contain inline style=""`).not.toMatch(/\sstyle\s*=/i);
+    }
+
+    // Root index.html initial HTML inside #root (cleanly replaced by React createRoot on mount)
+    const rootInner = extractRootInnerHtml(rootHtml);
+    expect(rootInner.length, 'index.html #root must contain substantive initial HTML').toBeGreaterThan(
+      500
+    );
+    expect(rootInner).toContain('data-initial-entry="root"');
+    expect(rootInner).toMatch(/<h1\b[^>]*>[^<]+<\/h1>/i);
+    expect(rootInner).toContain('href="/docs/"');
+    expect(rootInner).toContain('lang="pl"');
+    expect(rootInner).toContain('<noscript');
+
+    const rootVisible = extractVisibleBodyText(rootHtml);
+    expect(rootVisible.length).toBeGreaterThan(600);
+    expect(rootVisible.toLowerCase()).toContain('air-cathode');
+    expect(rootVisible.toLowerCase()).toContain('h-cell');
+    expect(rootVisible).toContain('L0');
+    expect(rootVisible).toContain('L1');
+    expect(rootVisible).toContain('L2');
+    expect(rootVisible.toLowerCase()).toContain('illustrative');
+    expect(rootVisible).toContain('ChZT');
+    expect(rootVisible).toContain('elektrogenny');
+    expect(rootVisible).not.toMatch(/Spadek stały|nanoprzewod|elektrogeniczn|wiernoś/i);
+
+    // Docs docs/index.html initial HTML inside #root
+    const docsInner = extractRootInnerHtml(docsHtml);
+    expect(docsInner.length, 'docs/index.html #root must contain substantive initial HTML').toBeGreaterThan(
+      400
+    );
+    expect(docsInner).toContain('data-initial-entry="docs"');
+    expect(docsInner).toMatch(/<h1\b[^>]*>[^<]+<\/h1>/i);
+    expect(docsInner).toContain('href="/"');
+    expect(docsInner).toContain('lang="pl"');
+    expect(docsInner).toContain('<noscript');
+
+    // Scoped initial-shell.css must exist and never style bare global elements
+    const initialCss = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/features/docs/initial-shell.css'),
+      'utf8'
+    );
+    expect(initialCss).toContain('.initial-entry');
+    expect(initialCss).not.toMatch(/^\s*(?:html|body|main|h1|p|a)\s*\{/m);
+  });
+
+  it('ships an optimized first-party 1200x630 PNG share asset wired in both / and /docs/ Open Graph & Twitter metadata', () => {
+    const sharePath = path.join(REPO_ROOT, 'public/og-share.png');
+    expect(fs.existsSync(sharePath), 'Missing public/og-share.png').toBe(true);
+    const png = readPngHeader(sharePath);
+    expect(png.signatureOk).toBe(true);
+    expect(png.ihdrOk).toBe(true);
+    expect(png.width).toBe(1200);
+    expect(png.height).toBe(630);
+    expect(png.bytes).toBeGreaterThanOrEqual(4096);
+    expect(png.bytes).toBeLessThanOrEqual(512 * 1024);
+
+    const expectedOgUrl = 'https://mfc-lab.roleplayingtech.com/og-share.png';
+    for (const rel of ['index.html', 'docs/index.html'] as const) {
+      const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      expect(html, `${rel} og:image`).toContain(`property="og:image" content="${expectedOgUrl}"`);
+      expect(html, `${rel} og:image:type`).toContain('property="og:image:type" content="image/png"');
+      expect(html, `${rel} og:image:width`).toContain('property="og:image:width" content="1200"');
+      expect(html, `${rel} og:image:height`).toContain('property="og:image:height" content="630"');
+      expect(html, `${rel} og:image:alt`).toMatch(/property="og:image:alt"[\s\S]*?content="[^"]{20,}"/);
+      expect(html, `${rel} twitter:card`).toContain('name="twitter:card" content="summary_large_image"');
+      expect(html, `${rel} twitter:image`).toContain(`name="twitter:image" content="${expectedOgUrl}"`);
+    }
+  });
+
+  it('enforces #59 discoverability, share image MIME/dimensions, robots/sitemap, and strict CSP fail-closed in scripts/smoke-static.mjs', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mfc-smoke-seo-'));
+    try {
+      const assetsDir = path.join(tmp, 'assets');
+      const docsDir = path.join(tmp, 'docs');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      fs.mkdirSync(docsDir, { recursive: true });
+
+      const headersPolicy = fs.readFileSync(path.join(REPO_ROOT, 'public/_headers'), 'utf8');
+      const sharePngPath = path.join(REPO_ROOT, 'public/og-share.png');
+      const hasSharePng = fs.existsSync(sharePngPath);
+      expect(hasSharePng, 'public/og-share.png must exist for smoke-static fixture').toBe(true);
+
+      const validRootHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>MFC Lab — Microbial Fuel Cell Laboratory</title>
+  <meta name="description" content="Interactive 3D and 2D microbial fuel cell laboratory with L0/L1/L2 electrochemistry and open documentation." />
+  <link rel="canonical" href="https://mfc-lab.roleplayingtech.com/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/assets/main-aaaaaaaa.css" />
+  <meta property="og:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="MFC Lab schematic cross-section of an air-cathode microbial fuel cell" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+</head>
+<body>
+  <div id="root">
+    <main class="initial-entry" data-initial-entry="root">
+      <h1>MFC Lab — Microbial Fuel Cell Laboratory</h1>
+      <p>Interactive browser-first Air-Cathode and Dual-Chamber H-Cell microbial fuel cell workbench covering L0, L1, and L2 models with illustrative presets (not wet-lab validated) and open SI catalogs.</p>
+      <a href="/docs/">Scientific Reference</a>
+    </main>
+  </div>
+  <script type="module" src="/assets/main-aaaaaaaa.js"></script>
+</body>
+</html>`;
+
+      const validDocsHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Scientific &amp; Technical Reference — MFC Lab</title>
+  <meta name="description" content="Auditable public scientific and technical reference for MFC Lab equations, catalogs, solvers, and citations." />
+  <link rel="canonical" href="https://mfc-lab.roleplayingtech.com/docs/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/assets/main-aaaaaaaa.css" />
+  <meta property="og:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="MFC Lab schematic cross-section of an air-cathode microbial fuel cell" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+</head>
+<body>
+  <div id="root">
+    <main class="initial-entry" data-initial-entry="docs">
+      <h1>MFC Lab — Scientific &amp; Technical Reference</h1>
+      <p>Auditable public documentation of the deployed L0/L1/L2 microbial fuel cell equations, open catalogs, numerical solvers, known limitations, and literature citations.</p>
+      <a href="/">Return to interactive workbench</a>
+    </main>
+  </div>
+  <script type="module" src="/assets/main-aaaaaaaa.js"></script>
+</body>
+</html>`;
+
+      fs.writeFileSync(path.join(tmp, 'index.html'), validRootHtml);
+      fs.writeFileSync(path.join(docsDir, 'index.html'), validDocsHtml);
+      fs.writeFileSync(path.join(tmp, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+      fs.copyFileSync(sharePngPath, path.join(tmp, 'og-share.png'));
+      fs.writeFileSync(path.join(tmp, '_headers'), headersPolicy);
+      fs.writeFileSync(
+        path.join(tmp, 'robots.txt'),
+        'User-agent: *\nAllow: /\n\nSitemap: https://mfc-lab.roleplayingtech.com/sitemap.xml\n'
+      );
+      fs.writeFileSync(
+        path.join(tmp, 'sitemap.xml'),
+        '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://mfc-lab.roleplayingtech.com/</loc></url><url><loc>https://mfc-lab.roleplayingtech.com/docs/</loc></url></urlset>\n'
+      );
+      fs.writeFileSync(path.join(assetsDir, 'main-aaaaaaaa.css'), '.initial-entry{color:#0f172a}');
+      fs.writeFileSync(
+        path.join(assetsDir, 'main-aaaaaaaa.js'),
+        'const w="simulation.worker-bbbbbbbb.js";'
+      );
+      fs.writeFileSync(path.join(assetsDir, 'simulation.worker-bbbbbbbb.js'), 'const ok=true;');
+      for (const id of ['cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff']) {
+        fs.writeFileSync(path.join(assetsDir, `chunk-${id}.js`), 'const ok=true;');
+      }
+
+      const smokeScript = path.join(REPO_ROOT, 'scripts/smoke-static.mjs');
+      const runSmoke = () =>
+        spawnSync(process.execPath, [smokeScript, '--dir', tmp, '--require-docs', '--require-seo'], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+        });
+
+      // 1. Positive control passes and reports discoverability + share image metadata
+      const okRes = runSmoke();
+      expect(okRes.status, okRes.stderr + okRes.stdout).toBe(0);
+      const okJson = JSON.parse(okRes.stdout) as {
+        discoverabilityVerified?: boolean;
+        ogImageVerified?: { width: number; height: number; bytes: number };
+        initialBudget?: { eagerGzipBytes: number; eagerRawBytes: number };
+      };
+      expect(okJson.discoverabilityVerified).toBe(true);
+      expect(okJson.ogImageVerified?.width).toBe(1200);
+      expect(okJson.ogImageVerified?.height).toBe(630);
+      expect(okJson.ogImageVerified?.bytes).toBeGreaterThanOrEqual(4096);
+      expect(okJson.initialBudget?.eagerGzipBytes).toBeGreaterThan(0);
+
+      // 2. Empty #root / missing H1 must fail closed
+      fs.writeFileSync(
+        path.join(tmp, 'index.html'),
+        validRootHtml.replace(/<main[\s\S]*?<\/main>/, '')
+      );
+      const emptyRootRes = runSmoke();
+      expect(emptyRootRes.status).not.toBe(0);
+      expect(emptyRootRes.stderr).toMatch(/<h1>|initial raw HTML/i);
+
+      // 3. Missing /docs/ link must fail closed
+      fs.writeFileSync(
+        path.join(tmp, 'index.html'),
+        validRootHtml.replace('href="/docs/"', 'href="/other/"')
+      );
+      const missingDocsLinkRes = runSmoke();
+      expect(missingDocsLinkRes.status).not.toBe(0);
+      expect(missingDocsLinkRes.stderr).toMatch(/\/docs\//);
+
+      // 4. Missing og:image must fail closed
+      fs.writeFileSync(
+        path.join(tmp, 'index.html'),
+        validRootHtml.replace(/<meta\s+property="og:image"[^>]*>/i, '')
+      );
+      const missingOgRes = runSmoke();
+      expect(missingOgRes.status).not.toBe(0);
+      expect(missingOgRes.stderr).toMatch(/og:image/i);
+
+      // 5. External third-party og:image host must fail closed
+      fs.writeFileSync(
+        path.join(tmp, 'index.html'),
+        validRootHtml.replace(
+          'https://mfc-lab.roleplayingtech.com/og-share.png',
+          'https://untrusted.invalid/og-share.png'
+        )
+      );
+      const externalOgRes = runSmoke();
+      expect(externalOgRes.status).not.toBe(0);
+      expect(externalOgRes.stderr).toMatch(/first-party|og:image/i);
+
+      // 6. Inline <script type="application/ld+json"> violating strict CSP must fail closed
+      fs.writeFileSync(
+        path.join(tmp, 'index.html'),
+        validRootHtml.replace('</head>', '<script type="application/ld+json">{}</script></head>')
+      );
+      const inlineScriptRes = runSmoke();
+      expect(inlineScriptRes.status).not.toBe(0);
+      expect(inlineScriptRes.stderr).toMatch(/inline <script>/i);
+
+      // Restore valid index.html, corrupt og-share.png -> must fail closed
+      fs.writeFileSync(path.join(tmp, 'index.html'), validRootHtml);
+      fs.writeFileSync(path.join(tmp, 'og-share.png'), 'not-a-real-png');
+      const badPngRes = runSmoke();
+      expect(badPngRes.status).not.toBe(0);
+      expect(badPngRes.stderr).toMatch(/PNG/i);
+
+      // Restore valid PNG, remove robots.txt -> must fail closed under --require-seo
+      fs.copyFileSync(sharePngPath, path.join(tmp, 'og-share.png'));
+      fs.rmSync(path.join(tmp, 'robots.txt'));
+      const missingRobotsRes = runSmoke();
+      expect(missingRobotsRes.status).not.toBe(0);
+      expect(missingRobotsRes.stderr).toMatch(/robots\.txt/i);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

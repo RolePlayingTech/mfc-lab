@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/features/docs/initial-shell.css" />
     <title>Scientific &amp; Technical Reference — MFC Lab</title>
     <meta
       name="description"
@@ -12,37 +13,157 @@
     <link rel="canonical" href="https://mfc-lab.roleplayingtech.com/docs/" />
     <meta property="og:type" content="article" />
     <meta property="og:site_name" content="MFC Lab" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="pl_PL" />
     <meta property="og:title" content="Scientific &amp; Technical Reference — MFC Lab" />
     <meta
       property="og:description"
-      content="Auditable documentation of the deployed MFC Lab simulation kernel, parameters, equations, open catalogs, numerical solvers, limitations, and primary literature evidence."
+      content="Auditable documentation of the deployed MFC Lab simulation kernel, parameters, governing equations, open SI catalogs, numerical solvers, limitations, and primary literature evidence (EN/PL)."
     />
     <meta property="og:url" content="https://mfc-lab.roleplayingtech.com/docs/" />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="MFC Lab schematic cross-section of a single-chamber air-cathode microbial fuel cell with porous carbon anode, electrogenic biofilm, ionic transport, catalyst/GDL cathode, and L0/L1/L2 modeling tiers."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Scientific &amp; Technical Reference — MFC Lab" />
+    <meta
+      name="twitter:description"
+      content="Auditable EN/PL scientific reference for MFC Lab: L0/L1/L2 equations, open SI catalogs, numerical methods, worked examples, known limitations, and citations."
+    />
+    <meta name="twitter:image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+    <meta
+      name="twitter:image:alt"
+      content="MFC Lab schematic cross-section of a single-chamber air-cathode microbial fuel cell with porous carbon anode, electrogenic biofilm, ionic transport, catalyst/GDL cathode, and L0/L1/L2 modeling tiers."
+    />
   </head>
   <body>
-    <div id="root"></div>
-    <noscript>
-      <main>
-        <h1>MFC Lab — Scientific &amp; Technical Reference / Dokumentacja Naukowa i Techniczna</h1>
-        <p>
-          Auditable public documentation of the deployed MFC Lab microbial fuel cell simulation
-          kernel (L0 analytic benchmark, L1 coupled electrochemistry &amp; 4-state biofilm ODEs,
-          L2 1D porous-anode finite-volume solver), physical constants, open material and
-          microbe catalogs, numerical methods, known limitations, and primary literature citations.
-        </p>
-        <p>
-          Audytowalna dokumentacja wdrożonego jądra symulacji ogniw MFC (L0 wzorzec analityczny,
-          L1 sprzężona elektrochemia i 4-stanowy biofilm, L2 1D FVM porowatej anody), stałych
-          fizycznych, katalogów materiałów i mikroorganizmów, ograniczeń modelu oraz bibliografii.
-        </p>
-        <p>
-          Enable JavaScript to browse interactive equations, searchable parameter inventory, live
-          reproducible worked examples, and typed catalog tables, or return to the
-          <a href="/">MFC Lab interactive workbench</a>.
-        </p>
+    <div id="root">
+      <main
+        class="initial-entry"
+        data-initial-entry="docs"
+        itemscope
+        itemtype="https://schema.org/TechArticle"
+      >
+        <div class="initial-entry-inner">
+          <meta itemprop="url" content="https://mfc-lab.roleplayingtech.com/docs/" />
+          <meta itemprop="image" content="https://mfc-lab.roleplayingtech.com/og-share.png" />
+          <meta itemprop="inLanguage" content="en" />
+          <meta itemprop="inLanguage" content="pl" />
+
+          <header class="initial-entry-header">
+            <p class="initial-entry-kicker">
+              MFC Lab · Auditable Implementation Reference · English / Polski
+            </p>
+            <h1 class="initial-entry-title" itemprop="headline">
+              MFC Lab — Scientific &amp; Technical Reference
+            </h1>
+            <p class="initial-entry-lead" itemprop="description">
+              Auditable public documentation of the deployed MFC Lab microbial fuel cell
+              simulation kernel: L0 analytic benchmark, L1 coupled electrochemistry and 4-state
+              biofilm ODEs, L2 1D porous-anode finite-volume solver, physical constants, open SI
+              catalogs, worked examples, known limitations, and primary literature citations.
+            </p>
+            <div class="initial-entry-actions">
+              <a class="initial-entry-btn initial-entry-btn-primary" href="/">
+                Open Interactive Workbench (/)
+              </a>
+              <a class="initial-entry-btn" href="/?lang=pl" lang="pl">
+                Otwórz laboratorium (PL)
+              </a>
+              <a class="initial-entry-btn" href="/docs/?lang=pl" lang="pl">
+                Dokumentacja w języku polskim (PL)
+              </a>
+            </div>
+          </header>
+
+          <noscript>
+            <div class="initial-entry-noscript">
+              <p>
+                <strong>JavaScript is disabled:</strong> enable JavaScript to browse interactive
+                equations, searchable parameter inventory, facet filters, live reproducible worked
+                examples, and typed SI catalog tables, or return to the
+                <a href="/">MFC Lab interactive workbench</a>.
+              </p>
+              <p lang="pl">
+                <strong>JavaScript jest wyłączony:</strong> włącz JavaScript, aby przeglądać
+                interaktywne równania, wyszukiwarkę parametrów, filtry statusu źródeł,
+                reprodukowalne przykłady obliczeniowe oraz tabele katalogów SI, lub przejdź do
+                <a href="/">interaktywnego laboratorium MFC Lab</a>.
+              </p>
+            </div>
+          </noscript>
+
+          <section class="initial-entry-notice" aria-label="Scientific status disclosure">
+            <strong>Auditable implementation record — not experimental validation:</strong>
+            <p>
+              Every quantity, equation, and catalog value in this reference traces directly to
+              the deployed simulation code with independent provenance and verification badges.
+              Built-in presets remain illustrative until calibrated and validated on independent
+              held-out wet-lab datasets.
+            </p>
+          </section>
+
+          <div class="initial-entry-grid">
+            <section class="initial-entry-card">
+              <h2>Documented Architecture &amp; Equations</h2>
+              <ul class="initial-entry-list">
+                <li>Step-by-step methodology walkthroughs for L0, L1, and L2 models.</li>
+                <li>
+                  Physical constants, substrate thermodynamics (acetate, lactate, glucose,
+                  wastewater), Nernst half-cells, Butler-Volmer kinetics, GDL O₂ transport, and
+                  1D porous-anode FVM (Δφ_s, φ_l, O₂ scavenging).
+                </li>
+                <li>
+                  Reproducible worked examples, literature benchmark comparisons, open defects,
+                  and recommended experimental validation protocols.
+                </li>
+              </ul>
+            </section>
+
+            <section class="initial-entry-card">
+              <h2>Open SI Catalogs &amp; Bibliography</h2>
+              <ul class="initial-entry-list">
+                <li>
+                  Anode materials, cathode catalysts, surface treatments, PTFE GDLs, cation
+                  exchange and porous ceramic separators, and electrogenic microbe profiles.
+                </li>
+                <li>
+                  Complete parameter coverage manifest, bilingual EN/PL glossary, and primary
+                  literature bibliography with explicit verification notes.
+                </li>
+              </ul>
+            </section>
+          </div>
+
+          <section class="initial-entry-pl" lang="pl">
+            <h2>Dokumentacja Naukowa i Techniczna — MFC Lab (PL)</h2>
+            <p>
+              Audytowalna dokumentacja wdrożonego jądra symulacji mikrobiologicznych ogniw
+              paliwowych: poziomy modelu <strong>L0</strong> (wzorzec analityczny),
+              <strong>L1</strong> (sprzężona elektrochemia, bilans ChZT i 4-stanowy biofilm
+              elektrogenny) oraz <strong>L2</strong> (1D FVM porowatej anody ze spadkiem w
+              matrycy Δφ_s), stałe fizyczne, otwarte katalogi materiałów i mikroorganizmów,
+              ograniczenia modelu, rejestr defektów oraz bibliografia z weryfikacją źródeł.
+              Powrót do aplikacji: <a href="/?lang=pl">laboratorium MFC Lab</a>.
+            </p>
+          </section>
+
+          <footer class="initial-entry-footer">
+            <span>mfc-lab.roleplayingtech.com/docs/ · Bilingual EN/PL Scientific Reference</span>
+            <nav aria-label="Documentation links">
+              <a href="/">Interactive Workbench (EN)</a>
+              <a href="/?lang=pl" lang="pl">Laboratorium (PL)</a>
+              <a href="/sitemap.xml">Sitemap</a>
+            </nav>
+          </footer>
+        </div>
       </main>
-    </noscript>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

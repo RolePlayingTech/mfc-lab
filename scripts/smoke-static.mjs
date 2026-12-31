@@ -34,10 +34,19 @@ function getArg(flag, fallback) {
 }
 
 const distDir = path.resolve(process.cwd(), getArg('--dir', 'dist'));
+const hasCustomDir = args.includes('--dir');
 const rawBase = getArg('--base', '/');
 const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 const runBrowser = args.includes('--browser');
 const requireDocs = args.includes('--require-docs');
+const requireSeo = args.includes('--require-seo');
+
+const CANONICAL_ORIGIN = 'https://mfc-lab.roleplayingtech.com';
+const EXPECTED_OG_IMAGE_WIDTH = 1200;
+const EXPECTED_OG_IMAGE_HEIGHT = 630;
+const MIN_OG_IMAGE_BYTES = 4096;
+const MAX_OG_IMAGE_BYTES = 512 * 1024;
+const MAX_EAGER_GZIP_BYTES = 600 * 1024;
 
 const STRICT_CSP = [
   "default-src 'self'",
@@ -123,6 +132,219 @@ const SECRET_PATTERNS = [
   /\bAKIA[0-9A-Z]{16}\b/,
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
 ];
+
+function extractMetaContent(html, attrName, attrValue) {
+  const target = attrValue.toLowerCase();
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const key = getTagAttr(m[0], attrName);
+    if (key && key.toLowerCase() === target) {
+      return getTagAttr(m[0], 'content');
+    }
+  }
+  return null;
+}
+
+function extractCanonicalHref(html) {
+  for (const m of html.matchAll(/<link\b[^>]*>/gi)) {
+    const rel = (getTagAttr(m[0], 'rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (rel.includes('canonical')) {
+      return getTagAttr(m[0], 'href');
+    }
+  }
+  return null;
+}
+
+function extractHtmlLang(html) {
+  const m = html.match(/<html\b[^>]*>/i);
+  return m ? getTagAttr(m[0], 'lang') : null;
+}
+
+function extractFirstH1Text(html) {
+  const m = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  if (!m) return null;
+  return m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractVisibleBodyText(html) {
+  const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  const body = bodyMatch ? bodyMatch[1] : html;
+  return body
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasAnchorHref(html, expectedHref) {
+  for (const m of html.matchAll(/<a\b[^>]*>/gi)) {
+    const href = getTagAttr(m[0], 'href');
+    if (href === expectedHref) return true;
+  }
+  return false;
+}
+
+function assertZeroInlineCode(label, html) {
+  assert.equal(/<style[\s>]/i.test(html), false, `${label} must not contain inline <style> (strict CSP)`);
+  assert.equal(
+    /<script(?![^>]*\bsrc=)[^>]*>/i.test(html),
+    false,
+    `${label} must not contain inline <script> without src= (strict CSP forbids inline scripts including JSON-LD)`
+  );
+  assert.equal(/\sstyle\s*=/i.test(html), false, `${label} must not contain inline style= attributes (strict CSP)`);
+}
+
+function mapFirstPartyCanonicalAssetToLocal(label, rawUrl, baseUrl) {
+  assert.ok(rawUrl && rawUrl.length > 0, `${label} missing required URL`);
+  let pathname;
+  if (rawUrl.startsWith('/')) {
+    pathname = rawUrl.split(/[?#]/)[0];
+  } else {
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      assert.fail(`${label} has malformed URL "${rawUrl}"`);
+    }
+    assert.equal(
+      parsed.origin,
+      CANONICAL_ORIGIN,
+      `${label} must point to first-party origin ${CANONICAL_ORIGIN}, got "${rawUrl}"`
+    );
+    pathname = parsed.pathname;
+  }
+  assert.ok(pathname && pathname !== '/', `${label} must point to a concrete asset path, got "${rawUrl}"`);
+  return {
+    pathname,
+    localUrl: new URL(pathname.replace(/^\/+/, ''), baseUrl).href,
+  };
+}
+
+function parsePngDimensions(buf) {
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const signatureOk = buf.length >= 24 && buf.subarray(0, 8).equals(pngSig);
+  const ihdrOk = buf.length >= 24 && buf.subarray(12, 16).toString('ascii') === 'IHDR';
+  return {
+    signatureOk,
+    ihdrOk,
+    width: buf.length >= 24 ? buf.readUInt32BE(16) : 0,
+    height: buf.length >= 24 ? buf.readUInt32BE(20) : 0,
+  };
+}
+
+async function verifySharePngAsset(label, rawUrl, baseUrl, fetchLocal) {
+  const { pathname, localUrl } = mapFirstPartyCanonicalAssetToLocal(label, rawUrl, baseUrl);
+  const res = await fetchLocal(localUrl);
+  assert.equal(res.status, 200, `${label} (${pathname}) returned HTTP ${res.status}`);
+  const ctype = res.headers.get('content-type') ?? '';
+  assert.equal(ctype, 'image/png', `${label} (${pathname}) expected image/png MIME, got "${ctype}"`);
+  assert.equal(res.headers.get('content-security-policy'), STRICT_CSP);
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(res.headers.get('cache-control') ?? '', /no-cache/);
+
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.ok(
+    buf.length >= MIN_OG_IMAGE_BYTES,
+    `${label} (${pathname}) PNG is trivially small (${buf.length} bytes < ${MIN_OG_IMAGE_BYTES})`
+  );
+  assert.ok(
+    buf.length <= MAX_OG_IMAGE_BYTES,
+    `${label} (${pathname}) PNG exceeds budget (${buf.length} bytes > ${MAX_OG_IMAGE_BYTES})`
+  );
+  const png = parsePngDimensions(buf);
+  assert.ok(png.signatureOk && png.ihdrOk, `${label} (${pathname}) is not a valid PNG binary`);
+  assert.equal(
+    png.width,
+    EXPECTED_OG_IMAGE_WIDTH,
+    `${label} (${pathname}) expected width ${EXPECTED_OG_IMAGE_WIDTH}, got ${png.width}`
+  );
+  assert.equal(
+    png.height,
+    EXPECTED_OG_IMAGE_HEIGHT,
+    `${label} (${pathname}) expected height ${EXPECTED_OG_IMAGE_HEIGHT}, got ${png.height}`
+  );
+  return {
+    path: pathname,
+    status: res.status,
+    bytes: buf.length,
+    width: png.width,
+    height: png.height,
+    ctype,
+  };
+}
+
+async function verifyRouteDiscoverability({
+  label,
+  html,
+  expectedCanonical,
+  expectedLinkHref,
+  baseUrl,
+  fetchLocal,
+}) {
+  assertZeroInlineCode(label, html);
+
+  const lang = extractHtmlLang(html);
+  assert.equal(lang, 'en', `${label} must declare <html lang="en"> matching primary metadata (got "${lang}")`);
+  assert.equal(
+    /<link\b[^>]*\brel="alternate"[^>]*\bhreflang=/i.test(html),
+    false,
+    `${label} must not emit fake hreflang alternates for single-canonical routes`
+  );
+
+  const canonical = extractCanonicalHref(html);
+  assert.equal(canonical, expectedCanonical, `${label} canonical mismatch: expected "${expectedCanonical}", got "${canonical}"`);
+
+  const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
+  const titleText = titleMatch ? titleMatch[1].trim() : '';
+  assert.ok(titleText.length >= 10, `${label} must have a non-empty <title>`);
+
+  const description = extractMetaContent(html, 'name', 'description') ?? '';
+  assert.ok(description.length >= 50, `${label} must have a substantive <meta name="description">`);
+
+  const h1Text = extractFirstH1Text(html);
+  assert.ok(h1Text && h1Text.length >= 6, `${label} initial raw HTML must contain a coherent <h1>`);
+
+  const visibleText = extractVisibleBodyText(html);
+  assert.ok(
+    visibleText.length >= 150,
+    `${label} initial raw HTML body must expose substantive readable text (got ${visibleText.length} chars)`
+  );
+  assert.ok(
+    hasAnchorHref(html, expectedLinkHref),
+    `${label} initial raw HTML must include a direct <a href="${expectedLinkHref}"> link`
+  );
+
+  const ogImage = extractMetaContent(html, 'property', 'og:image');
+  assert.ok(ogImage, `${label} must define <meta property="og:image">`);
+  assert.equal(
+    extractMetaContent(html, 'property', 'og:image:width'),
+    String(EXPECTED_OG_IMAGE_WIDTH),
+    `${label} must declare og:image:width="${EXPECTED_OG_IMAGE_WIDTH}"`
+  );
+  assert.equal(
+    extractMetaContent(html, 'property', 'og:image:height'),
+    String(EXPECTED_OG_IMAGE_HEIGHT),
+    `${label} must declare og:image:height="${EXPECTED_OG_IMAGE_HEIGHT}"`
+  );
+  const ogAlt = extractMetaContent(html, 'property', 'og:image:alt') ?? '';
+  assert.ok(ogAlt.length >= 15, `${label} must declare descriptive og:image:alt`);
+  assert.equal(
+    extractMetaContent(html, 'name', 'twitter:card'),
+    'summary_large_image',
+    `${label} must declare twitter:card="summary_large_image"`
+  );
+  const twitterImage = extractMetaContent(html, 'name', 'twitter:image');
+  assert.equal(twitterImage, ogImage, `${label} twitter:image must match og:image`);
+
+  const ogAsset = await verifySharePngAsset(`${label} og:image`, ogImage, baseUrl, fetchLocal);
+  return {
+    lang,
+    h1Text,
+    visibleChars: visibleText.length,
+    ogAsset,
+  };
+}
 
 function startStaticServer(rootDir, mountBase) {
   const resolvedRoot = path.resolve(rootDir);
@@ -260,21 +482,112 @@ function assertCleanBundleText(label, text) {
   }
 }
 
-async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
+async function runBrowserSmoke(baseUrl, { hasDocsIndex = false, enforceDiscoverability = false } = {}) {
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({
     headless: true,
     args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'],
   });
   try {
+    const origin = new URL(baseUrl).origin;
+
+    // Phase A: Strict no-JS verification (initial HTML, H1, /docs/ link, mobile touch/overflow, reduced motion)
+    if (enforceDiscoverability) {
+      const noJsFailed = [];
+      const noJsExternal = [];
+      const noJsCtx = await browser.newContext({
+        javaScriptEnabled: false,
+        viewport: { width: 1440, height: 900 },
+        reducedMotion: 'reduce',
+      });
+      noJsCtx.on('request', (req) => {
+        const u = req.url();
+        if ((u.startsWith('http://') || u.startsWith('https://')) && new URL(u).origin !== origin) {
+          noJsExternal.push(u);
+        }
+      });
+      const noJsPage = await noJsCtx.newPage();
+      noJsPage.on('response', (res) => {
+        if (res.status() >= 400) noJsFailed.push({ url: res.url(), status: res.status() });
+      });
+
+      const rootNoJsRes = await noJsPage.goto(baseUrl, { waitUntil: 'load', timeout: 25_000 });
+      assert.equal(rootNoJsRes?.status(), 200, `No-JS GET / returned ${rootNoJsRes?.status()}`);
+      assert.equal(
+        rootNoJsRes?.headers()['content-security-policy'],
+        STRICT_CSP,
+        'No-JS GET / CSP header mismatch'
+      );
+      await noJsPage.waitForSelector('[data-initial-entry="root"]', { timeout: 10_000 });
+      const noJsH1 = (await noJsPage.locator('[data-initial-entry="root"] h1').first().textContent())?.trim();
+      assert.ok(noJsH1 && noJsH1.length >= 6, 'Expected visible <h1> on / with JS disabled');
+      assert.ok(
+        (await noJsPage.locator('[data-initial-entry="root"] a[href="/docs/"]').count()) >= 1,
+        'Expected link to /docs/ on / with JS disabled'
+      );
+      assert.ok(
+        await noJsPage.locator('[data-initial-entry="root"] .initial-entry-noscript').first().isVisible(),
+        'Expected <noscript> guidance to be visible when JS is disabled'
+      );
+
+      // Keyboard Tab check in no-JS mode
+      await noJsPage.keyboard.press('Tab');
+      assert.ok(
+        (await noJsPage.locator('[data-initial-entry="root"] a:focus').count()) >= 1,
+        'Expected keyboard Tab to focus an interactive entry link in no-JS mode'
+      );
+
+      // Desktop & compact mobile (360x740) zero horizontal overflow + >=44px touch target check
+      for (const vp of [
+        { width: 1440, height: 900, label: 'no-JS / desktop' },
+        { width: 360, height: 740, label: 'no-JS / mobile-compact' },
+      ]) {
+        await noJsPage.setViewportSize({ width: vp.width, height: vp.height });
+        const overflow = await noJsPage.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+        );
+        assert.ok(overflow <= 1, `Horizontal overflow in ${vp.label}: ${overflow}px`);
+      }
+      const primaryBtnBox = await noJsPage
+        .locator('[data-initial-entry="root"] .initial-entry-btn-primary')
+        .first()
+        .boundingBox();
+      assert.ok(
+        primaryBtnBox && primaryBtnBox.height >= 44,
+        `Expected >=44px touch target on primary no-JS action link, got ${primaryBtnBox?.height}`
+      );
+
+      if (hasDocsIndex) {
+        const docsNoJsRes = await noJsPage.goto(new URL('docs/', baseUrl).href, {
+          waitUntil: 'load',
+          timeout: 25_000,
+        });
+        assert.equal(docsNoJsRes?.status(), 200, `No-JS GET /docs/ returned ${docsNoJsRes?.status()}`);
+        await noJsPage.waitForSelector('[data-initial-entry="docs"]', { timeout: 10_000 });
+        assert.ok(
+          (await noJsPage.locator('[data-initial-entry="docs"] a[href="/"]').count()) >= 1,
+          'Expected link back to / on /docs/ with JS disabled'
+        );
+        const docsNoJsOverflow = await noJsPage.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+        );
+        assert.ok(docsNoJsOverflow <= 1, `Horizontal overflow in no-JS /docs/ 360x740: ${docsNoJsOverflow}px`);
+      }
+
+      assert.deepEqual(noJsFailed, [], `Unexpected no-JS HTTP >= 400 responses: ${JSON.stringify(noJsFailed)}`);
+      assert.deepEqual(noJsExternal, [], `Unexpected no-JS external requests: ${JSON.stringify(noJsExternal)}`);
+      await noJsCtx.close();
+    }
+
+    // Phase B: Live JS-enabled verification under strict CSP
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
-    const origin = new URL(baseUrl).origin;
     const externalRequests = [];
     const failedResponses = [];
     const consoleErrors = [];
     const pageErrors = [];
     const allCspViolations = [];
+    const requestedPathsOnRoot = [];
     let workerStatus = null;
 
     await page.addInitScript(() => {
@@ -302,6 +615,8 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
       const u = req.url();
       if ((u.startsWith('http://') || u.startsWith('https://')) && new URL(u).origin !== origin) {
         externalRequests.push(u);
+      } else if (u.startsWith(origin)) {
+        requestedPathsOnRoot.push(new URL(u).pathname);
       }
     });
     page.on('response', (res) => {
@@ -320,6 +635,20 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
     await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 30_000 });
     await page.waitForSelector('header.top-bar', { timeout: 25_000 });
     await page.waitForTimeout(500);
+
+    // Verify React cleanly replaced initial fallback inside #root (zero duplicate/doorway DOM)
+    if (enforceDiscoverability) {
+      assert.equal(
+        await page.locator('[data-initial-entry]').count(),
+        0,
+        'Initial HTML fallback must be cleanly unmounted/replaced once React mounts #root'
+      );
+      assert.equal(
+        requestedPathsOnRoot.some((p) => p.endsWith('/og-share.png')),
+        false,
+        'Interactive lab startup should not eagerly download social share image /og-share.png'
+      );
+    }
 
     const canvasCount = await page.locator('canvas').count();
     assert.ok(canvasCount > 0, 'Expected WebGL canvas to render on standalone static server');
@@ -355,6 +684,20 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
     await page.waitForTimeout(200);
     assert.ok((await page.locator('.fallback-2d-svg').count()) > 0, '2D fallback did not render');
 
+    // Keyboard, reduced-motion, and compact mobile (360x740) sanity check on live workspace
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.keyboard.press('Tab');
+    const focusedTag = await page.evaluate(() => document.activeElement?.tagName ?? '');
+    assert.notEqual(focusedTag, 'BODY', 'Expected keyboard Tab to reach a focusable control on live /');
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.waitForTimeout(150);
+    const liveMobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    assert.ok(liveMobileOverflow <= 1, `Horizontal overflow on live / at 360x740: ${liveMobileOverflow}px`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
     // Collect CSP violations on `/` BEFORE navigating away (addInitScript resets window.__cspViolations on goto)
     await drainCspViolations('/');
 
@@ -364,6 +707,13 @@ async function runBrowserSmoke(baseUrl, { hasDocsIndex = false } = {}) {
       const docsRes = await page.goto(docsUrl, { waitUntil: 'networkidle', timeout: 30_000 });
       assert.equal(docsRes?.status(), 200, `Direct navigation to ${docsUrl} returned ${docsRes?.status()}`);
       await page.waitForSelector('[data-testid="scientific-docs-page"]', { timeout: 25_000 });
+      if (enforceDiscoverability) {
+        assert.equal(
+          await page.locator('[data-initial-entry]').count(),
+          0,
+          'Initial /docs/ fallback must be cleanly replaced once React mounts ScientificDocsPage'
+        );
+      }
       const docsHeading = (
         await page.locator('[data-testid="scientific-docs-page"] h1').first().textContent()
       )?.trim();
@@ -418,6 +768,32 @@ async function main() {
     assert.equal(htmlRes.headers.get('content-security-policy'), STRICT_CSP);
 
     const html = await htmlRes.text();
+    const isFullHtmlDoc = /<(?:!doctype\s+html|html|body)\b/i.test(html);
+    const enforceDiscoverability = requireSeo || runBrowser || !hasCustomDir || isFullHtmlDoc;
+    let rootDiscoverability = null;
+    let docsDiscoverability = null;
+    let ogImageVerified = null;
+
+    if (enforceDiscoverability) {
+      rootDiscoverability = await verifyRouteDiscoverability({
+        label: 'index.html',
+        html,
+        expectedCanonical: `${CANONICAL_ORIGIN}/`,
+        expectedLinkHref: '/docs/',
+        baseUrl,
+        fetchLocal,
+      });
+      ogImageVerified = rootDiscoverability.ogAsset;
+    } else {
+      const optionalOg = extractMetaContent(html, 'property', 'og:image');
+      if (optionalOg) {
+        ogImageVerified = await verifySharePngAsset('index.html og:image', optionalOg, baseUrl, fetchLocal);
+      }
+    }
+
+    let eagerRawBytes = Buffer.byteLength(html, 'utf8');
+    let eagerGzipBytes = zlib.gzipSync(Buffer.from(html, 'utf8')).length;
+    let eagerAssetCount = 1;
 
     // 2. Discover all referenced resource assets in index.html & enforce ADR-0001 lazy 3D split
     const refs = extractHtmlResourceRefs(html);
@@ -450,23 +826,51 @@ async function main() {
         assert.match(cache, /immutable/, `Expected immutable Cache-Control for hashed JS ${ref}`);
         const text = await res.text();
         assertCleanBundleText(ref, text);
+        const rawBytes = Buffer.byteLength(text, 'utf8');
+        eagerRawBytes += rawBytes;
+        eagerGzipBytes += zlib.gzipSync(Buffer.from(text, 'utf8')).length;
+        eagerAssetCount += 1;
         if (expectedEntryJsUrl && assetUrl === expectedEntryJsUrl) entryJsUrl = assetUrl;
         for (const wm of text.matchAll(/simulation\.worker-[A-Za-z0-9_-]+\.js/g)) {
           discoveredWorkers.add(wm[0]);
         }
         checkedAssetPaths.add(path.basename(ref));
-        checkedAssets.push({ ref, status: res.status, bytes: Buffer.byteLength(text, 'utf8'), ctype });
+        checkedAssets.push({ ref, status: res.status, bytes: rawBytes, ctype });
       } else if (ref.endsWith('.css')) {
         assert.equal(ctype, 'text/css; charset=utf-8', `Wrong CSS MIME for ${ref}: ${ctype}`);
         assert.match(cache, /immutable/, `Expected immutable Cache-Control for hashed CSS ${ref}`);
         const text = await res.text();
-        checkedAssets.push({ ref, status: res.status, bytes: Buffer.byteLength(text, 'utf8'), ctype });
+        const rawBytes = Buffer.byteLength(text, 'utf8');
+        eagerRawBytes += rawBytes;
+        eagerGzipBytes += zlib.gzipSync(Buffer.from(text, 'utf8')).length;
+        eagerAssetCount += 1;
+        checkedAssets.push({ ref, status: res.status, bytes: rawBytes, ctype });
       } else if (ref.endsWith('.svg')) {
         assert.equal(ctype, 'image/svg+xml', `Wrong SVG MIME for ${ref}: ${ctype}`);
         const text = await res.text();
         assert.ok(text.includes('<svg'), `Invalid SVG payload for ${ref}`);
-        checkedAssets.push({ ref, status: res.status, bytes: Buffer.byteLength(text, 'utf8'), ctype });
+        const rawBytes = Buffer.byteLength(text, 'utf8');
+        eagerRawBytes += rawBytes;
+        eagerGzipBytes += zlib.gzipSync(Buffer.from(text, 'utf8')).length;
+        eagerAssetCount += 1;
+        checkedAssets.push({ ref, status: res.status, bytes: rawBytes, ctype });
       }
+    }
+
+    if (ogImageVerified) {
+      checkedAssets.push({
+        ref: ogImageVerified.path.replace(/^\/+/, ''),
+        status: ogImageVerified.status,
+        bytes: ogImageVerified.bytes,
+        ctype: ogImageVerified.ctype,
+      });
+    }
+
+    if (enforceDiscoverability) {
+      assert.ok(
+        eagerGzipBytes <= MAX_EAGER_GZIP_BYTES,
+        `Initial eager transfer budget exceeded: ${eagerGzipBytes} gzipped bytes > ${MAX_EAGER_GZIP_BYTES}`
+      );
     }
 
     // 3. Verify hashed Web Worker asset resolves & serves cleanly
@@ -541,6 +945,16 @@ async function main() {
       assert.equal(docsRes.headers.get('content-security-policy'), STRICT_CSP);
 
       const docsHtml = await docsRes.text();
+      if (enforceDiscoverability) {
+        docsDiscoverability = await verifyRouteDiscoverability({
+          label: 'docs/index.html',
+          html: docsHtml,
+          expectedCanonical: `${CANONICAL_ORIGIN}/docs/`,
+          expectedLinkHref: '/',
+          baseUrl,
+          fetchLocal,
+        });
+      }
       const docsRefs = extractHtmlResourceRefs(docsHtml);
       assert.ok(docsRefs.size >= 1, 'Expected JS/CSS/icon references in docs/index.html');
       const docsScriptRefs = extractHtmlScriptRefs(docsHtml);
@@ -597,15 +1011,27 @@ async function main() {
       });
     }
 
-    // 3d. Verify static SEO metadata files when present in dist/
+    // 3d. Verify static SEO metadata files (required when discoverability is enforced)
     const robotsOnDisk = path.join(distDir, 'robots.txt');
-    if (fs.existsSync(robotsOnDisk) && fs.statSync(robotsOnDisk).isFile()) {
+    const hasRobots = fs.existsSync(robotsOnDisk) && fs.statSync(robotsOnDisk).isFile();
+    if (enforceDiscoverability) {
+      assert.ok(hasRobots, `Missing ${robotsOnDisk} (robots.txt required for discoverability gate)`);
+    }
+    if (hasRobots) {
       const rRes = await fetchLocal(new URL('robots.txt', baseUrl).href);
       assert.equal(rRes.status, 200, `GET robots.txt returned ${rRes.status}`);
       assert.equal(rRes.headers.get('content-type'), 'text/plain; charset=utf-8');
       assert.match(rRes.headers.get('cache-control') ?? '', /no-cache/);
       assert.equal(rRes.headers.get('content-security-policy'), STRICT_CSP);
       const rText = await rRes.text();
+      if (enforceDiscoverability) {
+        assert.ok(rText.includes('User-agent: *'), 'robots.txt must declare User-agent: *');
+        assert.ok(rText.includes('Allow: /'), 'robots.txt must allow crawling /');
+        assert.ok(
+          rText.includes(`Sitemap: ${CANONICAL_ORIGIN}/sitemap.xml`),
+          `robots.txt must point to ${CANONICAL_ORIGIN}/sitemap.xml`
+        );
+      }
       checkedAssets.push({
         ref: 'robots.txt',
         status: rRes.status,
@@ -615,7 +1041,11 @@ async function main() {
     }
 
     const sitemapOnDisk = path.join(distDir, 'sitemap.xml');
-    if (fs.existsSync(sitemapOnDisk) && fs.statSync(sitemapOnDisk).isFile()) {
+    const hasSitemap = fs.existsSync(sitemapOnDisk) && fs.statSync(sitemapOnDisk).isFile();
+    if (enforceDiscoverability) {
+      assert.ok(hasSitemap, `Missing ${sitemapOnDisk} (sitemap.xml required for discoverability gate)`);
+    }
+    if (hasSitemap) {
       const sRes = await fetchLocal(new URL('sitemap.xml', baseUrl).href);
       assert.equal(sRes.status, 200, `GET sitemap.xml returned ${sRes.status}`);
       assert.equal(sRes.headers.get('content-type'), 'application/xml; charset=utf-8');
@@ -623,6 +1053,16 @@ async function main() {
       assert.equal(sRes.headers.get('content-security-policy'), STRICT_CSP);
       const sText = await sRes.text();
       assert.ok(sText.includes('<urlset'), 'sitemap.xml must contain <urlset');
+      if (enforceDiscoverability) {
+        assert.ok(
+          sText.includes(`<loc>${CANONICAL_ORIGIN}/</loc>`),
+          `sitemap.xml must list ${CANONICAL_ORIGIN}/`
+        );
+        assert.ok(
+          sText.includes(`<loc>${CANONICAL_ORIGIN}/docs/</loc>`),
+          `sitemap.xml must list ${CANONICAL_ORIGIN}/docs/`
+        );
+      }
       checkedAssets.push({
         ref: 'sitemap.xml',
         status: sRes.status,
@@ -695,7 +1135,7 @@ async function main() {
 
     // 6. Optional real-browser verification against the standalone static server
     if (runBrowser) {
-      await runBrowserSmoke(baseUrl, { hasDocsIndex });
+      await runBrowserSmoke(baseUrl, { hasDocsIndex, enforceDiscoverability });
     }
 
     console.log(
@@ -707,6 +1147,16 @@ async function main() {
           entryJs: path.basename(new URL(entryJsUrl).pathname),
           docsEntryJs: docsEntryJsUrl ? path.basename(new URL(docsEntryJsUrl).pathname) : null,
           docsVerified: hasDocsIndex,
+          discoverabilityVerified: enforceDiscoverability,
+          rootInitialHtmlChars: rootDiscoverability?.visibleChars ?? null,
+          docsInitialHtmlChars: docsDiscoverability?.visibleChars ?? null,
+          ogImageVerified,
+          initialBudget: {
+            eagerAssetCount,
+            eagerRawBytes,
+            eagerGzipBytes,
+            maxEagerGzipBytes: MAX_EAGER_GZIP_BYTES,
+          },
           browserVerified: runBrowser,
           cspVerified: STRICT_CSP,
           sourceMapsBlocked: true,
