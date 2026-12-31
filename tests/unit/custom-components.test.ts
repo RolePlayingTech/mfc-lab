@@ -10,13 +10,41 @@ import {
   createEmptyCustomMembraneLibrary,
   exportCustomCathodeLibraryJson,
   exportCustomMembraneLibraryJson,
+  loadCustomCathodeLibrary,
+  loadCustomMembraneLibrary,
   parseImportedCustomCathodeJson,
   parseImportedCustomMembraneJson,
+  saveCustomCathodeLibrary,
+  saveCustomMembraneLibrary,
   upsertCustomCathodeInStore,
   upsertCustomMembraneInStore,
   validateCustomCathodeProfile,
   validateCustomMembraneProfile,
 } from '../../src/data/catalogs/customComponents.ts';
+import {
+  createCustomAnodeProfile,
+  createEmptyCustomAnodeLibrary,
+  ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES,
+  importCustomAnodesJson,
+  loadCustomAnodeLibrary,
+  saveCustomAnodeLibrary,
+  setCustomAnodeArchivedInStore,
+  upsertCustomAnodeRevisionInStore,
+} from '../../src/data/catalogs/customMaterials.ts';
+import {
+  buildCustomLibraryRecoveryExport,
+  classifyStorageError,
+  createInitialCustomPersistenceState,
+  formatCustomMaterialDisplayName,
+  formatCustomMaterialRevisionDetail,
+  getFailedCustomLibraries,
+  hasUnsavedCustomLibraryFailures,
+  isCustomLibrarySessionOnly,
+  normalizeCustomPersistOutcome,
+  recordCustomPersistenceOutcome,
+  retryAllFailedCustomLibraries,
+  retryCustomLibraryPersist,
+} from '../../src/data/catalogs/customPersistence.ts';
 import {
   createCustomCathodeDraftFromBuiltIn,
   createCustomMembraneDraftFromBuiltIn,
@@ -482,5 +510,332 @@ describe('Custom Cathode & Custom Membrane / Separator Profiles (L0 / L1 / L2)',
     const tamperedMemRes = parseImportedCustomMembraneJson(JSON.stringify(tamperedMemBundle));
     expect(tamperedMemRes.ok).toBe(false);
     expect(tamperedMemRes.errors.some((e) => e.includes('contentHash'))).toBe(true);
+  });
+
+  it('Issue #65 regression: saveCustomAnodeLibrary/Cathode/Membrane return unified structured CustomLibraryPersistResult with explicit errorKind on denied and quota failures', () => {
+    const anodeRev = createCustomAnodeProfile({
+      ...ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('pl'),
+      name: 'filc węglowy',
+      isIllustrativeTemplate: false,
+    });
+    const anodeStore = upsertCustomAnodeRevisionInStore(createEmptyCustomAnodeLibrary(), anodeRev);
+    const catRev = createCustomCathodeProfile(
+      createCustomCathodeDraftFromBuiltIn('plain-carbon', 'filc węglowy')
+    );
+    const catStore = upsertCustomCathodeInStore(createEmptyCustomCathodeLibrary(), catRev);
+    const memRev = createCustomMembraneProfile(
+      createCustomMembraneDraftFromBuiltIn('ceramic-terracotta', 'terakota 4 mm')
+    );
+    const memStore = upsertCustomMembraneInStore(createEmptyCustomMembraneLibrary(), memRev);
+
+    const quotaStorage = {
+      getItem: () => null,
+      setItem: () => {
+        const err = new Error('The quota has been exceeded.');
+        err.name = 'QuotaExceededError';
+        throw err;
+      },
+    };
+    const deniedStorage = {
+      getItem: () => {
+        const err = new Error('Access to localStorage is denied');
+        err.name = 'SecurityError';
+        throw err;
+      },
+      setItem: () => {
+        const err = new Error('Access to localStorage is denied');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    };
+
+    const anodeQuota = saveCustomAnodeLibrary(anodeStore, quotaStorage);
+    expect(anodeQuota.ok).toBe(false);
+    if (!anodeQuota.ok) {
+      expect(anodeQuota.library).toBe('anode');
+      expect(anodeQuota.errorKind).toBe('quota');
+      expect(anodeQuota.retryable).toBe(true);
+    }
+
+    const catDenied = saveCustomCathodeLibrary(catStore, deniedStorage);
+    expect(catDenied.ok).toBe(false);
+    if (!catDenied.ok) {
+      expect(catDenied.library).toBe('cathode');
+      expect(catDenied.errorKind).toBe('denied');
+      expect(catDenied.retryable).toBe(true);
+    }
+
+    const memQuota = saveCustomMembraneLibrary(memStore, quotaStorage);
+    expect(memQuota.ok).toBe(false);
+    if (!memQuota.ok) {
+      expect(memQuota.library).toBe('membrane');
+      expect(memQuota.errorKind).toBe('quota');
+      expect(memQuota.retryable).toBe(true);
+    }
+
+    // Prior persisted revision survives reload after failed write
+    const map = new Map<string, string>();
+    let failNext = false;
+    const flakyStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (failNext) {
+          const err = new Error('Quota exceeded');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        map.set(k, v);
+      },
+    };
+    const initialSave = saveCustomCathodeLibrary(catStore, flakyStorage);
+    expect(initialSave.ok).toBe(true);
+
+    const rev2 = createCustomCathodeRevision(catRev, { ...catRev, name: 'filc węglowy v2' });
+    const storeV2 = upsertCustomCathodeInStore(catStore, rev2);
+    failNext = true;
+    const failedSave = saveCustomCathodeLibrary(storeV2, flakyStorage);
+    expect(failedSave.ok).toBe(false);
+
+    const reloaded = loadCustomCathodeLibrary(flakyStorage);
+    expect(reloaded.profiles[catRev.profileId]).toHaveLength(1);
+    expect(reloaded.profiles[catRev.profileId][0].revisionId).toBe(catRev.revisionId);
+    expect(reloaded.profiles[catRev.profileId][0].name).toBe('filc węglowy');
+
+    // Prior persisted membrane & anode revisions also survive failed writes cleanly
+    const memMap = new Map<string, string>();
+    let failMem = false;
+    const flakyMemStorage = {
+      getItem: (k: string) => memMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (failMem) {
+          const err = new Error('Storage access denied');
+          err.name = 'SecurityError';
+          throw err;
+        }
+        memMap.set(k, v);
+      },
+    };
+    expect(saveCustomMembraneLibrary(memStore, flakyMemStorage).ok).toBe(true);
+    const memRev2 = createCustomMembraneRevision(memRev, { ...memRev, name: 'terakota 6 mm' });
+    failMem = true;
+    const memFailRes = saveCustomMembraneLibrary(
+      upsertCustomMembraneInStore(memStore, memRev2),
+      flakyMemStorage
+    );
+    expect(memFailRes.ok).toBe(false);
+    if (!memFailRes.ok) {
+      expect(memFailRes.errorKind).toBe('denied');
+    }
+    const reloadedMem = loadCustomMembraneLibrary(flakyMemStorage);
+    expect(reloadedMem.profiles[memRev.profileId]).toHaveLength(1);
+    expect(reloadedMem.profiles[memRev.profileId][0].revisionId).toBe(memRev.revisionId);
+
+    const anodeMap = new Map<string, string>();
+    let failAnode = false;
+    const flakyAnodeStorage = {
+      getItem: (k: string) => anodeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (failAnode) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        anodeMap.set(k, v);
+      },
+    };
+    expect(saveCustomAnodeLibrary(anodeStore, flakyAnodeStorage).ok).toBe(true);
+    failAnode = true;
+    const archivedFail = saveCustomAnodeLibrary(
+      setCustomAnodeArchivedInStore(anodeStore, anodeRev.profileId, true),
+      flakyAnodeStorage
+    );
+    expect(archivedFail.ok).toBe(false);
+    const reloadedAnode = loadCustomAnodeLibrary(flakyAnodeStorage);
+    expect(reloadedAnode.profiles[anodeRev.profileId].archived).toBe(false);
+    expect(reloadedAnode.profiles[anodeRev.profileId].revisions).toHaveLength(1);
+  });
+
+  it('Issue #65 & #64B: normalizes both legacy return shapes (truthy {ok:false} & boolean), handles simultaneous multi-library failures, retry without duplicates, JSON recovery, and exact user display names', () => {
+    // 1. Both legacy return shapes normalized explicitly (NEVER infer success from object truthiness!)
+    const legacyFailObj = { ok: false, error: 'QuotaExceededError: storage limit reached' };
+    expect(Boolean(legacyFailObj)).toBe(true); // Trap that caused #65!
+    const normObjFail = normalizeCustomPersistOutcome('anode', legacyFailObj);
+    expect(normObjFail.ok).toBe(false);
+    if (!normObjFail.ok) {
+      expect(normObjFail.errorKind).toBe('quota');
+      expect(normObjFail.retryable).toBe(true);
+    }
+
+    const normBoolFalse = normalizeCustomPersistOutcome('cathode', false);
+    expect(normBoolFalse.ok).toBe(false);
+    const normBoolTrue = normalizeCustomPersistOutcome('membrane', true);
+    expect(normBoolTrue.ok).toBe(true);
+    expect(normalizeCustomPersistOutcome('anode', null).ok).toBe(false);
+    expect(normalizeCustomPersistOutcome('anode', undefined).ok).toBe(false);
+
+    // Error classification: denied, quota (name + legacy code 22 + Firefox NS_ERROR), serialization
+    expect(classifyStorageError({ name: 'SecurityError', message: 'Access denied' }).errorKind).toBe('denied');
+    expect(classifyStorageError({ name: 'NS_ERROR_DOM_QUOTA_REACHED', message: '' }).errorKind).toBe('quota');
+    expect(classifyStorageError({ code: 22, message: 'full' }).errorKind).toBe('quota');
+    expect(classifyStorageError(new TypeError('Converting circular structure to JSON')).errorKind).toBe(
+      'serialization'
+    );
+    expect(classifyStorageError(new TypeError('Converting circular structure to JSON')).retryable).toBe(
+      false
+    );
+
+    // Serialization failure inside saveCustomAnodeLibrary classifies cleanly as non-retryable serialization
+    const circularStore = createEmptyCustomAnodeLibrary() as unknown as Record<string, unknown>;
+    circularStore.self = circularStore;
+    const serRes = saveCustomAnodeLibrary(
+      circularStore as unknown as ReturnType<typeof createEmptyCustomAnodeLibrary>,
+      { getItem: () => null, setItem: () => {} }
+    );
+    expect(serRes.ok).toBe(false);
+    if (!serRes.ok) {
+      expect(serRes.errorKind).toBe('serialization');
+      expect(serRes.retryable).toBe(false);
+    }
+
+    // 2. Simultaneous failures in TWO different libraries (anode: quota, cathode: denied)
+    const anodeRev = createCustomAnodeProfile({
+      ...ILLUSTRATIVE_CUSTOM_ANODE_TEMPLATES[0].buildDraft('pl'),
+      name: 'filc węglowy',
+      isIllustrativeTemplate: false,
+    });
+    const anodeStore = upsertCustomAnodeRevisionInStore(createEmptyCustomAnodeLibrary(), anodeRev);
+    const catRev = createCustomCathodeProfile(
+      createCustomCathodeDraftFromBuiltIn('bare-carbon-felt', 'filc węglowy')
+    );
+    const catStore = upsertCustomCathodeInStore(createEmptyCustomCathodeLibrary(), catRev);
+    const memRev = createCustomMembraneProfile(
+      createCustomMembraneDraftFromBuiltIn('ceramic-terracotta', 'Terakota 4 mm')
+    );
+    const memStore = upsertCustomMembraneInStore(createEmptyCustomMembraneLibrary(), memRev);
+
+    const backing = new Map<string, string>();
+    const blockedKeys = new Set<string>(['mfc-lab-custom-anodes-v1', 'mfc-lab-custom-cathodes-v1']);
+    const selectiveStorage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (k === 'mfc-lab-custom-anodes-v1' && blockedKeys.has(k)) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        if (k === 'mfc-lab-custom-cathodes-v1' && blockedKeys.has(k)) {
+          const err = new Error('Access denied');
+          err.name = 'SecurityError';
+          throw err;
+        }
+        backing.set(k, v);
+      },
+    };
+
+    let persistState = createInitialCustomPersistenceState();
+    persistState = recordCustomPersistenceOutcome(
+      persistState,
+      saveCustomAnodeLibrary(anodeStore, selectiveStorage),
+      'create'
+    );
+    persistState = recordCustomPersistenceOutcome(
+      persistState,
+      saveCustomCathodeLibrary(catStore, selectiveStorage),
+      'create'
+    );
+    persistState = recordCustomPersistenceOutcome(
+      persistState,
+      saveCustomMembraneLibrary(memStore, selectiveStorage),
+      'create'
+    );
+
+    expect(hasUnsavedCustomLibraryFailures(persistState)).toBe(true);
+    expect(isCustomLibrarySessionOnly(persistState, 'anode')).toBe(true);
+    expect(isCustomLibrarySessionOnly(persistState, 'cathode')).toBe(true);
+    expect(isCustomLibrarySessionOnly(persistState, 'membrane')).toBe(false);
+    expect(getFailedCustomLibraries(persistState).map((f) => f.library)).toEqual(['anode', 'cathode']);
+
+    // Unblock ONLY anode and retry -> clears ONLY anode warning; cathode stays session-only!
+    blockedKeys.delete('mfc-lab-custom-anodes-v1');
+    const retryAnode = retryCustomLibraryPersist('anode', anodeStore, persistState, selectiveStorage);
+    expect(retryAnode.result.ok).toBe(true);
+    persistState = retryAnode.nextState;
+    expect(isCustomLibrarySessionOnly(persistState, 'anode')).toBe(false);
+    expect(isCustomLibrarySessionOnly(persistState, 'cathode')).toBe(true);
+    expect(hasUnsavedCustomLibraryFailures(persistState)).toBe(true);
+
+    // Retry all failed while cathode still blocked -> cathode stays failed (attemptCount incremented)
+    const retryStillBlocked = retryAllFailedCustomLibraries(
+      { anode: anodeStore, cathode: catStore, membrane: memStore },
+      persistState,
+      selectiveStorage
+    );
+    expect(retryStillBlocked.allSucceeded).toBe(false);
+    expect(retryStillBlocked.nextState.failures.cathode?.attemptCount).toBe(2);
+    persistState = retryStillBlocked.nextState;
+
+    // Unblock cathode and retry all -> clears cathode; reloading yields exact identity with ZERO duplicates!
+    blockedKeys.delete('mfc-lab-custom-cathodes-v1');
+    const retryRecovered = retryAllFailedCustomLibraries(
+      { anode: anodeStore, cathode: catStore, membrane: memStore },
+      persistState,
+      selectiveStorage
+    );
+    expect(retryRecovered.allSucceeded).toBe(true);
+    expect(hasUnsavedCustomLibraryFailures(retryRecovered.nextState)).toBe(false);
+
+    // Repeating retry is strictly idempotent (zero duplicate revisions on reload)
+    const repeatedRetry = retryCustomLibraryPersist(
+      'cathode',
+      catStore,
+      retryRecovered.nextState,
+      selectiveStorage
+    );
+    expect(repeatedRetry.result.ok).toBe(true);
+
+    const reloadedAnodes = loadCustomAnodeLibrary(selectiveStorage);
+    const reloadedCathodes = loadCustomCathodeLibrary(selectiveStorage);
+    const reloadedMembranes = loadCustomMembraneLibrary(selectiveStorage);
+    expect(reloadedAnodes.profiles[anodeRev.profileId].revisions).toHaveLength(1);
+    expect(reloadedAnodes.profiles[anodeRev.profileId].revisions[0].name).toBe('filc węglowy');
+    expect(reloadedAnodes.profiles[anodeRev.profileId].revisions[0].revisionId).toBe(anodeRev.revisionId);
+    expect(reloadedCathodes.profiles[catRev.profileId]).toHaveLength(1);
+    expect(reloadedCathodes.profiles[catRev.profileId][0].name).toBe('filc węglowy');
+    expect(reloadedCathodes.profiles[catRev.profileId][0].revisionId).toBe(catRev.revisionId);
+    expect(reloadedMembranes.profiles[memRev.profileId]).toHaveLength(1);
+
+    // 3. Recovery JSON export round-trips losslessly across all 3 libraries
+    const anodeExport = buildCustomLibraryRecoveryExport('anode', { anode: anodeStore });
+    const anodeImport = importCustomAnodesJson(anodeExport.content);
+    expect(anodeImport.ok).toBe(true);
+    expect(anodeImport.imported).toHaveLength(1);
+    expect(anodeImport.imported[0].contentHash).toBe(anodeRev.contentHash);
+
+    const catExport = buildCustomLibraryRecoveryExport('cathode', { cathode: catStore });
+    const catImport = parseImportedCustomCathodeJson(catExport.content);
+    expect(catImport.ok).toBe(true);
+    expect(catImport.revisions).toHaveLength(1);
+    expect(catImport.revisions[0].contentHash).toBe(catRev.contentHash);
+
+    const memExport = buildCustomLibraryRecoveryExport('membrane', { membrane: memStore });
+    const memImport = parseImportedCustomMembraneJson(memExport.content);
+    expect(memImport.ok).toBe(true);
+    expect(memImport.revisions).toHaveLength(1);
+    expect(memImport.revisions[0].contentHash).toBe(memRev.contentHash);
+
+    // 4. Exact user-entered display names (#64 B): NO (rev-...) suffix, NO hash, exact Polish diacritics
+    expect(formatCustomMaterialDisplayName(anodeRev)).toBe('filc węglowy');
+    expect(formatCustomMaterialDisplayName(catRev)).toBe('filc węglowy');
+    expect(formatCustomMaterialDisplayName(memRev)).toBe('Terakota 4 mm');
+    expect(formatCustomMaterialDisplayName(anodeRev)).not.toContain('rev-');
+    expect(formatCustomMaterialDisplayName(catRev)).not.toContain('rev-');
+    expect(formatCustomMaterialDisplayName(catRev)).not.toContain(catRev.contentHash.slice(0, 6));
+
+    // Underlying immutable identity remains preserved separately for optional details & exports
+    const detail = formatCustomMaterialRevisionDetail(catRev);
+    expect(detail.displayName).toBe('filc węglowy');
+    expect(detail.profileId).toBe(catRev.profileId);
+    expect(detail.revisionId).toBe(catRev.revisionId);
+    expect(detail.contentHash).toBe(catRev.contentHash);
   });
 });

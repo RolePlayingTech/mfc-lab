@@ -16,13 +16,20 @@
  *    Zero backend uploads and zero private lab data committed.
  */
 
+import {
+  CUSTOM_LIBRARY_STORAGE_KEYS,
+  type CustomLibraryPersistResult,
+  persistCustomLibraryPayload,
+  readCustomLibraryRawPayload,
+  type StorageLike,
+} from './customPersistence.ts';
 import type { ValueProvenanceStatus } from './provenance.ts';
 
 export const CUSTOM_MATERIAL_SCHEMA_VERSION = '1.0.0' as const;
 export type CustomMaterialSchemaVersion = typeof CUSTOM_MATERIAL_SCHEMA_VERSION;
 
 export const CUSTOM_MATERIAL_EXPORT_TYPE = 'mfc-lab-custom-anode-library' as const;
-export const CUSTOM_ANODE_STORAGE_KEY = 'mfc-lab-custom-anodes-v1';
+export const CUSTOM_ANODE_STORAGE_KEY = CUSTOM_LIBRARY_STORAGE_KEYS.anode;
 export const CUSTOM_ANODE_ID_PREFIX = 'custom-anode:';
 
 export const CUSTOM_ANODE_THICKNESS_MIN_M = 0.00015; // 0.15 mm (encompasses 0.19 mm carbon paper)
@@ -86,6 +93,7 @@ export const BUILT_IN_ANODE_MATERIAL_IDS: readonly string[] = [
   'carbon-cloth',
   'graphite-brush',
   'carbon-felt',
+  'carbon-foam',
   'gac',
   'carbon-paper',
   'graphite-plate',
@@ -113,6 +121,7 @@ export const BUILT_IN_ANODE_REFERENCE_THICKNESS_M: Readonly<Record<string, numbe
   'carbon-cloth': 0.00035,
   'graphite-brush': 0.0064,
   'carbon-felt': 0.0064,
+  'carbon-foam': 0.0064,
   gac: 0.0064,
   'carbon-paper': 0.00019,
   'graphite-plate': 0.003,
@@ -1566,29 +1575,12 @@ export function createEmptyCustomAnodeLibrary(): CustomAnodeLibraryStore {
   };
 }
 
-function getSafeStorage(storageOverride?: Pick<Storage, 'getItem' | 'setItem'> | null): Pick<
-  Storage,
-  'getItem' | 'setItem'
-> | null {
-  if (storageOverride !== undefined) return storageOverride;
-  try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 export function loadCustomAnodeLibrary(
-  storageOverride?: Pick<Storage, 'getItem' | 'setItem'> | null
+  storageOverride?: StorageLike | null
 ): CustomAnodeLibraryStore {
-  const storage = getSafeStorage(storageOverride);
-  if (!storage) return createEmptyCustomAnodeLibrary();
+  const raw = readCustomLibraryRawPayload(CUSTOM_ANODE_STORAGE_KEY, storageOverride);
+  if (!raw) return createEmptyCustomAnodeLibrary();
   try {
-    const raw = storage.getItem(CUSTOM_ANODE_STORAGE_KEY);
-    if (!raw) return createEmptyCustomAnodeLibrary();
     const parsed: unknown = JSON.parse(raw);
     if (!isPlainRecord(parsed) || parsed.schemaVersion !== CUSTOM_MATERIAL_SCHEMA_VERSION) {
       return createEmptyCustomAnodeLibrary();
@@ -1638,19 +1630,9 @@ export function loadCustomAnodeLibrary(
 
 export function saveCustomAnodeLibrary(
   store: CustomAnodeLibraryStore,
-  storageOverride?: Pick<Storage, 'getItem' | 'setItem'> | null
-): { ok: boolean; error?: string } {
-  const storage = getSafeStorage(storageOverride);
-  if (!storage) return { ok: false, error: 'localStorage is unavailable in this environment' };
-  try {
-    storage.setItem(CUSTOM_ANODE_STORAGE_KEY, JSON.stringify(store));
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Failed to save custom materials to localStorage',
-    };
-  }
+  storageOverride?: StorageLike | null
+): CustomLibraryPersistResult {
+  return persistCustomLibraryPayload('anode', CUSTOM_ANODE_STORAGE_KEY, store, storageOverride);
 }
 
 /**

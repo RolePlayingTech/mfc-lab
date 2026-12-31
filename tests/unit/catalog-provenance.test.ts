@@ -24,12 +24,20 @@ import {
   hasCathodeCatalyst,
   hasGdl,
   isAllowedCustomAnodeBasis,
+  isAnodeMaterialCompressible,
   MEMBRANE_MATERIALS,
+  normalizeOperationalAnodeThicknessState,
   resolveAnodeMaterial,
+  resolveAnodeThickness,
   resolveAnodeThicknessDomain,
   SURFACE_TREATMENTS,
   validateCustomAnodeResolverContract,
 } from '../../src/data/catalogs/materials.ts';
+import {
+  SHARED_ELECTRODE_MATERIALS,
+  STANDARD_SHARED_ELECTRODE_MATERIALS,
+  verifySharedMaterialRegistryIntegrity,
+} from '../../src/data/catalogs/sharedMaterials.ts';
 import { getMicrobe, MICROBE_CATALOG } from '../../src/data/catalogs/microbes.ts';
 import {
   deriveTafelSlopeMvPerDecade,
@@ -73,7 +81,7 @@ function assertAllValidQuantities(
 describe('Issue #3 — Versioned typed SI provenance catalogue schema (v1.0.0)', () => {
   it('validates every single AnodeMaterialRecord quantity and physical-basis separation', () => {
     expect(CATALOG_SCHEMA_VERSION).toBe('1.0.0');
-    expect(ANODE_MATERIALS.length).toBe(19);
+    expect(ANODE_MATERIALS.length).toBe(20);
 
     for (const anode of ANODE_MATERIALS) {
       expect(anode.id.trim().length).toBeGreaterThan(0);
@@ -166,7 +174,7 @@ describe('Issue #3 — Versioned typed SI provenance catalogue schema (v1.0.0)',
       ]);
     }
 
-    expect(CATHODE_CATALYST_FORMULATIONS.length).toBe(12);
+    expect(CATHODE_CATALYST_FORMULATIONS.length).toBe(19);
     for (const cat of CATHODE_CATALYST_FORMULATIONS) {
       expect(cat.formulationName.trim().length).toBeGreaterThan(0);
       expect(cat.supportMaterial.trim().length).toBeGreaterThan(0);
@@ -878,5 +886,107 @@ describe('Issues #56, #57 & #50 — Catalog citations, metadata honesty & custom
       explicitValidation = validateConfig(explicitBadCfg);
     }).not.toThrow();
     expect(explicitValidation!.valid).toBe(false);
+  });
+
+  it('Issues #62 & #63 regression: exposes porous ceramic transport metadata, reconciled ceramic ASR, anode compressibility metadata, and shared registry integrity', () => {
+    const ceramic = getMembraneMaterial('ceramic-terracotta');
+    expect(ceramic.porousTransport).toBeDefined();
+    const porous = ceramic.porousTransport!;
+    expect(porous.ionicConductionMode).toBe('pore_electrolyte');
+    assertAllValidQuantities('ceramic-terracotta.porousTransport', [
+      ['openPorosity', porous.openPorosity],
+      ['tortuosity', porous.tortuosity],
+      ['referenceElectrolyteConductivitySPerM', porous.referenceElectrolyteConductivitySPerM],
+    ]);
+    expect(porous.openPorosity.value).toBeCloseTo(0.22, 10);
+    expect(porous.tortuosity.value).toBeCloseTo(2.5, 10);
+    expect(porous.referenceElectrolyteConductivitySPerM.value).toBeCloseTo(0.8, 10);
+    expect(porous.openPorosity.source).toContain('10.1007/s00449-013-0967-6');
+    expect(porous.openPorosity.source).toContain('10.2166/wst.2011.822');
+
+    // Exact porous-medium consistency: ASR_ref === L_ref * tau / (eps * sigma_ref) (zero double-counting!)
+    const expectedCeramicAsr =
+      (ceramic.thickness.reference.value! * porous.tortuosity.value!) /
+      (porous.openPorosity.value! * porous.referenceElectrolyteConductivitySPerM.value!);
+    expect(ceramic.areaSpecificResistanceOhmM2.value).toBeCloseTo(expectedCeramicAsr, 12);
+    expect(ceramic.areaSpecificResistanceOhmM2.range).toEqual([0.024, 0.12]);
+    expect(ceramic.thickness.scaling?.adjustableRangeM).toEqual([3.0e-3, 8.5e-3]);
+
+    // Dense polymer membranes and membraneless must NOT carry porous ceramic pore-electrolyte scaling
+    expect(getMembraneMaterial('nafion-117').porousTransport).toBeUndefined();
+    expect(getMembraneMaterial('ultrex-cmi7000').porousTransport).toBeUndefined();
+    expect(getMembraneMaterial('membraneless').porousTransport).toBeUndefined();
+
+    // #63 Anode compressibility metadata distinguishes compressible fibrous/sponge anodes from fixed/rigid electrodes
+    const expectedCompressible = new Set([
+      'carbon-felt',
+      'pda-fe3o4-cf',
+      'durian-shell-ppy',
+      'pani-cnt-sponge',
+      'graphene-foam',
+      'carbon-foam',
+    ]);
+    for (const anode of ANODE_MATERIALS) {
+      const dom = resolveAnodeThicknessDomain(anode.id);
+      const comp = dom.compressibility;
+      expect(comp).toBeDefined();
+      const shouldBeCompressible = expectedCompressible.has(anode.id);
+      expect(comp.compressible, `${anode.id} compressibility mismatch`).toBe(shouldBeCompressible);
+      expect(isAnodeMaterialCompressible(anode.id)).toBe(shouldBeCompressible);
+      if (shouldBeCompressible) {
+        expect(comp.compressibilityClass).toBe('compressible_fibrous');
+        expect(comp.illustrativeCompressionThicknessRatio).toBeCloseTo(0.75, 10);
+        expect(comp.illustrativeTortuosityMultiplier).toBeCloseTo(1.18, 10);
+        expect(comp.illustrativeConductivityMultiplier).toBeCloseTo(1 / 0.75, 10);
+        // Solid-volume conservation check: L_comp * (1/lambda) === L_0
+        expect(
+          comp.illustrativeCompressionThicknessRatio * comp.illustrativeConductivityMultiplier
+        ).toBeCloseTo(1.0, 12);
+      } else {
+        expect(comp.compressibilityClass).toBe('incompressible_rigid');
+        expect(comp.illustrativeCompressionThicknessRatio).toBe(1.0);
+        expect(comp.illustrativeTortuosityMultiplier).toBe(1.0);
+        expect(comp.illustrativeConductivityMultiplier).toBe(1.0);
+      }
+    }
+
+    // Legacy dry_nominal & wet_uncompressed remain backward-compatible and normalize identically
+    expect(normalizeOperationalAnodeThicknessState('dry_nominal')).toBe('uncompressed');
+    expect(normalizeOperationalAnodeThicknessState('wet_uncompressed')).toBe('uncompressed');
+    expect(normalizeOperationalAnodeThicknessState('compressed_in_cell')).toBe('compressed');
+    expect(resolveAnodeThicknessDomain('graphite-plate').compressibility.referenceMeasurementBasis).toBe(
+      'dry_nominal'
+    );
+    expect(resolveAnodeThicknessDomain('carbon-cloth').compressibility.referenceMeasurementBasis).toBe(
+      'as_supplied'
+    );
+    expect(resolveAnodeThicknessDomain('carbon-felt').compressibility.referenceMeasurementBasis).toBe(
+      'wet_uncompressed'
+    );
+
+    const dryFelt = resolveAnodeThickness({
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+      anodeThicknessState: 'dry_nominal',
+    });
+    const wetFelt = resolveAnodeThickness({
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+      anodeThicknessState: 'wet_uncompressed',
+    });
+    expect(dryFelt.effectiveThicknessM).toBeCloseTo(wetFelt.effectiveThicknessM, 12);
+    expect(dryFelt.effectiveThicknessState).toBe('dry_nominal');
+    expect(wetFelt.effectiveThicknessState).toBe('wet_uncompressed');
+
+    // #61 Shared electrode material registry integrity (100% coverage, zero dangling IDs)
+    expect(verifySharedMaterialRegistryIntegrity()).toEqual([]);
+    expect(STANDARD_SHARED_ELECTRODE_MATERIALS.length).toBe(11);
+    for (const entry of SHARED_ELECTRODE_MATERIALS) {
+      assertAllValidQuantities(`shared.${entry.id}`, [
+        ['porosity', entry.physical.porosity],
+        ['bulkSolidConductivitySPerM', entry.physical.bulkSolidConductivitySPerM],
+        ['bulkDensityKgPerM3', entry.physical.bulkDensityKgPerM3],
+      ]);
+    }
   });
 });

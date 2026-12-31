@@ -15,14 +15,21 @@
 
 import type { CustomParameterStatus } from './customMaterials.ts';
 import {
+  CUSTOM_LIBRARY_STORAGE_KEYS,
+  type CustomLibraryPersistResult,
+  persistCustomLibraryPayload,
+  readCustomLibraryRawPayload,
+  type StorageLike,
+} from './customPersistence.ts';
+import {
   deriveTafelSlopeMvPerDecade,
   type ProvenancedQuantity,
   type ValueProvenanceStatus,
 } from './provenance.ts';
 
 export const CUSTOM_COMPONENT_SCHEMA_VERSION = '1.0.0' as const;
-export const CUSTOM_CATHODE_STORAGE_KEY = 'mfc-lab-custom-cathodes-v1';
-export const CUSTOM_MEMBRANE_STORAGE_KEY = 'mfc-lab-custom-membranes-v1';
+export const CUSTOM_CATHODE_STORAGE_KEY = CUSTOM_LIBRARY_STORAGE_KEYS.cathode;
+export const CUSTOM_MEMBRANE_STORAGE_KEY = CUSTOM_LIBRARY_STORAGE_KEYS.membrane;
 export const CUSTOM_CATHODE_ID_PREFIX = 'custom-cathode:';
 export const CUSTOM_MEMBRANE_ID_PREFIX = 'custom-membrane:';
 
@@ -660,27 +667,10 @@ export function createEmptyCustomMembraneLibrary(): CustomMembraneLibraryStore {
   return { schemaVersion: CUSTOM_COMPONENT_SCHEMA_VERSION, profiles: {} };
 }
 
-function safeReadStorage(key: string): string | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function safeWriteStorage(key: string, payload: string): boolean {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return false;
-    window.localStorage.setItem(key, payload);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function loadCustomCathodeLibrary(): CustomCathodeLibraryStore {
-  const raw = safeReadStorage(CUSTOM_CATHODE_STORAGE_KEY);
+export function loadCustomCathodeLibrary(
+  storageOverride?: StorageLike | null
+): CustomCathodeLibraryStore {
+  const raw = readCustomLibraryRawPayload(CUSTOM_CATHODE_STORAGE_KEY, storageOverride);
   if (!raw) return createEmptyCustomCathodeLibrary();
   try {
     const parsed = JSON.parse(raw) as CustomCathodeLibraryStore;
@@ -701,8 +691,11 @@ export function loadCustomCathodeLibrary(): CustomCathodeLibraryStore {
   }
 }
 
-export function saveCustomCathodeLibrary(store: CustomCathodeLibraryStore): boolean {
-  return safeWriteStorage(CUSTOM_CATHODE_STORAGE_KEY, JSON.stringify(store));
+export function saveCustomCathodeLibrary(
+  store: CustomCathodeLibraryStore,
+  storageOverride?: StorageLike | null
+): CustomLibraryPersistResult {
+  return persistCustomLibraryPayload('cathode', CUSTOM_CATHODE_STORAGE_KEY, store, storageOverride);
 }
 
 export function upsertCustomCathodeInStore(
@@ -747,8 +740,10 @@ export function getLatestCustomCathodeRevisions(
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function loadCustomMembraneLibrary(): CustomMembraneLibraryStore {
-  const raw = safeReadStorage(CUSTOM_MEMBRANE_STORAGE_KEY);
+export function loadCustomMembraneLibrary(
+  storageOverride?: StorageLike | null
+): CustomMembraneLibraryStore {
+  const raw = readCustomLibraryRawPayload(CUSTOM_MEMBRANE_STORAGE_KEY, storageOverride);
   if (!raw) return createEmptyCustomMembraneLibrary();
   try {
     const parsed = JSON.parse(raw) as CustomMembraneLibraryStore;
@@ -769,8 +764,11 @@ export function loadCustomMembraneLibrary(): CustomMembraneLibraryStore {
   }
 }
 
-export function saveCustomMembraneLibrary(store: CustomMembraneLibraryStore): boolean {
-  return safeWriteStorage(CUSTOM_MEMBRANE_STORAGE_KEY, JSON.stringify(store));
+export function saveCustomMembraneLibrary(
+  store: CustomMembraneLibraryStore,
+  storageOverride?: StorageLike | null
+): CustomLibraryPersistResult {
+  return persistCustomLibraryPayload('membrane', CUSTOM_MEMBRANE_STORAGE_KEY, store, storageOverride);
 }
 
 export function upsertCustomMembraneInStore(

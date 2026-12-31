@@ -5,9 +5,19 @@ import {
   CATHODE_ASSEMBLY_PRESETS,
   CATHODE_CATALYST_FORMULATIONS,
   GDL_CATALOG,
+  getAnodeMaterial,
+  getCathodeAssemblyPreset,
   getCathodeMaterial,
+  getCathodesForTopology,
+  getCathodeTopologySupport,
   getGdl,
+  hasCathodeMaterial,
 } from '../../src/data/catalogs/materials.ts';
+import {
+  findSharedMaterialByRoleCatalogId,
+  getRoleCompatibilityAssessment,
+  getSelectableRoleMaterials,
+} from '../../src/data/catalogs/sharedMaterials.ts';
 import {
   deriveTafelSlopeMvPerDecade,
   type ExperimentParameterOverride,
@@ -419,6 +429,8 @@ describe('Issue #5 — Independent Projected Anode & Cathode Areas & Cathode Mas
       const cat = getCathodeMaterial(cathodeMaterialId);
       const common: SimulationConfig = {
         ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+        geometry: { shape: 'rectangular', widthM: 0.08, heightM: 0.08, depthM: 0.055 },
+        anodeVolumeM3: 0.08 * 0.08 * 0.055,
         anodeAreaM2: 0.003,
         cathodeAreaM2,
         cathodeMaterialId,
@@ -832,5 +844,159 @@ describe('Issue #5 — Schema v0.4.0 Migration, OCV Infinity, L0 Independence & 
     expect(resCleanV03.config?.gdlId).toBe('submerged-aqueous');
     expect(resCleanV03.config?.researchOverrides).toBeUndefined();
     expect(resCleanV03.config?.cathodeAssemblyPresetId).toBeUndefined();
+  });
+
+  it('Issue #61 regression: provides built-in bare carbon felt cathode, cross-role standard bare cathodes, topology/toxicity restrictions, zero BET/anode-kinetic coupling, and L0 independence', () => {
+    // 1. Dedicated built-in bare carbon felt cathode + H-Cell assembly preset
+    expect(hasCathodeMaterial('bare-carbon-felt')).toBe(true);
+    const feltCathode = getCathodeMaterial('bare-carbon-felt');
+    const feltAnode = getAnodeMaterial('carbon-felt');
+    expect(feltCathode.id).toBe('bare-carbon-felt');
+    expect(feltCathode.isBareElectrode).toBe(true);
+    expect(feltCathode.sharedMaterialId).toBe('carbon-felt');
+    expect(feltCathode.referenceLoadingMgPerCm2.value).toBeNull();
+    expect(feltCathode.referenceLoadingMgPerCm2.status).toBe('unknown');
+    expect(feltCathode.validLoadingRangeMgPerCm2).toBeNull();
+    expect(feltCathode.ecsaM2PerG.status).toBe('unknown');
+    expect(feltCathode.orrElectronPathway).toBe(2);
+    expect(feltCathode.exchangeCurrentDensityApm2.status).toBe('illustrative');
+    expect(feltCathode.reference).toContain('10.1016/j.jelechem.2016.12.045');
+    expect(feltCathode.reference).toContain('10.3390/en16104238');
+
+    // Never copies anode kinetics into cathode!
+    expect(feltCathode.exchangeCurrentDensityApm2.value).not.toBe(
+      feltAnode.exchangeCurrentDensityApm2.value
+    );
+    expect(feltCathode.transferCoefficientAlpha.value).not.toBe(
+      feltAnode.transferCoefficientAlpha.value
+    );
+
+    const hcellFeltPreset = getCathodeAssemblyPreset('hcell-bare-carbon-felt-submerged');
+    expect(hcellFeltPreset.catalystFormulationId).toBe('bare-carbon-felt');
+    expect(hcellFeltPreset.catalystLoadingMgPerCm2).toBeNull();
+    expect(hcellFeltPreset.gdlId).toBe('submerged-aqueous');
+
+    // 2. Carbon felt on BOTH anode and cathode simultaneously in submerged H-Cell without custom inputs
+    const dualFeltHCell: SimulationConfig = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+      cathodeAssemblyPresetId: 'hcell-bare-carbon-felt-submerged',
+      cathodeMaterialId: 'bare-carbon-felt',
+      catalystLoadingMgPerCm2: null,
+      gdlId: 'submerged-aqueous',
+    };
+    expect(validateConfig(dualFeltHCell).valid).toBe(true);
+    const feltSnap = buildSnapshot(
+      createDevelopedReferenceState(dualFeltHCell),
+      dualFeltHCell,
+      'reference'
+    );
+    expect(feltSnap.outputs.solverStatus).toBe('ok');
+    expect(feltSnap.powerDensityMWPerM2).toBeGreaterThan(0);
+    expect(Math.abs(feltSnap.voltageBalanceResidualV)).toBeLessThan(1e-6);
+
+    // 3. Matched H-Cell comparison across bare felt, bare cloth, stainless mesh, and Pt/C
+    for (const cathodeId of ['bare-carbon-felt', 'plain-carbon', 'stainless-cathode', 'pt-c'] as const) {
+      const rec = getCathodeMaterial(cathodeId);
+      const cmpCfg: SimulationConfig = {
+        ...dualFeltHCell,
+        cathodeAssemblyPresetId: null,
+        cathodeMaterialId: cathodeId,
+        catalystLoadingMgPerCm2: rec.referenceLoadingMgPerCm2.value,
+      };
+      expect(validateConfig(cmpCfg).valid).toBe(true);
+      const snap = buildSnapshot(createDevelopedReferenceState(cmpCfg), cmpCfg, 'reference');
+      expect(snap.outputs.solverStatus).toBe('ok');
+      expect(snap.powerDensityMWPerM2).toBeGreaterThan(0);
+      expect(Math.abs(snap.voltageBalanceResidualV)).toBeLessThan(1e-6);
+    }
+
+    // 4. All 7 new ready-to-use cross-role bare cathodes have null loading & realistic Tafel slopes
+    for (const id of [
+      'bare-carbon-felt',
+      'bare-carbon-paper',
+      'bare-graphite-plate',
+      'bare-graphite-brush',
+      'bare-carbon-foam',
+      'bare-biochar-cathode',
+      'bare-nickel-foam',
+    ]) {
+      expect(hasCathodeMaterial(id), `missing bare cathode ${id}`).toBe(true);
+      const rec = getCathodeMaterial(id);
+      expect(rec.id).toBe(id);
+      expect(rec.isBareElectrode).toBe(true);
+      expect(rec.referenceLoadingMgPerCm2.value).toBeNull();
+      expect(rec.validLoadingRangeMgPerCm2).toBeNull();
+      expect(rec.ecsaM2PerG.value).toBeNull();
+      expect(rec.exchangeCurrentDensityApm2.status).toBe('illustrative');
+      expect(findSharedMaterialByRoleCatalogId('cathode', id)).not.toBeNull();
+    }
+
+    // 5. Zero BET-to-activity shortcut on bare biochar cathode (350 m²/g BET stays slower than Pt/C)
+    const biocharCathodeCfg: SimulationConfig = {
+      ...dualFeltHCell,
+      cathodeAssemblyPresetId: null,
+      cathodeMaterialId: 'bare-biochar-cathode',
+      catalystLoadingMgPerCm2: null,
+    };
+    const ptcHCellCfg: SimulationConfig = {
+      ...dualFeltHCell,
+      cathodeAssemblyPresetId: null,
+      cathodeMaterialId: 'pt-c',
+      catalystLoadingMgPerCm2: 0.5,
+    };
+    const biocharOut = evaluateCircuit(createDevelopedReferenceState(biocharCathodeCfg), biocharCathodeCfg);
+    const ptcOut = evaluateCircuit(createDevelopedReferenceState(ptcHCellCfg), ptcHCellCfg);
+    expect(biocharOut.cathodeActivationLossV).toBeGreaterThan(ptcOut.cathodeActivationLossV);
+
+    // 6. Topology, toxicity, and structural restrictions honestly filtered & disclosed
+    expect(getCathodeTopologySupport('bare-carbon-felt', 'dual-chamber-hcell').supported).toBe(true);
+    const feltAirSupport = getCathodeTopologySupport('bare-carbon-felt', 'air-cathode-mfc');
+    expect(feltAirSupport.supported).toBe(true);
+    expect(feltAirSupport.caveat).toContain('10.3390/en16104238');
+
+    for (const hcellOnlyId of ['bare-graphite-plate', 'bare-graphite-brush', 'bare-carbon-foam', 'copper-cathode']) {
+      expect(getCathodeTopologySupport(hcellOnlyId, 'dual-chamber-hcell').supported).toBe(true);
+      expect(getCathodeTopologySupport(hcellOnlyId, 'air-cathode-mfc').supported).toBe(false);
+    }
+    const airCathodes = getCathodesForTopology('air-cathode-mfc').map((c) => c.id);
+    expect(airCathodes).toContain('bare-carbon-felt');
+    expect(airCathodes).not.toContain('bare-graphite-plate');
+    expect(airCathodes).not.toContain('copper-cathode');
+
+    // Copper is explicitly unsupported as an anode (Cu2+ biofilm cytotoxicity)
+    const cuAnodeAir = getRoleCompatibilityAssessment('copper', 'anode', 'air-cathode-mfc');
+    const cuAnodeHcell = getRoleCompatibilityAssessment('copper', 'anode', 'dual-chamber-hcell');
+    expect(cuAnodeAir?.selectable).toBe(false);
+    expect(cuAnodeAir?.availability).toBe('unsupported');
+    expect(cuAnodeAir?.reason).toMatch(/cytotoxic|Cu²⁺/i);
+    expect(cuAnodeHcell?.selectable).toBe(false);
+
+    // Oxygen-sensitive MXene is explicitly unsupported as an aerobic cathode
+    const mxeneCathode = getRoleCompatibilityAssessment('mxene-tic', 'cathode', 'dual-chamber-hcell');
+    expect(mxeneCathode?.selectable).toBe(false);
+    expect(mxeneCathode?.availability).toBe('unsupported');
+    expect(mxeneCathode?.reason).toMatch(/oxidiz|TiO₂/i);
+
+    // Selectable role list includes carbon-felt in BOTH roles without manual parameters
+    expect(
+      getSelectableRoleMaterials('anode', 'dual-chamber-hcell').some(
+        (m) => m.sharedMaterialId === 'carbon-felt' && m.catalogId === 'carbon-felt'
+      )
+    ).toBe(true);
+    expect(
+      getSelectableRoleMaterials('cathode', 'dual-chamber-hcell').some(
+        (m) => m.sharedMaterialId === 'carbon-felt' && m.catalogId === 'bare-carbon-felt' && m.isBareElectrode
+      )
+    ).toBe(true);
+
+    // 7. L0 stays 100% independent of bare-carbon-felt vs pt-c vs bare-biochar-cathode
+    const l0Felt: SimulationConfig = { ...dualFeltHCell, fidelity: 'L0', internalResistanceOhm: 80, externalResistanceOhm: 80 };
+    const l0Pt: SimulationConfig = { ...ptcHCellCfg, fidelity: 'L0', internalResistanceOhm: 80, externalResistanceOhm: 80 };
+    expect(evaluateCircuit(createInitialState(l0Felt), l0Felt).powerW).toBeCloseTo(
+      evaluateCircuit(createInitialState(l0Pt), l0Pt).powerW,
+      12
+    );
   });
 });

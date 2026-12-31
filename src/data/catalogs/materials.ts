@@ -161,6 +161,16 @@ export interface CathodeCatalystFormulationRecord {
   readonly supportMaterial: string;
   readonly preparationMethod: string;
   readonly orrElectronPathway: 2 | 4 | 'mixed_2_4' | 'unknown';
+  /** True when monolithic/uncoated bare electrode (zero deposited catalyst loading). */
+  readonly isBareElectrode?: boolean;
+  /** Canonical ID in `SHARED_ELECTRODE_MATERIALS` bridging base physical identity across roles (#61). */
+  readonly sharedMaterialId?: string;
+  /** Topologies where this cathode electrode/assembly is physically supported (#61). */
+  readonly supportedTopologies?: readonly ('air-cathode-mfc' | 'dual-chamber-hcell')[];
+  /** Topology-specific assembly/wetting/structural caveats (e.g. bare felt in Air-Cathode). */
+  readonly topologyCaveats?: Readonly<
+    Partial<Record<'air-cathode-mfc' | 'dual-chamber-hcell', string>>
+  >;
   /** Reference catalyst loading L_ref [mg/cm²] (`null`/`unknown` for monolithic bare electrodes). */
   readonly referenceLoadingMgPerCm2: ProvenancedQuantity<'mg/cm²'>;
   /** Valid loading range [min, max] in mg/cm² where experimental evidence exists (`null` if unavailable). */
@@ -258,6 +268,24 @@ export interface MembraneThicknessSpec {
   };
 }
 
+/**
+ * Electrolyte-filled porous ceramic / porous-wall separator transport specification (Issue #62).
+ * Present ONLY on porous electrolyte-conducting separators (e.g. `ceramic-terracotta`), NEVER on
+ * dense polymer ion-exchange membranes (`nafion-117`, `ultrex-cmi7000`) or `membraneless`.
+ *
+ * Pore conduction law (zero Arrhenius double-counting when σ_elec(T) already carries T-scaling):
+ *   ASR_porous(L, σ_elec(T)) = L · τ / (ε · σ_elec(T))
+ *   R_mem = ASR_porous / A_mem
+ * At L = L_ref and σ_elec = σ_ref, `areaSpecificResistanceOhmM2.value === L_ref · τ / (ε · σ_ref)`.
+ */
+export interface PorousSeparatorTransportSpec {
+  readonly ionicConductionMode: 'pore_electrolyte';
+  readonly openPorosity: ProvenancedQuantity<'1'>;
+  readonly tortuosity: ProvenancedQuantity<'1'>;
+  readonly referenceElectrolyteConductivitySPerM: ProvenancedQuantity<'S/m'>;
+  readonly applicabilityNote: string;
+}
+
 export interface MembraneMaterialRecord {
   readonly id: string;
   readonly name: string;
@@ -270,6 +298,8 @@ export interface MembraneMaterialRecord {
   readonly costPerSquareMeterUsd: ProvenancedQuantity<'USD/m²'>;
   /** Reference thickness, its physical basis and (where evidence supports it) a thickness law. */
   readonly thickness: MembraneThicknessSpec;
+  /** Porous electrolyte-filled separator transport law (#62); omitted for dense IEMs & membraneless. */
+  readonly porousTransport?: PorousSeparatorTransportSpec;
   readonly color: string;
   readonly reference: string;
   readonly license: string;
@@ -640,6 +670,36 @@ export const ANODE_MATERIALS: readonly AnodeMaterialRecord[] = [
     notes:
       'Non-woven carbon mat. Higher porosity than cloth, lower conductivity. Common in flow-through reactors where mass transfer matters.',
     reference: 'MESS-Materials (CC BY 4.0)',
+  }),
+  makeAnodeRecord({
+    id: 'carbon-foam',
+    name: 'Carbon foam',
+    structureClass: 'foam',
+    rawBetM2PerG: 2.0,
+    betStatus: 'illustrative',
+    betNote: 'Open-cell carbon foam struts have low dry N₂ BET compared with activated carbons.',
+    bioAccessFactor: 2.8,
+    bioAccessRange: [2.0, 4.0],
+    bioAccessNote: 'Open-cell 3D carbon foam macropores accommodate electroactive biofilm colonization.',
+    porosity: {
+      value: 0.9,
+      range: [0.85, 0.95],
+      status: 'literature_range',
+      conditions: 'Uncompressed open-cell sp² carbon foam (Asensio et al. 2017 context)',
+      method: 'Typical open-cell carbon foam void-fraction range',
+      source: 'Asensio et al., J Electroanal Chem 2017, 785:235-240 (10.1016/j.jelechem.2016.12.045) context',
+    },
+    rawConductivityIndex: 60,
+    asrOhmM2: 0.0006,
+    i0Apm2: 0.0006,
+    alpha: 0.5,
+    rawTafelMvDec: 130,
+    costUsdM2: 70,
+    peakPowerMWm2: null,
+    color: '#2f2c29',
+    notes:
+      'Open-cell sp² carbon foam scaffold evaluated as a low-cost 3D MFC electrode alongside carbon felt and cloth (Asensio et al. 2017). Kinetic parameters remain explicitly illustrative.',
+    reference: 'Asensio et al., J Electroanal Chem 2017, 785:235-240 (10.1016/j.jelechem.2016.12.045)',
   }),
   makeAnodeRecord({
     id: 'gac',
@@ -1063,6 +1123,12 @@ interface RawCathodeInput {
   supportMaterial: string;
   preparationMethod: string;
   orrElectronPathway: 2 | 4 | 'mixed_2_4' | 'unknown';
+  isBareElectrode?: boolean;
+  sharedMaterialId?: string;
+  supportedTopologies?: readonly ('air-cathode-mfc' | 'dual-chamber-hcell')[];
+  topologyCaveats?: Readonly<
+    Partial<Record<'air-cathode-mfc' | 'dual-chamber-hcell', string>>
+  >;
   referenceLoadingMgPerCm2: number | null;
   loadingStatus?: 'measured' | 'literature_range' | 'illustrative';
   loadingSource?: string;
@@ -1120,6 +1186,10 @@ function makeCathodeRecord(r: RawCathodeInput): CathodeCatalystFormulationRecord
     supportMaterial: r.supportMaterial,
     preparationMethod: r.preparationMethod,
     orrElectronPathway: r.orrElectronPathway,
+    ...(r.isBareElectrode !== undefined ? { isBareElectrode: r.isBareElectrode } : {}),
+    ...(r.sharedMaterialId !== undefined ? { sharedMaterialId: r.sharedMaterialId } : {}),
+    supportedTopologies: r.supportedTopologies ?? ['air-cathode-mfc', 'dual-chamber-hcell'],
+    ...(r.topologyCaveats !== undefined ? { topologyCaveats: r.topologyCaveats } : {}),
     referenceLoadingMgPerCm2:
       r.referenceLoadingMgPerCm2 !== null
         ? {
@@ -1512,6 +1582,13 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Monolithic carbon cloth',
     preparationMethod: 'As-received bare electrode (no catalyst layer)',
     orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'carbon-cloth',
+    supportedTopologies: ['air-cathode-mfc', 'dual-chamber-hcell'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Bare woven carbon cloth requires a hydrophobic PTFE diffusion backing (GDL) to prevent water weeping in an air-cathode cell.',
+    },
     referenceLoadingMgPerCm2: null,
     validLoadingRangeMgPerCm2: null,
     rawBetM2PerG: 1,
@@ -1530,6 +1607,280 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     reference: 'MESS-Materials (CC BY 4.0)',
   }),
   makeCathodeRecord({
+    id: 'bare-carbon-felt',
+    name: 'Carbon felt (bare, no catalyst)',
+    formulationName: 'Bare PAN-derived carbon felt cathode (monolithic, no deposited catalyst)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Monolithic PAN-derived carbon felt',
+    preparationMethod: 'As-received bare non-woven carbon felt (no catalyst coating)',
+    orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'carbon-felt',
+    supportedTopologies: ['dual-chamber-hcell', 'air-cathode-mfc'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Bare carbon felt is NOT a standalone gas-diffusion cathode: dry unmodified air-breathing carbon felt fails without wetting/hydrophobic GDL engineering (Carvalho et al., Energies 2023, 10.3390/en16104238). Pair with a supported GDL backing or use submerged aerated Dual-Chamber H-Cell.',
+      'dual-chamber-hcell':
+        'Submerged aerated H-Cell bare carbon felt cathode (Asensio et al., J Electroanal Chem 2017 context). Sluggish uncatalyzed 2e⁻ carbon ORR; kinetic parameters are explicitly illustrative.',
+    },
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 0.5,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 30,
+    i0Apm2: 0.0004,
+    alpha: 0.44,
+    alphaRange: [0.36, 0.52],
+    rawTafelMvDec: 134,
+    asrOhmM2: 0.0008,
+    costUsdM2: 30,
+    peakPowerMWm2: null,
+    color: '#3a342e',
+    notes:
+      'Bare non-woven carbon felt cathode with no deposited catalyst. Enables carbon felt on both electrodes in submerged aerated H-Cell reactors (Asensio et al. 2017 literature context; whole-cell power is not an intrinsic ORR constant). Uncatalyzed carbon ORR proceeds predominantly via the sluggish 2e⁻ peroxide pathway (solver currently uses global 4e⁻ ceiling); i_0,c and α_c are explicitly illustrative uncatalyzed-carbon reference values, NOT copied from anode kinetics or scaled from BET.',
+    reference:
+      'Asensio et al., J Electroanal Chem 2017, 785:235-240 (10.1016/j.jelechem.2016.12.045, literature context); Carvalho et al., Energies 2023, 16(10):4238 (10.3390/en16104238, air-breathing caveat)',
+    warnings: [
+      'Uncatalyzed bare carbon ORR is sluggish (predominantly 2e⁻ pathway; solver uses global 4e⁻ ceiling). Parameters are explicitly illustrative uncatalyzed-carbon reference estimates, not calibrated ORR fits.',
+      'In Air-Cathode mode, bare carbon felt is not a standalone dry gas-diffusion cathode (Carvalho et al., Energies 2023, 10.3390/en16104238); requires a supported GDL/wetting assembly or submerged H-Cell operation.',
+    ],
+  }),
+  makeCathodeRecord({
+    id: 'bare-carbon-paper',
+    name: 'Carbon paper (bare, no catalyst)',
+    formulationName: 'Bare Toray carbon fiber paper cathode (monolithic, no deposited catalyst)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Monolithic Toray carbon paper',
+    preparationMethod: 'As-received bare carbon paper sheet (no catalyst layer)',
+    orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'carbon-paper',
+    supportedTopologies: ['dual-chamber-hcell', 'air-cathode-mfc'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Thin bare carbon paper is mechanically brittle and requires hydrophobic PTFE wet-proofing / GDL backing to avoid weeping in an air-cathode cell.',
+    },
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 1,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 80,
+    i0Apm2: 0.0002,
+    alpha: 0.44,
+    alphaRange: [0.36, 0.52],
+    rawTafelMvDec: 134,
+    asrOhmM2: 0.0002,
+    costUsdM2: 400,
+    peakPowerMWm2: null,
+    color: '#2c2c2c',
+    notes:
+      'Bare Toray carbon-fiber paper baseline cathode without catalyst coating. Smooth, reproducible uncatalyzed benchmark sheet with sluggish 2e⁻ carbon ORR; kinetic parameters are explicitly illustrative.',
+    reference: 'Toray TGP-H benchmark sheet; uncatalyzed carbon ORR reference (illustrative)',
+    warnings: [
+      'Sluggish uncatalyzed 2e⁻ carbon ORR (illustrative kinetic reference); brittle sheet requires GDL backing for air-cathode use.',
+    ],
+  }),
+  makeCathodeRecord({
+    id: 'bare-graphite-plate',
+    name: 'Graphite plate (bare, no catalyst)',
+    formulationName: 'Dense bare polycrystalline graphite plate cathode (submerged H-Cell only)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Monolithic dense graphite plate',
+    preparationMethod: 'As-received machined dense graphite block (no catalyst layer)',
+    orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'graphite-plate',
+    supportedTopologies: ['dual-chamber-hcell'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Unsupported as an air-breathing gas-diffusion cathode: dense impermeable graphite (ε = 0) blocks air-side O₂ transport through the electrode.',
+      'dual-chamber-hcell':
+        'Reproducible planar submerged H-Cell cathode baseline for electrochemistry and impedance benchmarking (low planar geometric surface area, sluggish 2e⁻ carbon ORR).',
+    },
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 0.05,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 200,
+    bulkConductivity: {
+      value: 1e5,
+      range: [5e4, 2e5],
+      conditions: 'Polycrystalline dense graphite at 298 K',
+      source: 'Standard polycrystalline graphite resistivity tables (5–20 µΩ·m)',
+    },
+    i0Apm2: 0.00012,
+    alpha: 0.42,
+    alphaRange: [0.34, 0.5],
+    rawTafelMvDec: 141,
+    asrOhmM2: 0.0002,
+    costUsdM2: 80,
+    peakPowerMWm2: null,
+    color: '#4a4a4a',
+    notes:
+      'Flat dense bare graphite plate cathode for submerged aerated H-Cell benchmarking. Impermeable (ε = 0) — structurally unsuitable as an air-breathing gas-diffusion cathode. Sluggish uncatalyzed 2e⁻ ORR; kinetics are explicitly illustrative.',
+    reference: 'Polycrystalline graphite plate baseline; uncatalyzed carbon ORR reference (illustrative)',
+    warnings: [
+      'Submerged H-Cell only: impermeable dense graphite plate cannot operate as a gas-diffusion air-cathode.',
+    ],
+  }),
+  makeCathodeRecord({
+    id: 'bare-graphite-brush',
+    name: 'Graphite brush (bare, no catalyst)',
+    formulationName: 'Bare twisted graphite fiber brush cathode on Ti core (submerged H-Cell only)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Monolithic twisted graphite fiber brush (Ti core)',
+    preparationMethod: 'As-received bare graphite fiber brush (no catalyst coating)',
+    orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'graphite-brush',
+    supportedTopologies: ['dual-chamber-hcell'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Unsupported as a flat air-breathing gas-diffusion cathode: 3D radial twisted fiber brushes cannot seal an air-side GDL window.',
+      'dual-chamber-hcell':
+        'High-macro-surface submerged H-Cell bare carbon cathode (or biocathode support). Uncatalyzed abiotic ORR remains sluggish (2e⁻-dominated, illustrative).',
+    },
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 7,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 100,
+    i0Apm2: 0.0005,
+    alpha: 0.44,
+    alphaRange: [0.36, 0.52],
+    rawTafelMvDec: 134,
+    asrOhmM2: 0.0004,
+    costUsdM2: 200,
+    peakPowerMWm2: null,
+    color: '#2d2d2d',
+    notes:
+      'Bare 3D twisted graphite fiber brush cathode for submerged aerated H-Cell chambers. High macroscopic fiber surface reduces geometric-area overpotential slightly vs flat plate without any BET shortcut, while intrinsic uncatalyzed carbon ORR remains sluggish (illustrative). Not compatible with flat air-cathode GDL windows.',
+    reference: 'Logan et al., ES&T 2007 (10.1021/es062644y, fiber geometry); uncatalyzed ORR reference (illustrative)',
+    warnings: [
+      'Submerged H-Cell only: 3D radial graphite brush is structurally incompatible with a flat air-breathing GDL window.',
+    ],
+  }),
+  makeCathodeRecord({
+    id: 'bare-carbon-foam',
+    name: 'Carbon foam (bare, no catalyst)',
+    formulationName: 'Bare open-cell sp² carbon foam cathode (submerged H-Cell only)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Monolithic open-cell carbon foam / RVC',
+    preparationMethod: 'As-received bare open-cell carbon foam (no catalyst layer)',
+    orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'carbon-foam',
+    supportedTopologies: ['dual-chamber-hcell'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Unsupported as a standalone dry air-breathing GDL cathode: open-cell carbon foam is hydrophilic/flooding-prone and cannot retain electrolyte without a separate hydrophobic gas-diffusion membrane.',
+      'dual-chamber-hcell':
+        'Submerged aerated H-Cell 3D bare carbon foam cathode (Asensio et al., J Electroanal Chem 2017 material class). Kinetics are explicitly illustrative.',
+    },
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 2.0,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 60,
+    i0Apm2: 0.00035,
+    alpha: 0.44,
+    alphaRange: [0.36, 0.52],
+    rawTafelMvDec: 134,
+    asrOhmM2: 0.0005,
+    costUsdM2: 70,
+    peakPowerMWm2: null,
+    color: '#2f2c29',
+    notes:
+      'Bare open-cell sp² carbon foam cathode for submerged aerated H-Cell reactors (evaluated alongside felt and cloth in Asensio et al. 2017). Sluggish uncatalyzed 2e⁻ ORR; kinetic parameters are explicitly illustrative.',
+    reference:
+      'Asensio et al., J Electroanal Chem 2017, 785:235-240 (10.1016/j.jelechem.2016.12.045, literature context); uncatalyzed ORR reference (illustrative)',
+    warnings: [
+      'Submerged H-Cell only: open-cell bare carbon foam lacks a hydrophobic GDL barrier for standalone air-cathode operation.',
+    ],
+  }),
+  makeCathodeRecord({
+    id: 'bare-biochar-cathode',
+    name: 'Biochar (bare, no catalyst)',
+    formulationName: 'Pyrolyzed biomass biochar cathode (uncatalyzed carbon, illustrative)',
+    chemistryClass: 'carbon',
+    supportMaterial: 'Pyrolyzed biomass biochar + binder/current collector',
+    preparationMethod: 'Uncatalyzed pyrolyzed biomass carbon pressed onto collector',
+    orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'biochar',
+    supportedTopologies: ['dual-chamber-hcell', 'air-cathode-mfc'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Particulate biochar cannot form a self-supporting air-cathode window alone; requires a conductive current collector and hydrophobic PTFE/GDL binder matrix.',
+      'dual-chamber-hcell':
+        'Packed bed or pressed biochar cathode in aerated catholyte. Electrical conductivity and ORR activity vary widely with feedstock, pyrolysis temperature, and mineral ash.',
+    },
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 350,
+    betStatus: 'literature_range',
+    betRange: [100, 600],
+    rawConductivityIndex: 2,
+    i0Apm2: 0.0003,
+    alpha: 0.44,
+    alphaRange: [0.36, 0.52],
+    rawTafelMvDec: 134,
+    asrOhmM2: 0.0025,
+    costUsdM2: 8,
+    peakPowerMWm2: null,
+    color: '#221a14',
+    notes:
+      'Low-cost pyrolyzed biomass biochar used as an uncatalyzed cathode carbon. High N₂ BET (100–600 m²/g) is strictly informational and NEVER converted into ECSA or kinetic activity; lower conductivity produces higher sheet ASR (illustrative). Performance varies strongly by feedstock, pyrolysis temperature, and heteroatom doping.',
+    reference:
+      'Huggins et al., Bioresour Technol 2014, 157:114-119 (10.1016/j.biortech.2014.01.058, biochar material context); uncatalyzed ORR reference (illustrative)',
+    warnings: [
+      'Bare biochar ASR and ORR kinetics vary strongly with feedstock and pyrolysis temperature; high N₂ BET is informational only (never coupled to ORR kinetics).',
+    ],
+  }),
+  makeCathodeRecord({
+    id: 'bare-nickel-foam',
+    name: 'Nickel foam (bare metal, no catalyst)',
+    formulationName: 'Bare open-cell metallic nickel foam cathode (no catalyst coating)',
+    chemistryClass: 'bare_metal',
+    supportMaterial: 'Monolithic open-cell metallic nickel foam',
+    preparationMethod: 'As-received bare metallic Ni foam (no catalyst layer)',
+    orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'nickel-foam',
+    supportedTopologies: ['dual-chamber-hcell', 'air-cathode-mfc'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Bare metallic Ni foam is hydrophilic and requires a hydrophobic PTFE/carbon GDL backing to operate as an air-cathode without weeping.',
+      'dual-chamber-hcell':
+        'High-conductivity 3D metallic scaffold in aerated catholyte; bare Ni shows modest neutral-pH ORR activity and is prone to surface oxide passivation/biofouling.',
+    },
+    referenceLoadingMgPerCm2: null,
+    validLoadingRangeMgPerCm2: null,
+    rawBetM2PerG: 0.5,
+    betStatus: 'illustrative',
+    rawConductivityIndex: 1400,
+    bulkConductivity: {
+      value: 1.43e7,
+      range: [1.4e7, 1.45e7],
+      conditions: 'Pure metallic nickel at 298 K',
+      source: 'CRC Handbook of Chemistry and Physics (pure Ni resistivity 6.99 µΩ·cm)',
+    },
+    i0Apm2: 0.0002,
+    alpha: 0.42,
+    alphaRange: [0.34, 0.5],
+    rawTafelMvDec: 141,
+    asrOhmM2: 0.00005,
+    costUsdM2: 80,
+    peakPowerMWm2: null,
+    color: '#9fa2a6',
+    notes:
+      'Bare open-cell metallic nickel foam cathode. Excellent electronic conductivity (1.43×10⁷ S/m solid Ni) and low ASR, but limited intrinsic neutral-pH ORR activity without a carbon/oxide catalyst layer; susceptible to neutral-wastewater passivation, biofouling, and Ni²⁺ leaching under acidic/corrosive drift (illustrative).',
+    reference: 'CRC Handbook (pure Ni conductivity); bare metallic cathode ORR reference (illustrative)',
+    warnings: [
+      'Limited neutral-pH bare-metal ORR activity; risk of surface oxide passivation and Ni²⁺ leaching in corrosive/acidic catholytes — typically used as a catalyst support.',
+    ],
+  }),
+  makeCathodeRecord({
     id: 'stainless-cathode',
     name: 'Stainless steel mesh',
     formulationName: 'Bare AISI 304/316 stainless steel wire mesh (no catalyst)',
@@ -1537,6 +1888,13 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Monolithic stainless steel mesh',
     preparationMethod: 'As-received bare metallic mesh',
     orrElectronPathway: 2,
+    isBareElectrode: true,
+    sharedMaterialId: 'stainless-steel-mesh',
+    supportedTopologies: ['dual-chamber-hcell', 'air-cathode-mfc'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Bare stainless-steel mesh is an open wire screen and requires a pressed PTFE/carbon GDL backing to retain liquid in an air-cathode cell.',
+    },
     referenceLoadingMgPerCm2: null,
     validLoadingRangeMgPerCm2: null,
     rawBetM2PerG: 0.1,
@@ -1671,6 +2029,15 @@ export const CATHODE_CATALYST_FORMULATIONS: readonly CathodeCatalystFormulationR
     supportMaterial: 'Monolithic solid copper',
     preparationMethod: 'As-received bare metal',
     orrElectronPathway: 'unknown',
+    isBareElectrode: true,
+    sharedMaterialId: 'copper',
+    supportedTopologies: ['dual-chamber-hcell'],
+    topologyCaveats: {
+      'air-cathode-mfc':
+        'Copper is restricted from single-chamber Air-Cathode operation: Cu²⁺ ion leaching in a shared single chamber is cytotoxic to the anodic electroactive biofilm, and solid Cu is impermeable.',
+      'dual-chamber-hcell':
+        'Abiotic H-Cell cathode / metal-recovery collector only; keep separated from the anolyte to prevent Cu²⁺ cytotoxicity.',
+    },
     referenceLoadingMgPerCm2: null,
     validLoadingRangeMgPerCm2: null,
     rawBetM2PerG: 0.1,
@@ -2515,6 +2882,20 @@ export const CATHODE_ASSEMBLY_PRESETS: readonly CathodeAssemblyPreset[] = [
     license: 'literature',
     notes: 'Standard dual-chamber submerged Pt/C cathode without air-side GDL.',
   },
+  {
+    id: 'hcell-bare-carbon-felt-submerged',
+    name: 'H-Cell Submerged: Bare Carbon Felt (No Catalyst)',
+    topology: 'dual-chamber-hcell',
+    catalystFormulationId: 'bare-carbon-felt',
+    catalystLoadingMgPerCm2: null,
+    gdlId: 'submerged-aqueous',
+    status: 'illustrative',
+    source:
+      'Asensio et al., J Electroanal Chem 2017, 785:235-240 (10.1016/j.jelechem.2016.12.045, literature context)',
+    license: 'CC-BY-4.0',
+    notes:
+      'Low-cost uncatalyzed bare carbon felt cathode submerged in aerated H-Cell catholyte (zero deposited catalyst loading; explicitly illustrative uncatalyzed carbon ORR reference).',
+  },
 ] as const;
 
 export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
@@ -2680,16 +3061,19 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
     name: 'Porous Ceramic Separator',
     namePl: 'Separator ceramiczny (terakota)',
     areaSpecificResistanceOhmM2: {
-      value: 0.0085,
+      value: (4.0e-3 * 2.5) / (0.22 * 0.8),
       unit: 'Ω·m²',
-      range: [0.004, 0.015],
+      range: [0.024, 0.12],
       basis: 'membrane_ionic',
-      conditions: 'Fired porous terracotta separator (~3–5 mm wall, neutral municipal wastewater / ~0.5–1 S/m reference electrolyte)',
-      method: 'Literature typical range (~85 Ω·cm²)',
+      conditions:
+        'Fired porous terracotta/earthenware separator (L_ref = 4.0 mm wall, ε = 0.22, τ = 2.5) saturated with neutral reference electrolyte σ_ref = 0.8 S/m at 25 °C',
+      method:
+        'Porous-medium pore conduction ASR_ref = L_ref · τ / (ε · σ_ref) = 0.0568 Ω·m² (568 Ω·cm²); scales inversely with operating pore electrolyte conductivity σ_elec(T)',
       status: 'illustrative',
-      source: 'Behera et al., Bioresour Technol 2010, 101(4):1183-1189 (10.1016/j.biortech.2009.07.089)',
+      source:
+        'Behera & Ghangrekar, Water Sci Technol 2011, 64(12):2468-2473 (10.2166/wst.2011.822); Winfield et al., Bioprocess Biosyst Eng 2013, 36:1913-1921 (10.1007/s00449-013-0967-6); Behera et al., Bioresour Technol 2010 (10.1016/j.biortech.2009.07.089)',
       license: 'literature',
-      note: 'Porous electrolyte-filled ceramic ASR physically scales inversely with pore electrolyte conductivity (R = L·τ/(ε·σ·A)); current L1/L2 holds ASR_ref fixed at the reference wastewater electrolyte conductivity (~0.8 S/m) with Arrhenius T-scaling only.',
+      note: 'Reconciled with porous-medium transport law R = L·τ/(ε·σ_elec(T)·A_mem) at L_ref = 4 mm, ε = 0.22, τ = 2.5, σ_ref = 0.8 S/m (replacing prior inconsistent 0.0085 Ω·m² that implied physically impossible τ/ε = 1.7 for fired clay). Uses σ_elec(T) directly with zero Arrhenius double-counting; clay type, firing, and hydration strongly shift real ASR.',
     },
     oxygenCrossoverFactor: {
       value: 0.14,
@@ -2729,7 +3113,7 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
         unit: 'm',
         range: [3.0e-3, 5.0e-3],
         basis: 'membrane_ionic',
-        conditions: 'Fired earthenware/terracotta wall used as separator; reference wall for the illustrative ASR',
+        conditions: 'Fired earthenware/terracotta wall used as separator; reference wall for the illustrative porous ASR',
         method: 'Illustrative reference wall thickness within reported earthen-pot MFC walls',
         status: 'illustrative',
         source: 'Behera & Ghangrekar, Water Sci Technol 2011, 64(12):2468-2473 (10.2166/wst.2011.822)',
@@ -2745,16 +3129,61 @@ export const MEMBRANE_MATERIALS: readonly MembraneMaterialRecord[] = [
           unit: '1',
           basis: 'membrane_ionic',
           conditions: 'Macroporous electrolyte-filled ceramic: ionic path through pores, no dense skin layer assumed',
-          method: 'Porous-medium assumption R = L·τ / (ε·σ·A) at fixed microstructure',
+          method: 'Porous-medium assumption R = L·τ / (ε·σ_elec(T)·A) at fixed microstructure',
           status: 'illustrative',
           source: 'Behera & Ghangrekar, Water Sci Technol 2011 (qualitative trend only)',
           license: 'literature',
-          note: 'Clay type, porosity and firing change ASR more than thickness does (Winfield et al. compared 4–18 mm walls); this law holds the material fixed and does not rank clays.',
+          note: 'Clay type, porosity and firing change ASR more than thickness does (Winfield et al. 2013 compared 4, 8 and 18 mm walls); this law holds the ceramic microstructure fixed and does not rank clays.',
         },
       },
     },
+    porousTransport: {
+      ionicConductionMode: 'pore_electrolyte',
+      openPorosity: {
+        value: 0.22,
+        unit: '1',
+        range: [0.15, 0.27],
+        basis: 'porous_void_fraction',
+        conditions: 'Fired unglazed terracotta/earthenware separator wall saturated in aqueous electrolyte',
+        method:
+          'Illustrative representative open porosity spanning denser terracotta (~14–18%) and more porous earthenware (~22–27%)',
+        status: 'illustrative',
+        source:
+          'Winfield et al., Bioprocess Biosyst Eng 2013, 36:1913-1921 (10.1007/s00449-013-0967-6); Behera & Ghangrekar, Water Sci Technol 2011 (10.2166/wst.2011.822)',
+        license: 'literature',
+        note: 'Primary clay porosity varies strongly with mineral composition and firing temperature (>1030 °C vitrification reduces open pores).',
+      },
+      tortuosity: {
+        value: 2.5,
+        unit: '1',
+        range: [1.8, 3.6],
+        basis: 'membrane_ionic',
+        conditions: 'Consolidated fired-clay pore network for aqueous ion migration',
+        method: 'Illustrative Bruggeman-consistent porous ceramic tortuosity (consistent with R = L·τ/(ε·σ·A))',
+        status: 'illustrative',
+        source:
+          'MFC Lab Issue #62 porous-medium model (Behera & Ghangrekar 2011 / Winfield et al. 2013 context)',
+        license: 'CC-BY-4.0',
+        note: 'Effective ionic tortuosity τ is an illustrative porous-medium bound pending EIS calibration on a specific clay batch.',
+      },
+      referenceElectrolyteConductivitySPerM: {
+        value: 0.8,
+        unit: 'S/m',
+        range: [0.5, 1.0],
+        basis: 'membrane_ionic',
+        conditions: 'Neutral ~50 mM PBS / municipal wastewater pore-filling electrolyte at 25 °C',
+        method: 'Reference electrolyte anchoring ASR_ref = L_ref · τ / (ε · σ_ref) = 0.0568 Ω·m²',
+        status: 'illustrative',
+        source:
+          'Behera & Ghangrekar, Water Sci Technol 2011 (10.2166/wst.2011.822); Logan et al. 2006 PBS reference',
+        license: 'CC-BY-4.0',
+        note: 'Solver scales porous ceramic resistance using operating electrolyte conductivity σ_elec(T) directly without applying a second Arrhenius factor.',
+      },
+      applicabilityNote:
+        'Applies strictly to fully wetted, electrolyte-filled porous ceramic walls (R = L·τ/(ε·σ_elec(T)·A_mem)) without double-counting temperature scaling. Does NOT model clay-specific surface conduction, partial drying, osmotic water seepage, salt precipitation, or transmembrane pH splitting (#26); not applicable to dense polymer IEMs.',
+    },
     color: '#c27a56',
-    reference: 'Behera et al., Bioresour Technol 2010 (illustrative)',
+    reference: 'Behera & Ghangrekar, Water Sci Technol 2011; Winfield et al., 2013 (illustrative)',
     license: 'literature',
   },
   {
@@ -2927,6 +3356,38 @@ export function getBuiltInPorousAnodeDefaults(
   }
 }
 
+export type AnodeCompressibilityClass = 'compressible_fibrous' | 'incompressible_rigid';
+
+export type AnodeThicknessMeasurementBasis =
+  | 'dry_nominal'
+  | 'wet_uncompressed'
+  | 'as_supplied';
+
+export type OperationalAnodeThicknessState = 'uncompressed' | 'compressed';
+
+/**
+ * Physical compressibility & thickness-basis provenance specification for anode electrodes (Issue #63).
+ *
+ * Distinguishes physically compressible fibrous/sponge/felt porous media from fixed/rigid
+ * plates, meshes, brushes, metal foams, and granular beds so ordinary UI hides meaningless
+ * compression toggles and the solver conserves solid volume:
+ *   L_eff = λ · L_0,   1 − ε_eff = (1 − ε_0) / λ   ⇒   V_mat = A_a · L_eff · (1 − ε_eff) = const
+ * `dry_nominal` and `wet_uncompressed` remain backward-compatible stored states with identical
+ * operational behavior (`'uncompressed'`), while `referenceMeasurementBasis` documents how L_ref
+ * was reported without implying a wetting transient model.
+ */
+export interface AnodeCompressibilitySpec {
+  readonly compressible: boolean;
+  readonly compressibilityClass: AnodeCompressibilityClass;
+  readonly referenceMeasurementBasis: AnodeThicknessMeasurementBasis;
+  readonly illustrativeCompressionThicknessRatio: number;
+  readonly illustrativeTortuosityMultiplier: number;
+  readonly illustrativeConductivityMultiplier: number;
+  readonly status: ValueProvenanceStatus;
+  readonly source: string;
+  readonly note: string;
+}
+
 export interface AnodeThicknessDomain {
   readonly referenceThicknessM: number;
   readonly adjustable: boolean;
@@ -2935,6 +3396,60 @@ export interface AnodeThicknessDomain {
   readonly defaultState: CustomAnodeThicknessBasis;
   readonly noteKey?: 'carbonCloth' | 'carbonPaper' | 'graphitePlate';
   readonly basisNote: string;
+  readonly compressibility: AnodeCompressibilitySpec;
+}
+
+const COMPRESSIBLE_BUILT_IN_ANODE_IDS: ReadonlySet<string> = new Set([
+  'carbon-felt',
+  'pda-fe3o4-cf',
+  'durian-shell-ppy',
+  'pani-cnt-sponge',
+  'graphene-foam',
+  'carbon-foam',
+]);
+
+function makeCompressibleFibrousSpec(
+  referenceMeasurementBasis: AnodeThicknessMeasurementBasis,
+  note: string
+): AnodeCompressibilitySpec {
+  return Object.freeze({
+    compressible: true,
+    compressibilityClass: 'compressible_fibrous',
+    referenceMeasurementBasis,
+    illustrativeCompressionThicknessRatio: 0.75,
+    illustrativeTortuosityMultiplier: 1.18,
+    illustrativeConductivityMultiplier: 1 / 0.75,
+    status: 'illustrative',
+    source: 'MFC Lab Issue #63 solid-volume-conserving clamping compression law (Ahn & Logan 2013 context)',
+    note,
+  });
+}
+
+function makeIncompressibleRigidSpec(
+  referenceMeasurementBasis: AnodeThicknessMeasurementBasis,
+  note: string
+): AnodeCompressibilitySpec {
+  return Object.freeze({
+    compressible: false,
+    compressibilityClass: 'incompressible_rigid',
+    referenceMeasurementBasis,
+    illustrativeCompressionThicknessRatio: 1.0,
+    illustrativeTortuosityMultiplier: 1.0,
+    illustrativeConductivityMultiplier: 1.0,
+    status: 'measured',
+    source: 'Rigid/fixed electrode geometry invariant under clamping',
+    note,
+  });
+}
+
+/**
+ * Maps stored `AnodeThicknessState` (including legacy `'dry_nominal'`) to the simplified
+ * everyday operational state (`'uncompressed' | 'compressed'`) without mutating persisted manifests.
+ */
+export function normalizeOperationalAnodeThicknessState(
+  state: CustomAnodeThicknessBasis | null | undefined
+): OperationalAnodeThicknessState {
+  return state === 'compressed_in_cell' ? 'compressed' : 'uncompressed';
 }
 
 const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDomain>> = {
@@ -2947,6 +3462,10 @@ const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDoma
     noteKey: 'carbonCloth',
     basisNote:
       'Commercial woven carbon-cloth sheet (reference 0.35 mm, as supplied): no documented adjustable thickness domain.',
+    compressibility: makeIncompressibleRigidSpec(
+      'as_supplied',
+      'Thin commercial woven carbon-cloth sheet (0.35 mm as supplied); fixed-sheet thickness with no separate clamping compression law.'
+    ),
   }),
   'carbon-paper': Object.freeze({
     referenceThicknessM: 0.00019,
@@ -2957,6 +3476,10 @@ const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDoma
     noteKey: 'carbonPaper',
     basisNote:
       'Commercial Toray TGP-H carbon-paper sheet (reference 0.19 mm, as supplied): no documented adjustable thickness domain.',
+    compressibility: makeIncompressibleRigidSpec(
+      'as_supplied',
+      'Resin-bonded rigid Toray carbon-paper sheet (0.19 mm as supplied); incompressible fixed sheet.'
+    ),
   }),
   'graphite-plate': Object.freeze({
     referenceThicknessM: 0.003,
@@ -2967,12 +3490,18 @@ const FIXED_BUILT_IN_ANODE_THICKNESS: Readonly<Record<string, AnodeThicknessDoma
     noteKey: 'graphitePlate',
     basisNote:
       'Dense planar solid graphite plate (reference 3.0 mm, dry nominal; ε = 0, incompressible): no porous thickness-compression law applies.',
+    compressibility: makeIncompressibleRigidSpec(
+      'dry_nominal',
+      'Dense impermeable solid graphite plate (ε = 0, dry nominal); invariant under clamping.'
+    ),
   }),
 };
 
 function computeBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): AnodeThicknessDomain {
   const fixed = FIXED_BUILT_IN_ANODE_THICKNESS[material.id];
   if (fixed) return fixed;
+
+  const isCompressible = COMPRESSIBLE_BUILT_IN_ANODE_IDS.has(material.id);
 
   if (material.id === 'carbon-felt') {
     return Object.freeze({
@@ -2983,6 +3512,10 @@ function computeBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): Anod
       defaultState: 'wet_uncompressed',
       basisNote:
         'PAN-derived porous carbon felt (Ahn & Logan 2013 tested 3.2–12.7 mm; adjustable 0.5–30 mm wet uncompressed/compressed).',
+      compressibility: makeCompressibleFibrousSpec(
+        'wet_uncompressed',
+        'Compliant non-woven PAN carbon felt: clamping compression reduces thickness by λ = 0.75 while conserving solid volume V_mat = A_a·L·(1−ε).'
+      ),
     });
   }
   if (material.id === 'graphite-brush') {
@@ -2994,6 +3527,10 @@ function computeBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): Anod
       defaultState: 'wet_uncompressed',
       basisNote:
         'Twisted 3D graphite fiber brush effective depth (adjustable 0.5–30 mm, wet uncompressed).',
+      compressibility: makeIncompressibleRigidSpec(
+        'wet_uncompressed',
+        'Free-standing twisted graphite fiber brush on Ti core; not clamped as a compressed felt pad.'
+      ),
     });
   }
 
@@ -3009,6 +3546,23 @@ function computeBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): Anod
           ? 0.003
           : 0.0012;
 
+  const refBasis: AnodeThicknessMeasurementBasis =
+    material.id === 'stainless-mesh'
+      ? 'as_supplied'
+      : material.structureClass === 'planar'
+        ? 'dry_nominal'
+        : 'wet_uncompressed';
+
+  const compressibility = isCompressible
+    ? makeCompressibleFibrousSpec(
+        refBasis,
+        `Compliant porous ${material.structureClass} scaffold: clamping compression uses illustrative λ = 0.75 with exact solid-volume conservation.`
+      )
+    : makeIncompressibleRigidSpec(
+        refBasis,
+        `Rigid / non-clamped ${material.structureClass} electrode (${material.id}): invariant under clamping compression.`
+      );
+
   return Object.freeze({
     referenceThicknessM: refByClass,
     adjustable: true,
@@ -3016,6 +3570,7 @@ function computeBuiltInAnodeThicknessDomain(material: AnodeMaterialRecord): Anod
     fixedState: null,
     defaultState: 'wet_uncompressed',
     basisNote: 'Adjustable porous/structured anode thickness domain (0.2–30 mm).',
+    compressibility,
   });
 }
 
@@ -3244,6 +3799,22 @@ export function resolveAnodeThicknessDomain(
     const sp = customProfile.solverParameters;
     const resolved = resolveCustomAnodeThicknessParams(customProfile);
     const basis = sp.thicknessBasis;
+    const refBasis: AnodeThicknessMeasurementBasis =
+      basis === 'dry_nominal' ? 'dry_nominal' : 'wet_uncompressed';
+    const porVal = sp.porosity.status !== 'unknown' ? sp.porosity.value : null;
+    const isCustomCompressible =
+      sp.thicknessMode === 'adjustable' &&
+      (customProfile.structureClass === 'felt' || customProfile.structureClass === 'foam') &&
+      (porVal === null || porVal > 0.05);
+    const compressibility = isCustomCompressible
+      ? makeCompressibleFibrousSpec(
+          refBasis,
+          `Custom compressible ${customProfile.structureClass} profile: illustrative λ = 0.75 clamping compression with exact solid-volume conservation.`
+        )
+      : makeIncompressibleRigidSpec(
+          refBasis,
+          `Custom ${sp.thicknessMode === 'fixed' ? 'fixed-thickness' : customProfile.structureClass} profile: invariant under clamping compression.`
+        );
 
     if (sp.thicknessMode === 'fixed') {
       return {
@@ -3253,6 +3824,7 @@ export function resolveAnodeThicknessDomain(
         fixedState: basis,
         defaultState: basis,
         basisNote: `Custom fixed thickness (${(resolved.refVal * 1000).toFixed(2)} mm, ${basis}).`,
+        compressibility,
       };
     }
 
@@ -3270,6 +3842,7 @@ export function resolveAnodeThicknessDomain(
       fixedState: null,
       defaultState: basis,
       basisNote: `Custom adjustable thickness domain (${(range[0] * 1000).toFixed(2)}–${(range[1] * 1000).toFixed(1)} mm, ${basis}).`,
+      compressibility,
     };
   }
 
@@ -4362,4 +4935,68 @@ export function getCathodeAssemblyPresetsForTopology(
   topology: 'air-cathode-mfc' | 'dual-chamber-hcell'
 ): readonly CathodeAssemblyPreset[] {
   return CATHODE_ASSEMBLY_PRESETS.filter((p) => p.topology === topology);
+}
+
+/**
+ * Convenience single-resolver check for whether an anode material is physically compressible
+ * under clamping (Issue #63). Returns `false` for rigid plates, meshes, brushes, metal foams,
+ * granular beds, and fixed-thickness custom sheets.
+ */
+export function isAnodeMaterialCompressible(
+  materialOrId: AnodeMaterialRecord | string,
+  customProfile?: CustomAnodeProfileRevision | null
+): boolean {
+  return resolveAnodeThicknessDomain(materialOrId, customProfile).compressibility.compressible;
+}
+
+export interface CathodeTopologySupport {
+  readonly cathodeId: string;
+  readonly topology: 'air-cathode-mfc' | 'dual-chamber-hcell';
+  readonly supported: boolean;
+  readonly caveat: string | null;
+  readonly isBareElectrode: boolean;
+}
+
+/**
+ * Canonical topology-compatibility check for built-in and custom cathodes (Issue #61).
+ * Distinguishes structurally/chemically unsupported combinations (e.g. dense impermeable graphite
+ * plate or copper in single-chamber Air-Cathode) from supported assemblies carrying wetting/GDL
+ * caveats (e.g. bare carbon felt paired with Air-Cathode GDL per Carvalho et al., Energies 2023).
+ */
+export function getCathodeTopologySupport(
+  cathodeId: string,
+  topology: 'air-cathode-mfc' | 'dual-chamber-hcell',
+  customProfile?: CustomCathodeProfileRevision | null
+): CathodeTopologySupport {
+  const rec = getCathodeMaterial(cathodeId, customProfile);
+  if (customProfile && customProfile.profileId === cathodeId) {
+    return {
+      cathodeId: rec.id,
+      topology,
+      supported: true,
+      caveat: null,
+      isBareElectrode: !customProfile.solverParameters.coated,
+    };
+  }
+  const supportedList = rec.supportedTopologies ?? ['air-cathode-mfc', 'dual-chamber-hcell'];
+  const supported = supportedList.includes(topology);
+  const caveat = rec.topologyCaveats?.[topology] ?? null;
+  return {
+    cathodeId: rec.id,
+    topology,
+    supported,
+    caveat,
+    isBareElectrode: Boolean(rec.isBareElectrode),
+  };
+}
+
+/**
+ * Returns built-in cathode records physically supported in the selected reactor topology (#61).
+ */
+export function getCathodesForTopology(
+  topology: 'air-cathode-mfc' | 'dual-chamber-hcell'
+): readonly CathodeCatalystFormulationRecord[] {
+  return CATHODE_CATALYST_FORMULATIONS.filter((rec) =>
+    (rec.supportedTopologies ?? ['air-cathode-mfc', 'dual-chamber-hcell']).includes(topology)
+  );
 }

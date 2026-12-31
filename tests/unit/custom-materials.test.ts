@@ -39,6 +39,11 @@ import {
   resolveAnodeThicknessDomain,
   validateCustomAnodeResolverContract,
 } from '../../src/data/catalogs/materials.ts';
+import {
+  formatCustomMaterialDisplayName,
+  formatCustomMaterialRevisionDetail,
+  resolveStorageAccess,
+} from '../../src/data/catalogs/customPersistence.ts';
 import { validateExperimentParameterOverride } from '../../src/data/catalogs/provenance.ts';
 import { generateSyntheticPolarizationFixture } from '../../src/data/benchmarks/publishedBenchmarks.ts';
 import { AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET } from '../../src/data/presets.ts';
@@ -1652,5 +1657,76 @@ describe('Issue #45 — Local Custom Electrode Material Workbench & #6 P1 Single
     expect(panelHtmlEn).toContain('provenance-drawer-microbe');
     expect(panelHtmlEn).not.toContain('L1 CE scaling descriptor');
     expect(panelHtmlEn).not.toContain('ceBonus');
+  });
+
+  it('#65, #64B & #63: preserves exact user anode names without rev suffix, catches localStorage getter SecurityError as denied, and exposes custom anode compressibility metadata', () => {
+    const granularCustom = makeValidCustomAnode({
+      name: 'filc węglowy',
+      thicknessMode: 'adjustable',
+      referenceThicknessM: 0.0064,
+      adjustableRangeM: [0.001, 0.02],
+    });
+    const feltCustom = createCustomAnodeProfile(
+      {
+        ...createCustomAnodeDraftFromBuiltIn('carbon-felt', 'filc węglowy'),
+        structureClass: 'felt',
+      },
+      { createdAtUtc: '2026-12-20T12:00:00.000Z' }
+    );
+    expect(formatCustomMaterialDisplayName(feltCustom)).toBe('filc węglowy');
+    expect(formatCustomMaterialDisplayName(feltCustom)).not.toMatch(/rev-/i);
+    const detail = formatCustomMaterialRevisionDetail(feltCustom);
+    expect(detail.revisionId).toBe(feltCustom.revisionId);
+    expect(detail.contentHash).toBe(feltCustom.contentHash);
+
+    // Adjustable custom felt anode is compressible; custom granular biochar & fixed sheet are incompressible
+    expect(resolveAnodeThicknessDomain(feltCustom.profileId, feltCustom).compressibility.compressible).toBe(
+      true
+    );
+    expect(
+      resolveAnodeThicknessDomain(granularCustom.profileId, granularCustom).compressibility.compressible
+    ).toBe(false);
+    const fixedSheet = makeValidCustomAnode({
+      name: 'Sztywna płytka',
+      thicknessMode: 'fixed',
+      referenceThicknessM: 0.0006,
+      adjustableRangeM: null,
+    });
+    expect(resolveAnodeThicknessDomain(fixedSheet.profileId, fixedSheet).compressibility.compressible).toBe(
+      false
+    );
+
+    // Restricted browser context where accessing `globalThis.localStorage` itself throws SecurityError
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        get() {
+          const err = new Error('The operation is insecure.');
+          err.name = 'SecurityError';
+          throw err;
+        },
+      });
+      const access = resolveStorageAccess();
+      expect(access.ok).toBe(false);
+      if (!access.ok) {
+        expect(access.classified.errorKind).toBe('denied');
+        expect(access.classified.retryable).toBe(true);
+      }
+      const saveRes = saveCustomAnodeLibrary(
+        upsertCustomAnodeRevisionInStore(createEmptyCustomAnodeLibrary(), feltCustom)
+      );
+      expect(saveRes.ok).toBe(false);
+      if (!saveRes.ok) {
+        expect(saveRes.errorKind).toBe('denied');
+        expect(saveRes.library).toBe('anode');
+      }
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, 'localStorage', origDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+    }
   });
 });
