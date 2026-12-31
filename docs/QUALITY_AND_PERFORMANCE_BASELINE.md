@@ -275,3 +275,49 @@ Zero accuracy loss: warm-start vs cold-start voltage parity verified **`≤ 8.6 
 
 - **Scientific model scope:** Built-in presets remain **illustrative** until calibrated & validated on external wet-lab CSV datasets. Unmodeled mechanisms remain explicitly disclosed in the UI and [`docs/SCIENCE.md`](SCIENCE.md): separator cation-transport / pH-splitting power drop vs Liu & Logan (2004) (`F15`), global `4e⁻` / `1.229 V` thermodynamic reference for `2e⁻`/H₂O₂ & mixed ORR catalysts, *Shewanella* incomplete `4e⁻` lactate-to-acetate oxidation approximated by `12e⁻` complete oxidation, and `CO₂(aq)`/`HCO₃⁻` speciation shifts below `pH ~6.35`.
 - **Platform & hardware coverage:** Live HTTPS production (`https://mfc-lab.roleplayingtech.com/`) is operational, while **Firefox**, **Safari/WebKit**, **physical iOS/Android mobile hardware** (`#25` real-device thermal/battery/touch checklist), and **real desktop GPU profiling on the latest commit** remain explicitly untested locally.
+
+---
+
+## 12. 2026-12-31 SFarm Iteration: Idle-Host Hardware GPU, Interactive Responsiveness & Cross-Browser `#28` Verification
+
+Measured on an idle Windows 11 Pro host (`AMD Ryzen 5 7640HS`, 12 logical threads, Node `v22.14.0`, `1440×900` desktop) comparing the untouched pre-iteration baseline (`2bf11d1`) against integrated `main` (`220bf80`, covering `#59–#65`, `#33`, `#45`, `#28`, and the fail-closed harness hardening in `scripts/perf-baseline.mjs` and `scripts/run-gates.mjs`).
+
+> **Honest environment & device disclosure:** Hardware GPU results below come from real desktop adapters (**AMD Radeon 760M D3D11** and **NVIDIA GeForce RTX 4050 Laptop GPU**) under Chromium headless ANGLE, and cross-browser runs execute real Playwright **Firefox** (`firefox-1586`) and **WebKit** (`webkit-2405`) engines on Windows. **Native macOS Safari** and **physical iOS/Android phones** (`#25`/`#29` real-device touch, thermal, and mobile GPU checks) remain **`NOT TESTED`**. All mobile/tablet Playwright runs (`tablet-landscape`, `tablet-portrait`, `mobile-portrait`, `mobile-compact`) are Chromium viewport/touch emulations.
+
+### 12.1 Before (`2bf11d1`) vs After (`220bf80`) Idle-Host Performance Matrix
+
+| Metric | Before `2bf11d1` (Radeon 760M D3D11) | After `220bf80` (Radeon 760M D3D11) | After `220bf80` (NVIDIA RTX 4050) | After `220bf80` (SwiftShader SW) | Budget / Verdict |
+|---|---:|---:|---:|---:|---|
+| **Air-Cathode idle** (`n=45`) | `16.7 / 16.7 ms` · `105` draws | **`16.7 / 16.7 ms`** · `105` draws | **`16.7 / 16.7 ms`** · `105` draws | `16.7 / 16.7 ms` · `0` draws | **VERIFIED_PASS** (`p95 ≤ 20 ms` HW) |
+| **Air-Cathode orbit** (`n=40`) | `16.7 / 16.7 ms` · `105` draws | **`16.7 / 16.7 ms`** · `105` draws | **`16.7 / 16.7 ms`** · `105` draws | `50.0 / 50.1 ms` · `75` draws | **VERIFIED_PASS** (`p95 ≤ 20 ms` HW) |
+| **H-Cell idle / playback** (`n=45`) | `16.7 / 16.7 ms` · `108` draws | **`16.7 / 16.8 ms`** · `108` draws | **`16.7 / 16.8 ms`** · `108` draws | `16.7/33.4` & `49.9/116.7 ms` | **VERIFIED_PASS** (`p95 ≤ 20 ms` HW) |
+| **30d seek `p50/p95`** (`n=3`) | Air `111.9 ms` · H-Cell `113.6 ms` | **Air `131.8 ms` · H-Cell `137.7 ms`** | **Air `157.1 ms` · H-Cell `136.1 ms`** | Air `251.0 ms` · H-Cell `330.5 ms` | **PASS** (`≤ 60,000 ms`, `>380×` headroom) |
+| **Dist gzip (`2D / 3D / all`)** | `469.7 / 781.9 / 1,030.7 kB` | **`531.0 / 837.2 / 1,111.4 kB`** | same | same | **PASS** (`< 5,000 kB`, `4.5×` under budget) |
+| **Cold 2D wire / usable** | `392.1 kB` (`0 B` 3D) / `247.2 ms` | **`443.7 kB` (`0 B` 3D) / `266.6 ms`** | `443.7 kB` (`0 B` 3D) / `396.6 ms` | `443.7 kB` (`0 B` 3D) / `537.6 ms` | **PASS** (`0 B` lazy Three.js in 2D) |
+| **Cold 3D lazy wire / usable** | `286.3 kB` / `216.0 ms` | **`280.3 kB` / `259.9 ms`** | `280.3 kB` / `363.3 ms` | `280.3 kB` / `366.7 ms` | **PASS** (`-6.0 kB` lazy 3D wire) |
+| **Slider input→paint** (`n=15`) | `30.1 / 43.5 ms` (settle `32.5/33.5`, `0` LT) | **`30.5 / 44.5 ms`** (settle `32.7/32.9`, `0` LT) | **`47.1 / 60.9 ms`** (settle `50.0/65.2`, `0` LT) | `147.7 / 238.5 ms` (`0` LT) | **PASS** (`≤ 200 ms` diagnostic HW) |
+| **Panel tabs input→paint** (`n=12`) | `65.6 / 99.6 ms` (`0` LT) | **`65.9 / 96.7 ms`** (`0` LT) | **`93.8 / 115.1 ms`** (`0` LT) | `131.1 / 164.9 ms` (`1` LT) | **PASS** (`≤ 200 ms` diagnostic HW) |
+| **2D↔3D switch** (`n=8`)\* | `77.0 / 98.9 ms` (max `298.7`, `1` LT) | `64.5 / 317.0 ms` (`3` LT)\* | `81.1 / 415.1 ms` (`3` LT)\* | `80.6 / 1,916.7 ms` (`9` LT)\* | **Diagnostic note\*** (remount init) |
+| **During 60d worker seek** (`n=8`) | `44.7 / 115.5 ms` (`0` LT) | **`57.2 / 130.9 ms`** (`0` LT, `620.7 Ω` ok) | **`59.0 / 179.7 ms`** (`0` LT, `620.7 Ω` ok) | `195.7 / 426.8 ms` (`4` LT, ok) | **PASS** (Ohm's-law settled state verified) |
+| **5× topology+reset leaks** | `0` GL handles, DOM `-6`, listeners `0` | **`0` GL handles, DOM `0`, listeners `0`** | **`0` GL handles, DOM `-36`, listeners `0`** | `0` FBO/RBO/buf/tex, DOM `-36` | **PASS** (`0` GPU handle leaks) |
+| **5× open/reset/close + 2D↔3D (WeakRef)** | *(baseline `ElementHandle` probe artifact†)* | **`DOM 0`, `listeners 0`, `workers 0`, `glDetached 0`, `glLost 0` (`11/12` GC'd)** | **`DOM 0`, `listeners 0`, `workers 0`, `glDetached 0`, `glLost 0` (`11/12` GC'd)** | **`DOM -60`, `listeners -14`, `workers 0`, `glDetached 0`, `glLost 0`** | **PASS** (`0` retained detached contexts) |
+
+- **\*2D↔3D remount diagnostic note:** `switches2D3D` `p95` (`317.0 ms` Radeon 760M, `415.1 ms` RTX 4050) exceeds the `200 ms` interactive diagnostic threshold because toggling `2D → 3D` tears down and re-initializes a fresh Three.js WebGL2 context and procedural scene from scratch; ordinary interactive edits (`slider`, `panelTabs`, and edits during active `60d` worker seeks) stay well under `200 ms` with `0` long tasks on both desktop GPUs.
+- **†Baseline WeakRef probe artifact note:** The initial `2bf11d1` probe reported `+355` DOM nodes / `+24` listeners / `+5` retained lost WebGL contexts per cycle because bare Playwright `page.waitForSelector(...)` retained undisposed `ElementHandle`s in CDP global handles and sampled at `250 ms` (before R3F's `500 ms` unmount `forceContextLoss` timer). Switching `scripts/perf-baseline.mjs` to `locator(...).waitFor()` + `≥ 600 ms` settle verified **zero** app/WebGL2 leaks (`DOM 0`, `listeners 0`, `workers 0`, `glDetached 0`, `glLost 0`, `11/12` WeakRefs GC'd).
+- **Fail-closed verdict & demand-pump hardening:** `scripts/perf-baseline.mjs` now rejects missing/incomplete cold-load, scene, seek, or lifecycle delta evidence (`unavailableMetrics: []` on valid runs; `22/22` harness tests passing across `perf-baseline.test.mjs` and `run-gates.test.mjs`). `StudioScene.tsx` extracts `DemandFramePump` to gate `flow` redraws on real physical activity (`I > 0` or `Q > 0`) and skip background redraws when the tab is hidden or the canvas is off-screen.
+
+### 12.2 Cross-Browser `#28` & Full Playwright Gate Matrix (`220bf80`)
+
+All **7 Playwright projects** executed with JSON verification (**`117/117` PASS, `0` failed, `0` flaky, `0` skipped**), alongside `npm run typecheck` (`0`), `npm run lint` (`0`), `npm run test:ci` (**`26/26` unit suites PASS**), `npm run build` (`0`), `npm run smoke:static` (`0`, `discoverabilityVerified: true`, `docsVerified: true`, `eagerGzipBytes: 340,630 ≤ 614,400`), and `node scripts/smoke-static.mjs --browser --require-docs` (`0`, `browserVerified: true`, strict zero-`unsafe-inline` CSP `0` violations):
+
+| Project / Browser | Result | Measured Runtime Notes | Scope Disclosure |
+|---|---:|---|---|
+| **`desktop-chromium`** (`1440×900`) | **`32/32` PASS** | Full desktop journeys incl. `#59–#65`, `#33`, `#45`, `#55` | Chromium SwiftShader in E2E; real GPUs verified in §12.1 |
+| **`tablet-landscape`** (`1024×768`) | **`5/5` PASS** | `--list` verified discovery of `@responsive` (`custom-materials.spec.ts` + `#59`) | Chromium touch emulation |
+| **`tablet-portrait`** (`768×1024`) | **`5/5` PASS** | `--list` verified discovery of `@responsive` journeys | Chromium touch emulation |
+| **`mobile-portrait`** (`390×844`) | **`6/6` PASS** | `--list` verified discovery; `≥ 44×44 px` touch targets, `0 px` overflow | Chromium touch emulation |
+| **`mobile-compact`** (`360×740`) | **`5/5` PASS** | `--list` verified discovery; PL/EN visually inspected | Chromium touch emulation |
+| **`firefox`** (`firefox-1586`, `#28`) | **`32/32` PASS** | Headless WebGL `p50/p95 = 7.0 / 13.9 ms`, 30d seek `325 ms`, `0` errors | Real Playwright Firefox binary on Windows |
+| **`webkit`** (`webkit-2405`, `#28`) | **`32/32` PASS** | Headless WebGL `p50/p95 = 16.0 / 30.0 ms`, 30d seek `261 ms`; fixed WebKit default `tabToLinks: false` link focus in `scientific-docs.spec.ts` (`6be4a77`) | Real Playwright WebKit binary on Windows (NOT native macOS/iOS Safari) |
+| **Native macOS Safari** | **`NOT TESTED`** | macOS hardware unavailable on Windows host | Remains explicitly open |
+| **Physical iOS / Android phones** (`#25`/`#29`) | **`NOT TESTED`** | Physical mobile device matrix not yet executed | Remains explicitly open |
