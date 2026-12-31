@@ -309,6 +309,8 @@ describe('Phase 2 Scientific & Numerical Audit Regressions (A1–A10)', () => {
     // 3. Large-area 120 cm² cell (R_opt < 5 Ω): refined peakPower avoids coarse-grid negative bias
     const largeCfg = {
       ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      geometry: { shape: 'rectangular' as const, widthM: 0.12, heightM: 0.12, depthM: 0.06 },
+      anodeVolumeM3: 0.12 * 0.12 * 0.06,
       anodeAreaM2: 0.012,
       cathodeAreaM2: 0.012,
       externalResistanceOhm: 10,
@@ -375,7 +377,17 @@ describe('Phase 2 Scientific & Numerical Audit Regressions (A1–A10)', () => {
     const bulkO2: number[] = [];
     const inh: number[] = [];
     for (const ac of areas) {
-      const cfg = { ...cloneConfig(strictCfg), cathodeAreaM2: ac };
+      const sideM = Math.max(0.075, Math.sqrt(ac * 1.1));
+      const cfg = {
+        ...cloneConfig(strictCfg),
+        cathodeAreaM2: ac,
+        geometry: {
+          shape: 'rectangular' as const,
+          widthM: sideM,
+          heightM: sideM,
+          depthM: strictCfg.anodeVolumeM3 / (sideM * sideM),
+        },
+      };
       const out = evaluateCircuit(createDevelopedReferenceState(cfg), cfg);
       bulkO2.push(out.anodeBulkO2MolPerM3);
       inh.push(out.oxygenInhibitionFactor);
@@ -393,6 +405,7 @@ describe('Phase 2 Scientific & Numerical Audit Regressions (A1–A10)', () => {
       anodeAreaM2: 0.0002,
       cathodeAreaM2: 0.04,
       anodeVolumeM3: 0.01,
+      geometry: { shape: 'rectangular' as const, widthM: 0.2, heightM: 0.2, depthM: 0.25 },
     };
     const extOut = evaluateCircuit(createDevelopedReferenceState(extremeCfg), extremeCfg);
     expect(extOut.anodeBulkO2MolPerM3).toBeLessThan(computeCathodeO2Transport(extremeCfg).cSatLiqMolPerM3);

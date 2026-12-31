@@ -69,8 +69,35 @@ import {
   resolveAnodePorousProperties,
   solveL2PorousAnodeOperatingPoint,
 } from './l2PorousAnode.ts';
+import {
+  type AnodeCompressionResolution,
+  CHAMBER_DEPTH_MAX_M,
+  CHAMBER_DEPTH_MIN_M,
+  CHAMBER_DIM_MAX_M,
+  CHAMBER_DIM_MIN_M,
+  computeAccessibleChamberFaceAreaM2,
+  computeGeometryVolumeM3,
+  DEFAULT_COMPRESSION_THICKNESS_RATIO,
+  DEFAULT_COMPRESSION_TORTUOSITY_MULTIPLIER,
+  ELECTRODE_AREA_ORDINARY_MAX_M2,
+  ELECTRODE_AREA_ORDINARY_MIN_M2,
+  type GeometryFitIssue,
+  type GeometryFitIssueCode,
+  MIN_COMPRESSED_OPEN_POROSITY,
+  MIN_LIQUID_VOLUME_FRACTION,
+  MIN_SUPPORTED_LIQUID_GAP_M,
+  normalizeOperationalAnodeThicknessState,
+  ORDINARY_SPACING_MAX_M,
+  ORDINARY_SPACING_MIN_M,
+  ORDINARY_SPACING_STEP_M,
+  resolveAnodeCompressionPhysics,
+  type ResolvedReactorGeometry,
+  resolveReactorGeometry,
+  type ResolveReactorGeometryOptions,
+  SWEEP_SPACING_HARD_MAX_M,
+  SWEEP_SPACING_HARD_MIN_M,
+} from './geometryResolver.ts';
 import type {
-  ChamberGeometry,
   CircuitCounterfactualRelief,
   CircuitOutputs,
   ConfigValidationResult,
@@ -78,6 +105,7 @@ import type {
   HistoryPoint,
   InoculumConditionId,
   PolarizationPoint,
+  SeparatorConductionMechanism,
   SimulationConfig,
   SimulationSnapshot,
   SimulationState,
@@ -92,23 +120,57 @@ import {
   SUBSTRATE_TYPES,
 } from './types.ts';
 
+/** Canonical supported finite external load resistance domain [Ω] for UI, sweeps, and adaptive polarization search (#62). */
+export const EXTERNAL_LOAD_MIN_OHM = 1;
+export const EXTERNAL_LOAD_MAX_OHM = 1_000_000;
+export const EXTERNAL_LOAD_STANDARD_PRESETS_OHM: readonly number[] = [
+  1, 5, 10, 25, 50, 100, 150, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000,
+  500000, 1000000,
+] as const;
+
 export {
   ANODE_THICKNESS_MAX_M,
   ANODE_THICKNESS_MIN_M,
   CATHODE_RESEARCH_OVERRIDE_SPECS,
+  CHAMBER_DEPTH_MAX_M,
+  CHAMBER_DEPTH_MIN_M,
+  CHAMBER_DIM_MAX_M,
+  CHAMBER_DIM_MIN_M,
+  computeAccessibleChamberFaceAreaM2,
+  computeGeometryVolumeM3,
   computePorousElectrodeGeometry,
+  DEFAULT_COMPRESSION_THICKNESS_RATIO,
+  DEFAULT_COMPRESSION_TORTUOSITY_MULTIPLIER,
   DEFAULT_L2_MESH_NODES,
+  ELECTRODE_AREA_ORDINARY_MAX_M2,
+  ELECTRODE_AREA_ORDINARY_MIN_M2,
+  MIN_COMPRESSED_OPEN_POROSITY,
+  MIN_LIQUID_VOLUME_FRACTION,
+  MIN_SUPPORTED_LIQUID_GAP_M,
+  normalizeOperationalAnodeThicknessState,
+  ORDINARY_SPACING_MAX_M,
+  ORDINARY_SPACING_MIN_M,
+  ORDINARY_SPACING_STEP_M,
+  resolveAnodeCompressionPhysics,
   resolveAnodeMaterial,
   resolveAnodePorousProperties,
   resolveAnodeThickness,
   resolveAnodeThicknessDomain,
   resolveCanonicalOverridePath,
+  resolveReactorGeometry,
   stripScopedResearchOverrides,
+  SWEEP_SPACING_HARD_MAX_M,
+  SWEEP_SPACING_HARD_MIN_M,
+  type AnodeCompressionResolution,
   type CathodeResearchOverridePath,
+  type GeometryFitIssue,
+  type GeometryFitIssueCode,
   type PorousElectrodeGeometry,
   type ResearchOverridePath,
   type ResearchOverrideSpec,
   type ResolvedAnodePorousProperties,
+  type ResolvedReactorGeometry,
+  type ResolveReactorGeometryOptions,
 };
 
 const MAX_SUBSTEP_S = 300; // 5-minute canonical max RK4 substep (O(h^4) + C^0 kink split -> < 1e-6 speed invariance)
@@ -944,21 +1006,25 @@ export function buildManifestCatalogProvenance(
   };
 }
 
-/**
- * Computes chamber working volume [m³] from parametric chamber geometry.
- */
-export function computeGeometryVolumeM3(geometry: ChamberGeometry): number {
-  if (geometry.shape === 'cylindrical') {
-    const r = geometry.widthM * 0.5;
-    return Math.PI * r * r * geometry.heightM;
-  }
-  return geometry.widthM * geometry.heightM * geometry.depthM;
+interface OptionalPorousTransportSpec {
+  readonly ionicConductionMode?: 'pore_electrolyte' | string;
+  readonly openPorosity?: { readonly value: number | null };
+  readonly tortuosity?: { readonly value: number | null };
+  readonly referenceElectrolyteConductivitySPerM?: { readonly value: number | null };
 }
+
+const DEFAULT_CERAMIC_REFERENCE_CONDUCTIVITY_S_PER_M = 0.8;
 
 export interface ResolvedMembraneSeparator {
   readonly membraneId: string;
   /** True when a physical separator is present (any catalogue entry other than 'membraneless'). */
   readonly present: boolean;
+  /** Active ionic conduction physics ('porous_electrolyte' for ceramic pores, 'dense_iem' for Nafion/CMI-7000, 'none' for membraneless). */
+  readonly conductionMechanism: SeparatorConductionMechanism;
+  /** Reference bulk electrolyte conductivity σ_ref [S/m] for porous-electrolyte ceramic scaling (`null` for dense IEM / membraneless). */
+  readonly referenceConductivitySPerM: number | null;
+  /** Effective operating electrolyte conductivity σ_eff(T) [S/m] used in porous ceramic scaling (`null` for dense IEM / membraneless). */
+  readonly effectiveElectrolyteConductivitySPerM: number | null;
   /** Catalogue reference thickness L_ref [m] (null when not applicable). */
   readonly referenceThicknessM: number | null;
   /** Thickness used by the solver [m] (null when not applicable). */
@@ -971,9 +1037,9 @@ export interface ResolvedMembraneSeparator {
   readonly requestedThicknessIgnored: boolean;
   /** Thickness-independent fraction φ of the reference ASR [1] (0 when no thickness law). */
   readonly thicknessIndependentAsrFraction: number;
-  /** Area-specific resistance at the effective thickness and 25 °C [Ω·m²]. */
+  /** Area-specific resistance at the effective thickness and base 25 °C conductivity [Ω·m²]. */
   readonly asr25COhmM2: number;
-  /** Area-specific resistance at operating temperature [Ω·m²]. */
+  /** Area-specific resistance at operating temperature and (for porous ceramics) operating σ_eff(T) [Ω·m²]. */
   readonly asrOperatingOhmM2: number;
   /** Separator area for ionic conduction and O₂ permeation [m²]. */
   readonly ionicAreaM2: number;
@@ -984,14 +1050,22 @@ export interface ResolvedMembraneSeparator {
 }
 
 /**
- * Single source of truth for separator ionic resistance and O₂ transfer (Issue #23).
+ * Single source of truth for separator ionic resistance and O₂ transfer (Issues #23 & #62).
  *
- * Thickness law (only where the catalogue documents one, at fixed material state):
- *   ASR(L) = ASR_ref · [φ + (1 − φ) · L / L_ref],   k_O2(L) = k_O2,ref · L_ref / L.
- * Ionic area: Air-Cathode separators cover the cathode window (A_mem = A_c); the H-Cell keeps its
- * established bridge-area approximation A_mem = 0.65 · min(A_a, A_c).
- * Temperature: ASR scales with the membrane-ion mobility Arrhenius factor (E_a = 13 kJ/mol).
- * `asrReferenceOverrideOhmM2` lets uncertainty sampling vary ASR_ref through the SAME law.
+ * 1. Dense Ion-Exchange Membranes (`nafion-117`, `ultrex-cmi7000`, dense custom membranes):
+ *      ASR_25(L) = ASR_ref · [φ + (1 − φ) · L / L_ref],
+ *      ASR(T, L) = ASR_25(L) / f_mob,mem(T),   R_mem = ASR(T, L) / A_mem.
+ *    Independent of bulk electrolyte conductivity.
+ * 2. Porous Electrolyte-Filled Ceramic Separators (`ceramic-terracotta` or `porousTransport.ionicConductionMode === 'pore_electrolyte'`):
+ *      With explicit porous microstructure (ε, τ) and no ASR override:
+ *        ASR(L, σ_eff(T)) = L · τ / (ε · σ_eff(T)),   R_mem = L · τ / (ε · σ_eff(T) · A_mem).
+ *      With explicit ASR override / uncertainty draw (or reference-electrolyte fallback):
+ *        ASR(L, σ_eff(T)) = ASR_ref · [φ + (1 − φ) · L / L_ref] · (σ_ref / σ_eff(T)).
+ *    Temperature enters STRICTLY ONCE via σ_eff(T) (respecting `conductivityBasis`: Arrhenius
+ *    E_a,σ = 15 kJ/mol for `'reference_25C'`, zero extra T-scaling for `'measured_at_operating_T'`),
+ *    NEVER double-counted with polymer membrane mobility f_mob,mem(T)!
+ * 3. O₂ transfer: k_O2(L) = k_O2,ref · L_ref / L.
+ * 4. Ionic area: Air-Cathode A_mem = A_c; H-Cell A_mem = 0.65 · min(A_a, A_c).
  */
 function resolveMembraneSeparatorInternal(
   config: SimulationConfig,
@@ -1022,18 +1096,72 @@ function resolveMembraneSeparatorInternal(
     ? Math.min(1, Math.max(0, scaling.thicknessIndependentAsrFraction.value ?? 0))
     : 0;
 
+  const porousSpec = (membrane as { readonly porousTransport?: OptionalPorousTransportSpec })
+    .porousTransport;
+  const isPorousElectrolyte =
+    present &&
+    (porousSpec?.ionicConductionMode === 'pore_electrolyte' ||
+      membrane.id === 'ceramic-terracotta');
+  const conductionMechanism: SeparatorConductionMechanism = !present
+    ? 'none'
+    : isPorousElectrolyte
+      ? 'porous_electrolyte'
+      : 'dense_iem';
+
+  const hasExplicitAsrOverride =
+    asrReferenceOverrideOhmM2 !== undefined ||
+    overrides.membraneAreaSpecificResistanceOhmM2 !== undefined;
   const asrRef =
     asrReferenceOverrideOhmM2 ??
     overrides.membraneAreaSpecificResistanceOhmM2 ??
     membrane.areaSpecificResistanceOhmM2.value ??
     0;
-  const asr25COhmM2 = present ? asrRef * (phi + (1 - phi) * thicknessRatio) : 0;
-  const mobility = Kinetics.arrheniusFactor(
-    config.temperatureK,
-    PHYSICAL_CONSTANTS.EA_MEMBRANE_IONIC_J_PER_MOL,
-    PHYSICAL_CONSTANTS.STANDARD_TEMP_K
-  );
-  const asrOperatingOhmM2 = asr25COhmM2 / Math.max(0.1, mobility);
+
+  let asr25COhmM2 = 0;
+  let asrOperatingOhmM2 = 0;
+  let referenceConductivitySPerM: number | null = null;
+  let effectiveElectrolyteConductivitySPerM: number | null = null;
+
+  if (present && isPorousElectrolyte) {
+    const sigmaRef = Math.max(
+      0.05,
+      porousSpec?.referenceElectrolyteConductivitySPerM?.value ??
+        DEFAULT_CERAMIC_REFERENCE_CONDUCTIVITY_S_PER_M
+    );
+    const sigmaBase = Math.max(0.05, config.electrolyteConductivitySPerM);
+    const sigmaEff = Math.max(0.05, computeEffectiveElectrolyteConductivitySPerM(config));
+    referenceConductivitySPerM = sigmaRef;
+    effectiveElectrolyteConductivitySPerM = sigmaEff;
+
+    const eps = porousSpec?.openPorosity?.value ?? null;
+    const tau = porousSpec?.tortuosity?.value ?? null;
+    if (
+      !hasExplicitAsrOverride &&
+      eps !== null &&
+      tau !== null &&
+      eps > 0 &&
+      tau >= 1 &&
+      effectiveThicknessM !== null &&
+      effectiveThicknessM > 0
+    ) {
+      // Exact porous-medium Archie/MacMullin relation: ASR = L * τ / (ε * σ_eff(T))
+      asr25COhmM2 = (effectiveThicknessM * tau) / (eps * sigmaBase);
+      asrOperatingOhmM2 = (effectiveThicknessM * tau) / (eps * sigmaEff);
+    } else {
+      // Reference-electrolyte scaling preserving uncertainty/Research Mode ASR overrides & pre-merge compatibility
+      const asrAtRefSigma = asrRef * (phi + (1 - phi) * thicknessRatio);
+      asr25COhmM2 = asrAtRefSigma * (sigmaRef / sigmaBase);
+      asrOperatingOhmM2 = asrAtRefSigma * (sigmaRef / sigmaEff);
+    }
+  } else if (present) {
+    asr25COhmM2 = asrRef * (phi + (1 - phi) * thicknessRatio);
+    const mobility = Kinetics.arrheniusFactor(
+      config.temperatureK,
+      PHYSICAL_CONSTANTS.EA_MEMBRANE_IONIC_J_PER_MOL,
+      PHYSICAL_CONSTANTS.STANDARD_TEMP_K
+    );
+    asrOperatingOhmM2 = asr25COhmM2 / Math.max(0.1, mobility);
+  }
 
   const anodeArea = Math.max(1e-6, areas.anodeAreaM2);
   const cathodeArea = Math.max(1e-6, areas.cathodeAreaM2);
@@ -1048,6 +1176,9 @@ function resolveMembraneSeparatorInternal(
   return {
     membraneId: membrane.id,
     present,
+    conductionMechanism,
+    referenceConductivitySPerM,
+    effectiveElectrolyteConductivitySPerM,
     referenceThicknessM: present ? referenceThicknessM : null,
     effectiveThicknessM: present ? effectiveThicknessM : null,
     thicknessAdjusted: thicknessAdjustable && Math.abs(thicknessRatio - 1) > 1e-12,
@@ -1105,8 +1236,9 @@ function computeOhmicBreakdownInternal(
 
   // Dual-chamber H-cell has an electrolyte bridge constriction factor; single-chamber air-cathode has open cross-section.
   const bridgeFactor = config.topology === 'dual-chamber-hcell' ? 2.2 : 1.05;
+  const safeGapM = Math.max(1e-6, porousGeom.effectiveSurfaceGapM);
   const electrolyteOhm =
-    (bridgeFactor * porousGeom.effectiveSurfaceGapM) / (conductivity * effectiveCrossSectionM2);
+    (bridgeFactor * safeGapM) / (conductivity * effectiveCrossSectionM2);
 
   // Separator ionic resistance: catalogue ASR at the effective thickness, Arrhenius(T), separator area
   const membraneOhm = separator.resistanceOhm;
@@ -1578,6 +1710,42 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     }
   }
 
+  // Canonical topology-/assembly-aware physical geometry, spacing & volume fit validation (#60 & #63)
+  const resolvedOvForGeom = resolveResearchOverrides(config.researchOverrides);
+  let resolvedGeomForWarnings: ResolvedReactorGeometry | null = null;
+  if (
+    anodeValidForThicknessCheck &&
+    VALID_TOPOLOGIES.has(String(config.topology)) &&
+    VALID_GAP_CONVENTIONS.has(String(config.gapConvention)) &&
+    VALID_THICKNESS_STATES.has(String(config.anodeThicknessState)) &&
+    config.geometry &&
+    VALID_CHAMBER_SHAPES.has(String(config.geometry.shape)) &&
+    Number.isFinite(config.geometry.widthM) &&
+    config.geometry.widthM > 0 &&
+    Number.isFinite(config.geometry.heightM) &&
+    config.geometry.heightM > 0 &&
+    Number.isFinite(config.geometry.depthM) &&
+    config.geometry.depthM > 0 &&
+    Number.isFinite(config.anodeVolumeM3) &&
+    config.anodeVolumeM3 > 0 &&
+    Number.isFinite(config.anodeAreaM2) &&
+    config.anodeAreaM2 > 0 &&
+    Number.isFinite(config.cathodeAreaM2) &&
+    config.cathodeAreaM2 > 0 &&
+    Number.isFinite(config.electrodeSpacingM) &&
+    config.electrodeSpacingM > 0 &&
+    Number.isFinite(config.anodeThicknessM) &&
+    config.anodeThicknessM >= ANODE_THICKNESS_MIN_M &&
+    config.anodeThicknessM <= ANODE_THICKNESS_MAX_M
+  ) {
+    resolvedGeomForWarnings = resolveReactorGeometry(config, {
+      anodePorosityOverride: resolvedOvForGeom.anodePorosity,
+    });
+    for (const issue of resolvedGeomForWarnings.errors) {
+      errors.push(issue.messageEn);
+    }
+  }
+
   // Empirical & organism validity warnings apply to L1 and L2 (L0 is biology- and spacing-independent)
   if (config.fidelity !== 'L0') {
     const microbe = getMicrobe(config.microbeId);
@@ -1601,11 +1769,11 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     if (subCompat > 0.05 && resolvedCouple.incompleteLactateToAcetate) {
       warnings.push('incomplete_lactate_to_acetate_4e');
     }
-    const resolvedOv = resolveResearchOverrides(config.researchOverrides);
-    if (anodeValidForThicknessCheck) {
-      const porousGeom = computePorousElectrodeGeometry(config, resolvedOv);
-      if (config.topology === 'air-cathode-mfc' && porousGeom.effectiveSurfaceGapM < 0.01) {
-        warnings.push('tight_spacing_oxygen_crossover');
+    if (resolvedGeomForWarnings) {
+      for (const issue of resolvedGeomForWarnings.warnings) {
+        if (!warnings.includes(issue.code)) {
+          warnings.push(issue.code);
+        }
       }
     }
     if (
@@ -1623,24 +1791,13 @@ export function validateConfig(config: SimulationConfig): ConfigValidationResult
     }
     if (config.topology === 'air-cathode-mfc' && hasGdl(config.gdlId)) {
       const gdl = getGdl(config.gdlId);
-      const sW = resolvedOv.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12;
+      const sW = resolvedOvForGeom.gdlWaterSaturation ?? gdl.defaultWaterSaturation.value ?? 0.12;
       if (sW >= 0.7) {
         warnings.push('gdl_flooding_risk');
       }
     }
     if (config.anodeActiveFaces === 2 && config.anodeCollectorGeometry === 'back_plate') {
       warnings.push('back_plate_two_active_faces');
-    }
-    if (config.geometry) {
-      const axialChamberLengthM =
-        config.geometry.shape === 'cylindrical' ? config.geometry.heightM : config.geometry.depthM;
-      if (
-        Number.isFinite(config.electrodeSpacingM) &&
-        Number.isFinite(axialChamberLengthM) &&
-        config.electrodeSpacingM > axialChamberLengthM + 1e-9
-      ) {
-        warnings.push('electrode_spacing_exceeds_chamber_depth');
-      }
     }
   }
 
@@ -2123,6 +2280,8 @@ export interface EvaluateCircuitOptions {
   readonly l2Workspace?: L2Workspace;
   /** When false, omits allocating the 6 L2SpatialProfile arrays during sweeps/substeps/calibration (default true) */
   readonly includeL2Profile?: boolean;
+  /** When true, computes L2 differential polarization resistance -dV/dI even when `includeL2Profile` is false */
+  readonly includeDifferentialResistance?: boolean;
 }
 
 /**
@@ -2144,7 +2303,8 @@ export function evaluateCircuit(
     undefined,
     options?.l2Workspace,
     options?.meshNodes,
-    options?.includeL2Profile
+    options?.includeL2Profile,
+    options?.includeDifferentialResistance
   );
 }
 
@@ -2152,6 +2312,25 @@ interface CircuitWarmStart {
   currentA?: number;
   rawEtaAnodeV?: number;
   rawEtaCathodeV?: number;
+}
+
+function computeApparentResistanceOhm(
+  reversibleVoltageV: number,
+  terminalVoltageV: number,
+  currentA: number,
+  solverStatus: SolverStatus
+): number | null {
+  if (
+    solverStatus === 'open_circuit' ||
+    solverStatus === 'no_feasible_solution' ||
+    !(currentA > 1e-12) ||
+    !Number.isFinite(reversibleVoltageV) ||
+    !Number.isFinite(terminalVoltageV)
+  ) {
+    return null;
+  }
+  const rApp = (reversibleVoltageV - terminalVoltageV) / currentA;
+  return Number.isFinite(rApp) && rApp >= 0 ? rApp : null;
 }
 
 function evaluateCircuitWithContext(
@@ -2162,7 +2341,8 @@ function evaluateCircuitWithContext(
   warmStart?: CircuitWarmStart,
   l2Workspace?: L2Workspace,
   l2MeshNodes?: number,
-  includeL2Profile = true
+  includeL2Profile = true,
+  includeDifferentialResistance?: boolean
 ): CircuitOutputs {
   const ohmicScale = relief?.ohmicScale ?? 1;
   const cathodeActScale = relief?.cathodeActivationScale ?? 1;
@@ -2239,6 +2419,10 @@ function evaluateCircuitWithContext(
         biologicalPhActivityFactor: 1,
         biologicalTempActivityFactor: 1,
         effectiveInternalResistanceOhm: rOhmic,
+        ohmicResistanceOhm: rOhmic,
+        apparentInternalResistanceOhm: null,
+        differentialPolarizationResistanceOhm: null,
+        porousAnodeOhmicEquivalentOhm: null,
         ohmicBreakdown,
         lossBreakdown: {
           reversibleVoltageV: config.openCircuitVoltageV,
@@ -2314,6 +2498,15 @@ function evaluateCircuitWithContext(
       biologicalPhActivityFactor: 1,
       biologicalTempActivityFactor: 1,
       effectiveInternalResistanceOhm: rOhmic,
+      ohmicResistanceOhm: rOhmic,
+      apparentInternalResistanceOhm: computeApparentResistanceOhm(
+        config.openCircuitVoltageV,
+        voltageV,
+        currentA,
+        'ok'
+      ),
+      differentialPolarizationResistanceOhm: rOhmic,
+      porousAnodeOhmicEquivalentOhm: null,
       ohmicBreakdown,
       lossBreakdown: {
         reversibleVoltageV: config.openCircuitVoltageV,
@@ -2426,7 +2619,7 @@ function evaluateCircuitWithContext(
 
   // L2: Coupled 1D porous-anode reaction-diffusion-conduction FVM (S, C_O2, φ_s, φ_l) + cathode ORR/GDL + R_ext
   if (config.fidelity === 'L2') {
-    const vLiqM3 = porousGeom.anodeLiquidWorkingVolumeM3;
+    const vLiqM3 = Math.max(1e-9, porousGeom.anodeLiquidWorkingVolumeM3);
     const isAbiotic = xSuspKgPerM3 <= 0 && xBioActKgPerM2 <= 0;
     const biofilmThicknessM = isAbiotic
       ? 0
@@ -2501,6 +2694,7 @@ function evaluateCircuitWithContext(
       relief,
       workspace: l2Workspace,
       includeProfile: includeL2Profile,
+      includeDifferentialResistance: includeDifferentialResistance ?? includeL2Profile,
     });
 
     const jAnode = l2.currentA / anodeArea;
@@ -2605,6 +2799,20 @@ function evaluateCircuitWithContext(
       biologicalPhActivityFactor: phFactor,
       biologicalTempActivityFactor: tempFactor,
       effectiveInternalResistanceOhm: rOhmic,
+      ohmicResistanceOhm: rOhmic,
+      apparentInternalResistanceOhm: computeApparentResistanceOhm(
+        eRevL2,
+        l2.terminalVoltageV,
+        l2.currentA,
+        l2.solverStatus
+      ),
+      differentialPolarizationResistanceOhm: l2.differentialPolarizationResistanceOhm,
+      porousAnodeOhmicEquivalentOhm:
+        l2.currentA > 1e-12 &&
+        l2.solverStatus !== 'open_circuit' &&
+        l2.solverStatus !== 'no_feasible_solution'
+          ? (l2.anodePorousMatrixOhmicLossV + l2.anodePorousIonicLossV) / l2.currentA
+          : null,
       ohmicBreakdown,
       lossBreakdown: {
         reversibleVoltageV: eRevL2,
@@ -2788,6 +2996,10 @@ function evaluateCircuitWithContext(
       biologicalPhActivityFactor: phFactor,
       biologicalTempActivityFactor: tempFactor,
       effectiveInternalResistanceOhm: rOhmic,
+      ohmicResistanceOhm: rOhmic,
+      apparentInternalResistanceOhm: null,
+      differentialPolarizationResistanceOhm: null,
+      porousAnodeOhmicEquivalentOhm: null,
       ohmicBreakdown,
       lossBreakdown: {
         reversibleVoltageV: eRev,
@@ -2932,6 +3144,10 @@ function evaluateCircuitWithContext(
       biologicalPhActivityFactor: phFactor,
       biologicalTempActivityFactor: tempFactor,
       effectiveInternalResistanceOhm: rOhmic,
+      ohmicResistanceOhm: rOhmic,
+      apparentInternalResistanceOhm: null,
+      differentialPolarizationResistanceOhm: null,
+      porousAnodeOhmicEquivalentOhm: null,
       ohmicBreakdown,
       lossBreakdown: {
         reversibleVoltageV: eRev,
@@ -3152,11 +3368,55 @@ function evaluateCircuitWithContext(
     warmStart.rawEtaCathodeV = lastRawEtaCathodeV;
   }
 
-  const { etaAnode, etaCathode, etaOhm, etaConc } = solvedLosses ?? computeLosses(solvedI);
+  const finalLosses = computeLosses(solvedI);
+  const { etaAnode, etaCathode, etaOhm, etaConc } = solvedLosses ?? finalLosses;
   const terminalV = Math.max(0, solvedI * config.externalResistanceOhm);
   const powerW = terminalV * solvedI;
   const voltageBalanceResidualV = eRev - (terminalV + etaAnode + etaCathode + etaOhm + etaConc);
   const o2Solved = calcPathwaysAndBounds(solvedI);
+
+  // Exact analytical differential polarization resistance -dV/dI = R_Ω + dη_an/dI + dη_cat/dI + dη_conc/dI [Ω]
+  // Strictly computed at converged interior operating points (`solverStatus === 'ok'`); null at current-capped cliffs.
+  let differentialPolarizationResistanceOhm: number | null = null;
+  if (status === 'ok' && solvedI > 1e-12) {
+    const ePosAFin = Math.exp(anodeAlpha * fThermo * finalLosses.rawEtaAnode);
+    const eNegAFin = Math.exp(-(1 - anodeAlpha) * fThermo * finalLosses.rawEtaAnode);
+    const dJdEtaAFin =
+      fThermo * finalLosses.i0AnodeAtI * (anodeAlpha * ePosAFin + (1 - anodeAlpha) * eNegAFin);
+    const dEtaAdIFin =
+      (anodeActScale * (1 / anodeArea - (solvedI / anodeArea) * finalLosses.dLnI0AnodeDI)) /
+      Math.max(1e-15, dJdEtaAFin);
+
+    let dJdEtaCFin: number;
+    if (isCoatedCatalyst && i0CatEffScaled > 0) {
+      const ePosS = Math.exp(supportAlphaEff * fThermo * finalLosses.rawEtaCathode);
+      const eNegS = Math.exp(-(1 - supportAlphaEff) * fThermo * finalLosses.rawEtaCathode);
+      const ePosC = Math.exp(catAlphaEff * fThermo * finalLosses.rawEtaCathode);
+      const eNegC = Math.exp(-(1 - catAlphaEff) * fThermo * finalLosses.rawEtaCathode);
+      dJdEtaCFin =
+        fThermo *
+        (supportI0Eff * (supportAlphaEff * ePosS + (1 - supportAlphaEff) * eNegS) +
+          i0CatEffScaled * (catAlphaEff * ePosC + (1 - catAlphaEff) * eNegC));
+    } else {
+      const activeI0 = isCoatedCatalyst ? supportI0Eff : catI0Eff;
+      const activeA = isCoatedCatalyst ? supportAlphaEff : catAlphaEff;
+      const ePos = Math.exp(activeA * fThermo * finalLosses.rawEtaCathode);
+      const eNeg = Math.exp(-(1 - activeA) * fThermo * finalLosses.rawEtaCathode);
+      dJdEtaCFin = fThermo * activeI0 * (activeA * ePos + (1 - activeA) * eNeg);
+    }
+    const dEtaCdIFin = cathodeActScale / Math.max(1e-15, cathodeArea * dJdEtaCFin);
+
+    const jCFin = solvedI / cathodeArea;
+    const denomConcFin = Math.max(
+      1e-12,
+      jLimO2Apm2 * (1 - Math.min(TRANSPORT_PLATEAU_FRACTION, jCFin / Math.max(1e-12, jLimO2Apm2)))
+    );
+    const dEtaConcDIFin = concPrefactor / (cathodeArea * denomConcFin);
+    const rDiff = rOhmic + dEtaAdIFin + dEtaCdIFin + dEtaConcDIFin;
+    if (Number.isFinite(rDiff) && rDiff > 0) {
+      differentialPolarizationResistanceOhm = rDiff;
+    }
+  }
 
   const jAnode = solvedI / anodeArea;
   const jCathode = solvedI / cathodeArea;
@@ -3214,6 +3474,10 @@ function evaluateCircuitWithContext(
     biologicalPhActivityFactor: phFactor,
     biologicalTempActivityFactor: tempFactor,
     effectiveInternalResistanceOhm: rOhmic,
+    ohmicResistanceOhm: rOhmic,
+    apparentInternalResistanceOhm: computeApparentResistanceOhm(eRev, terminalV, solvedI, status),
+    differentialPolarizationResistanceOhm,
+    porousAnodeOhmicEquivalentOhm: null,
     ohmicBreakdown,
     lossBreakdown: {
       reversibleVoltageV: eRev,
@@ -3273,7 +3537,9 @@ export function buildSnapshot(
   // L2 conserves COD strictly over the liquid working volume (V_chamber - V_material);
   // L0/L1 preserve chamber working volume V so anodeThicknessM remains strictly geometry-only in L1.
   const V =
-    config.fidelity === 'L2' ? porousGeom.anodeLiquidWorkingVolumeM3 : config.anodeVolumeM3;
+    config.fidelity === 'L2'
+      ? Math.max(1e-9, porousGeom.anodeLiquidWorkingVolumeM3)
+      : config.anodeVolumeM3;
   const initialCodKg = config.initialCodKgPerM3 * V;
   const totalCodAvailableKg = initialCodKg + state.cumulativeCodInKg;
   const codRemovalFraction =
@@ -3357,6 +3623,8 @@ export function buildSnapshot(
     instantaneousYieldFraction: outputs.instantaneousYieldFraction,
     areaToVolumeRatioPerM,
     anodeMaterialVolumeM3: porousGeom.anodeMaterialVolumeM3,
+    anodeBulkVolumeM3: porousGeom.anodeBulkVolumeM3,
+    effectiveAnodeThicknessM: porousGeom.anodeThicknessM,
     anodeLiquidWorkingVolumeM3: porousGeom.anodeLiquidWorkingVolumeM3,
     effectiveSurfaceGapM: porousGeom.effectiveSurfaceGapM,
     l2Profile: outputs.l2Profile,
@@ -4066,8 +4334,9 @@ export function circuitOutputToPolarizationPoint(
 
 /**
  * Computes a quasi-steady polarization curve (I–V, P–I, and half-cell E_an / E_cat) at the current frozen state.
- * Uses a log-spaced grid spanning [2 Ω, 50 kΩ], adaptively refines the peak-power load R_opt
- * (capturing sharp supply/transport-limited knees to < 0.5% error), and includes the active R_ext.
+ * Uses a log-spaced grid spanning the supported external-load domain [1 Ω, 1 MΩ] (Issue #62),
+ * filters out `no_feasible_solution` points, adaptively refines the peak-power load R_opt
+ * in log10(R) space via golden-section search, and includes the active finite R_ext + OCV.
  */
 export function computePolarizationCurve(
   state: SimulationState,
@@ -4075,8 +4344,8 @@ export function computePolarizationCurve(
   sampleCount?: number
 ): PolarizationPoint[] {
   const count = Math.max(4, sampleCount ?? (config.fidelity === 'L2' ? 20 : 48));
-  const logMax = Math.log10(50000);
-  const logMin = Math.log10(2);
+  const logMax = Math.log10(EXTERNAL_LOAD_MAX_OHM);
+  const logMin = Math.log10(EXTERNAL_LOAD_MIN_OHM);
 
   const resistances: number[] = [];
   for (let i = 0; i < count; i++) {
@@ -4099,59 +4368,98 @@ export function computePolarizationCurve(
       false
     );
 
+  const isValidPeakCandidate = (out: CircuitOutputs): boolean =>
+    out.solverStatus !== 'no_feasible_solution' &&
+    out.solverStatus !== 'open_circuit' &&
+    Number.isFinite(out.powerDensityWpm2) &&
+    out.powerDensityWpm2 > 0 &&
+    Number.isFinite(out.voltageV) &&
+    Number.isFinite(out.currentA);
+
   // Coarse scan along monotonically decreasing R_ext (warm-started) while caching every CircuitOutputs
   // so unchanged grid slots are reused directly without redundant re-evaluation!
   const slotOutputs: (CircuitOutputs | null)[] = new Array<CircuitOutputs | null>(resistances.length);
-  let bestIdx = 0;
+  let bestIdx = -1;
   let bestPower = -1;
   for (let i = 0; i < resistances.length; i++) {
     const out = evalAtLoad(resistances[i]);
     slotOutputs[i] = out;
-    if (out.powerDensityWpm2 > bestPower) {
+    if (isValidPeakCandidate(out) && out.powerDensityWpm2 > bestPower) {
       bestPower = out.powerDensityWpm2;
       bestIdx = i;
     }
   }
 
-  // Local golden-section peak refinement around the coarse maximum (1 eval/iter, tighter bracket than ternary)
-  const hiBracket = resistances[Math.max(0, bestIdx - 1)];
-  const loBracket = resistances[Math.min(resistances.length - 1, bestIdx + 1)];
-  let lo = Math.min(loBracket, hiBracket);
-  let hi = Math.max(loBracket, hiBracket);
-  const invPhi = (Math.sqrt(5) - 1) * 0.5;
-  const invPhi2 = 1 - invPhi;
-  const refineIters = config.fidelity === 'L2' ? 14 : 22;
-  let x1 = lo + invPhi2 * (hi - lo);
-  let x2 = lo + invPhi * (hi - lo);
-  let out1 = evalAtLoad(x1);
-  let out2 = evalAtLoad(x2);
-  let bestRefinedR = out1.powerDensityWpm2 >= out2.powerDensityWpm2 ? x1 : x2;
-  let bestRefinedOut = out1.powerDensityWpm2 >= out2.powerDensityWpm2 ? out1 : out2;
-  for (let iter = 0; iter < refineIters; iter++) {
-    if (out1.powerDensityWpm2 < out2.powerDensityWpm2) {
-      lo = x1;
-      x1 = x2;
-      out1 = out2;
-      x2 = lo + invPhi * (hi - lo);
-      out2 = evalAtLoad(x2);
-      if (out2.powerDensityWpm2 > bestRefinedOut.powerDensityWpm2) {
-        bestRefinedR = x2;
-        bestRefinedOut = out2;
-      }
-    } else {
-      hi = x2;
-      x2 = x1;
-      out2 = out1;
-      x1 = lo + invPhi2 * (hi - lo);
-      out1 = evalAtLoad(x1);
-      if (out1.powerDensityWpm2 > bestRefinedOut.powerDensityWpm2) {
-        bestRefinedR = x1;
+  // Adaptive log10(R) golden-section peak refinement strictly over valid candidates (#62)
+  let rOpt = Number.NaN;
+  let rOptOut: CircuitOutputs | null = null;
+  if (bestIdx >= 0) {
+    const hiBracketR = resistances[Math.max(0, bestIdx - 1)];
+    const loBracketR = resistances[Math.min(resistances.length - 1, bestIdx + 1)];
+    let logLo = Math.log10(Math.min(loBracketR, hiBracketR));
+    let logHi = Math.log10(Math.max(loBracketR, hiBracketR));
+    let bestRefinedR = resistances[bestIdx];
+    let bestRefinedOut = slotOutputs[bestIdx]!;
+
+    if (logHi - logLo > 1e-6) {
+      const invPhi = (Math.sqrt(5) - 1) * 0.5;
+      const invPhi2 = 1 - invPhi;
+      const refineIters = config.fidelity === 'L2' ? 16 : 26;
+      const score = (out: CircuitOutputs): number =>
+        isValidPeakCandidate(out) ? out.powerDensityWpm2 : -1;
+
+      let x1 = logLo + invPhi2 * (logHi - logLo);
+      let x2 = logLo + invPhi * (logHi - logLo);
+      let r1 = Math.pow(10, x1);
+      let r2 = Math.pow(10, x2);
+      let out1 = evalAtLoad(r1);
+      let out2 = evalAtLoad(r2);
+      if (isValidPeakCandidate(out1) && out1.powerDensityWpm2 > bestRefinedOut.powerDensityWpm2) {
+        bestRefinedR = r1;
         bestRefinedOut = out1;
       }
+      if (isValidPeakCandidate(out2) && out2.powerDensityWpm2 > bestRefinedOut.powerDensityWpm2) {
+        bestRefinedR = r2;
+        bestRefinedOut = out2;
+      }
+
+      for (let iter = 0; iter < refineIters; iter++) {
+        if (score(out1) < score(out2)) {
+          logLo = x1;
+          x1 = x2;
+          r1 = r2;
+          out1 = out2;
+          x2 = logLo + invPhi * (logHi - logLo);
+          r2 = Math.pow(10, x2);
+          out2 = evalAtLoad(r2);
+          if (
+            isValidPeakCandidate(out2) &&
+            out2.powerDensityWpm2 > bestRefinedOut.powerDensityWpm2
+          ) {
+            bestRefinedR = r2;
+            bestRefinedOut = out2;
+          }
+        } else {
+          logHi = x2;
+          x2 = x1;
+          r2 = r1;
+          out2 = out1;
+          x1 = logLo + invPhi2 * (logHi - logLo);
+          r1 = Math.pow(10, x1);
+          out1 = evalAtLoad(r1);
+          if (
+            isValidPeakCandidate(out1) &&
+            out1.powerDensityWpm2 > bestRefinedOut.powerDensityWpm2
+          ) {
+            bestRefinedR = r1;
+            bestRefinedOut = out1;
+          }
+        }
+      }
     }
+    rOpt = bestRefinedR;
+    rOptOut = bestRefinedOut;
   }
-  const rOpt = bestRefinedR;
-  const rOptOut = bestRefinedOut;
 
   // Inject rOpt and active externalResistanceOhm into nearest non-endpoint slots while preserving count
   const injectResistance = (
@@ -4160,6 +4468,15 @@ export function computePolarizationCurve(
     protectedIdx: number | null
   ): number => {
     if (!Number.isFinite(targetR) || targetR <= 0) return -1;
+    // If targetR already matches an endpoint within 0.1%, reuse the endpoint slot directly
+    if (Math.abs(Math.log10(targetR) - logMax) < 5e-4) {
+      if (targetOut) slotOutputs[0] = targetOut;
+      return 0;
+    }
+    if (Math.abs(Math.log10(targetR) - logMin) < 5e-4) {
+      if (targetOut) slotOutputs[resistances.length - 1] = targetOut;
+      return resistances.length - 1;
+    }
     let nearestIdx = -1;
     let nearestDist = Number.POSITIVE_INFINITY;
     for (let i = 1; i < resistances.length - 1; i++) {
@@ -4177,14 +4494,17 @@ export function computePolarizationCurve(
     return nearestIdx;
   };
 
-  const optSlot = injectResistance(rOpt, rOptOut, null);
+  const optSlot =
+    Number.isFinite(rOpt) && rOpt > 0 ? injectResistance(rOpt, rOptOut, null) : -1;
   if (
     Number.isFinite(config.externalResistanceOhm) &&
-    config.externalResistanceOhm >= 2 &&
-    config.externalResistanceOhm <= 50000
+    config.externalResistanceOhm >= EXTERNAL_LOAD_MIN_OHM &&
+    config.externalResistanceOhm <= EXTERNAL_LOAD_MAX_OHM
   ) {
     const alreadyCloseToOpt =
-      Math.abs(Math.log10(config.externalResistanceOhm) - Math.log10(rOpt)) < 0.01;
+      Number.isFinite(rOpt) &&
+      rOpt > 0 &&
+      Math.abs(Math.log10(config.externalResistanceOhm) - Math.log10(rOpt)) < 0.005;
     if (!alreadyCloseToOpt) {
       injectResistance(config.externalResistanceOhm, null, optSlot);
     }

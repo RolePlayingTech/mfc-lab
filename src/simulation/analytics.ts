@@ -27,7 +27,11 @@ import {
   computePolarizationCurve,
   createDevelopedReferenceState,
   evaluateCircuit,
+  EXTERNAL_LOAD_MAX_OHM,
+  EXTERNAL_LOAD_MIN_OHM,
+  MIN_SUPPORTED_LIQUID_GAP_M,
   resolveElectrodeAreas,
+  resolveReactorGeometry,
 } from './engine.ts';
 import type {
   CathodeTafelDiagnostics,
@@ -48,6 +52,7 @@ import type {
   ObservedVoltageLossLedger,
   PhysicsCheckItem,
   PolarizationAnalysis,
+  PolarizationPeakStatus,
   PolarizationPoint,
   SavedRun,
   SensitivityBar,
@@ -81,6 +86,18 @@ export function computeSensitivityTornado(
   const evalOpts = { includeL2Profile: false, l2Workspace } as const;
   const baseOut = evaluateCircuit(state, config, undefined, evalOpts);
   const baseMW = baseOut.powerDensityWpm2 * 1000;
+  const geom = resolveReactorGeometry(config);
+  const maxAnodeAreaHigh =
+    geom.maxFeasibleAnodeAreaM2 !== null
+      ? Math.max(config.anodeAreaM2, Math.min(geom.maxFeasibleAnodeAreaM2, config.anodeAreaM2 * 1.25))
+      : config.anodeAreaM2 * 1.25;
+  const maxCathodeAreaHigh =
+    geom.maxFeasibleCathodeAreaM2 !== null
+      ? Math.max(
+          config.cathodeAreaM2,
+          Math.min(geom.maxFeasibleCathodeAreaM2, config.cathodeAreaM2 * 1.25)
+        )
+      : config.cathodeAreaM2 * 1.25;
 
   const evalPowerMW = (
     cfgPatch: Partial<SimulationConfig>,
@@ -103,10 +120,20 @@ export function computeSensitivityTornado(
       lowLabel: '-35%',
       highLabel: '+35%',
       lowPower: Number.isFinite(config.externalResistanceOhm)
-        ? evalPowerMW({ externalResistanceOhm: Math.max(10, config.externalResistanceOhm * 0.65) })
+        ? evalPowerMW({
+            externalResistanceOhm: Math.max(
+              EXTERNAL_LOAD_MIN_OHM,
+              config.externalResistanceOhm * 0.65
+            ),
+          })
         : baseMW,
       highPower: Number.isFinite(config.externalResistanceOhm)
-        ? evalPowerMW({ externalResistanceOhm: config.externalResistanceOhm * 1.35 })
+        ? evalPowerMW({
+            externalResistanceOhm: Math.min(
+              EXTERNAL_LOAD_MAX_OHM,
+              config.externalResistanceOhm * 1.35
+            ),
+          })
         : baseMW,
     },
     {
@@ -127,7 +154,9 @@ export function computeSensitivityTornado(
       parameterId: 'electrodeSpacingM',
       lowLabel: '-30%',
       highLabel: '+30%',
-      lowPower: evalPowerMW({ electrodeSpacingM: Math.max(0.005, config.electrodeSpacingM * 0.7) }),
+      lowPower: evalPowerMW({
+        electrodeSpacingM: Math.max(MIN_SUPPORTED_LIQUID_GAP_M, config.electrodeSpacingM * 0.7),
+      }),
       highPower: evalPowerMW({ electrodeSpacingM: config.electrodeSpacingM * 1.3 }),
     },
     {
@@ -135,14 +164,14 @@ export function computeSensitivityTornado(
       lowLabel: '-25%',
       highLabel: '+25%',
       lowPower: evalPowerMW({ anodeAreaM2: Math.max(0.0002, config.anodeAreaM2 * 0.75) }),
-      highPower: evalPowerMW({ anodeAreaM2: config.anodeAreaM2 * 1.25 }),
+      highPower: evalPowerMW({ anodeAreaM2: maxAnodeAreaHigh }),
     },
     {
       parameterId: 'cathodeAreaM2',
       lowLabel: '-25%',
       highLabel: '+25%',
       lowPower: evalPowerMW({ cathodeAreaM2: Math.max(0.0002, config.cathodeAreaM2 * 0.75) }),
-      highPower: evalPowerMW({ cathodeAreaM2: config.cathodeAreaM2 * 1.25 }),
+      highPower: evalPowerMW({ cathodeAreaM2: maxCathodeAreaHigh }),
     },
     {
       parameterId: 'electrolyteConductivitySPerM',
@@ -805,33 +834,135 @@ export function analyzePolarizationCurve(
   precomputedPolarization?: PolarizationPoint[]
 ): PolarizationAnalysis {
   const polarization = precomputedPolarization ?? computePolarizationCurve(state, config);
-  const fixedOut = evaluateCircuit(state, config, undefined, { includeL2Profile: false });
+  const fixedOut = evaluateCircuit(state, config, undefined, {
+    includeL2Profile: false,
+    includeDifferentialResistance: true,
+  });
   const fixedLoadPoint = circuitOutputToPolarizationPoint(config.externalResistanceOhm, fixedOut);
 
-  let peakPowerPoint: PolarizationPoint = fixedLoadPoint;
+  const isValidFinitePeakPoint = (pt: PolarizationPoint): boolean =>
+    pt.solverStatus !== 'no_feasible_solution' &&
+    pt.solverStatus !== 'open_circuit' &&
+    Number.isFinite(pt.externalResistanceOhm) &&
+    pt.externalResistanceOhm > 0 &&
+    Number.isFinite(pt.powerDensityWpm2) &&
+    pt.powerDensityWpm2 > 1e-12;
+
+  let searchMinOhm = Number.POSITIVE_INFINITY;
+  let searchMaxOhm = 0;
   for (const pt of polarization) {
-    if (pt.powerDensityWpm2 > peakPowerPoint.powerDensityWpm2) {
-      peakPowerPoint = pt;
+    if (
+      pt.solverStatus !== 'no_feasible_solution' &&
+      Number.isFinite(pt.externalResistanceOhm) &&
+      pt.externalResistanceOhm > 0
+    ) {
+      if (pt.externalResistanceOhm < searchMinOhm) searchMinOhm = pt.externalResistanceOhm;
+      if (pt.externalResistanceOhm > searchMaxOhm) searchMaxOhm = pt.externalResistanceOhm;
+    }
+  }
+  if (!Number.isFinite(searchMinOhm) || searchMaxOhm <= 0) {
+    searchMinOhm = EXTERNAL_LOAD_MIN_OHM;
+    searchMaxOhm = EXTERNAL_LOAD_MAX_OHM;
+  }
+
+  let bestValidPoint: PolarizationPoint | null = isValidFinitePeakPoint(fixedLoadPoint)
+    ? fixedLoadPoint
+    : null;
+  for (const pt of polarization) {
+    if (!isValidFinitePeakPoint(pt)) continue;
+    if (!bestValidPoint || pt.powerDensityWpm2 > bestValidPoint.powerDensityWpm2) {
+      bestValidPoint = pt;
     }
   }
 
-  // In L0, analytical optimum is R_opt = R_int; include it even if R_int lies outside [2, 50000] Ω
-  if (config.fidelity === 'L0' && Number.isFinite(config.internalResistanceOhm) && config.internalResistanceOhm > 0) {
+  let peakPowerPoint: PolarizationPoint = bestValidPoint ?? fixedLoadPoint;
+  let peakStatus: PolarizationPeakStatus;
+  let optimalResistanceOhm: number | null;
+
+  if (
+    config.fidelity === 'L0' &&
+    Number.isFinite(config.internalResistanceOhm) &&
+    config.internalResistanceOhm > 0 &&
+    config.openCircuitVoltageV > 0
+  ) {
+    // In L0, analytical global optimum is exact R_opt = R_int
     const l0OptOut = evaluateCircuit(state, {
       ...config,
       externalResistanceOhm: config.internalResistanceOhm,
     });
-    if (l0OptOut.powerDensityWpm2 > peakPowerPoint.powerDensityWpm2) {
-      peakPowerPoint = circuitOutputToPolarizationPoint(config.internalResistanceOhm, l0OptOut);
+    const l0OptPt = circuitOutputToPolarizationPoint(config.internalResistanceOhm, l0OptOut);
+    if (
+      isValidFinitePeakPoint(l0OptPt) &&
+      (!bestValidPoint || l0OptPt.powerDensityWpm2 >= bestValidPoint.powerDensityWpm2)
+    ) {
+      peakPowerPoint = l0OptPt;
+      bestValidPoint = l0OptPt;
+    }
+    peakStatus = bestValidPoint ? 'resolved_interior' : 'no_valid_operating_point';
+    optimalResistanceOhm = bestValidPoint ? peakPowerPoint.externalResistanceOhm : null;
+  } else if (!bestValidPoint) {
+    peakStatus = 'no_valid_operating_point';
+    optimalResistanceOhm = null;
+  } else {
+    peakPowerPoint = bestValidPoint;
+    const peakR = bestValidPoint.externalResistanceOhm;
+    const atUpperEdge = peakR >= searchMaxOhm * 0.96;
+    const atLowerEdge = peakR <= searchMinOhm * 1.04;
+    const probeValidPower = (probeR: number): number | null => {
+      const probeOut = evaluateCircuit(
+        state,
+        { ...config, externalResistanceOhm: probeR },
+        undefined,
+        { includeL2Profile: false }
+      );
+      if (
+        probeOut.solverStatus === 'no_feasible_solution' ||
+        probeOut.solverStatus === 'open_circuit' ||
+        !Number.isFinite(probeOut.powerDensityWpm2)
+      ) {
+        return null;
+      }
+      return probeOut.powerDensityWpm2;
+    };
+
+    const pBest = bestValidPoint.powerDensityWpm2;
+    if (atUpperEdge) {
+      const pUpClose = probeValidPower(searchMaxOhm * 1.05);
+      const pUpFar = probeValidPower(searchMaxOhm * 1.5);
+      const climbingPastUpper =
+        (pUpClose !== null && pUpClose > pBest * (1 + 1e-7)) ||
+        (pUpFar !== null && pUpFar > pBest * (1 + 1e-7));
+      if (climbingPastUpper) {
+        peakStatus = 'unresolved_upper_bound';
+        optimalResistanceOhm = null;
+      } else {
+        peakStatus = 'resolved_interior';
+        optimalResistanceOhm = peakR;
+      }
+    } else if (atLowerEdge) {
+      const pDnClose = probeValidPower(Math.max(1e-4, searchMinOhm * 0.95));
+      const pDnFar = probeValidPower(Math.max(1e-4, searchMinOhm * 0.65));
+      const climbingPastLower =
+        (pDnClose !== null && pDnClose > pBest * (1 + 1e-7)) ||
+        (pDnFar !== null && pDnFar > pBest * (1 + 1e-7));
+      if (climbingPastLower) {
+        peakStatus = 'unresolved_lower_bound';
+        optimalResistanceOhm = null;
+      } else {
+        peakStatus = 'resolved_interior';
+        optimalResistanceOhm = peakR;
+      }
+    } else {
+      peakStatus = 'resolved_interior';
+      optimalResistanceOhm = peakR;
     }
   }
 
-  const fixedLoadPowerDensityMWpm2 = fixedLoadPoint.powerDensityWpm2 * 1000;
-  const peakPowerDensityMWpm2 = peakPowerPoint.powerDensityWpm2 * 1000;
-  const optimalResistanceOhm =
-    peakPowerPoint.powerDensityWpm2 > 1e-12 && Number.isFinite(peakPowerPoint.externalResistanceOhm)
-      ? peakPowerPoint.externalResistanceOhm
-      : null;
+  const fixedLoadPowerDensityMWpm2 =
+    fixedLoadPoint.solverStatus === 'no_feasible_solution'
+      ? 0
+      : fixedLoadPoint.powerDensityWpm2 * 1000;
+  const peakPowerDensityMWpm2 = bestValidPoint ? peakPowerPoint.powerDensityWpm2 * 1000 : 0;
   const loadMatchingFraction =
     peakPowerDensityMWpm2 > 1e-9
       ? Math.min(1, Math.max(0, fixedLoadPowerDensityMWpm2 / peakPowerDensityMWpm2))
@@ -924,6 +1055,11 @@ export function analyzePolarizationCurve(
     fixedLoadPoint,
     peakPowerPoint,
     optimalResistanceOhm,
+    peakStatus,
+    peakSearchBoundsOhm: [searchMinOhm, searchMaxOhm],
+    ohmicResistanceOhm: fixedOut.ohmicResistanceOhm,
+    apparentInternalResistanceOhm: fixedOut.apparentInternalResistanceOhm,
+    differentialPolarizationResistanceOhm: fixedOut.differentialPolarizationResistanceOhm,
     fixedLoadPowerDensityMWpm2,
     peakPowerDensityMWpm2,
     loadMatchingFraction,

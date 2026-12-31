@@ -1,4 +1,14 @@
 import {
+  cloneCustomCathodeProfile,
+  cloneCustomMembraneProfile,
+  type CustomCathodeProfileRevision,
+  type CustomMembraneProfileRevision,
+  isCustomCathodeId,
+  isCustomMembraneId,
+  validateCustomCathodeProfile,
+  validateCustomMembraneProfile,
+} from '../data/catalogs/customComponents.ts';
+import {
   cloneCustomAnodeProfile,
   type CustomAnodeProfileRevision,
   isCustomAnodeId,
@@ -485,6 +495,24 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
             return;
           }
         }
+        if (cmd.patch.customCathodeProfile !== undefined && cmd.patch.customCathodeProfile !== null) {
+          const customCatCheck = validateCustomCathodeProfile(cmd.patch.customCathodeProfile, {
+            verifyContentHash: true,
+          });
+          if (!customCatCheck.valid) {
+            emitError(customCatCheck.errors.join('; '), reqId);
+            return;
+          }
+        }
+        if (cmd.patch.customMembraneProfile !== undefined && cmd.patch.customMembraneProfile !== null) {
+          const customMemCheck = validateCustomMembraneProfile(cmd.patch.customMembraneProfile, {
+            verifyContentHash: true,
+          });
+          if (!customMemCheck.valid) {
+            emitError(customMemCheck.errors.join('; '), reqId);
+            return;
+          }
+        }
         const mergedGeometry = cmd.patch.geometry
           ? { ...liveConfig.geometry, ...cmd.patch.geometry }
           : { ...liveConfig.geometry };
@@ -493,7 +521,7 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
           ...cmd.patch,
           geometry: mergedGeometry,
         };
-        // Keep inline customAnodeProfile cleanly synchronized when switching between built-in and custom anodes
+        // Keep inline custom anode/cathode/membrane profiles synchronized when switching back to built-in IDs
         if (
           cmd.patch.anodeMaterialId !== undefined &&
           !isCustomAnodeId(cmd.patch.anodeMaterialId) &&
@@ -503,6 +531,28 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
         } else if (candidate.customAnodeProfile) {
           candidate.customAnodeProfile = cloneCustomAnodeProfile(
             candidate.customAnodeProfile as CustomAnodeProfileRevision
+          );
+        }
+        if (
+          cmd.patch.cathodeMaterialId !== undefined &&
+          !isCustomCathodeId(cmd.patch.cathodeMaterialId) &&
+          cmd.patch.customCathodeProfile === undefined
+        ) {
+          candidate.customCathodeProfile = null;
+        } else if (candidate.customCathodeProfile) {
+          candidate.customCathodeProfile = cloneCustomCathodeProfile(
+            candidate.customCathodeProfile as CustomCathodeProfileRevision
+          );
+        }
+        if (
+          cmd.patch.membraneMaterialId !== undefined &&
+          !isCustomMembraneId(cmd.patch.membraneMaterialId) &&
+          cmd.patch.customMembraneProfile === undefined
+        ) {
+          candidate.customMembraneProfile = null;
+        } else if (candidate.customMembraneProfile) {
+          candidate.customMembraneProfile = cloneCustomMembraneProfile(
+            candidate.customMembraneProfile as CustomMembraneProfileRevision
           );
         }
         if (cmd.patch.electrodeAreaM2 !== undefined) {

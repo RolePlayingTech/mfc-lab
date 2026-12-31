@@ -35,9 +35,14 @@ import {
   createDevelopedReferenceState,
   createExperimentInitialState,
   evaluateCircuit,
+  EXTERNAL_LOAD_MAX_OHM,
+  EXTERNAL_LOAD_MIN_OHM,
   resolveElectrodeAreas,
+  resolveReactorGeometry,
   snapshotToHistoryPoint,
   stepSimulation,
+  SWEEP_SPACING_HARD_MAX_M,
+  SWEEP_SPACING_HARD_MIN_M,
   validateConfig,
 } from './engine.ts';
 import {
@@ -88,14 +93,14 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
   electrodeSpacingM: {
     id: 'electrodeSpacingM',
     canonicalUnit: 'm',
-    displayUnit: 'cm',
-    defaultMin: 0.01,
+    displayUnit: 'mm',
+    defaultMin: 0.002,
     defaultMax: 0.06,
-    hardMin: 0.005,
-    hardMax: 0.15,
+    hardMin: SWEEP_SPACING_HARD_MIN_M,
+    hardMax: SWEEP_SPACING_HARD_MAX_M,
     recommendedSpacing: 'linear',
-    toDisplay: (v) => v * 100,
-    fromDisplay: (d) => d / 100,
+    toDisplay: (v) => v * 1000,
+    fromDisplay: (d) => d / 1000,
     fallbackLabelEn: 'Electrode Spacing',
     fallbackLabelPl: 'Odstęp elektrod',
   },
@@ -119,8 +124,8 @@ export const SWEEP_PARAMETER_SPECS: Readonly<Record<SweepParameterId, SweepParam
     displayUnit: 'Ω',
     defaultMin: 10,
     defaultMax: 2500,
-    hardMin: 2,
-    hardMax: 50000,
+    hardMin: EXTERNAL_LOAD_MIN_OHM,
+    hardMax: EXTERNAL_LOAD_MAX_OHM,
     recommendedSpacing: 'log',
     toDisplay: (v) => v,
     fromDisplay: (d) => d,
@@ -308,6 +313,48 @@ export function resolveSweepParameterDomain(
       displayUnit: 'mm',
       toDisplay: (v) => v * 1e3,
       fromDisplay: (d) => d * 1e-3,
+    };
+  }
+  if (parameterId === 'electrodeSpacingM') {
+    const geom = resolveReactorGeometry(config);
+    if (config.gapConvention === 'fixed_chamber_depth') {
+      return {
+        min: geom.effectiveSurfaceGapM,
+        max: geom.effectiveSurfaceGapM,
+        adjustable: false,
+        displayUnit: 'mm',
+        toDisplay: (v) => v * 1e3,
+        fromDisplay: (d) => d * 1e-3,
+      };
+    }
+    return {
+      min: SWEEP_SPACING_HARD_MIN_M,
+      max: SWEEP_SPACING_HARD_MAX_M,
+      adjustable: true,
+      displayUnit: 'mm',
+      toDisplay: (v) => v * 1e3,
+      fromDisplay: (d) => d * 1e-3,
+    };
+  }
+  if (parameterId === 'anodeProjectedAreaM2' || parameterId === 'cathodeProjectedAreaM2') {
+    const spec = SWEEP_PARAMETER_SPECS[parameterId];
+    const geom = resolveReactorGeometry(config);
+    const maxFeasible =
+      parameterId === 'anodeProjectedAreaM2'
+        ? geom.maxFeasibleAnodeAreaM2
+        : geom.maxFeasibleCathodeAreaM2;
+    const boundedMax =
+      maxFeasible !== null && Number.isFinite(maxFeasible)
+        ? Math.min(spec.hardMax, maxFeasible)
+        : spec.hardMax;
+    const boundedMin = Math.min(spec.hardMin, boundedMax);
+    return {
+      min: boundedMin,
+      max: boundedMax,
+      adjustable: boundedMax > boundedMin + 1e-9,
+      displayUnit: spec.displayUnit,
+      toDisplay: spec.toDisplay,
+      fromDisplay: spec.fromDisplay,
     };
   }
   const spec = ALL_SWEEP_PARAMETER_SPECS[parameterId];
@@ -689,7 +736,7 @@ export const SWEEP_2D_PRESETS: readonly Sweep2DPreset[] = [
   {
     id: 'spacing_x_anode_thickness',
     xParam: 'electrodeSpacingM',
-    xMin: 0.01,
+    xMin: 0.002,
     xMax: 0.06,
     xSpacing: 'linear',
     yParam: 'anodeThicknessM',
@@ -715,11 +762,11 @@ export const SWEEP_2D_PRESETS: readonly Sweep2DPreset[] = [
     id: 'anode_area_x_cathode_area',
     xParam: 'anodeProjectedAreaM2',
     xMin: 0.0009,
-    xMax: 0.0064,
+    xMax: 0.005,
     xSpacing: 'linear',
     yParam: 'cathodeProjectedAreaM2',
     yMin: 0.0009,
-    yMax: 0.0064,
+    yMax: 0.005,
     ySpacing: 'linear',
     defaultMetric: 'powerDensityMWPerM2',
   },

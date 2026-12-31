@@ -19,6 +19,19 @@ export const CURRENT_SCHEMA_VERSION: SchemaVersion = '0.7.0';
 
 export type AnodeThicknessState = 'dry_nominal' | 'wet_uncompressed' | 'compressed_in_cell';
 
+/** Simplified everyday operational compression state (`dry_nominal` & `wet_uncompressed` -> `'uncompressed'`). */
+export type OperationalAnodeThicknessState = 'uncompressed' | 'compressed';
+
+/** Explicit ionic conduction mechanism of the active separator (#62). */
+export type SeparatorConductionMechanism = 'porous_electrolyte' | 'dense_iem' | 'none';
+
+/** Explicit resolution status of the polarization peak-power load R_opt (#62). */
+export type PolarizationPeakStatus =
+  | 'resolved_interior'
+  | 'unresolved_upper_bound'
+  | 'unresolved_lower_bound'
+  | 'no_valid_operating_point';
+
 export const ANODE_THICKNESS_STATES: readonly AnodeThicknessState[] = [
   'dry_nominal',
   'wet_uncompressed',
@@ -525,7 +538,33 @@ export interface CircuitOutputs {
   biologicalPhActivityFactor: number;
   /** Dimensionless biological temperature activity factor f_bio(T) */
   biologicalTempActivityFactor: number;
+  /**
+   * Total ohmic internal resistance R_Ω = R_elec + R_mem + R_electrodes + R_contacts [Ω]
+   * (retained under this identifier for backward compatibility with manifests/exports;
+   * strictly equals `ohmicResistanceOhm` and `ohmicBreakdown.totalOhmicOhm`).
+   * Distinct from nonlinear apparent resistance `(E_rev - V)/I`, differential polarization
+   * resistance `-dV/dI`, and max-power load `R_opt`.
+   */
   effectiveInternalResistanceOhm: number;
+  /** Explicit unambiguous total ohmic resistance R_Ω [Ω] (identical to `effectiveInternalResistanceOhm`). */
+  ohmicResistanceOhm: number;
+  /**
+   * Apparent operating-point internal resistance relative to reversible EMF:
+   * `(E_rev - V_cell) / I` [Ω] when `I > 1e-12 A` and solver converged/bounded validly.
+   * Strictly `null` at open circuit (zero current) or `no_feasible_solution`.
+   */
+  apparentInternalResistanceOhm: number | null;
+  /**
+   * Local differential polarization resistance `-dV/dI` [Ω] at the active closed-circuit
+   * operating point (`solverStatus === 'ok'`). Strictly `null` at open circuit, current-capped
+   * cliffs (`supply_limited` / `transport_limited`), or `no_feasible_solution`.
+   */
+  differentialPolarizationResistanceOhm: number | null;
+  /**
+   * L2 porous-anode ohmic equivalent `(anodePorousMatrixOhmicLossV + anodePorousIonicLossV) / I` [Ω]
+   * when `fidelity === 'L2'` and `I > 1e-12 A`; strictly `null` in L0/L1 or zero current.
+   */
+  porousAnodeOhmicEquivalentOhm: number | null;
   ohmicBreakdown: DerivedOhmicBreakdown;
   lossBreakdown: LossBreakdown;
   effectiveCeCeiling: number;
@@ -613,9 +652,13 @@ export interface SimulationSnapshot {
   instantaneousYieldFraction: number;
   /** Area-to-volume ratio A_a/V [m²/m³] */
   areaToVolumeRatioPerM: number;
-  /** Solid anode material displacement volume A_a · L_a · (1 - ε_a) [m³] */
+  /** Solid anode material displacement volume A_a · L_eff · (1 - ε_eff) [m³] (conserved under compression) */
   anodeMaterialVolumeM3: number;
-  /** Liquid anolyte working volume max(minVol, V_chamber - V_material) [m³] */
+  /** External geometric anode envelope volume A_a · L_eff [m³] */
+  anodeBulkVolumeM3?: number;
+  /** Effective in-cell anode thickness L_eff [m] after compression when applicable */
+  effectiveAnodeThicknessM?: number;
+  /** Liquid anolyte working volume V_chamber - V_material [m³] */
   anodeLiquidWorkingVolumeM3: number;
   /** Effective active-surface-to-cathode liquid gap d_ac [m] under config.gapConvention */
   effectiveSurfaceGapM: number;
@@ -707,10 +750,23 @@ export interface CathodeTafelDiagnostics {
 export interface PolarizationAnalysis {
   /** Operating point at active config.externalResistanceOhm */
   fixedLoadPoint: PolarizationPoint;
-  /** Peak-power point on the quasi-steady sweep (P_max, R_opt) */
+  /** Highest-power valid point within the searched load domain */
   peakPowerPoint: PolarizationPoint;
-  /** Optimal external load resistance at peak power R_opt [Ω] (null if P_max <= 0) */
+  /**
+   * Optimal external load resistance at interior global peak power R_opt [Ω].
+   * Strictly `null` when `peakStatus !== 'resolved_interior'` (never labels a boundary endpoint as global R_opt!).
+   */
   optimalResistanceOhm: number | null;
+  /** Explicit resolution status of the peak-power load optimum (#62). */
+  peakStatus: PolarizationPeakStatus;
+  /** Finite external-load search interval [minOhm, maxOhm] explored for peak detection. */
+  peakSearchBoundsOhm: readonly [number, number];
+  /** Total ohmic internal resistance R_Ω at this state/config [Ω] (distinct from R_opt). */
+  ohmicResistanceOhm: number;
+  /** Apparent operating-point resistance `(E_rev - V)/I` [Ω] at active load (`null` at OCV / I=0). */
+  apparentInternalResistanceOhm: number | null;
+  /** Differential polarization resistance `-dV/dI` [Ω] at active load (`null` at OCV / capped / invalid). */
+  differentialPolarizationResistanceOhm: number | null;
   /** Fixed-load anode-normalized power density P_op / A_a [mW/m²] */
   fixedLoadPowerDensityMWpm2: number;
   /** Peak anode-normalized power density P_max / A_a [mW/m²] */

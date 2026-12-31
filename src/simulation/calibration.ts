@@ -665,7 +665,7 @@ export function buildGroupEvaluationConfig(
   // `electrode_spacing_exceeds_chamber_depth` warnings never fire on external datasets (#9 P2).
   if (cfg.geometry && Number.isFinite(cfg.anodeVolumeM3) && cfg.anodeVolumeM3 > 0) {
     const volM3 = Math.max(1e-9, cfg.anodeVolumeM3);
-    const refAreaM2 = Math.max(1e-6, cfg.anodeAreaM2);
+    const refAreaM2 = Math.max(1e-6, cfg.anodeAreaM2, cfg.cathodeAreaM2);
     const spacingM = Number.isFinite(cfg.electrodeSpacingM) && cfg.electrodeSpacingM > 0
       ? cfg.electrodeSpacingM
       : 0.02;

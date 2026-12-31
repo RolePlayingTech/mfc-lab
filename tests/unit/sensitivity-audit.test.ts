@@ -376,9 +376,19 @@ describe('Issue #1 — D10: Polarization P_max accuracy and depleted-COD tornado
   it('captures true peak power density within < 0.5% across areas and both reactors', () => {
     for (const base of [AIR_CATHODE_MFC_PRESET, DUAL_CHAMBER_HCELL_PRESET]) {
       for (const areaCm2 of [4, 25, 120]) {
+        const areaM2 = areaCm2 * 1e-4;
+        const sideM = Math.max(base.geometry.widthM, Math.sqrt(areaM2 * 1.1));
         const cfg = withPatch(base, {
-          anodeAreaM2: areaCm2 * 1e-4,
-          cathodeAreaM2: areaCm2 * 1e-4,
+          anodeAreaM2: areaM2,
+          cathodeAreaM2: areaM2,
+          geometry: {
+            shape: 'rectangular',
+            widthM: sideM,
+            heightM: sideM,
+            depthM: Math.max(base.geometry.depthM, base.electrodeSpacingM),
+          },
+          anodeVolumeM3:
+            sideM * sideM * Math.max(base.geometry.depthM, base.electrodeSpacingM),
         });
         const st = createInitialState(cfg);
         const curve = computePolarizationCurve(st, cfg);

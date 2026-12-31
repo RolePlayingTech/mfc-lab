@@ -34,10 +34,13 @@ import {
   L2_POROUS_AEROBIC_O2_SCAVENGING_MAX_MOL_PER_M2_S,
   PHYSICAL_CONSTANTS,
 } from './constants.ts';
+import {
+  resolveAnodeCompressionPhysics,
+  resolveReactorGeometry,
+} from './geometryResolver.ts';
 import type {
   AnodeActiveFaces,
   AnodeCollectorGeometry,
-  AnodeThicknessState,
   CircuitCounterfactualRelief,
   L2PorousPropertyProvenance,
   L2SpatialProfile,
@@ -98,16 +101,21 @@ export interface ResolvedAnodePorousProperties {
 }
 
 export interface PorousElectrodeGeometry {
+  /** Effective in-cell anode thickness L_eff [m] (conserves solid mass under compression). */
   readonly anodeThicknessM: number;
-  /** External geometric electrode volume V_e = A_a · L_a [m³] */
+  /** Nominal pre-compression anode thickness L_0 [m]. */
+  readonly nominalAnodeThicknessM: number;
+  /** External geometric electrode volume V_e = A_a · L_eff [m³] */
   readonly anodeBulkVolumeM3: number;
-  /** Solid anode material displacement volume A_a · L_a · (1 - ε_a) [m³] */
+  /** Solid anode material displacement volume A_a · L_eff · (1 - ε_eff) [m³] (conserved under compression) */
   readonly anodeMaterialVolumeM3: number;
-  /** Liquid anolyte working volume max(minVol, V_chamber - V_material) [m³] */
+  /** Liquid anolyte working volume V_chamber - V_material [m³] (no fabricated 5% floor) */
   readonly anodeLiquidWorkingVolumeM3: number;
-  /** Active-surface-to-cathode liquid gap d_ac [m] respecting config.gapConvention */
+  /** Active-surface-to-cathode liquid gap d_ac [m] respecting config.gapConvention (no silent 3 mm floor) */
   readonly effectiveSurfaceGapM: number;
   readonly openPorosity: number;
+  readonly liquidVolumeFeasible: boolean;
+  readonly gapFeasible: boolean;
 }
 
 /**
@@ -195,28 +203,39 @@ export function resolveAnodePorousProperties(
       ? (overrides.anodeSubstrateDiffusivityStatus ?? 'illustrative')
       : subDiffInfo.status;
 
+  // Exact solid-mass-conserving uniaxial compression coupling routed through canonical geometryResolver (#63):
+  // - Legacy `dry_nominal` and `wet_uncompressed` yield identical uncompressed parameters.
+  // - Fixed/incompressible electrodes (`graphite-plate`, `carbon-cloth`, `carbon-paper`, `stainless-mesh`,
+  //   `brush`, `granular`, rigid metal foams) remain strictly invariant.
+  // - Compressible fibrous/foam samples compress from L_0 to L_eff = λ_eff * L_0 while conserving
+  //   solid volume A_a * L_eff * (1 - ε_eff) === A_a * L_0 * (1 - ε_0) and fiber area a_s * L_eff === a_s,0 * L_0.
+  const compression = resolveAnodeCompressionPhysics({
+    resolvedAnode: resolvedMat,
+    resolvedThickness,
+    basePorosityOverride: overrides.anodePorosity,
+  });
+
   let porosity = overrides.anodePorosity ?? baselinePorosity;
   let tortuosity = overrides.anodeTortuosity ?? baselineTortuosity;
-  const volumetricAreaM2PerM3 =
+  let volumetricAreaM2PerM3 =
     overrides.anodeVolumetricAreaM2PerM3 ?? baselineVolumetricAreaM2PerM3;
   let effectiveConductivitySPerM =
     overrides.anodeEffectiveConductivitySPerM ?? baselineEffectiveConductivitySPerM;
   const substrateDiffusivityM2PerS =
     overrides.anodeSubstrateDiffusivityM2PerS ?? baselineSubstrateDiffusivityM2PerS;
 
-  // Compression state coupling (explicitly illustrative unless overridden directly).
-  // Only porous compressible media (porosity > 2%) respond to clamping compression;
-  // impermeable dense planar solids (e.g. graphite-plate, porosity === 0) are invariant.
-  const thicknessState: AnodeThicknessState = resolvedThickness.effectiveThicknessState;
-  if (thicknessState === 'compressed_in_cell' && porosity > 0.02) {
-    if (overrides.anodePorosity === undefined && porosity > 0.1) {
-      porosity = Math.max(0.15, 1 - (1 - porosity) * 1.35);
+  if (compression.compressedActive) {
+    if (overrides.anodePorosity === undefined) {
+      porosity = compression.effectiveOpenPorosity;
+    }
+    if (overrides.anodeVolumetricAreaM2PerM3 === undefined) {
+      volumetricAreaM2PerM3 *= compression.volumetricAreaMultiplier;
     }
     if (overrides.anodeTortuosity === undefined) {
-      tortuosity *= 1.18;
+      tortuosity *= compression.tortuosityMultiplier;
     }
     if (overrides.anodeEffectiveConductivitySPerM === undefined) {
-      effectiveConductivitySPerM *= 1.35;
+      effectiveConductivitySPerM *= compression.conductivityMultiplier;
     }
   }
 
@@ -243,8 +262,8 @@ export function resolveAnodePorousProperties(
 
 /**
  * Computes explicit solid material displacement volume, liquid working volume,
- * and active-surface-to-cathode gap under `config.gapConvention`, routing anode thickness
- * strictly through canonical `resolveAnodeThickness(config)`.
+ * and active-surface-to-cathode gap under `config.gapConvention`, routing ALL
+ * geometry and compression strictly through canonical `resolveReactorGeometry(config)`.
  */
 export function computePorousElectrodeGeometry(
   config: SimulationConfig,
@@ -252,39 +271,32 @@ export function computePorousElectrodeGeometry(
   preResolvedProps?: ResolvedAnodePorousProperties,
   preResolvedThickness?: ResolvedAnodeThickness
 ): PorousElectrodeGeometry {
-  const anodeAreaM2 = Number.isFinite(config.anodeAreaM2)
-    ? config.anodeAreaM2
-    : (config.electrodeAreaM2 ?? 0.0025);
-  const resolvedThickness = preResolvedThickness ?? resolveAnodeThickness(config);
-  const anodeThicknessM = Math.max(ANODE_THICKNESS_MIN_M, resolvedThickness.effectiveThicknessM);
-  const props =
-    preResolvedProps ?? resolveAnodePorousProperties(config, overrides, undefined, resolvedThickness);
-  const openPorosity = props.porosity;
+  const geom = resolveReactorGeometry(config, {
+    anodePorosityOverride:
+      overrides.anodePorosity !== undefined
+        ? overrides.anodePorosity
+        : preResolvedProps !== undefined && config.anodeThicknessState !== 'compressed_in_cell'
+          ? preResolvedProps.porosity
+          : undefined,
+    preResolvedThickness,
+  });
 
-  const anodeBulkVolumeM3 = anodeAreaM2 * anodeThicknessM;
+  const openPorosity = preResolvedProps ? preResolvedProps.porosity : geom.effectiveOpenPorosity;
+  const anodeThicknessM = geom.effectiveAnodeThicknessM;
+  const anodeBulkVolumeM3 = Math.max(0, geom.anodeAreaM2) * anodeThicknessM;
   const anodeMaterialVolumeM3 = anodeBulkVolumeM3 * (1 - openPorosity);
-  const chamberVolM3 = Math.max(1e-9, config.anodeVolumeM3);
-  const minLiquidVolM3 = Math.max(1e-7, 0.05 * chamberVolM3);
-  const anodeLiquidWorkingVolumeM3 = Math.max(
-    minLiquidVolM3,
-    chamberVolM3 - anodeMaterialVolumeM3
-  );
-
-  const gapConvention = config.gapConvention ?? 'hold_surface_gap_constant';
-  const axialChamberLengthM =
-    config.geometry.shape === 'cylindrical' ? config.geometry.heightM : config.geometry.depthM;
-  const effectiveSurfaceGapM =
-    gapConvention === 'fixed_chamber_depth'
-      ? Math.max(0.003, axialChamberLengthM - anodeThicknessM)
-      : Math.max(0.001, config.electrodeSpacingM);
+  const anodeLiquidWorkingVolumeM3 = Math.max(0, geom.chamberVolumeM3 - anodeMaterialVolumeM3);
 
   return {
     anodeThicknessM,
+    nominalAnodeThicknessM: geom.nominalAnodeThicknessM,
     anodeBulkVolumeM3,
     anodeMaterialVolumeM3,
     anodeLiquidWorkingVolumeM3,
-    effectiveSurfaceGapM,
+    effectiveSurfaceGapM: geom.effectiveSurfaceGapM,
     openPorosity,
+    liquidVolumeFeasible: geom.liquidVolumeFeasible,
+    gapFeasible: geom.gapFeasible,
   };
 }
 
@@ -545,6 +557,8 @@ export interface L2SolveInput {
   readonly workspace?: L2Workspace;
   /** When false, skips allocating the 6 spatial profile arrays (default true; zero accuracy impact) */
   readonly includeProfile?: boolean;
+  /** When true, computes local differential polarization resistance -dV/dI [Ω] (defaults to includeProfile) */
+  readonly includeDifferentialResistance?: boolean;
 }
 
 export interface L2SolveResult {
@@ -562,6 +576,7 @@ export interface L2SolveResult {
   readonly cathodeConcentrationLossV: number;
   readonly externalOhmicLossV: number;
   readonly voltageBalanceResidualV: number;
+  readonly differentialPolarizationResistanceOhm: number | null;
   readonly electronSupplyBoundA: number;
   readonly porousElectrogenicCodKgPerS: number;
   readonly porousAerobicCodKgPerS: number;
@@ -1509,6 +1524,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       cathodeConcentrationLossV: 0,
       externalOhmicLossV: 0,
       voltageBalanceResidualV: 0,
+      differentialPolarizationResistanceOhm: null,
       electronSupplyBoundA: computeO2InhSupplyBoundA(),
       porousElectrogenicCodKgPerS: 0,
       porousAerobicCodKgPerS: inner.codAerInt,
@@ -1545,6 +1561,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       cathodeConcentrationLossV: 0,
       externalOhmicLossV: 0,
       voltageBalanceResidualV: eRev,
+      differentialPolarizationResistanceOhm: null,
       electronSupplyBoundA: 0,
       porousElectrogenicCodKgPerS: 0,
       porousAerobicCodKgPerS: inner.codAerInt,
@@ -1628,15 +1645,16 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     let hasPrevSecant = false;
     let secantStreak = 0;
 
-    for (let it = 0; it < 64; it++) {
-      if (best.inner.converged && (Math.abs(best.g) <= gTol || hi - lo <= 1e-13)) break;
+    for (let it = 0; it < 80; it++) {
+      const bracketEps = 1e-15 * Math.max(1, Math.abs(xPrev));
+      if (best.inner.converged && (Math.abs(best.g) <= gTol || hi - lo <= bracketEps)) break;
 
       let candidate: number;
       const dg = gPrev - gOld;
       if (!hasPrevSecant && isWarmGuess && best.inner.converged) {
         // Since g'(φ_l) >= 1 always, |φ_l* - φ_l| <= |gPrev| (exact equality in supply-limited regime).
         // Probing by -gPrev (clamped to <= 15 mV) lands directly on the supply-limited root or tightly brackets it!
-        const probeMag = Math.max(1e-8, Math.min(0.015, Math.abs(gPrev), 0.25 * (hi - lo)));
+        const probeMag = Math.max(1e-10, Math.min(0.015, Math.abs(gPrev), 0.25 * (hi - lo)));
         const probeStep = probeMag * (gPrev > 0 ? -1 : 1);
         const probe = xPrev + probeStep;
         candidate = probe > lo && probe < hi ? probe : 0.5 * (lo + hi);
@@ -1644,12 +1662,12 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
         hasPrevSecant &&
         best.inner.converged &&
         secantStreak < 4 &&
-        Math.abs(dg) > 1e-14 &&
+        Math.abs(dg) > 1e-15 &&
         (secantStreak === 0 || Math.abs(gPrev) < 0.65 * Math.abs(gOld))
       ) {
         const sec = xPrev - (gPrev * (xPrev - xOld)) / dg;
         // Accept any strictly interior secant step (don't reject a warm root just because the far bracket is still wide!)
-        const eps = 1e-13 * Math.max(1, Math.abs(hi - lo));
+        const eps = 1e-15 * Math.max(1, Math.abs(hi - lo));
         if (sec > lo + eps && sec < hi - eps) {
           candidate = sec;
           secantStreak += 1;
@@ -1677,7 +1695,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
         best = trial;
         hasPrevSecant = false;
         secantStreak = 0;
-        if (hi - lo <= 1e-13) break;
+        if (hi - lo <= bracketEps) break;
       }
     }
     return best;
@@ -2013,6 +2031,59 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
       })
     : null;
 
+  // Local differential polarization resistance -dV/dI [Ω] at converged interior L2 operating points (#62).
+  // Uses a tiny warm-started perturbation with self-consistent O₂-face coupling on the converged
+  // workspace AFTER `profile` has been copied, then restores workspace state identically.
+  const computeDiffResistance = input.includeDifferentialResistance ?? includeProfile;
+  let differentialPolarizationResistanceOhm: number | null = null;
+  if (
+    computeDiffResistance &&
+    solverStatus === 'ok' &&
+    solvedI > 1e-12 &&
+    Number.isFinite(input.externalResistanceOhm) &&
+    input.externalResistanceOhm > 0
+  ) {
+    const savedPhi = best.philL;
+    const savedI = solvedI;
+    const savedEtaC = ws.lastRawEtaCathodeV;
+    const savedU = new Float64Array(ws.u);
+    const dPhi = Math.max(1e-6, Math.min(2e-4, 0.005 * Math.max(0.01, anodeTotalOverpotentialV)));
+    const pertPhi = savedPhi - dPhi;
+    const o2AtOp = computeCO2Face(solvedI);
+    const innerPert = solveInnerSafe(pertPhi, o2AtOp.cO2Face, o2AtOp.kmO2, 16, 1e-11);
+    if (innerPert.converged) {
+      let iPert = Math.min(iTransportMaxA, Math.max(0, innerPert.iAnodeInt));
+      // One O₂-face self-consistency pass so strict-anaerobe d(f_O2,inh)/dI is included in -dV/dI
+      const o2Pert = computeCO2Face(iPert);
+      if (Math.abs(o2Pert.cO2Face - o2AtOp.cO2Face) > 1e-12 * Math.max(1e-6, o2AtOp.cO2Face)) {
+        const refinedInner = solveInnerSafe(pertPhi, o2Pert.cO2Face, o2Pert.kmO2, 12, 1e-11);
+        if (refinedInner.converged) {
+          iPert = Math.min(iTransportMaxA, Math.max(0, refinedInner.iAnodeInt));
+        }
+      }
+      const dI = iPert - solvedI;
+      if (dI > 1e-14 * Math.max(1, solvedI)) {
+        const { etaC: etaCPert, etaConcC: etaConcPert } = evalCathodeOverpotentials(iPert);
+        const anodeOpPertSheV = -pertPhi;
+        const vPert =
+          input.cathodeEquilibriumPotentialSheV -
+          etaCPert -
+          etaConcPert -
+          iPert * input.externalOhmicResistanceOhm -
+          anodeOpPertSheV;
+        const rDiff = -(vPert - terminalVoltageV) / dI;
+        if (Number.isFinite(rDiff) && rDiff > 0) {
+          differentialPolarizationResistanceOhm = rDiff;
+        }
+      }
+    }
+    // Restore exact converged workspace state so subsequent warm-starts see zero perturbation
+    ws.u.set(savedU);
+    ws.lastPhilL = savedPhi;
+    ws.lastCurrentA = savedI;
+    ws.lastRawEtaCathodeV = savedEtaC;
+  }
+
   return {
     currentA: solvedI,
     terminalVoltageV,
@@ -2028,6 +2099,7 @@ export function solveL2PorousAnodeOperatingPoint(input: L2SolveInput): L2SolveRe
     cathodeConcentrationLossV: etaConcC,
     externalOhmicLossV,
     voltageBalanceResidualV,
+    differentialPolarizationResistanceOhm,
     electronSupplyBoundA,
     porousElectrogenicCodKgPerS: solvedI > 0 ? invFAnEet * (solvedI / COULOMBS_PER_KG_COD) : 0,
     porousAerobicCodKgPerS: finalInner.codAerInt,
