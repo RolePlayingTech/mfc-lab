@@ -15,6 +15,7 @@ export interface SceneCopyStrings {
   readonly qualityMenuBtnLabel: string;
   readonly qualityMenuAria: string;
   readonly qualityMenuHeading: string;
+  readonly qualityMenuCloseAria: string;
   readonly qualityMenuPhysicsNote: string;
   readonly qualityAutoActivePrefix: string;
   readonly qualityAuto: string;
@@ -198,6 +199,7 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     qualityMenuBtnLabel: 'Quality',
     qualityMenuAria: '3D view and graphics quality settings',
     qualityMenuHeading: '3D graphics quality',
+    qualityMenuCloseAria: 'Close 3D quality settings',
     qualityMenuPhysicsNote:
       'Visual detail and smoothness only — never alters scientific calculations.',
     qualityAutoActivePrefix: 'Active',
@@ -302,6 +304,7 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     qualityMenuBtnLabel: 'Jakość',
     qualityMenuAria: 'Ustawienia widoku i jakości grafiki 3D',
     qualityMenuHeading: 'Jakość grafiki 3D',
+    qualityMenuCloseAria: 'Zamknij ustawienia jakości 3D',
     qualityMenuPhysicsNote:
       'Wpływa wyłącznie na grafikę i płynność — nie zmienia obliczeń naukowych.',
     qualityAutoActivePrefix: 'Aktywnie',

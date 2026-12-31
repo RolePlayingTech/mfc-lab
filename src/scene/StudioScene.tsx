@@ -242,9 +242,16 @@ export function StudioTopBarHud({
   );
   const menuWrapRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
+  const l2NoticeRef = useRef<HTMLParagraphElement>(null);
 
   // Auto-clear on-demand L2 unavailable notice when user switches to L2
   const effectiveShowL2Notice = fidelity !== 'L2' && showL2UnavailableNotice;
+
+  useEffect(() => {
+    if (effectiveShowL2Notice) {
+      l2NoticeRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [effectiveShowL2Notice]);
 
   // Attach outside-click & Escape listeners ONLY while popover is open (0 idle listeners!)
   useEffect(() => {
@@ -380,7 +387,21 @@ export function StudioTopBarHud({
               aria-label={copy.qualityMenuAria}
               data-testid="graphics-quality-menu"
             >
-              <div className="studio-settings-heading">{copy.qualityMenuHeading}</div>
+              <div className="studio-settings-header-row">
+                <div className="studio-settings-heading">{copy.qualityMenuHeading}</div>
+                <button
+                  type="button"
+                  className="studio-settings-close-btn"
+                  data-testid="graphics-quality-menu-close"
+                  aria-label={copy.qualityMenuCloseAria}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    triggerBtnRef.current?.focus();
+                  }}
+                >
+                  ×
+                </button>
+              </div>
               <p className="studio-settings-note">{copy.qualityMenuPhysicsNote}</p>
 
               <div className="studio-settings-options" role="group" aria-label={copy.qualityGroupAria}>
@@ -439,6 +460,7 @@ export function StudioTopBarHud({
                   </button>
                   {effectiveShowL2Notice && (
                     <p
+                      ref={l2NoticeRef}
                       className="studio-settings-l2-notice"
                       role="status"
                       data-testid="l2-field-unavailable-notice"
