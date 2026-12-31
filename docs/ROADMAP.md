@@ -12,7 +12,7 @@ Static review baseline [3b7d33a](https://github.com/RolePlayingTech/mfc-lab/comm
 | 4 · #62 | Audit the meaning of effectiveInternalResistanceOhm (engine.ts:2241 and other branches assign rOhmic). Check all consumers before changing semantics. Distinguish reported ohmic losses from operating-point estimates. Test missing values, zero current, unit labels, legacy exports and consistency across views. Keep estimates explicitly illustrative pending #43. |
 | 5 · #64 + #33 | Capture before/after PL and EN desktop and compact mobile journeys. Verify keyboard/touch, user names, two visual modes, fallback and both export formats from one menu. Check files against the frozen run. Review performance and preserve advanced access. |
 
-**Scope control.** Start with 1–2. Continue in order when their acceptance checks pass. Keep incomplete issues open. ResearchPanel (3,361 lines) and QuickCustomMaterialPanel (2,460 lines) already mix many responsibilities. Extract only touched, tested persistence and validation boundaries. Avoid a simultaneous rewrite.
+**Scope control.** The active swarm owns rows 1–5 plus #59 and the related QA in #25/#29/#28. Start with 1–2, prepare independent work concurrently and integrate dependent behavior in order. Keep incomplete issues open. ResearchPanel (3,361 lines) and QuickCustomMaterialPanel (2,460 lines) already mix many responsibilities. Extract only touched, tested persistence and validation boundaries. Avoid a simultaneous rewrite.
 
 **Independent work and outstanding evidence**
 
@@ -22,6 +22,38 @@ Static review baseline [3b7d33a](https://github.com/RolePlayingTech/mfc-lab/comm
 - #43 requires independent measurements. Track #26 and #44 against that evidence. #27 has partial implementation per its thread. Inventory remaining claims separately. Defer #34 and #14 until the core workflow is stable.
 
 **Verification.** Run npm run verify for feedback, then node scripts/run-gates.mjs on the clean integrated SHA per AGENTS.md. Add --perf for rendering/performance changes and --xbrowser for #28. Attach summary.json, named project results, screenshots and untested items. No production status follows from documentation edits.
+
+### Swarm execution and acceptance
+
+This iteration supersedes the older "next iteration" headings below. No new product ideas. The existing tickets define acceptance. Recheck comments and current code before assuming work is missing. Do not start #14, #34, #26, #27, #43 or #44. Record dependencies without claiming experimental validation. #48 and #49 are context only. No host changes or deployment in this run.
+
+**Dispatch by ownership, not by ticket count**
+
+| Owner | Parallel start | Integration checkpoint |
+| --- | --- | --- |
+| Lead | Record base SHA, changed files, active branches, issue matrix, available devices and ports. Assign paths and reviewers. | Own shared contracts, integration worktree, lockfile, release evidence and issue state. Recheck remote before fast-forward. |
+| Persistence | #65 and remaining storage requirements of #45. Test adapters and recovery independently. | Supply typed outcomes and fixtures. UI owner wires callbacks. Exercise denied storage, quota, concurrent errors, reload, export and retry. |
+| Geometry and model review | #63/#60 and #62. Reproduce current discrepancies, audit units, legacy compatibility and displayed meanings. | One writer for shared engine/types. Review each change independently against ticket criteria. No unsupported accuracy claims. |
+| Catalogue | Inventory #61/#45 against implemented profiles. Check identity, compatibility and comparison fixtures. | Coordinate schemas before edits. Demonstrate a legacy saved run and new profiles survive round trips without mutation. |
+| Workspace | #64/#33 plus UI portions of #60–63 and #65. Own ResearchPanel, QuickCustomMaterialPanel, App and shared translations/styles. | Use stable interfaces. Verify PL/EN and keyboard, long names, invalid inputs, advanced access, focus and screen sizes. |
+| Scene | #64. Own scene subtree and export internals. Capture baseline first. | Check static/flow, reduced motion, tab hide/restore, 2D fallback, repeated toggles, both export formats and consistent frozen state. |
+| QA and performance | #25/#29/#28. Own harness scripts, Playwright config and shared E2E files. Reproduce audit findings below first. | Run named tests on integrated candidate. Independent reviewer checks evidence including failures and absent devices. |
+| Web | #59. Own initial HTML and share assets. Agree with workspace owner on startup behavior. | Inspect raw HTML with JS off, share metadata, resource status, language and CSP. Check first paint and removal of fallback after startup. |
+
+Combine roles to fit host resources. Reviewers may cross-review unrelated work. If paths overlap, serialize writes or transfer ownership explicitly. Use isolated worktrees, unique ports and separate outputs. Queue heavy benchmarks/builds. Do not benchmark while other agents saturate the host. A blocked hardware check need not idle unrelated authors.
+
+**Additional audit at 04f88f0 — regression work under existing QA issues**
+
+1. scripts/perf-baseline.mjs, evaluateRendererProfileVerdict (around lines 937–995). In isolated Node replay, one valid scene, passing memory flag, no coldLoad2D and only a 60-day seek returned PASS with worker_seek_30d_p95_60s listed. Changing the seek to 30 days at p95 70000 ms correctly failed. The normal collector requests both durations. This is a partial-input verdict defect, not evidence that a specific historical run lacked data. Test missing cold load, missing required topology/duration, incomplete scenes, invalid sample counts and failed memory with empty failure details. Derive required keys from the collector. Reject incomplete evidence, list only evaluated budgets and retain positive controls for complete hardware and software fixtures. Cover the final report exit status too.
+2. tests/e2e/custom-materials.spec.ts around line 297. Its existing mobile viewport title missed all three default grep expressions in playwright.config.ts in isolated replay. It also forces 390×844 and disables WebGL. Keep explicit fallback coverage. Add a responsive path using each project's native viewport and touch settings. Run npx playwright test --project=mobile-compact --list without a filename, repeat for mobile-portrait and both tablet projects. Check the actual JSON for passing, non-skipped journeys. Spec arguments can bypass the default filter.
+3. StudioScene.tsx:405–443 throttles software draws with a 180 ms timer. Distinguish browser RAF cadence from actual submitted frames. Measure idle invalidations after settling, activity during flow, hide/restore and cleanup on unmount. Confirm behavior before changing scheduling. In useSimulationWorker.ts check bursts, stale responses, reset during work, worker lifetime and responsiveness during pending work. These are inspection targets, not confirmed defects.
+
+**Performance evidence**
+
+- Capture the untouched base before editing. Repeat on the same host/browser/renderer, viewport, fixture and power mode after integration. If instrumentation changes, compare raw measurements using equivalent instrumentation and rerun the baseline where necessary. Record sample counts, median, p95 and variability. Repeat suspicious differences under idle conditions.
+- Measure cold 2D load and lazy 3D bytes, time to usable controls, input-to-next-paint and long tasks during rapid edits, panel changes, switching 2D/3D and interaction during worker requests. Separate UI feedback from worker completion. Verify final displayed state matches the latest input. Record heap/contexts, listeners and worker counts across repeated open/reset/close cycles.
+- Preserve existing limits in scripts/perf-baseline.mjs (verified desktop GPU frame p95 ≤20 ms and 30-day seek p95 ≤60000 ms). Neither establishes interactive responsiveness. Investigate repeatable slowdown even within budget. Target p95 ≤200 ms for visible input feedback as an iteration diagnostic, disclose sample size and device. Avoid regressions hidden by reduced coverage, changes in fidelity or software rendering. No arbitrary timer sleeps to make tests pass.
+- Run node scripts/run-gates.mjs --perf --xbrowser for the full integrated scope. Use npm run perf:baseline:sw for diagnosis only. Record missing GPU, browsers and physical phones separately. Preserve §6–7 publication rules. Report base/candidate/remote SHAs, issue status, reviewer, exact commands, before/after table, evidence paths, blockers and next action per incomplete issue.
 
 ## Historical delivery baseline (2026-12-14)
 The [GitHub Issues backlog](https://github.com/RolePlayingTech/mfc-lab/issues) is the actionable plan. [AGENTS.md](../AGENTS.md) is mandatory for every iteration. The older milestone sequence below is historical design context, not a current completion checklist. Built-in demonstration presets remain **illustrative** until calibrated and validated on held-out experimental data; Air-Cathode MFC is prioritized while preserving full Dual-Chamber H-Cell regression coverage.
