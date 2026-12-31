@@ -308,6 +308,7 @@ export interface TranslationDictionary {
       restoreValidGeometry: string;
       exactValueAriaPrefix: string;
       maxFaceAreaHint: string;
+      fixedDepthDerivedSpacingNote: string;
       fitIssueMessages: Record<GeometryFitIssueCode, string>;
     };
     externalLoadControls: {

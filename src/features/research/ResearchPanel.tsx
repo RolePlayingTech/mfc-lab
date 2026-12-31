@@ -1470,6 +1470,10 @@ export function ResearchPanel({
                   onUpdateAnodeLibrary={handleUpdateCustomLibrary}
                   onUpdateCathodeLibrary={handleUpdateCustomCathodeLibrary}
                   onUpdateMembraneLibrary={handleUpdateCustomMembraneLibrary}
+                  persistenceState={customPersistence}
+                  onRetryPersist={handleRetryCustomLibrary}
+                  onExportRecovery={handleExportCustomRecovery}
+                  suppressEmbeddedPersistenceBanner
                   onActivateCustomAnode={handleActivateCustomAnode}
                   onActivateCustomCathode={handleActivateCustomCathode}
                   onActivateCustomMembrane={handleActivateCustomMembrane}
@@ -1613,6 +1617,10 @@ export function ResearchPanel({
                   <LazyCustomMaterialsPanel
                     library={customAnodeLibrary}
                     onUpdateLibrary={handleUpdateCustomLibrary}
+                    persistenceState={customPersistence}
+                    onRetryPersist={handleRetryCustomLibrary}
+                    onExportRecovery={handleExportCustomRecovery}
+                    suppressEmbeddedPersistenceBanner
                     config={config}
                     onActivateCustomAnode={handleActivateCustomAnode}
                     onSwitchToAirCathode={

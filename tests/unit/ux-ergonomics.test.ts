@@ -1844,10 +1844,421 @@ describe('Wave 2 — Integrated Contracts (#65, #63/#60, #61, #62, #64 Part C)',
         (restoreBtn.props.onClick as () => void)();
       });
       expect(findByTestId(container.children, 'geometry-fit-errors')).toBeNull();
+
+      // 3. Keyboard typing regression: clearing -> "1" -> "12" -> "120" into cathode-area-input (min=2)
+      //    and clearing -> "2." -> "2.5" into electrode-spacing-input must NOT drop intermediate digits!
+      const spInput = findByTestId(container.children, 'electrode-spacing-input')!;
+      await act(() => {
+        (spInput.props.onFocus as () => void)();
+      });
+      await act(() => {
+        (spInput.props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '' },
+        });
+      });
+      expect(findByTestId(container.children, 'electrode-spacing-input')!.props.value).toBe('');
+      await act(() => {
+        (
+          findByTestId(container.children, 'electrode-spacing-input')!.props.onChange as (e: {
+            target: { value: string };
+          }) => void
+        )({ target: { value: '2.' } });
+      });
+      expect(findByTestId(container.children, 'electrode-spacing-input')!.props.value).toBe('2.');
+      onUpdateConfig.mockClear();
+      await act(() => {
+        (
+          findByTestId(container.children, 'electrode-spacing-input')!.props.onChange as (e: {
+            target: { value: string };
+          }) => void
+        )({ target: { value: '2.5' } });
+      });
+      expect(onUpdateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ electrodeSpacingM: 0.0025 })
+      );
+      await act(() => {
+        (findByTestId(container.children, 'electrode-spacing-input')!.props.onBlur as () => void)();
+      });
+
+      // Resize chamber to 35×14×2 cm + 490 cm² — mergeGeometryDraft MUST recompute anodeVolumeM3 so zero spurious mismatch warning fires!
+      onUpdateConfig.mockClear();
+      const wInput = findByTestId(container.children, 'chamber-width-input')!;
+      const hInput = findByTestId(container.children, 'chamber-height-input')!;
+      const dInput = findByTestId(container.children, 'chamber-depth-input')!;
+      await act(() => {
+        (wInput.props.onFocus as () => void)();
+      });
+      await act(() => {
+        (
+          findByTestId(container.children, 'chamber-width-input')!.props.onChange as (e: {
+            target: { value: string };
+          }) => void
+        )({ target: { value: '35' } });
+      });
+      // mergeGeometryDraft recomputes anodeVolumeM3 from merged geometry -> valid & zero spurious mismatch
+      expect(onUpdateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          geometry: expect.objectContaining({ widthM: 0.35 }),
+        })
+      );
+      const collectFitCodes = (node: GNode | string): string[] => {
+        if (typeof node === 'string') return [];
+        const code = typeof node.props['data-fit-code'] === 'string' ? [node.props['data-fit-code']] : [];
+        return [...code, ...node.children.flatMap(collectFitCodes)];
+      };
+      const afterResizeWarn = findByTestId(container.children, 'geometry-fit-warnings');
+      if (afterResizeWarn) {
+        expect(collectFitCodes(afterResizeWarn)).not.toContain('chamber_volume_geometry_mismatch');
+      }
+      await act(() => {
+        (findByTestId(container.children, 'chamber-width-input')!.props.onBlur as () => void)();
+      });
+      // Re-render with updated 35×14×2 cm config and verify typing "" -> "1" -> "120" into cathode-area-input
+      const largeCfg: SimulationConfig = {
+        ...cfg,
+        geometry: { shape: 'rectangular', widthM: 0.35, heightM: 0.14, depthM: 0.02 },
+        anodeVolumeM3: 0.35 * 0.14 * 0.02,
+      };
+      const largeSim = makeMockController(largeCfg);
+      await act(() => {
+        reconciler.updateContainer(
+          createElement(GeometrySection, {
+            config: largeCfg,
+            snapshot: largeSim.reference.snapshot,
+            isOpen: true,
+            onToggleOpen: vi.fn(),
+            isL0: false,
+            isL2: false,
+            isHCell: false,
+            isLiveUpdating: false,
+            anodeAreaM2: largeCfg.anodeAreaM2,
+            cathodeAreaM2: largeCfg.cathodeAreaM2,
+            anodeThicknessDomain: anode.thicknessDomain,
+            porousProps: porous,
+            resolvedOverrides: overrides,
+            anodeOverrideCount: 0,
+            onUpdateConfig,
+            onSetOverride: vi.fn(),
+            onResetOverride: vi.fn(),
+            onHighlightDimension: (d) => highlighted.push(d),
+            t: getDictionary('pl'),
+            locale: 'pl',
+          }),
+          root,
+          null,
+          null
+        );
+      });
+      expect(hInput).not.toBeNull();
+      expect(dInput).not.toBeNull();
+      // Confirm zero chamber_volume_geometry_mismatch on live resize to 35×14×2 cm + 490 cm²
+      const cArea = findByTestId(container.children, 'cathode-area-input')!;
+      await act(() => {
+        (cArea.props.onFocus as () => void)();
+      });
+      await act(() => {
+        (cArea.props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '' },
+        });
+      });
+      expect(findByTestId(container.children, 'cathode-area-input')!.props.value).toBe('');
+      await act(() => {
+        (
+          findByTestId(container.children, 'cathode-area-input')!.props.onChange as (e: {
+            target: { value: string };
+          }) => void
+        )({ target: { value: '1' } });
+      });
+      expect(findByTestId(container.children, 'cathode-area-input')!.props.value).toBe('1');
+      onUpdateConfig.mockClear();
+      await act(() => {
+        (
+          findByTestId(container.children, 'cathode-area-input')!.props.onChange as (e: {
+            target: { value: string };
+          }) => void
+        )({ target: { value: '120' } });
+      });
+      expect(onUpdateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ cathodeAreaM2: 0.012 })
+      );
+      onUpdateConfig.mockClear();
+      await act(() => {
+        (
+          findByTestId(container.children, 'cathode-area-input')!.props.onChange as (e: {
+            target: { value: string };
+          }) => void
+        )({ target: { value: '490' } });
+      });
+      expect(onUpdateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ cathodeAreaM2: 0.049 })
+      );
+      // Verify no chamber_volume_geometry_mismatch alert when resizing chamber depth on 490 cm²
+      const warningsNode = findByTestId(container.children, 'geometry-fit-warnings');
+      if (warningsNode) {
+        expect(collectFitCodes(warningsNode)).not.toContain('chamber_volume_geometry_mismatch');
+      }
+
+      // 4. Fixed-chamber-depth mode disables spacing slider/input and shows derived-gap disclosure;
+      //    fixed_depth_electrode_overlap copy accurately cites internal chamber axial depth (EN & PL).
+      const fixedDepthCfg: SimulationConfig = {
+        ...cfg,
+        gapConvention: 'fixed_chamber_depth',
+      };
+      await act(() => {
+        reconciler.updateContainer(
+          createElement(GeometrySection, {
+            config: fixedDepthCfg,
+            snapshot: sim.reference.snapshot,
+            isOpen: true,
+            onToggleOpen: vi.fn(),
+            isL0: false,
+            isL2: false,
+            isHCell: false,
+            isLiveUpdating: false,
+            anodeAreaM2: areas.anodeAreaM2,
+            cathodeAreaM2: areas.cathodeAreaM2,
+            anodeThicknessDomain: anode.thicknessDomain,
+            porousProps: porous,
+            resolvedOverrides: overrides,
+            anodeOverrideCount: 0,
+            onUpdateConfig,
+            onSetOverride: vi.fn(),
+            onResetOverride: vi.fn(),
+            t: getDictionary('en'),
+            locale: 'en',
+          }),
+          root,
+          null,
+          null
+        );
+      });
+      expect(findByTestId(container.children, 'electrode-spacing-slider')!.props.disabled).toBe(
+        true
+      );
+      expect(findByTestId(container.children, 'electrode-spacing-input')!.props.disabled).toBe(
+        true
+      );
+      expect(findByTestId(container.children, 'fixed-depth-spacing-note')).not.toBeNull();
+      expect(
+        getDictionary('en').parameters.geometryGroups.fitIssueMessages.fixed_depth_electrode_overlap
+      ).toContain('chamber axial depth');
+      expect(
+        getDictionary('pl').parameters.geometryGroups.fitIssueMessages.fixed_depth_electrode_overlap
+      ).toContain('głębokość wewnętrzną komory');
     } finally {
       await act(() => {
         reconciler.updateContainer(null, root, null, null);
       });
+    }
+  });
+
+  it('#65 end-to-end interactive: ResearchPanel fail -> Retry succeeds clears BOTH CustomPersistenceBanner and QuickCustomMaterialPanel inline session-only notice with strictly 1 banner node', async () => {
+    interface RNode {
+      tag: string;
+      props: Record<string, unknown>;
+      children: Array<RNode | string>;
+      scrollIntoView: ReturnType<typeof vi.fn>;
+    }
+    const noop = () => {};
+    const hostConfig = {
+      supportsMutation: true,
+      supportsPersistence: false,
+      supportsHydration: false,
+      supportsMicrotasks: true,
+      scheduleMicrotask: queueMicrotask,
+      isPrimaryRenderer: false,
+      now: Date.now,
+      createInstance: (tag: string, props: Record<string, unknown>): RNode => ({
+        tag,
+        props: { ...props },
+        children: [],
+        scrollIntoView: vi.fn(),
+      }),
+      createTextInstance: (text: string) => text,
+      appendInitialChild: (p: RNode, c: RNode | string) => {
+        p.children.push(c);
+      },
+      appendChild: (p: RNode, c: RNode | string) => {
+        p.children.push(c);
+      },
+      appendChildToContainer: (c: { children: Array<RNode | string> }, ch: RNode | string) => {
+        c.children.push(ch);
+      },
+      insertBefore: (p: RNode, c: RNode | string, b: RNode | string) => {
+        const i = p.children.indexOf(b);
+        if (i >= 0) p.children.splice(i, 0, c);
+        else p.children.push(c);
+      },
+      insertInContainerBefore: (
+        p: { children: Array<RNode | string> },
+        c: RNode | string,
+        b: RNode | string
+      ) => {
+        const i = p.children.indexOf(b);
+        if (i >= 0) p.children.splice(i, 0, c);
+        else p.children.push(c);
+      },
+      removeChild: (p: RNode, c: RNode | string) => {
+        const i = p.children.indexOf(c);
+        if (i >= 0) p.children.splice(i, 1);
+      },
+      removeChildFromContainer: (p: { children: Array<RNode | string> }, c: RNode | string) => {
+        const i = p.children.indexOf(c);
+        if (i >= 0) p.children.splice(i, 1);
+      },
+      prepareUpdate: () => true,
+      commitUpdate: (
+        n: RNode,
+        _payload: unknown,
+        _t: string,
+        _prev: Record<string, unknown>,
+        next: Record<string, unknown>
+      ) => {
+        n.props = { ...next };
+      },
+      commitTextUpdate: noop,
+      clearContainer: (c: { children: Array<RNode | string> }) => {
+        c.children.length = 0;
+      },
+      finalizeInitialChildren: () => false,
+      getRootHostContext: () => ({}),
+      getChildHostContext: () => ({}),
+      prepareForCommit: () => null,
+      resetAfterCommit: noop,
+      shouldSetTextContent: () => false,
+      getPublicInstance: (i: RNode) => i,
+      preparePortalMount: noop,
+      scheduleTimeout: setTimeout,
+      cancelTimeout: clearTimeout,
+      noTimeout: -1,
+      getCurrentEventPriority: () => 16,
+      getInstanceFromNode: () => null,
+      beforeActiveInstanceBlur: noop,
+      afterActiveInstanceBlur: noop,
+      prepareScopeUpdate: noop,
+      getInstanceFromScope: () => null,
+      detachDeletedInstance: noop,
+      setCurrentUpdatePriority: noop,
+      getCurrentUpdatePriority: () => 16,
+      resolveUpdatePriority: () => 16,
+      maySuspendCommit: () => false,
+      preloadInstance: () => true,
+      startSuspendingCommit: noop,
+      suspendInstance: noop,
+      waitForCommitToBeReady: () => null,
+      NotPendingTransition: null,
+      resetFormInstance: noop,
+      requestPostPaintCallback: noop,
+      shouldAttemptEagerTransition: () => false,
+      trackSchedulerEvent: noop,
+      resolveEventType: () => null,
+      resolveEventTimeStamp: () => -1.1,
+    };
+
+    const reconciler = ReactReconciler(hostConfig as never);
+    const container: { children: Array<RNode | string> } = { children: [] };
+    const root = reconciler.createContainer(container, 0, null, false, null, '', noop, null);
+    const act = async (fn: () => void) => {
+      reconciler.flushSync(fn, undefined);
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    const findAllByTestId = (nodes: ReadonlyArray<RNode | string>, id: string): RNode[] => {
+      const out: RNode[] = [];
+      for (const n of nodes) {
+        if (typeof n === 'string') continue;
+        if (n.props['data-testid'] === id) out.push(n);
+        out.push(...findAllByTestId(n.children, id));
+      }
+      return out;
+    };
+
+    let shouldFailStorage = true;
+    const mem = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (shouldFailStorage) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        mem.set(k, v);
+      },
+      removeItem: (k: string) => mem.delete(k),
+      clear: () => mem.clear(),
+      key: () => null,
+      length: 0,
+    });
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+      cb();
+      return 0;
+    });
+
+    try {
+      const cfg = cloneConfig(AIR_CATHODE_MFC_PRESET);
+      const sim = makeMockController(cfg);
+      await act(() => {
+        reconciler.updateContainer(
+          createElement(ResearchPanel, {
+            sim,
+            t: getDictionary('pl'),
+            locale: 'pl',
+            activeTab: 'parameters',
+            onTabChange: vi.fn(),
+            selectedPart: null,
+            onClearSelectedPart: vi.fn(),
+            onScrollToExperiment: vi.fn(),
+            runs: [],
+            slotAId: null,
+            slotBId: null,
+            onSaveCurrentRun: vi.fn(),
+            onQuickPairCompare: vi.fn(),
+            onAssignA: vi.fn(),
+            onAssignB: vi.fn(),
+            onLoadRun: vi.fn(),
+            onDeleteRun: vi.fn(),
+          }),
+          root,
+          null,
+          null
+        );
+      });
+
+      // Open quick custom anode creator & save under failing localStorage
+      const openBtn = findAllByTestId(container.children, 'open-custom-anode-btn')[0]!;
+      await act(() => {
+        (openBtn.props.onClick as () => void)();
+      });
+      const nameInput = findAllByTestId(container.children, 'quick-anode-name')[0]!;
+      await act(() => {
+        (nameInput.props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'filc węglowy' },
+        });
+      });
+      const saveBtn = findAllByTestId(container.children, 'quick-anode-save-btn')[0]!;
+      await act(() => {
+        (saveBtn.props.onClick as () => void)();
+      });
+
+      // Strictly 1 banner node in DOM (zero duplicate testids!) + inline session-only alert shown
+      expect(findAllByTestId(container.children, 'custom-persistence-warning-anode').length).toBe(1);
+      expect(findAllByTestId(container.children, 'quick-custom-session-only-notice').length).toBe(1);
+
+      // Restore storage & click Retry save -> BOTH banner AND inline notice clear immediately!
+      shouldFailStorage = false;
+      const retryBtn = findAllByTestId(container.children, 'custom-persistence-retry-anode')[0]!;
+      await act(() => {
+        (retryBtn.props.onClick as () => void)();
+      });
+
+      expect(findAllByTestId(container.children, 'custom-persistence-warning-anode').length).toBe(0);
+      expect(findAllByTestId(container.children, 'quick-custom-session-only-notice').length).toBe(0);
+      expect(mem.size).toBeGreaterThan(0);
+    } finally {
+      await act(() => {
+        reconciler.updateContainer(null, root, null, null);
+      });
+      vi.unstubAllGlobals();
     }
   });
 

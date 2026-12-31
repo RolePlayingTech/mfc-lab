@@ -380,6 +380,8 @@ export const en: TranslationDictionary = {
       restoreValidGeometry: 'Restore valid geometry',
       exactValueAriaPrefix: 'Exact value for',
       maxFaceAreaHint: 'max face',
+      fixedDepthDerivedSpacingNote:
+        'Fixed chamber depth mode: effective surface gap is derived from internal chamber axial depth minus effective anode thickness (adjust chamber depth or anode thickness).',
       fitIssueMessages: {
         invalid_chamber_dimensions:
           'Chamber dimensions must stay within the supported physical envelope (width/height 1–60 cm, depth 0.5–50 cm).',
@@ -388,9 +390,9 @@ export const en: TranslationDictionary = {
         electrode_spacing_below_min:
           'Electrode spacing must be at least 1.0 mm (sub-millimetre zero-gap MEA assemblies are not modeled here).',
         fixed_depth_electrode_overlap:
-          'In fixed-chamber-depth mode, effective anode thickness reaches or exceeds the requested spacing, leaving zero liquid gap.',
+          'In fixed-chamber-depth mode, effective anode thickness meets or exceeds the internal chamber axial depth, leaving zero liquid gap.',
         fixed_depth_gap_below_min:
-          'In fixed-chamber-depth mode, the remaining liquid gap after anode thickness falls below the 1.0 mm minimum.',
+          'In fixed-chamber-depth mode, the derived liquid gap (internal chamber axial depth minus effective anode thickness) falls below the 1.0 mm minimum.',
         anode_thickness_exceeds_chamber_depth:
           'Effective anode thickness exceeds the internal chamber depth. Increase chamber depth or reduce anode thickness.',
         anode_exceeds_chamber_face:

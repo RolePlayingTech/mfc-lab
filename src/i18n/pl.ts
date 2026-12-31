@@ -333,6 +333,8 @@ export const pl: TranslationDictionary = {
       restoreValidGeometry: 'Przywróć poprawną geometrię',
       exactValueAriaPrefix: 'Dokładna wartość dla',
       maxFaceAreaHint: 'maks. ścianka',
+      fixedDepthDerivedSpacingNote:
+        'Tryb stałej głębokości komory: efektywna szczelina wynika z osiowej głębokości wewnętrznej komory pomniejszonej o efektywną grubość anody (zmień głębokość komory lub grubość anody).',
       fitIssueMessages: {
         invalid_chamber_dimensions:
           'Wymiary komory muszą mieścić się w obsługiwanym zakresie fizycznym (szerokość/wysokość 1–60 cm, głębokość 0,5–50 cm).',
@@ -341,9 +343,9 @@ export const pl: TranslationDictionary = {
         electrode_spacing_below_min:
           'Rozstaw elektrod musi wynosić co najmniej 1,0 mm (układy bezszczelinowe MEA poniżej 1 mm nie są tu modelowane).',
         fixed_depth_electrode_overlap:
-          'W trybie stałej głębokości komory efektywna grubość anody jest równa lub większa od zadanego rozstawu — brak wolnej szczeliny cieczy.',
+          'W trybie stałej głębokości komory efektywna grubość anody osiąga lub przekracza osiową głębokość wewnętrzną komory — brak wolnej szczeliny cieczy.',
         fixed_depth_gap_below_min:
-          'W trybie stałej głębokości komory pozostała szczelina cieczy po odjęciu grubości anody spada poniżej minimum 1,0 mm.',
+          'W trybie stałej głębokości komory wynikowa szczelina cieczy (osiowa głębokość wewnętrzna komory minus efektywna grubość anody) spada poniżej minimum 1,0 mm.',
         anode_thickness_exceeds_chamber_depth:
           'Efektywna grubość anody przekracza wewnętrzną głębokość komory. Zwiększ głębokość komory lub zmniejsz grubość anody.',
         anode_exceeds_chamber_face:

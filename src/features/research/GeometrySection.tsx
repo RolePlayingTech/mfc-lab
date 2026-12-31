@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type KeyboardEvent, useState } from 'react';
 import { MOBILE_COPY } from '../../app/mobileCopy.ts';
 import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import {
@@ -10,6 +10,7 @@ import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import {
   CATHODE_RESEARCH_OVERRIDE_SPECS,
   type CathodeResearchOverridePath,
+  computeGeometryVolumeM3,
   type resolveAnodePorousProperties,
   type resolveResearchOverrides,
 } from '../../simulation/engine.ts';
@@ -70,15 +71,23 @@ export interface GeometrySectionProps {
   readonly locale: Locale;
 }
 
+type NumericFieldKey = 'width' | 'height' | 'depth' | 'spacing' | 'anodeArea' | 'cathodeArea';
+
 function mergeGeometryDraft(
   base: SimulationConfig,
   draft: Partial<SimulationConfig> | null
 ): SimulationConfig {
   if (!draft) return base;
+  const mergedGeometry = draft.geometry
+    ? { ...base.geometry, ...draft.geometry }
+    : base.geometry;
   return {
     ...base,
     ...draft,
-    geometry: draft.geometry ? { ...base.geometry, ...draft.geometry } : base.geometry,
+    geometry: mergedGeometry,
+    ...(draft.geometry && draft.anodeVolumeM3 === undefined
+      ? { anodeVolumeM3: computeGeometryVolumeM3(mergedGeometry) }
+      : {}),
   };
 }
 
@@ -131,6 +140,10 @@ export function GeometrySection({
     patch: Partial<SimulationConfig>;
   } | null>(null);
   const [focusedDim, setFocusedDim] = useState<GeometryHighlightDimension | null>(null);
+  const [activeNumericDraft, setActiveNumericDraft] = useState<{
+    field: NumericFieldKey;
+    raw: string;
+  } | null>(null);
 
   const pendingDraft =
     draftState && draftState.contextKey === draftContextKey ? draftState.patch : null;
@@ -139,6 +152,7 @@ export function GeometrySection({
   const resolvedGeo = resolveReactorGeometry(effectiveConfig);
 
   const isCylindrical = effectiveConfig.geometry.shape === 'cylindrical';
+  const isFixedChamberDepth = effectiveConfig.gapConvention === 'fixed_chamber_depth';
   const isFixedThicknessAnode = !anodeThicknessDomain.adjustable;
   const isCompressibleAnode = isAnodeMaterialCompressible(
     effectiveConfig.anodeMaterialId,
@@ -213,6 +227,7 @@ export function GeometrySection({
 
   const handleRestoreValidGeometry = () => {
     setDraftState(null);
+    setActiveNumericDraft(null);
   };
 
   const highlightProps = (dim: GeometryHighlightDimension) =>
@@ -232,17 +247,72 @@ export function GeometrySection({
         }
       : {};
 
-  const handleNumericDimension = (
+  const getNumericValue = (field: NumericFieldKey, currentDisplay: string): string =>
+    activeNumericDraft?.field === field ? activeNumericDraft.raw : currentDisplay;
+
+  const commitNumericField = (
     raw: string,
     minVal: number,
     maxVal: number,
     onValid: (num: number) => void
   ) => {
-    const parsed = Number(raw.trim().replace(',', '.'));
-    if (!Number.isFinite(parsed)) return;
-    if (parsed < minVal || parsed > maxVal) return;
-    onValid(parsed);
+    const trimmed = raw.trim().replace(',', '.');
+    if (trimmed.length > 0) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        const clamped = Math.min(maxVal, Math.max(minVal, parsed));
+        onValid(clamped);
+      }
+    }
+    setActiveNumericDraft(null);
   };
+
+  const numericFieldProps = (
+    field: NumericFieldKey,
+    currentDisplay: string,
+    minVal: number,
+    maxVal: number,
+    onValid: (num: number) => void,
+    dim?: GeometryHighlightDimension
+  ) => ({
+    value: getNumericValue(field, currentDisplay),
+    onFocus: () => {
+      setActiveNumericDraft({ field, raw: currentDisplay });
+      if (dim && onHighlightDimension) {
+        setFocusedDim(dim);
+        onHighlightDimension(dim);
+      }
+    },
+    onBlur: () => {
+      const raw =
+        activeNumericDraft?.field === field ? activeNumericDraft.raw : currentDisplay;
+      commitNumericField(raw, minVal, maxVal, onValid);
+      if (dim && onHighlightDimension) {
+        setFocusedDim((prev) => (prev === dim ? null : prev));
+        onHighlightDimension(null);
+      }
+    },
+    onPointerEnter: dim && onHighlightDimension ? () => onHighlightDimension(dim) : undefined,
+    onPointerLeave: dim && onHighlightDimension ? () => onHighlightDimension(focusedDim) : undefined,
+    onPointerDown: dim && onHighlightDimension ? () => onHighlightDimension(dim) : undefined,
+    onChange: (e: { target: { value: string } }) => {
+      const raw = e.target.value;
+      setActiveNumericDraft({ field, raw });
+      const trimmed = raw.trim().replace(',', '.');
+      if (trimmed.length === 0 || trimmed.endsWith('.')) return;
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= minVal && parsed <= maxVal) {
+        onValid(parsed);
+      }
+    },
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Enter') {
+        const raw =
+          activeNumericDraft?.field === field ? activeNumericDraft.raw : currentDisplay;
+        commitNumericField(raw, minVal, maxVal, onValid);
+      }
+    },
+  });
 
   return (
     <section className="card" data-testid="setup-card-geometry">
@@ -363,22 +433,20 @@ export function GeometrySection({
                           max={CHAMBER_DIM_MAX_CM}
                           step={0.1}
                           disabled={isL0}
-                          value={roundInputDisplay(widthCm, 1)}
-                          {...highlightProps('width')}
-                          onChange={(e) =>
-                            handleNumericDimension(
-                              e.target.value,
-                              CHAMBER_DIM_MIN_CM,
-                              CHAMBER_DIM_MAX_CM,
-                              (cm) =>
-                                applyGeometryPatch({
-                                  geometry: {
-                                    ...effectiveConfig.geometry,
-                                    widthM: cm / 100,
-                                  },
-                                })
-                            )
-                          }
+                          {...numericFieldProps(
+                            'width',
+                            roundInputDisplay(widthCm, 1),
+                            CHAMBER_DIM_MIN_CM,
+                            CHAMBER_DIM_MAX_CM,
+                            (cm) =>
+                              applyGeometryPatch({
+                                geometry: {
+                                  ...effectiveConfig.geometry,
+                                  widthM: cm / 100,
+                                },
+                              }),
+                            'width'
+                          )}
                         />
                         <span className="compact-num-unit" aria-hidden="true">
                           {t.units.centimeters}
@@ -427,22 +495,20 @@ export function GeometrySection({
                           max={CHAMBER_DIM_MAX_CM}
                           step={0.1}
                           disabled={isL0}
-                          value={roundInputDisplay(heightCm, 1)}
-                          {...highlightProps('height')}
-                          onChange={(e) =>
-                            handleNumericDimension(
-                              e.target.value,
-                              CHAMBER_DIM_MIN_CM,
-                              CHAMBER_DIM_MAX_CM,
-                              (cm) =>
-                                applyGeometryPatch({
-                                  geometry: {
-                                    ...effectiveConfig.geometry,
-                                    heightM: cm / 100,
-                                  },
-                                })
-                            )
-                          }
+                          {...numericFieldProps(
+                            'height',
+                            roundInputDisplay(heightCm, 1),
+                            CHAMBER_DIM_MIN_CM,
+                            CHAMBER_DIM_MAX_CM,
+                            (cm) =>
+                              applyGeometryPatch({
+                                geometry: {
+                                  ...effectiveConfig.geometry,
+                                  heightM: cm / 100,
+                                },
+                              }),
+                            'height'
+                          )}
                         />
                         <span className="compact-num-unit" aria-hidden="true">
                           {t.units.centimeters}
@@ -493,22 +559,20 @@ export function GeometrySection({
                           max={CHAMBER_DIM_MAX_CM}
                           step={0.1}
                           disabled={isL0}
-                          value={roundInputDisplay(widthCm, 1)}
-                          {...highlightProps('width')}
-                          onChange={(e) =>
-                            handleNumericDimension(
-                              e.target.value,
-                              CHAMBER_DIM_MIN_CM,
-                              CHAMBER_DIM_MAX_CM,
-                              (cm) =>
-                                applyGeometryPatch({
-                                  geometry: {
-                                    ...effectiveConfig.geometry,
-                                    widthM: cm / 100,
-                                  },
-                                })
-                            )
-                          }
+                          {...numericFieldProps(
+                            'width',
+                            roundInputDisplay(widthCm, 1),
+                            CHAMBER_DIM_MIN_CM,
+                            CHAMBER_DIM_MAX_CM,
+                            (cm) =>
+                              applyGeometryPatch({
+                                geometry: {
+                                  ...effectiveConfig.geometry,
+                                  widthM: cm / 100,
+                                },
+                              }),
+                            'width'
+                          )}
                         />
                         <span className="compact-num-unit" aria-hidden="true">
                           {t.units.centimeters}
@@ -557,22 +621,20 @@ export function GeometrySection({
                           max={CHAMBER_DIM_MAX_CM}
                           step={0.1}
                           disabled={isL0}
-                          value={roundInputDisplay(heightCm, 1)}
-                          {...highlightProps('height')}
-                          onChange={(e) =>
-                            handleNumericDimension(
-                              e.target.value,
-                              CHAMBER_DIM_MIN_CM,
-                              CHAMBER_DIM_MAX_CM,
-                              (cm) =>
-                                applyGeometryPatch({
-                                  geometry: {
-                                    ...effectiveConfig.geometry,
-                                    heightM: cm / 100,
-                                  },
-                                })
-                            )
-                          }
+                          {...numericFieldProps(
+                            'height',
+                            roundInputDisplay(heightCm, 1),
+                            CHAMBER_DIM_MIN_CM,
+                            CHAMBER_DIM_MAX_CM,
+                            (cm) =>
+                              applyGeometryPatch({
+                                geometry: {
+                                  ...effectiveConfig.geometry,
+                                  heightM: cm / 100,
+                                },
+                              }),
+                            'height'
+                          )}
                         />
                         <span className="compact-num-unit" aria-hidden="true">
                           {t.units.centimeters}
@@ -621,22 +683,20 @@ export function GeometrySection({
                           max={CHAMBER_DEPTH_MAX_CM}
                           step={0.1}
                           disabled={isL0}
-                          value={roundInputDisplay(depthCm, 1)}
-                          {...highlightProps('depth')}
-                          onChange={(e) =>
-                            handleNumericDimension(
-                              e.target.value,
-                              CHAMBER_DEPTH_MIN_CM,
-                              CHAMBER_DEPTH_MAX_CM,
-                              (cm) =>
-                                applyGeometryPatch({
-                                  geometry: {
-                                    ...effectiveConfig.geometry,
-                                    depthM: cm / 100,
-                                  },
-                                })
-                            )
-                          }
+                          {...numericFieldProps(
+                            'depth',
+                            roundInputDisplay(depthCm, 1),
+                            CHAMBER_DEPTH_MIN_CM,
+                            CHAMBER_DEPTH_MAX_CM,
+                            (cm) =>
+                              applyGeometryPatch({
+                                geometry: {
+                                  ...effectiveConfig.geometry,
+                                  depthM: cm / 100,
+                                },
+                              }),
+                            'depth'
+                          )}
                         />
                         <span className="compact-num-unit" aria-hidden="true">
                           {t.units.centimeters}
@@ -665,27 +725,39 @@ export function GeometrySection({
               <h4>{gg.electrodesTitle}</h4>
             </div>
 
-            <div className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
+            <div
+              className={`slider-field ${isL0 || isFixedChamberDepth ? 'control-disabled' : ''}`}
+            >
               <div className="slider-header">
                 <span>
                   {t.parameters.electrodeSpacing}{' '}
                   <span className="geometry-axis-hint">({gg.spacingHint})</span>
                 </span>
                 <strong>
-                  {formatMillimetresCompact(spacingMm, locale)} {t.units.millimeters}
+                  {formatMillimetresCompact(
+                    isFixedChamberDepth ? effectiveGapMm : spacingMm,
+                    locale
+                  )}{' '}
+                  {t.units.millimeters}
                 </strong>
               </div>
               <div className="slider-numeric-row">
                 <input
                   type="range"
                   aria-label={t.parameters.electrodeSpacing}
-                  aria-valuetext={`${formatMillimetresCompact(spacingMm, locale)} ${t.units.millimeters}`}
+                  aria-valuetext={`${formatMillimetresCompact(isFixedChamberDepth ? effectiveGapMm : spacingMm, locale)} ${t.units.millimeters}`}
                   data-testid="electrode-spacing-slider"
                   min={SPACING_MIN_MM}
                   max={SPACING_MAX_MM}
                   step={0.1}
-                  disabled={isL0}
-                  value={Math.round(spacingMm * 10) / 10}
+                  disabled={isL0 || isFixedChamberDepth}
+                  value={Math.min(
+                    SPACING_MAX_MM,
+                    Math.max(
+                      SPACING_MIN_MM,
+                      Math.round((isFixedChamberDepth ? effectiveGapMm : spacingMm) * 10) / 10
+                    )
+                  )}
                   {...highlightProps('spacing')}
                   onChange={(e) =>
                     applyGeometryPatch({ electrodeSpacingM: Number(e.target.value) / 1000 })
@@ -700,34 +772,38 @@ export function GeometrySection({
                     min={SPACING_MIN_MM}
                     max={SPACING_MAX_MM}
                     step={0.1}
-                    disabled={isL0}
-                    value={roundInputDisplay(spacingMm, 1)}
-                    {...highlightProps('spacing')}
-                    onChange={(e) =>
-                      handleNumericDimension(
-                        e.target.value,
-                        SPACING_MIN_MM,
-                        SPACING_MAX_MM,
-                        (mm) => applyGeometryPatch({ electrodeSpacingM: mm / 1000 })
-                      )
-                    }
+                    disabled={isL0 || isFixedChamberDepth}
+                    {...numericFieldProps(
+                      'spacing',
+                      roundInputDisplay(isFixedChamberDepth ? effectiveGapMm : spacingMm, 1),
+                      SPACING_MIN_MM,
+                      SPACING_MAX_MM,
+                      (mm) => applyGeometryPatch({ electrodeSpacingM: mm / 1000 }),
+                      'spacing'
+                    )}
                   />
                   <span className="compact-num-unit" aria-hidden="true">
                     {t.units.millimeters}
                   </span>
                 </div>
               </div>
-              <CorpusRangeHint
-                range={CORPUS_RANGES.electrodeSpacingCm}
-                snapLabel={t.parameters.snapMedian}
-                disabled={isL0}
-                locale={locale}
-                onSnapMedian={() =>
-                  applyGeometryPatch({
-                    electrodeSpacingM: CORPUS_RANGES.electrodeSpacingCm.p50 / 100,
-                  })
-                }
-              />
+              {isFixedChamberDepth ? (
+                <small className="catalog-note" data-testid="fixed-depth-spacing-note">
+                  {gg.fixedDepthDerivedSpacingNote}
+                </small>
+              ) : (
+                <CorpusRangeHint
+                  range={CORPUS_RANGES.electrodeSpacingCm}
+                  snapLabel={t.parameters.snapMedian}
+                  disabled={isL0}
+                  locale={locale}
+                  onSnapMedian={() =>
+                    applyGeometryPatch({
+                      electrodeSpacingM: CORPUS_RANGES.electrodeSpacingCm.p50 / 100,
+                    })
+                  }
+                />
+              )}
             </div>
 
             <div className="slider-field">
@@ -771,15 +847,13 @@ export function GeometrySection({
                     min={AREA_MIN_CM2}
                     max={AREA_MAX_CM2}
                     step={0.5}
-                    value={roundInputDisplay(anodeAreaCm2, 1)}
-                    onChange={(e) =>
-                      handleNumericDimension(
-                        e.target.value,
-                        AREA_MIN_CM2,
-                        AREA_MAX_CM2,
-                        (cm2) => applyGeometryPatch({ anodeAreaM2: cm2 / 10000 })
-                      )
-                    }
+                    {...numericFieldProps(
+                      'anodeArea',
+                      roundInputDisplay(anodeAreaCm2, 1),
+                      AREA_MIN_CM2,
+                      AREA_MAX_CM2,
+                      (cm2) => applyGeometryPatch({ anodeAreaM2: cm2 / 10000 })
+                    )}
                   />
                   <span className="compact-num-unit" aria-hidden="true">
                     {t.units.squareCm}
@@ -850,15 +924,13 @@ export function GeometrySection({
                     max={AREA_MAX_CM2}
                     step={0.5}
                     disabled={isL0}
-                    value={roundInputDisplay(cathodeAreaCm2, 1)}
-                    onChange={(e) =>
-                      handleNumericDimension(
-                        e.target.value,
-                        AREA_MIN_CM2,
-                        AREA_MAX_CM2,
-                        (cm2) => applyGeometryPatch({ cathodeAreaM2: cm2 / 10000 })
-                      )
-                    }
+                    {...numericFieldProps(
+                      'cathodeArea',
+                      roundInputDisplay(cathodeAreaCm2, 1),
+                      AREA_MIN_CM2,
+                      AREA_MAX_CM2,
+                      (cm2) => applyGeometryPatch({ cathodeAreaM2: cm2 / 10000 })
+                    )}
                   />
                   <span className="compact-num-unit" aria-hidden="true">
                     {t.units.squareCm}

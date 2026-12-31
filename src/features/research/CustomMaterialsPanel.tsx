@@ -32,10 +32,11 @@ import {
   VALID_CUSTOM_THICKNESS_BASES,
   validateCustomAnodeProfile,
 } from '../../data/catalogs/customMaterials.ts';
-import type {
-  CustomLibraryKind,
-  CustomLibraryPersistenceState,
-  CustomLibraryPersistResult,
+import {
+  isCustomLibrarySessionOnly,
+  type CustomLibraryKind,
+  type CustomLibraryPersistenceState,
+  type CustomLibraryPersistResult,
 } from '../../data/catalogs/customPersistence.ts';
 import {
   ANODE_MATERIALS,
@@ -73,6 +74,8 @@ interface CustomMaterialsPanelProps {
   persistenceState?: CustomLibraryPersistenceState;
   onRetryPersist?: (library: CustomLibraryKind) => CustomLibraryPersistResult;
   onExportRecovery?: (library: CustomLibraryKind) => void;
+  /** Suppresses the embedded CustomPersistenceBanner when parent already renders one above. */
+  suppressEmbeddedPersistenceBanner?: boolean;
   config: SimulationConfig;
   onActivateCustomAnode: (revision: CustomAnodeProfileRevision) => void;
   onSwitchToAirCathode?: () => void;
@@ -267,6 +270,7 @@ export function CustomMaterialsPanel({
   persistenceState,
   onRetryPersist,
   onExportRecovery,
+  suppressEmbeddedPersistenceBanner = false,
   config,
   onActivateCustomAnode,
   onSwitchToAirCathode,
@@ -309,6 +313,13 @@ export function CustomMaterialsPanel({
   // Import/export feedback
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [importErrors, setImportErrors] = useState<readonly string[]>([]);
+  const [sessionOnlyNotice, setSessionOnlyNotice] = useState<string | null>(null);
+
+  const visibleSessionOnlyNotice =
+    sessionOnlyNotice !== null &&
+    (persistenceState === undefined || isCustomLibrarySessionOnly(persistenceState, 'anode'))
+      ? sessionOnlyNotice
+      : null;
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const visibleRevisions = useMemo(
@@ -409,10 +420,12 @@ export function CustomMaterialsPanel({
     setEditingBaseRev(null);
     if (result && result.ok === true) {
       setImportErrors([]);
+      setSessionOnlyNotice(null);
       setImportSuccess(t.parameters.customPersistence.retrySucceededNote);
     } else {
       setImportSuccess(null);
-      setImportErrors([t.parameters.customPersistence.sessionOnlySaveNote]);
+      setImportErrors([]);
+      setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
     }
 
     if (activateAfterSave) {
@@ -593,10 +606,12 @@ export function CustomMaterialsPanel({
           ? ` (${res.skippedDuplicates} ${dict.importSkippedSuffix})`
           : '';
       if (result && result.ok === true) {
+        setSessionOnlyNotice(null);
         setImportSuccess(`${dict.importSuccessPrefix}: ${res.imported.length}${skippedPart}.`);
       } else {
         setImportSuccess(null);
-        setImportErrors([t.parameters.customPersistence.sessionOnlySaveNote]);
+        setImportErrors([]);
+        setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
       }
     } catch {
       setImportErrors([t.warnings.invalidManifest]);
@@ -628,14 +643,23 @@ export function CustomMaterialsPanel({
         {dict.subtitle}
       </p>
 
-      {persistenceState && onRetryPersist && onExportRecovery && (
-        <CustomPersistenceBanner
-          persistenceState={persistenceState}
-          libraries={['anode']}
-          onRetry={onRetryPersist}
-          onExportRecovery={onExportRecovery}
-          t={t}
-        />
+      {!suppressEmbeddedPersistenceBanner &&
+        persistenceState &&
+        onRetryPersist &&
+        onExportRecovery && (
+          <CustomPersistenceBanner
+            persistenceState={persistenceState}
+            libraries={['anode']}
+            onRetry={onRetryPersist}
+            onExportRecovery={onExportRecovery}
+            t={t}
+          />
+        )}
+
+      {visibleSessionOnlyNotice && (
+        <div className="inline-warn" role="alert" data-testid="custom-mat-session-only-notice">
+          {visibleSessionOnlyNotice}
+        </div>
       )}
 
       {isHCell && (
@@ -872,7 +896,9 @@ export function CustomMaterialsPanel({
                       );
                       if (!(result && result.ok === true)) {
                         setImportSuccess(null);
-                        setImportErrors([t.parameters.customPersistence.sessionOnlySaveNote]);
+                        setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+                      } else {
+                        setSessionOnlyNotice(null);
                       }
                     }}
                   >

@@ -43,10 +43,11 @@ import {
   upsertCustomAnodeRevisionInStore,
   validateCustomAnodeProfile,
 } from '../../data/catalogs/customMaterials.ts';
-import type {
-  CustomLibraryKind,
-  CustomLibraryPersistenceState,
-  CustomLibraryPersistResult,
+import {
+  isCustomLibrarySessionOnly,
+  type CustomLibraryKind,
+  type CustomLibraryPersistenceState,
+  type CustomLibraryPersistResult,
 } from '../../data/catalogs/customPersistence.ts';
 import {
   ANODE_MATERIALS,
@@ -90,6 +91,8 @@ interface QuickCustomMaterialPanelProps {
   readonly persistenceState?: CustomLibraryPersistenceState;
   readonly onRetryPersist?: (library: CustomLibraryKind) => CustomLibraryPersistResult;
   readonly onExportRecovery?: (library: CustomLibraryKind) => void;
+  /** Suppresses the embedded CustomPersistenceBanner when parent already renders one above. */
+  readonly suppressEmbeddedPersistenceBanner?: boolean;
   readonly onActivateCustomAnode: (rev: CustomAnodeProfileRevision) => void;
   readonly onActivateCustomCathode: (rev: CustomCathodeProfileRevision) => void;
   readonly onActivateCustomMembrane: (rev: CustomMembraneProfileRevision) => void;
@@ -544,6 +547,7 @@ export function QuickCustomMaterialPanel({
   persistenceState,
   onRetryPersist,
   onExportRecovery,
+  suppressEmbeddedPersistenceBanner = false,
   onActivateCustomAnode,
   onActivateCustomCathode,
   onActivateCustomMembrane,
@@ -643,7 +647,10 @@ export function QuickCustomMaterialPanel({
   const [prevActiveTab, setPrevActiveTab] = useState<CustomComponentTab>(activeTab);
   const [formErrors, setFormErrors] = useState<readonly string[]>([]);
   const [ioNotice, setIoNotice] = useState<string | null>(null);
-  const [sessionOnlyNotice, setSessionOnlyNotice] = useState<string | null>(null);
+  const [sessionOnlyState, setSessionOnlyState] = useState<{
+    library: CustomLibraryKind;
+    message: string;
+  } | null>(null);
   const cathodeFileRef = useRef<HTMLInputElement>(null);
   const membraneFileRef = useRef<HTMLInputElement>(null);
 
@@ -651,8 +658,17 @@ export function QuickCustomMaterialPanel({
     setPrevActiveTab(activeTab);
     setFormErrors([]);
     setIoNotice(null);
-    setSessionOnlyNotice(null);
+    setSessionOnlyState(null);
   }
+
+  // Derive visible session-only notice directly from live persistenceState so retrying and
+  // succeeding on CustomPersistenceBanner clears the inline warning in the exact same render.
+  const visibleSessionOnlyNotice =
+    sessionOnlyState !== null &&
+    (persistenceState === undefined ||
+      isCustomLibrarySessionOnly(persistenceState, sessionOnlyState.library))
+      ? sessionOnlyState.message
+      : null;
 
   const handleExportCathodes = () => {
     const json = exportCustomCathodeLibraryJson(cathodeLibrary);
@@ -687,7 +703,7 @@ export function QuickCustomMaterialPanel({
       }
       const result = onUpdateCathodeLibrary(next);
       if (result && result.ok === true) {
-        setSessionOnlyNotice(null);
+        setSessionOnlyState(null);
         setIoNotice(
           locale === 'pl'
             ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję katody.`
@@ -696,7 +712,10 @@ export function QuickCustomMaterialPanel({
       } else {
         setIoNotice(null);
         setFormErrors([]);
-        setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+        setSessionOnlyState({
+          library: 'cathode',
+          message: t.parameters.customPersistence.sessionOnlySaveNote,
+        });
       }
     } catch {
       setFormErrors([
@@ -738,7 +757,7 @@ export function QuickCustomMaterialPanel({
       }
       const result = onUpdateMembraneLibrary(next);
       if (result && result.ok === true) {
-        setSessionOnlyNotice(null);
+        setSessionOnlyState(null);
         setIoNotice(
           locale === 'pl'
             ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję membrany.`
@@ -747,7 +766,10 @@ export function QuickCustomMaterialPanel({
       } else {
         setIoNotice(null);
         setFormErrors([]);
-        setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+        setSessionOnlyState({
+          library: 'membrane',
+          message: t.parameters.customPersistence.sessionOnlySaveNote,
+        });
       }
     } catch {
       setFormErrors([
@@ -1016,11 +1038,14 @@ export function QuickCustomMaterialPanel({
     setAnodeEditingRev(null);
     setFormErrors([]);
     if (result && result.ok === true) {
-      setSessionOnlyNotice(null);
+      setSessionOnlyState(null);
       setIoNotice(t.parameters.customPersistence.retrySucceededNote);
     } else {
       setIoNotice(null);
-      setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+      setSessionOnlyState({
+        library: 'anode',
+        message: t.parameters.customPersistence.sessionOnlySaveNote,
+      });
     }
   };
 
@@ -1137,11 +1162,14 @@ export function QuickCustomMaterialPanel({
     setCathodeEditingRev(null);
     setFormErrors([]);
     if (result && result.ok === true) {
-      setSessionOnlyNotice(null);
+      setSessionOnlyState(null);
       setIoNotice(t.parameters.customPersistence.retrySucceededNote);
     } else {
       setIoNotice(null);
-      setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+      setSessionOnlyState({
+        library: 'cathode',
+        message: t.parameters.customPersistence.sessionOnlySaveNote,
+      });
     }
   };
 
@@ -1247,11 +1275,14 @@ export function QuickCustomMaterialPanel({
     setMembraneEditingRev(null);
     setFormErrors([]);
     if (result && result.ok === true) {
-      setSessionOnlyNotice(null);
+      setSessionOnlyState(null);
       setIoNotice(t.parameters.customPersistence.retrySucceededNote);
     } else {
       setIoNotice(null);
-      setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+      setSessionOnlyState({
+        library: 'membrane',
+        message: t.parameters.customPersistence.sessionOnlySaveNote,
+      });
     }
   };
 
@@ -1286,14 +1317,17 @@ export function QuickCustomMaterialPanel({
       </div>
 
       {/* Independent per-library storage failure warning & recovery actions (#65) */}
-      {persistenceState && onRetryPersist && onExportRecovery && (
-        <CustomPersistenceBanner
-          persistenceState={persistenceState}
-          onRetry={onRetryPersist}
-          onExportRecovery={onExportRecovery}
-          t={t}
-        />
-      )}
+      {!suppressEmbeddedPersistenceBanner &&
+        persistenceState &&
+        onRetryPersist &&
+        onExportRecovery && (
+          <CustomPersistenceBanner
+            persistenceState={persistenceState}
+            onRetry={onRetryPersist}
+            onExportRecovery={onExportRecovery}
+            t={t}
+          />
+        )}
 
       {/* Component Switcher: Anode / Cathode / Membrane */}
       <div className="quick-custom-tabs" role="tablist">
@@ -1370,9 +1404,9 @@ export function QuickCustomMaterialPanel({
         </div>
       )}
 
-      {sessionOnlyNotice && (
+      {visibleSessionOnlyNotice && (
         <div className="inline-warn" role="alert" data-testid="quick-custom-session-only-notice">
-          {sessionOnlyNotice}
+          {visibleSessionOnlyNotice}
         </div>
       )}
 
@@ -1815,9 +1849,12 @@ export function QuickCustomMaterialPanel({
                           );
                           if (!(result && result.ok === true)) {
                             setIoNotice(null);
-                            setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+                            setSessionOnlyState({
+                              library: 'anode',
+                              message: t.parameters.customPersistence.sessionOnlySaveNote,
+                            });
                           } else {
-                            setSessionOnlyNotice(null);
+                            setSessionOnlyState(null);
                           }
                           if (isActive) onDeactivateActiveAnode?.();
                         }}
@@ -2158,9 +2195,12 @@ export function QuickCustomMaterialPanel({
                           );
                           if (!(result && result.ok === true)) {
                             setIoNotice(null);
-                            setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+                            setSessionOnlyState({
+                              library: 'cathode',
+                              message: t.parameters.customPersistence.sessionOnlySaveNote,
+                            });
                           } else {
-                            setSessionOnlyNotice(null);
+                            setSessionOnlyState(null);
                           }
                           if (isActive) onDeactivateActiveCathode?.();
                         }}
@@ -2540,9 +2580,12 @@ export function QuickCustomMaterialPanel({
                           );
                           if (!(result && result.ok === true)) {
                             setIoNotice(null);
-                            setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+                            setSessionOnlyState({
+                              library: 'membrane',
+                              message: t.parameters.customPersistence.sessionOnlySaveNote,
+                            });
                           } else {
-                            setSessionOnlyNotice(null);
+                            setSessionOnlyState(null);
                           }
                           if (isActive) onDeactivateActiveMembrane?.();
                         }}
