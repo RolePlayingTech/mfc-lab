@@ -41,6 +41,7 @@ import {
   localizeMatrixBaselineDisclosure,
   localizeUncertaintyParamLabel,
 } from './researchI18n.ts';
+import { formatCustomMaterialDisplayName } from './customMaterialDisplay.ts';
 import { RunsCompareTab } from './RunsCompareTab.tsx';
 import {
   ControlledMatrixChart,
@@ -532,17 +533,16 @@ export function SweepsCompareTab({
       return [
         ...availableCustomMatrixProfiles.map((p) => ({
           id: p.profileId,
-          name: `${p.name} [${dict.matrix.customAnodesTag} · ${p.revisionId}]`,
+          name: formatCustomMaterialDisplayName(p.name),
         })),
         ...baseOpts,
       ];
     }
     if (matrixCategory === 'cathode' && availableCustomCathodeMatrixProfiles.length > 0) {
-      const catTag = locale === 'pl' ? 'Własna katoda' : 'Custom cathode';
       return [
         ...availableCustomCathodeMatrixProfiles.map((p) => ({
           id: p.profileId,
-          name: `${p.name} [${catTag} · ${p.revisionId}]`,
+          name: formatCustomMaterialDisplayName(p.name),
         })),
         ...baseOpts,
       ];
@@ -552,8 +552,6 @@ export function SweepsCompareTab({
     matrixCategory,
     availableCustomMatrixProfiles,
     availableCustomCathodeMatrixProfiles,
-    dict.matrix.customAnodesTag,
-    locale,
   ]);
 
   const handleMatrixCategoryChange = (cat: BatchMatrixCategory) => {

@@ -66,8 +66,6 @@ import {
   resolveResearchOverrides,
 } from '../../simulation/engine.ts';
 import {
-  ANODE_COLLECTOR_GEOMETRIES,
-  ANODE_THICKNESS_STATES,
   type MatchedMaterialCompareResult,
   type ModelFidelity,
   type SavedRun,
@@ -83,7 +81,12 @@ import {
   formatL2AnodeOverpotentialCsv,
 } from '../shared/exportUtils.ts';
 import { CorpusRangeHint } from './CorpusRangeHint.tsx';
+import {
+  formatCustomMaterialDisplayName,
+  formatCustomRevisionMetadata,
+} from './customMaterialDisplay.ts';
 import { CUSTOM_MATERIALS_I18N } from './customMaterialsI18n.ts';
+import { GeometrySection } from './GeometrySection.tsx';
 import type { MatchedOverlayAxis } from './MatchedMaterialOverlayCard.tsx';
 import { ProvenanceDrawer } from './ProvenanceDrawer.tsx';
 import {
@@ -521,10 +524,6 @@ export function ResearchPanel({
     () => getLatestCustomMembraneRevisions(customMembraneLibrary, { includeArchived: false }),
     [customMembraneLibrary]
   );
-  const totalCustomMaterialsCount =
-    activeCustomRevisions.length +
-    activeCustomCathodeRevisions.length +
-    activeCustomMembraneRevisions.length;
 
   useEffect(() => {
     if (activeTab !== 'analyze' || compareAxis === 'none' || isL0) {
@@ -662,15 +661,6 @@ export function ResearchPanel({
   const codMgL = UnitConversions.kgPerM3ToMgPerL(config.initialCodKgPerM3);
   const influentCodMgL = UnitConversions.kgPerM3ToMgPerL(config.influentCodKgPerM3);
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
-  const anodeAreaCm2 = anodeAreaM2 * 10000;
-  const cathodeAreaCm2 = cathodeAreaM2 * 10000;
-  const areaRatioAcToAa = cathodeAreaM2 / Math.max(1e-9, anodeAreaM2);
-  const spacingCm = config.electrodeSpacingM * 100;
-  const anodeThicknessMm = config.anodeThicknessM * 1000;
-  const volumeMl = config.anodeVolumeM3 * 1e6;
-  const liquidVolumeMl = snapshot.anodeLiquidWorkingVolumeM3 * 1e6;
-  const materialVolumeMl = snapshot.anodeMaterialVolumeM3 * 1e6;
-  const effectiveGapMm = snapshot.effectiveSurfaceGapM * 1000;
 
   const resolvedAnode = useMemo(() => resolveAnodeMaterial(config), [config]);
   const anodeMat = resolvedAnode.record;
@@ -708,10 +698,7 @@ export function ResearchPanel({
     [config.researchOverrides]
   );
   const anodeThicknessDomain = resolvedAnode.thicknessDomain;
-  const isFixedThicknessAnode = !anodeThicknessDomain.adjustable;
   const contactRRange = CATHODE_RESEARCH_OVERRIDE_SPECS['cathode.contactResistanceOhm'].validRange;
-  const volAreaRange = CATHODE_RESEARCH_OVERRIDE_SPECS['anode.volumetricAreaM2PerM3'].validRange;
-  const effCondRange = CATHODE_RESEARCH_OVERRIDE_SPECS['anode.effectiveConductivitySPerM'].validRange;
   const activeOverrideCount = config.researchOverrides?.length ?? 0;
   const porousProps = useMemo(
     () => resolveAnodePorousProperties(config, resolvedOverrides),
@@ -959,15 +946,17 @@ export function ResearchPanel({
                 {openSetupGroups.fidelity ? '▴' : '▾'}
               </button>
             </div>
-            <div className="setup-card-summary" data-testid="setup-section-summary-fidelity">
-              {config.fidelity} ·{' '}
-              {Number.isFinite(config.externalResistanceOhm)
-                ? `${formatFixedLocale(config.externalResistanceOhm, 0, locale)} ${t.units.ohms}`
-                : mc.setupGroups.openCircuitShort}{' '}
-              · {formatFixedLocale(tempC, 0, locale)} {t.units.celsius} · pH{' '}
-              {formatFixedLocale(config.ph, 1, locale)} · {formatFixedLocale(codMgL, 0, locale)}{' '}
-              {t.units.mgPerL}
-            </div>
+            {!openSetupGroups.fidelity && (
+              <div className="setup-card-summary" data-testid="setup-section-summary-fidelity">
+                {config.fidelity} ·{' '}
+                {Number.isFinite(config.externalResistanceOhm)
+                  ? `${formatFixedLocale(config.externalResistanceOhm, 0, locale)} ${t.units.ohms}`
+                  : mc.setupGroups.openCircuitShort}{' '}
+                · {formatFixedLocale(tempC, 0, locale)} {t.units.celsius} · pH{' '}
+                {formatFixedLocale(config.ph, 1, locale)} · {formatFixedLocale(codMgL, 0, locale)}{' '}
+                {t.units.mgPerL}
+              </div>
+            )}
             {openSetupGroups.fidelity && (
               <>
             <div
@@ -1400,17 +1389,19 @@ export function ResearchPanel({
                 {openSetupGroups.materials ? '▴' : '▾'}
               </button>
             </div>
-            <div className="setup-card-summary" data-testid="setup-section-summary-materials">
-              {anodeDisplay.name} · {cathodeDisplay.name}
-              {isCoatedCathode &&
-              activeLoading !== null &&
-              !cathodeDisplay.name.includes(
-                `${formatCompactLocaleNumber(activeLoading, locale)} ${t.units.mgPerCm2}`
-              )
-                ? ` (${formatCompactLocaleNumber(activeLoading, locale)} ${t.units.mgPerCm2})`
-                : ''}{' '}
-              · {membraneLabel}
-            </div>
+            {!openSetupGroups.materials && (
+              <div className="setup-card-summary" data-testid="setup-section-summary-materials">
+                {anodeDisplay.name} · {cathodeDisplay.name}
+                {isCoatedCathode &&
+                activeLoading !== null &&
+                !cathodeDisplay.name.includes(
+                  `${formatCompactLocaleNumber(activeLoading, locale)} ${t.units.mgPerCm2}`
+                )
+                  ? ` (${formatCompactLocaleNumber(activeLoading, locale)} ${t.units.mgPerCm2})`
+                  : ''}{' '}
+                · {membraneLabel}
+              </div>
+            )}
             <div className="row-between" style={{ gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
               <button
                 type="button"
@@ -1428,12 +1419,8 @@ export function ResearchPanel({
                 }}
               >
                 {quickCustomOpen
-                  ? locale === 'pl'
-                    ? 'Zamknij kreator materiału'
-                    : 'Close custom creator'
-                  : locale === 'pl'
-                    ? `+ Własny materiał (Anoda / Katoda / Membrana)${totalCustomMaterialsCount > 0 ? ` (${totalCustomMaterialsCount})` : ''}`
-                    : `+ Custom material (Anode / Cathode / Membrane)${totalCustomMaterialsCount > 0 ? ` (${totalCustomMaterialsCount})` : ''}`}
+                  ? t.parameters.customMaterialActions.closeCustomCreator
+                  : t.parameters.customMaterialActions.addCustomMaterial}
               </button>
             </div>
 
@@ -1492,11 +1479,10 @@ export function ResearchPanel({
                   type="button"
                   className="btn-small custom-mat-toggle-btn"
                   data-testid="open-custom-anode-btn"
+                  aria-label={t.parameters.customMaterialActions.addCustomAnodeAria}
                   onClick={() => openQuickCustomCreator('anode')}
                 >
-                  {locale === 'pl'
-                    ? `+ Własna anoda${activeCustomRevisions.length > 0 ? ` (${activeCustomRevisions.length})` : ''}`
-                    : `+ Custom anode${activeCustomRevisions.length > 0 ? ` (${activeCustomRevisions.length})` : ''}`}
+                  {t.parameters.customMaterialActions.addCustom}
                 </button>
               </div>
               <select
@@ -1510,7 +1496,7 @@ export function ResearchPanel({
                   <optgroup label={customMaterialsDict.sectionTitle}>
                     {activeCustomRevisions.map((rev) => (
                       <option key={rev.profileId} value={rev.profileId}>
-                        {rev.name} ({rev.revisionId})
+                        {formatCustomMaterialDisplayName(rev.name)}
                       </option>
                     ))}
                     {resolvedAnode.isCustom &&
@@ -1522,8 +1508,7 @@ export function ResearchPanel({
                           key={resolvedAnode.customProfile.profileId}
                           value={resolvedAnode.customProfile.profileId}
                         >
-                          {resolvedAnode.customProfile.name} (
-                          {resolvedAnode.customProfile.revisionId})
+                          {formatCustomMaterialDisplayName(resolvedAnode.customProfile.name)}
                         </option>
                       )}
                   </optgroup>
@@ -1538,20 +1523,32 @@ export function ResearchPanel({
               </select>
 
               {resolvedAnode.isCustom && resolvedAnode.customProfile && (
-                <div className="custom-mat-badges" style={{ marginTop: 5 }} data-testid="active-custom-anode-badge">
+                <div
+                  className="custom-mat-badges"
+                  style={{ marginTop: 5 }}
+                  data-testid="active-custom-anode-badge"
+                  data-profile-id={resolvedAnode.customProfile.profileId}
+                  data-revision-id={resolvedAnode.customProfile.revisionId}
+                  data-revision-number={resolvedAnode.customProfile.revisionNumber}
+                  data-content-hash={resolvedAnode.customProfile.contentHash}
+                >
                   <span className="prov-status-badge prov-status-measured">
                     {customMaterialsDict.activeCustomBadge}
-                  </span>
-                  <span className="prov-chip">
-                    {customMaterialsDict.revisionBadgePrefix}{' '}
-                    {resolvedAnode.customProfile.revisionNumber} · #
-                    {resolvedAnode.customProfile.contentHash.slice(0, 6)}
                   </span>
                   {resolvedAnode.customProfile.isIllustrativeTemplate && (
                     <span className="prov-status-badge prov-status-illustrative">
                       {customMaterialsDict.illustrativeTemplateBadge}
                     </span>
                   )}
+                  <details
+                    className="custom-rev-details"
+                    data-testid="active-custom-anode-details"
+                  >
+                    <summary>{t.parameters.customMaterialActions.versionDetailsToggle}</summary>
+                    <span>
+                      {formatCustomRevisionMetadata(resolvedAnode.customProfile, locale)}
+                    </span>
+                  </details>
                 </div>
               )}
 
@@ -1572,9 +1569,7 @@ export function ResearchPanel({
               >
                 {customWorkbenchOpen
                   ? customMaterialsDict.closeWorkbenchBtn
-                  : locale === 'pl'
-                    ? `Zaawansowany warsztat anody (${customMaterialsDict.openWorkbenchBtn}: ${activeCustomRevisions.length}) →`
-                    : `Advanced anode workbench (${customMaterialsDict.openWorkbenchBtn}: ${activeCustomRevisions.length}) →`}
+                  : `${t.parameters.customMaterialActions.advancedAnodeWorkbench} →`}
               </button>
 
               {customWorkbenchOpen && (
@@ -1752,11 +1747,10 @@ export function ResearchPanel({
                   type="button"
                   className="btn-small custom-mat-toggle-btn"
                   data-testid="open-custom-cathode-btn"
+                  aria-label={t.parameters.customMaterialActions.addCustomCathodeAria}
                   onClick={() => openQuickCustomCreator('cathode')}
                 >
-                  {locale === 'pl'
-                    ? `+ Własna katoda${activeCustomCathodeRevisions.length > 0 ? ` (${activeCustomCathodeRevisions.length})` : ''}`
-                    : `+ Custom cathode${activeCustomCathodeRevisions.length > 0 ? ` (${activeCustomCathodeRevisions.length})` : ''}`}
+                  {t.parameters.customMaterialActions.addCustom}
                 </button>
               </div>
               <select
@@ -1770,7 +1764,7 @@ export function ResearchPanel({
                   <optgroup label={locale === 'pl' ? 'Własne materiały katody' : 'Custom cathode materials'}>
                     {activeCustomCathodeRevisions.map((rev) => (
                       <option key={rev.profileId} value={rev.profileId}>
-                        {rev.name} ({rev.revisionId})
+                        {formatCustomMaterialDisplayName(rev.name)}
                       </option>
                     ))}
                     {isCustomCathodeActive &&
@@ -1782,7 +1776,7 @@ export function ResearchPanel({
                           key={config.customCathodeProfile.profileId}
                           value={config.customCathodeProfile.profileId}
                         >
-                          {config.customCathodeProfile.name} ({config.customCathodeProfile.revisionId})
+                          {formatCustomMaterialDisplayName(config.customCathodeProfile.name)}
                         </option>
                       )}
                   </optgroup>
@@ -1796,14 +1790,27 @@ export function ResearchPanel({
                 </optgroup>
               </select>
               {isCustomCathodeActive && config.customCathodeProfile && (
-                <div className="custom-mat-badges" style={{ marginTop: 5 }} data-testid="active-custom-cathode-badge">
+                <div
+                  className="custom-mat-badges"
+                  style={{ marginTop: 5 }}
+                  data-testid="active-custom-cathode-badge"
+                  data-profile-id={config.customCathodeProfile.profileId}
+                  data-revision-id={config.customCathodeProfile.revisionId}
+                  data-revision-number={config.customCathodeProfile.revisionNumber}
+                  data-content-hash={config.customCathodeProfile.contentHash}
+                >
                   <span className="prov-status-badge prov-status-measured">
                     {locale === 'pl' ? 'Własna katoda' : 'Custom cathode'}
                   </span>
-                  <span className="prov-chip">
-                    rev-{config.customCathodeProfile.revisionNumber} · #
-                    {config.customCathodeProfile.contentHash.slice(0, 6)}
-                  </span>
+                  <details
+                    className="custom-rev-details"
+                    data-testid="active-custom-cathode-details"
+                  >
+                    <summary>{t.parameters.customMaterialActions.versionDetailsToggle}</summary>
+                    <span>
+                      {formatCustomRevisionMetadata(config.customCathodeProfile, locale)}
+                    </span>
+                  </details>
                 </div>
               )}
               <small className="catalog-note">
@@ -2412,9 +2419,11 @@ export function ResearchPanel({
                 {openSetupGroups.biology ? '▴' : '▾'}
               </button>
             </div>
-            <div className="setup-card-summary" data-testid="setup-section-summary-biology">
-              {microbe.scientificName} · {t.parameters.substrates[config.substrateType]}
-            </div>
+            {!openSetupGroups.biology && (
+              <div className="setup-card-summary" data-testid="setup-section-summary-biology">
+                {microbe.scientificName} · {t.parameters.substrates[config.substrateType]}
+              </div>
+            )}
             {openSetupGroups.biology && (
               <>
             <div className="select-field">
@@ -2621,655 +2630,28 @@ export function ResearchPanel({
             )}
           </section>
 
-          {/* Chamber + Spacing Parametric Geometry Designer */}
-          <section className="card" data-testid="setup-card-geometry">
-            <div className="setup-card-header">
-              <h3>{t.research.sections.geometry}</h3>
-              <button
-                type="button"
-                className="btn-small setup-section-toggle"
-                data-testid="setup-section-toggle-geometry"
-                aria-expanded={openSetupGroups.geometry}
-                onClick={() => toggleSetupGroup('geometry')}
-              >
-                {openSetupGroups.geometry ? mc.setupGroups.hideSection : mc.setupGroups.showSection}{' '}
-                {openSetupGroups.geometry ? '▴' : '▾'}
-              </button>
-            </div>
-            <div className="setup-card-summary" data-testid="setup-section-summary-geometry">
-              {formatFixedLocale(volumeMl, 0, locale)} {t.units.milliliters} · A/V{' '}
-              {formatFixedLocale(snapshot.areaToVolumeRatioPerM, 1, locale)} {t.units.perMeter} ·{' '}
-              {formatFixedLocale(anodeAreaCm2, 0, locale)} {t.units.squareCm} · d ={' '}
-              {formatFixedLocale(spacingCm, 1, locale)} {t.units.centimeters} · L<sub>a</sub> ={' '}
-              {formatFixedLocale(anodeThicknessMm, 1, locale)} {t.units.millimeters}
-            </div>
-            {openSetupGroups.geometry && (
-              <>
-            <label className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
-              <div className="slider-header">
-                <span>{t.parameters.electrodeSpacing}</span>
-                <strong>
-                  {formatFixedLocale(spacingCm, 1, locale)} {t.units.centimeters}
-                </strong>
-              </div>
-              <input
-                type="range"
-                min={0.8}
-                max={10.0}
-                step={0.2}
-                disabled={isL0}
-                value={spacingCm}
-                onChange={(e) => sim.updateLiveConfig({ electrodeSpacingM: Number(e.target.value) / 100 })}
-              />
-              <CorpusRangeHint
-                range={CORPUS_RANGES.electrodeSpacingCm}
-                snapLabel={t.parameters.snapMedian}
-                disabled={isL0}
-                locale={locale}
-                onSnapMedian={() =>
-                  sim.updateLiveConfig({ electrodeSpacingM: CORPUS_RANGES.electrodeSpacingCm.p50 / 100 })
-                }
-              />
-            </label>
-
-            <label className="slider-field">
-              <div className="slider-header">
-                <span>{t.parameters.anodeArea}</span>
-                <strong>
-                  {formatFixedLocale(anodeAreaCm2, 0, locale)} {t.units.squareCm}
-                </strong>
-              </div>
-              <input
-                type="range"
-                aria-label={t.parameters.anodeArea}
-                data-testid="anode-area-slider"
-                min={4}
-                max={120}
-                step={1}
-                value={anodeAreaCm2}
-                onChange={(e) => sim.updateLiveConfig({ anodeAreaM2: Number(e.target.value) / 10000 })}
-              />
-              <CorpusRangeHint
-                range={CORPUS_RANGES.electrodeAreaCm2}
-                snapLabel={t.parameters.snapMedian}
-                locale={locale}
-                onSnapMedian={() =>
-                  sim.updateLiveConfig({ anodeAreaM2: CORPUS_RANGES.electrodeAreaCm2.p50 / 10000 })
-                }
-              />
-            </label>
-
-            <div className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
-              <div className="slider-header">
-                <span>{t.parameters.cathodeArea}</span>
-                <div className="header-right-inline">
-                  <strong>
-                    {formatFixedLocale(cathodeAreaCm2, 0, locale)} {t.units.squareCm}
-                  </strong>
-                  <span className="prov-chip" data-testid="area-ratio-chip">
-                    A<sub>c</sub>/A<sub>a</sub>={formatFixedLocale(areaRatioAcToAa, 2, locale)}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn-snap"
-                    data-testid="match-areas-btn"
-                    disabled={isL0}
-                    onClick={() => sim.updateLiveConfig({ cathodeAreaM2: anodeAreaM2 })}
-                  >
-                    {t.parameters.matchAnodeArea}
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                aria-label={t.parameters.cathodeArea}
-                data-testid="cathode-area-slider"
-                min={4}
-                max={120}
-                step={1}
-                disabled={isL0}
-                value={cathodeAreaCm2}
-                onChange={(e) => sim.updateLiveConfig({ cathodeAreaM2: Number(e.target.value) / 10000 })}
-              />
-            </div>
-
-            {/* Independent Porous Anode Geometry (AGENTS.md §3 single-resolver adjustable-domain contract) */}
-            {isFixedThicknessAnode ? (
-              <div
-                className={`anode-fixed-thickness-box ${isL0 ? 'control-disabled' : ''}`}
-                data-testid="anode-thickness-fixed-readout"
-              >
-                <div className="slider-header">
-                  <span>{t.parameters.anodeThickness}</span>
-                  <strong>
-                    {formatFixedLocale(anodeThicknessDomain.referenceThicknessM * 1000, 2, locale)}{' '}
-                    {t.units.millimeters}
-                  </strong>
-                </div>
-                <small className="catalog-note" style={{ margin: 0 }}>
-                  {anodeThicknessDomain.noteKey
-                    ? t.parameters.anodeThicknessFixedNotes[anodeThicknessDomain.noteKey]
-                    : anodeThicknessDomain.basisNote}
-                </small>
-                <div className="porous-badge-row">
-                  <span
-                    className={`l2-mode-badge ${isL2 ? 'l2-mode-active' : 'l2-mode-geom-only'}`}
-                    data-testid="anode-thickness-mode-badge"
-                  >
-                    {isL0
-                      ? t.parameters.anodeThicknessBadgeL0
-                      : isL2
-                        ? t.parameters.anodeThicknessBadgeL2
-                        : t.parameters.anodeThicknessBadgeL1}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className={`slider-field ${isL0 ? 'control-disabled' : ''}`}>
-                <div className="slider-header">
-                  <span>{t.parameters.anodeThickness}</span>
-                  <strong>
-                    {formatFixedLocale(anodeThicknessMm, 1, locale)} {t.units.millimeters}
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  aria-label={t.parameters.anodeThickness}
-                  data-testid="anode-thickness-slider"
-                  min={
-                    anodeThicknessDomain.adjustableRangeM
-                      ? Number((anodeThicknessDomain.adjustableRangeM[0] * 1000).toFixed(2))
-                      : 0.2
-                  }
-                  max={
-                    anodeThicknessDomain.adjustableRangeM
-                      ? Number((anodeThicknessDomain.adjustableRangeM[1] * 1000).toFixed(1))
-                      : 30.0
-                  }
-                  step={0.1}
-                  disabled={isL0}
-                  value={anodeThicknessMm}
-                  onChange={(e) =>
-                    sim.updateLiveConfig({ anodeThicknessM: Number(e.target.value) / 1000 })
-                  }
-                />
-                <div className="porous-badge-row">
-                  <span
-                    className={`l2-mode-badge ${isL2 ? 'l2-mode-active' : 'l2-mode-geom-only'}`}
-                    data-testid="anode-thickness-mode-badge"
-                  >
-                    {isL0
-                      ? t.parameters.anodeThicknessBadgeL0
-                      : isL2
-                        ? t.parameters.anodeThicknessBadgeL2
-                        : t.parameters.anodeThicknessBadgeL1}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <div className={`porous-control-block ${isL0 ? 'control-disabled' : ''}`}>
-              <span className="field-sub-label">{t.parameters.gapConventionLabel}</span>
-              <div
-                className="segmented full-width"
-                role="group"
-                aria-label={t.parameters.gapConventionLabel}
-                data-testid="gap-convention-toggle"
-              >
-                <button
-                  type="button"
-                  disabled={isL0}
-                  data-gap-convention="hold_surface_gap_constant"
-                  className={config.gapConvention === 'hold_surface_gap_constant' ? 'active' : ''}
-                  aria-pressed={config.gapConvention === 'hold_surface_gap_constant'}
-                  onClick={() =>
-                    sim.updateLiveConfig({ gapConvention: 'hold_surface_gap_constant' })
-                  }
-                >
-                  {t.parameters.gapKeepConstant}
-                </button>
-                <button
-                  type="button"
-                  disabled={isL0}
-                  data-gap-convention="fixed_chamber_depth"
-                  className={config.gapConvention === 'fixed_chamber_depth' ? 'active' : ''}
-                  aria-pressed={config.gapConvention === 'fixed_chamber_depth'}
-                  onClick={() => sim.updateLiveConfig({ gapConvention: 'fixed_chamber_depth' })}
-                >
-                  {t.parameters.gapFixedDepth}
-                </button>
-              </div>
-            </div>
-
-            <div className={`porous-control-block ${isL0 ? 'control-disabled' : ''}`}>
-              <span className="field-sub-label">{t.parameters.anodeActiveFacesLabel}</span>
-              <div
-                className="segmented full-width"
-                role="group"
-                aria-label={t.parameters.anodeActiveFacesLabel}
-                data-testid="anode-active-faces-toggle"
-              >
-                <button
-                  type="button"
-                  disabled={isL0}
-                  className={config.anodeActiveFaces === 1 ? 'active' : ''}
-                  aria-pressed={config.anodeActiveFaces === 1}
-                  onClick={() => sim.updateLiveConfig({ anodeActiveFaces: 1 })}
-                >
-                  {t.parameters.anodeActiveFaceOne}
-                </button>
-                <button
-                  type="button"
-                  disabled={isL0}
-                  className={config.anodeActiveFaces === 2 ? 'active' : ''}
-                  aria-pressed={config.anodeActiveFaces === 2}
-                  onClick={() => sim.updateLiveConfig({ anodeActiveFaces: 2 })}
-                >
-                  {t.parameters.anodeActiveFaceTwo}
-                </button>
-              </div>
-            </div>
-
-            <div className={`porous-control-block ${isL0 ? 'control-disabled' : ''}`}>
-              <span className="field-sub-label">{t.parameters.anodeCollectorLabel}</span>
-              <div
-                className="segmented full-width segmented-three"
-                role="group"
-                aria-label={t.parameters.anodeCollectorLabel}
-                data-testid="anode-collector-toggle"
-              >
-                {ANODE_COLLECTOR_GEOMETRIES.map((geom) => (
-                  <button
-                    key={geom}
-                    type="button"
-                    disabled={isL0}
-                    className={config.anodeCollectorGeometry === geom ? 'active' : ''}
-                    aria-pressed={config.anodeCollectorGeometry === geom}
-                    onClick={() => sim.updateLiveConfig({ anodeCollectorGeometry: geom })}
-                  >
-                    {t.parameters.anodeCollectors[geom]}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div
-              className={`porous-control-block ${isL0 || isFixedThicknessAnode ? 'control-disabled' : ''}`}
-            >
-              <span className="field-sub-label">{t.parameters.anodeThicknessStateLabel}</span>
-              <div
-                className="segmented full-width segmented-three"
-                role="group"
-                aria-label={t.parameters.anodeThicknessStateLabel}
-                data-testid="anode-thickness-state-toggle"
-              >
-                {ANODE_THICKNESS_STATES.map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    disabled={isL0 || isFixedThicknessAnode}
-                    className={config.anodeThicknessState === st ? 'active' : ''}
-                    aria-pressed={config.anodeThicknessState === st}
-                    onClick={() => sim.updateLiveConfig({ anodeThicknessState: st })}
-                  >
-                    {t.parameters.anodeThicknessStates[st]}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="porous-meta-strip" data-testid="porous-volume-readout">
-              <span>
-                {t.parameters.liquidVolumeShort}:{' '}
-                <strong>{formatFixedLocale(liquidVolumeMl, 1, locale)}</strong> {t.units.milliliters}
-              </span>
-              <span>
-                {t.parameters.materialVolumeShort}:{' '}
-                <strong>{formatFixedLocale(materialVolumeMl, 2, locale)}</strong>{' '}
-                {t.units.milliliters}
-              </span>
-              <span>
-                {t.parameters.effectiveGapShort}:{' '}
-                <strong>{formatFixedLocale(effectiveGapMm, 1, locale)}</strong> {t.units.millimeters}
-              </span>
-            </div>
-
-            <details
-              className={`provenance-drawer overrides-drawer ${isL0 ? 'control-disabled' : ''}`}
-              data-testid="anode-overrides-drawer"
-            >
-              <summary className="provenance-summary">
-                <span className="provenance-summary-title">
-                  {t.parameters.anodePorousOverrides}
-                </span>
-                <span className="provenance-summary-badges">
-                  <span
-                    className={`prov-chip ${anodeOverrideCount > 0 ? 'prov-chip-override-active' : ''}`}
-                  >
-                    {anodeOverrideCount > 0
-                      ? `${anodeOverrideCount} ${t.parameters.overridesActiveBadge}`
-                      : t.parameters.overridesNoneBadge}
-                  </span>
-                </span>
-              </summary>
-              <div className="provenance-body">
-                <p className="catalog-note" style={{ marginTop: 0 }}>
-                  {t.parameters.overridesDisclaimer}
-                </p>
-
-                {/* Anode open porosity */}
-                <div className="slider-field compact-subcontrol">
-                  <div className="slider-header">
-                    <span>{t.parameters.overrideAnodePorosity}</span>
-                    <div className="header-right-inline">
-                      <strong>{formatFixedLocale(porousProps.porosity, 2, locale)}</strong>
-                      {resolvedOverrides.anodePorosity !== undefined && (
-                        <button
-                          type="button"
-                          className="btn-snap"
-                          disabled={isL0}
-                          onClick={() => handleResetOverride('anode.porosity')}
-                        >
-                          {t.parameters.overridesResetOne}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label={t.parameters.overrideAnodePorosity}
-                    data-testid="override-anode-porosity"
-                    min={0.05}
-                    max={0.99}
-                    step={0.01}
-                    disabled={isL0}
-                    value={porousProps.porosity}
-                    onChange={(e) => handleSetOverride('anode.porosity', Number(e.target.value))}
-                  />
-                </div>
-
-                {/* Anode pore tortuosity */}
-                <div className="slider-field compact-subcontrol">
-                  <div className="slider-header">
-                    <span>{t.parameters.overrideAnodeTortuosity}</span>
-                    <div className="header-right-inline">
-                      <strong>{formatFixedLocale(porousProps.tortuosity, 2, locale)}</strong>
-                      {resolvedOverrides.anodeTortuosity !== undefined && (
-                        <button
-                          type="button"
-                          className="btn-snap"
-                          disabled={isL0}
-                          onClick={() => handleResetOverride('anode.tortuosity')}
-                        >
-                          {t.parameters.overridesResetOne}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label={t.parameters.overrideAnodeTortuosity}
-                    data-testid="override-anode-tortuosity"
-                    min={1.0}
-                    max={6.0}
-                    step={0.1}
-                    disabled={isL0}
-                    value={Math.min(6.0, porousProps.tortuosity)}
-                    onChange={(e) => handleSetOverride('anode.tortuosity', Number(e.target.value))}
-                  />
-                </div>
-
-                {/* Anode volumetric surface area (log-scale full CATHODE_RESEARCH_OVERRIDE_SPECS domain) */}
-                <div className="slider-field compact-subcontrol">
-                  <div className="slider-header">
-                    <span>{t.parameters.overrideAnodeVolArea}</span>
-                    <div className="header-right-inline">
-                      <strong>
-                        {formatCompactLocaleNumber(Math.round(porousProps.volumetricAreaM2PerM3), locale)}{' '}
-                        {t.units.perMeter}
-                      </strong>
-                      {resolvedOverrides.anodeVolumetricAreaM2PerM3 !== undefined && (
-                        <button
-                          type="button"
-                          className="btn-snap"
-                          disabled={isL0}
-                          onClick={() => handleResetOverride('anode.volumetricAreaM2PerM3')}
-                        >
-                          {t.parameters.overridesResetOne}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="slider-header">
-                    <span className="muted">
-                      [{formatCompactLocaleNumber(volAreaRange[0], locale)}–
-                      {formatCompactLocaleNumber(volAreaRange[1], locale)} {t.units.perMeter}, log]
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label={t.parameters.overrideAnodeVolArea}
-                    aria-valuetext={`${Math.round(porousProps.volumetricAreaM2PerM3)} ${t.units.perMeter}`}
-                    data-testid="override-anode-vol-area"
-                    min={Math.log10(volAreaRange[0])}
-                    max={Math.log10(volAreaRange[1])}
-                    step={0.02}
-                    disabled={isL0}
-                    value={Math.log10(
-                      Math.min(
-                        volAreaRange[1],
-                        Math.max(volAreaRange[0], porousProps.volumetricAreaM2PerM3)
-                      )
-                    )}
-                    onChange={(e) => {
-                      const val = Math.min(
-                        volAreaRange[1],
-                        Math.max(volAreaRange[0], Math.round(Math.pow(10, Number(e.target.value))))
-                      );
-                      handleSetOverride('anode.volumetricAreaM2PerM3', val);
-                    }}
-                  />
-                </div>
-
-                {/* Effective solid conductivity (log-scale full CATHODE_RESEARCH_OVERRIDE_SPECS domain) */}
-                <div className="slider-field compact-subcontrol">
-                  <div className="slider-header">
-                    <span>{t.parameters.overrideAnodeConductivity}</span>
-                    <div className="header-right-inline">
-                      <strong>
-                        {formatCompactLocaleNumber(porousProps.effectiveConductivitySPerM, locale)}{' '}
-                        {t.units.siemensPerM}
-                      </strong>
-                      {resolvedOverrides.anodeEffectiveConductivitySPerM !== undefined && (
-                        <button
-                          type="button"
-                          className="btn-snap"
-                          disabled={isL0}
-                          onClick={() => handleResetOverride('anode.effectiveConductivitySPerM')}
-                        >
-                          {t.parameters.overridesResetOne}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="slider-header">
-                    <span className="muted">
-                      [{formatCompactLocaleNumber(effCondRange[0], locale)}–
-                      {formatCompactLocaleNumber(effCondRange[1], locale)} {t.units.siemensPerM}, log]
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label={t.parameters.overrideAnodeConductivity}
-                    aria-valuetext={`${formatCompactLocaleNumber(porousProps.effectiveConductivitySPerM, locale)} ${t.units.siemensPerM}`}
-                    data-testid="override-anode-conductivity"
-                    min={Math.log10(effCondRange[0])}
-                    max={Math.log10(effCondRange[1])}
-                    step={0.02}
-                    disabled={isL0}
-                    value={Math.log10(
-                      Math.min(
-                        effCondRange[1],
-                        Math.max(effCondRange[0], porousProps.effectiveConductivitySPerM)
-                      )
-                    )}
-                    onChange={(e) => {
-                      const raw = Math.pow(10, Number(e.target.value));
-                      const rounded = Number(raw.toPrecision(3));
-                      const val = Math.min(effCondRange[1], Math.max(effCondRange[0], rounded));
-                      handleSetOverride('anode.effectiveConductivitySPerM', val);
-                    }}
-                  />
-                </div>
-
-                {/* Substrate diffusivity */}
-                <div className="slider-field compact-subcontrol">
-                  <div className="slider-header">
-                    <span>{t.parameters.overrideAnodeDiffusivity}</span>
-                    <div className="header-right-inline">
-                      <strong>
-                        {formatFixedLocale(porousProps.substrateDiffusivityM2PerS * 1e9, 2, locale)}{' '}
-                        ×10⁻⁹ m²/s
-                      </strong>
-                      {resolvedOverrides.anodeSubstrateDiffusivityM2PerS !== undefined && (
-                        <button
-                          type="button"
-                          className="btn-snap"
-                          disabled={isL0}
-                          onClick={() => handleResetOverride('anode.substrateDiffusivityM2PerS')}
-                        >
-                          {t.parameters.overridesResetOne}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label={t.parameters.overrideAnodeDiffusivity}
-                    data-testid="override-anode-diffusivity"
-                    min={0.05}
-                    max={3.0}
-                    step={0.05}
-                    disabled={isL0}
-                    value={Math.min(3.0, Math.max(0.05, porousProps.substrateDiffusivityM2PerS * 1e9))}
-                    onChange={(e) =>
-                      handleSetOverride(
-                        'anode.substrateDiffusivityM2PerS',
-                        Number(e.target.value) * 1e-9
-                      )
-                    }
-                  />
-                </div>
-              </div>
-            </details>
-
-            <div className={`geo-triplet ${isL0 ? 'control-disabled' : ''}`}>
-              <label className="slider-field">
-                <div className="slider-header">
-                  <span>{t.parameters.chamberWidth}</span>
-                  <strong>
-                    {formatFixedLocale(config.geometry.widthM * 100, 1, locale)} {t.units.centimeters}
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={4}
-                  max={14}
-                  step={0.5}
-                  disabled={isL0}
-                  value={config.geometry.widthM * 100}
-                  onChange={(e) =>
-                    sim.updateLiveConfig({
-                      geometry: { ...config.geometry, widthM: Number(e.target.value) / 100 },
-                    })
-                  }
-                />
-              </label>
-
-              <label className="slider-field">
-                <div className="slider-header">
-                  <span>{t.parameters.chamberHeight}</span>
-                  <strong>
-                    {formatFixedLocale(config.geometry.heightM * 100, 1, locale)} {t.units.centimeters}
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={4}
-                  max={14}
-                  step={0.5}
-                  disabled={isL0}
-                  value={config.geometry.heightM * 100}
-                  onChange={(e) =>
-                    sim.updateLiveConfig({
-                      geometry: { ...config.geometry, heightM: Number(e.target.value) / 100 },
-                    })
-                  }
-                />
-              </label>
-
-              <label className="slider-field">
-                <div className="slider-header">
-                  <span>{t.parameters.chamberDepth}</span>
-                  <strong>
-                    {formatFixedLocale(config.geometry.depthM * 100, 1, locale)} {t.units.centimeters}
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  min={4}
-                  max={14}
-                  step={0.5}
-                  disabled={isL0}
-                  value={config.geometry.depthM * 100}
-                  onChange={(e) =>
-                    sim.updateLiveConfig({
-                      geometry: { ...config.geometry, depthM: Number(e.target.value) / 100 },
-                    })
-                  }
-                />
-              </label>
-            </div>
-            <small className="catalog-note">{t.parameters.geometryVolumeNote}</small>
-
-            <label className={`checkbox-row ${isL0 ? 'control-disabled' : ''}`}>
-              <input
-                type="checkbox"
-                disabled={isL0}
-                checked={config.deriveInternalResistance}
-                onChange={(e) => sim.updateLiveConfig({ deriveInternalResistance: e.target.checked })}
-              />
-              <span>
-                {t.parameters.deriveResistance} (
-                {formatFixedLocale(snapshot.outputs.effectiveInternalResistanceOhm, 1, locale)}{' '}
-                {t.units.ohms})
-              </span>
-            </label>
-
-            {!isL0 && !config.deriveInternalResistance && (
-              <label className="slider-field">
-                <div className="slider-header">
-                  <span>{t.parameters.manualInternalResistance}</span>
-                  <strong>
-                    {Math.round(config.internalResistanceOhm)} {t.units.ohms}
-                  </strong>
-                </div>
-                <input
-                  type="range"
-                  data-testid="manual-r-int-slider"
-                  min={5}
-                  max={500}
-                  step={5}
-                  value={config.internalResistanceOhm}
-                  onChange={(e) =>
-                    sim.updateLiveConfig({ internalResistanceOhm: Number(e.target.value) })
-                  }
-                />
-              </label>
-            )}
-              </>
-            )}
-          </section>
+          {/* Reactor chamber + Electrodes Geometry Designer (Issues #64 Part A, #63, #33) */}
+          <GeometrySection
+            config={config}
+            snapshot={snapshot}
+            isOpen={openSetupGroups.geometry}
+            onToggleOpen={() => toggleSetupGroup('geometry')}
+            isL0={isL0}
+            isL2={isL2}
+            isHCell={isHCell}
+            isLiveUpdating={sim.isLiveUpdating}
+            anodeAreaM2={anodeAreaM2}
+            cathodeAreaM2={cathodeAreaM2}
+            anodeThicknessDomain={anodeThicknessDomain}
+            porousProps={porousProps}
+            resolvedOverrides={resolvedOverrides}
+            anodeOverrideCount={anodeOverrideCount}
+            onUpdateConfig={(patch) => sim.updateLiveConfig(patch)}
+            onSetOverride={handleSetOverride}
+            onResetOverride={handleResetOverride}
+            t={t}
+            locale={locale}
+          />
         </>
       )}
 

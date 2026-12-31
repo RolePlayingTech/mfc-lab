@@ -11,6 +11,10 @@ import { formatLengthM, formatLocaleNumber } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { resolveMembraneSeparator } from '../../simulation/engine.ts';
 import type { SimulationConfig } from '../../simulation/types.ts';
+import {
+  formatCustomMaterialDisplayName,
+  formatCustomRevisionMetadata,
+} from './customMaterialDisplay.ts';
 import { ProvenanceDrawer, type ProvenanceRowItem } from './ProvenanceDrawer.tsx';
 import { localizeMembraneProvenanceNote } from './researchI18n.ts';
 
@@ -152,11 +156,10 @@ export function SeparatorSelector({
             type="button"
             className="btn-small custom-mat-toggle-btn"
             data-testid="open-custom-membrane-btn"
+            aria-label={t.parameters.customMaterialActions.addCustomMembraneAria}
             onClick={onOpenCustomMembrane}
           >
-            {locale === 'pl'
-              ? `+ Własna membrana${customMembranes.length > 0 ? ` (${customMembranes.length})` : ''}`
-              : `+ Custom membrane${customMembranes.length > 0 ? ` (${customMembranes.length})` : ''}`}
+            {t.parameters.customMaterialActions.addCustom}
           </button>
         )}
       </div>
@@ -170,7 +173,7 @@ export function SeparatorSelector({
           <optgroup label={locale === 'pl' ? 'Własne membrany / separatory' : 'Custom membranes / separators'}>
             {customMembranes.map((rev) => (
               <option key={rev.profileId} value={rev.profileId}>
-                {rev.name} ({rev.revisionId})
+                {formatCustomMaterialDisplayName(rev.name)}
               </option>
             ))}
             {isCustomMembrane &&
@@ -180,7 +183,7 @@ export function SeparatorSelector({
                   key={config.customMembraneProfile.profileId}
                   value={config.customMembraneProfile.profileId}
                 >
-                  {config.customMembraneProfile.name} ({config.customMembraneProfile.revisionId})
+                  {formatCustomMaterialDisplayName(config.customMembraneProfile.name)}
                 </option>
               )}
           </optgroup>
@@ -194,14 +197,25 @@ export function SeparatorSelector({
         </optgroup>
       </select>
       {isCustomMembrane && config.customMembraneProfile && (
-        <div className="custom-mat-badges" style={{ marginTop: 5 }} data-testid="active-custom-membrane-badge">
+        <div
+          className="custom-mat-badges"
+          style={{ marginTop: 5 }}
+          data-testid="active-custom-membrane-badge"
+          data-profile-id={config.customMembraneProfile.profileId}
+          data-revision-id={config.customMembraneProfile.revisionId}
+          data-revision-number={config.customMembraneProfile.revisionNumber}
+          data-content-hash={config.customMembraneProfile.contentHash}
+        >
           <span className="prov-status-badge prov-status-measured">
             {locale === 'pl' ? 'Własna membrana' : 'Custom separator'}
           </span>
-          <span className="prov-chip">
-            rev-{config.customMembraneProfile.revisionNumber} · #
-            {config.customMembraneProfile.contentHash.slice(0, 6)}
-          </span>
+          <details
+            className="custom-rev-details"
+            data-testid="active-custom-membrane-details"
+          >
+            <summary>{t.parameters.customMaterialActions.versionDetailsToggle}</summary>
+            <span>{formatCustomRevisionMetadata(config.customMembraneProfile, locale)}</span>
+          </details>
         </div>
       )}
       <small className="catalog-note" data-testid="separator-topology-note">

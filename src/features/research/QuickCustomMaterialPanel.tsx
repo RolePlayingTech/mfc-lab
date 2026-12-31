@@ -55,6 +55,10 @@ import {
 import { formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type { ModelFidelity, SimulationConfig } from '../../simulation/types.ts';
+import {
+  formatCustomMaterialDisplayName,
+  formatCustomRevisionMetadata,
+} from './customMaterialDisplay.ts';
 import { downloadBlobSafe, MAX_IMPORT_FILE_BYTES } from './researchI18n.ts';
 
 export type CustomComponentTab = 'anode' | 'cathode' | 'membrane';
@@ -279,8 +283,8 @@ const COPY: Readonly<Record<Locale, QuickCopy>> = {
         hint: 'Oszacowanie z SEM / makroporowatości (1 = gładka płyta, 2–5 = filc/szczotka; NIE z BET!).',
       },
       thickness: {
-        label: 'Grubość nominalna anody L_a (mm)',
-        hintL1: 'Pomiar: mikrometr / suwmiarka (w L1 zmienia tylko objętość cieczy V_liq i rozstaw d_ac).',
+        label: 'Grubość nominalna anody (mm)',
+        hintL1: 'Pomiar: mikrometr / suwmiarka (w L1 zmienia tylko objętość cieczy i rozstaw).',
         hintL2: 'Pomiar: mikrometr / suwmiarka — w L2 wyznacza głębokość siatki 1D FVM.',
       },
       porosity: {
@@ -442,8 +446,8 @@ const COPY: Readonly<Record<Locale, QuickCopy>> = {
         hint: 'Estimate from SEM / macroporosity (1 = flat plate, 2–5 = felt/brush; NEVER from BET!).',
       },
       thickness: {
-        label: 'Nominal anode thickness L_a (mm)',
-        hintL1: 'Measure with micrometer/caliper (in L1 affects liquid volume V_liq & gap d_ac only).',
+        label: 'Nominal anode thickness (mm)',
+        hintL1: 'Measure with micrometer/caliper (in L1 affects liquid volume and effective gap only).',
         hintL2: 'Measure with micrometer/caliper — sets the 1D FVM domain thickness in L2.',
       },
       porosity: {
@@ -1686,10 +1690,14 @@ export function QuickCustomMaterialPanel({
               savedAnodes.map((rev) => {
                 const isActive = config.anodeMaterialId === rev.profileId;
                 return (
-                  <div key={rev.profileId} className="quick-saved-item">
+                  <div
+                    key={rev.profileId}
+                    className="quick-saved-item"
+                    data-revision-id={rev.revisionId}
+                    title={formatCustomRevisionMetadata(rev, locale)}
+                  >
                     <div>
-                      <strong>{rev.name}</strong>{' '}
-                      <span className="prov-chip">rev-{rev.revisionNumber}</span>
+                      <strong>{formatCustomMaterialDisplayName(rev.name)}</strong>{' '}
                       {isActive && (
                         <span className="prov-status-badge prov-status-measured">
                           {cp.activeBadge}
@@ -2033,10 +2041,14 @@ export function QuickCustomMaterialPanel({
               savedCathodes.map((rev) => {
                 const isActive = config.cathodeMaterialId === rev.profileId;
                 return (
-                  <div key={rev.profileId} className="quick-saved-item">
+                  <div
+                    key={rev.profileId}
+                    className="quick-saved-item"
+                    data-revision-id={rev.revisionId}
+                    title={formatCustomRevisionMetadata(rev, locale)}
+                  >
                     <div>
-                      <strong>{rev.name}</strong>{' '}
-                      <span className="prov-chip">rev-{rev.revisionNumber}</span>
+                      <strong>{formatCustomMaterialDisplayName(rev.name)}</strong>{' '}
                       {isActive && (
                         <span className="prov-status-badge prov-status-measured">
                           {cp.activeBadge}
@@ -2405,10 +2417,14 @@ export function QuickCustomMaterialPanel({
               savedMembranes.map((rev) => {
                 const isActive = config.membraneMaterialId === rev.profileId;
                 return (
-                  <div key={rev.profileId} className="quick-saved-item">
+                  <div
+                    key={rev.profileId}
+                    className="quick-saved-item"
+                    data-revision-id={rev.revisionId}
+                    title={formatCustomRevisionMetadata(rev, locale)}
+                  >
                     <div>
-                      <strong>{rev.name}</strong>{' '}
-                      <span className="prov-chip">rev-{rev.revisionNumber}</span>
+                      <strong>{formatCustomMaterialDisplayName(rev.name)}</strong>{' '}
                       {isActive && (
                         <span className="prov-status-badge prov-status-measured">
                           {cp.activeBadge}

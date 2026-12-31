@@ -88,6 +88,7 @@ export function ResearchAnalyzeTab({
   const { anodeAreaM2, cathodeAreaM2 } = resolveElectrodeAreas(config);
   const anodeAreaCm2 = anodeAreaM2 * 10000;
   const cathodeAreaCm2 = cathodeAreaM2 * 10000;
+  const areaRatioAcToAa = cathodeAreaM2 / Math.max(1e-9, anodeAreaM2);
 
   const localizedCompareLabel = activeMatchedCompare
     ? activeMatchedCompare.kind === 'anode'
@@ -516,6 +517,14 @@ export function ResearchAnalyzeTab({
             <strong>
               {formatFixedLocale(snapshot.cathodeCurrentDensityApm2, 2, locale)}{' '}
               {t.units.amperesPerM2}
+            </strong>
+          </div>
+          <div>
+            <span>{t.metrics.electrodeAreaRatio}</span>
+            <strong data-testid="diagnostics-area-ratio">
+              {formatFixedLocale(areaRatioAcToAa, 2, locale)} (
+              {formatFixedLocale(cathodeAreaCm2, 0, locale)} /{' '}
+              {formatFixedLocale(anodeAreaCm2, 0, locale)} {t.units.squareCm})
             </strong>
           </div>
           {!isL0 && (
