@@ -12,6 +12,13 @@ import type { ReactorPartId } from '../../scene/types.ts';
 import { UnitConversions } from '../../simulation/constants.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
 import { PART_EXPLANATIONS } from '../lab/partExplanations.ts';
+import {
+  EXTERNAL_LOAD_LOG_MAX,
+  EXTERNAL_LOAD_LOG_MIN,
+  formatResistanceLabel,
+  logSliderValueToResistance,
+  resistanceToLogSliderValue,
+} from '../research/ExternalLoadControl.tsx';
 import { CorpusRangeHint } from '../research/MiniCharts.tsx';
 
 interface ExplorePanelProps {
@@ -104,17 +111,29 @@ export const ExplorePanel = memo(function ExplorePanel({
             <span>{t.parameters.externalResistance}</span>
             <strong>
               {Number.isFinite(config.externalResistanceOhm)
-                ? `${Math.round(config.externalResistanceOhm)} ${t.units.ohms}`
+                ? formatResistanceLabel(config.externalResistanceOhm, t.units.ohms, locale)
                 : t.parameters.openCircuitToggle}
             </strong>
           </div>
           <input
             type="range"
-            min={20}
-            max={2000}
-            step={10}
-            value={Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 2000}
-            onChange={(e) => sim.updateLiveConfig({ externalResistanceOhm: Number(e.target.value) })}
+            aria-label={t.parameters.externalResistance}
+            aria-valuetext={
+              Number.isFinite(config.externalResistanceOhm)
+                ? formatResistanceLabel(config.externalResistanceOhm, t.units.ohms, locale)
+                : t.parameters.openCircuitToggle
+            }
+            min={EXTERNAL_LOAD_LOG_MIN}
+            max={EXTERNAL_LOAD_LOG_MAX}
+            step={0.02}
+            value={resistanceToLogSliderValue(
+              Number.isFinite(config.externalResistanceOhm) ? config.externalResistanceOhm : 1000
+            )}
+            onChange={(e) =>
+              sim.updateLiveConfig({
+                externalResistanceOhm: logSliderValueToResistance(Number(e.target.value)),
+              })
+            }
           />
         </label>
 

@@ -4,6 +4,7 @@ import { CORPUS_RANGES } from '../../data/catalogs/corpusRanges.ts';
 import { formatFixedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import { resolveElectrodeAreas } from '../../simulation/engine.ts';
+import { formatResistanceLabel } from '../research/ExternalLoadControl.tsx';
 import type {
   DominantLossSummary,
   LimitingMechanismDiagnosis,
@@ -179,6 +180,12 @@ export const LivePredictionBar = memo(function LivePredictionBar({
             <span>
               P/V: <strong>{formatFixedLocale(volumetricPowerWPerM3, 2, effectiveLocale)}</strong> {t.units.wattsPerM3}
             </span>
+          </span>
+          <span className="meta-chip meta-chip-ohmic" data-testid="live-ohmic-resistance-chip">
+            {t.metrics.ohmicResistanceShort}:{' '}
+            <strong>
+              {formatResistanceLabel(outputs.ohmicResistanceOhm, t.units.ohms, effectiveLocale)}
+            </strong>
           </span>
           <span className="meta-chip meta-chip-loss" data-testid="dominant-loss-chip">
             {t.reference.dominantLossPrefix}: <strong>{dominantText}</strong>

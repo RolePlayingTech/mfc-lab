@@ -5,10 +5,13 @@ import type {
   InsensitivityFactor,
   LimitingMechanismDiagnosis,
   LimitingRegimeId,
+  PolarizationPeakStatus,
 } from '../../simulation/types.ts';
+import { formatResistanceLabel } from './ExternalLoadControl.tsx';
 
 interface LimitingMechanismPanelProps {
   diagnosis: LimitingMechanismDiagnosis;
+  peakStatus?: PolarizationPeakStatus;
   t: TranslationDictionary;
   locale?: Locale;
 }
@@ -49,9 +52,7 @@ function formatDeltaPct(val: number | null, locale: Locale): string {
 }
 
 function formatResistance(rOhm: number | null, ohmUnit: string, locale: Locale): string {
-  if (rOhm === null) return '—';
-  if (!Number.isFinite(rOhm)) return `∞ ${ohmUnit}`;
-  return `${formatFixedLocale(rOhm, rOhm >= 100 ? 0 : 1, locale)} ${ohmUnit}`;
+  return formatResistanceLabel(rOhm, ohmUnit, locale);
 }
 
 function regimeToneClass(regime: LimitingRegimeId): string {
@@ -69,6 +70,7 @@ function regimeToneClass(regime: LimitingRegimeId): string {
 
 export const LimitingMechanismPanel = memo(function LimitingMechanismPanel({
   diagnosis,
+  peakStatus,
   t,
   locale = 'en',
 }: LimitingMechanismPanelProps) {
@@ -236,7 +238,13 @@ export const LimitingMechanismPanel = memo(function LimitingMechanismPanel({
             <small className="bound-sub">
               {bounds.isOpenCircuit
                 ? t.parameters.openCircuitToggle
-                : `R_opt ${formatResistance(bounds.optimalResistanceOhm, t.units.ohms, locale)} · ${formatFixedLocale(bounds.loadMatchingFraction * 100, 0, locale)}% P_max`}
+                : peakStatus && peakStatus !== 'resolved_interior'
+                  ? peakStatus === 'unresolved_upper_bound'
+                    ? d.peakUnresolvedUpper
+                    : peakStatus === 'unresolved_lower_bound'
+                      ? d.peakUnresolvedLower
+                      : d.peakUnresolvedNone
+                  : `R_opt ${formatResistance(bounds.optimalResistanceOhm, t.units.ohms, locale)} · ${formatFixedLocale(bounds.loadMatchingFraction * 100, 0, locale)}% P_max`}
             </small>
           </div>
         </div>

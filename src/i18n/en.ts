@@ -183,9 +183,11 @@ export const en: TranslationDictionary = {
     anodeThicknessStateLabel: 'Anode compression state',
     anodeThicknessStates: {
       dry_nominal: 'Dry nominal',
-      wet_uncompressed: 'Wet uncompressed',
+      wet_uncompressed: 'Uncompressed',
       compressed_in_cell: 'Compressed',
     },
+    anodeEffectiveThicknessLabel: 'Effective thickness',
+    anodeNominalSuffix: 'nominal',
     anodeActiveFacesLabel: 'Active anolyte faces',
     anodeActiveFaceOne: '1 face (front)',
     anodeActiveFaceTwo: '2 faces (both)',
@@ -286,6 +288,8 @@ export const en: TranslationDictionary = {
       thicknessLawNote:
         'Model: ASR(L) = ASR_ref·[φ + (1−φ)·L/L_ref], k_O₂(L) = k_O₂,ref·L_ref/L at fixed material state. φ is the thickness-independent share of the reference ASR.',
       schematicNote: 'Separator thickness in the 3D/2D view is schematic, not to scale.',
+      porousElectrolyteNote:
+        'Porous ceramic separator: ionic ASR scales inversely with bulk electrolyte conductivity σ(T) (electrolyte-filled pores, not fixed-ionomer IEM).',
     },
     microbeSpecies: 'Dominant electrogenic microorganism',
     electrogenStrengths: {
@@ -371,6 +375,86 @@ export const en: TranslationDictionary = {
         'Electrode spacing is the liquid gap between active anode and cathode surfaces (d_ac), distinct from full chamber depth. In fixed-chamber-depth mode, increasing anode thickness reduces the effective gap.',
       helpLiquidVsSolid:
         'Liquid volume is the electrolyte working volume after subtracting solid electrode fiber displacement (excluding liquid-filled pores). Nominal chamber volume is the empty internal volume of the anode chamber.',
+      fitErrorsTitle: 'Geometry fit issue — solver paused on last valid geometry',
+      fitWarningsTitle: 'Geometry notice',
+      restoreValidGeometry: 'Restore valid geometry',
+      exactValueAriaPrefix: 'Exact value for',
+      maxFaceAreaHint: 'max face',
+      fixedDepthDerivedSpacingNote:
+        'Fixed chamber depth mode: effective surface gap is derived from internal chamber axial depth minus effective anode thickness (adjust chamber depth or anode thickness).',
+      fitIssueMessages: {
+        invalid_chamber_dimensions:
+          'Chamber dimensions must stay within the supported physical envelope (width/height 1–60 cm, depth 0.5–50 cm).',
+        invalid_electrode_area:
+          'Electrode area must stay within the supported positive physical range (2–500 cm² ordinary range).',
+        electrode_spacing_below_min:
+          'Electrode spacing must be at least 1.0 mm (sub-millimetre zero-gap MEA assemblies are not modeled here).',
+        fixed_depth_electrode_overlap:
+          'In fixed-chamber-depth mode, effective anode thickness meets or exceeds the internal chamber axial depth, leaving zero liquid gap.',
+        fixed_depth_gap_below_min:
+          'In fixed-chamber-depth mode, the derived liquid gap (internal chamber axial depth minus effective anode thickness) falls below the 1.0 mm minimum.',
+        anode_thickness_exceeds_chamber_depth:
+          'Effective anode thickness exceeds the internal chamber depth. Increase chamber depth or reduce anode thickness.',
+        anode_exceeds_chamber_face:
+          'Flat anode footprint exceeds the chamber’s accessible internal face area. Increase chamber width/height or reduce anode area.',
+        cathode_exceeds_chamber_face:
+          'Flat cathode area exceeds the accessible face area of the chamber. Increase chamber width/height or reduce cathode area.',
+        anode_bulk_volume_exceeds_chamber:
+          'Porous anode bulk envelope exceeds the internal chamber volume.',
+        insufficient_liquid_volume:
+          'Solid electrode displacement leaves less than 5% free liquid working volume in the anode chamber.',
+        separator_thickness_exceeds_chamber_depth:
+          'Separator thickness exceeds the internal chamber depth.',
+        electrode_spacing_exceeds_chamber_depth:
+          'Electrode spacing exceeds the internal chamber depth. Increase chamber depth or reduce spacing.',
+        tight_spacing_oxygen_crossover:
+          'Tight electrode spacing (< 10 mm) may increase oxygen crossover to the anode depending on the GDL and separator.',
+        sub_3mm_close_spacing_applicability:
+          'Very tight spacing (< 3 mm): 1D well-mixed bulk electrolyte assumptions are approximate and exclude local separator/cathode boundary-layer effects.',
+        large_or_asymmetric_electrode_1d_assumption:
+          'Large or strongly asymmetric electrode geometry: uniform 1D current distribution is an approximation (in-plane sheet potential drops are not modeled).',
+        chamber_volume_geometry_mismatch:
+          'Declared chamber volume differs from the geometric internal volume computed from chamber dimensions.',
+      },
+    },
+    externalLoadControls: {
+      exactInputLabel: 'Exact load (Ω)',
+      presetsGroupAria: 'Standard external load presets',
+      autoOhmicSummaryPrefix: 'Auto ohmic R_Ω',
+      autoOhmicManualPrefix: 'Manual R_int',
+      logRangeNote: 'Logarithmic 1 Ω – 1 MΩ (no manual R_int measurement required)',
+    },
+    sharedLibrary: {
+      cathodeBareGroup: 'Bare electrodes (no catalyst)',
+      cathodeCatalyzedGroup: 'Catalyst-coated & biological cathodes',
+      provenanceLiterature: 'Literature-backed shared material',
+      provenanceIllustrative: 'Illustrative uncatalyzed ORR reference',
+      bareRoleNotice:
+        'Monolithic / uncatalyzed electrode (catalyst loading N/A): uses role-specific cathode ORR parameters — never copied from anode kinetics or BET area.',
+      airCathodeBareFeltCaveat:
+        'Air-Cathode caveat: bare carbon felt is not a standalone dry gas-diffusion cathode (Carvalho et al., Energies 2023) — requires a supported GDL/wetting assembly or submerged H-Cell operation.',
+      submergedOnlyWarning:
+        'Selected bare cathode is structurally incompatible with a flat air-breathing GDL window (submerged H-Cell only). Switch to H-Cell or choose an air-cathode material.',
+    },
+    customPersistence: {
+      bannerTitle: 'Local browser storage failed — changes are kept for this session only',
+      sessionOnlyBadge: 'Session only',
+      sessionOnlySaveNote:
+        'Saved in session memory only — browser storage failed. Export JSON or retry saving before reloading.',
+      exportJsonBtn: 'Export JSON backup',
+      retrySaveBtn: 'Retry save',
+      retrySucceededNote: 'Saved cleanly to browser storage.',
+      libraries: {
+        anode: 'Custom anodes',
+        cathode: 'Custom cathodes',
+        membrane: 'Custom separators',
+      },
+      errorKinds: {
+        denied: 'Storage access was denied by browser privacy or sandbox settings.',
+        quota: 'Browser storage quota was exceeded.',
+        serialization: 'Library data could not be serialized for storage.',
+        unknown: 'Unexpected browser storage write error.',
+      },
     },
     customMaterialActions: {
       addCustom: '+ Add custom',
@@ -430,7 +514,12 @@ export const en: TranslationDictionary = {
     effectiveConductivity: 'Effective conductivity σ(T)',
     bioTempActivity: 'Biological T activity f_bio(T)',
     bioPhActivity: 'Biological pH activity f_bio(pH_a)',
-    internalResistance: 'Ohmic internal resistance',
+    internalResistance: 'Ohmic internal resistance (R_Ω)',
+    ohmicResistanceShort: 'R_Ω',
+    apparentInternalResistance: 'Apparent operating R ((E_emf − V)/I)',
+    differentialPolarizationResistance: 'Differential polarization (−dV/dI)',
+    porousAnodeOhmicEquivalent: 'L2 porous-anode ohmic eq.',
+    optimalLoadResistance: 'Peak-power load (R_opt)',
     areaToVolume: 'Area / Volume (A/V)',
     electrodeAreaRatio: 'Cathode / anode area ratio (A_c/A_a)',
   },
@@ -793,6 +882,10 @@ export const en: TranslationDictionary = {
       fixedLoadMarkerLabel: 'Fixed load (R_ext)',
       peakPowerMarkerLabel: 'Peak power (P_max)',
       loadMatchPrefix: 'Load match',
+      peakUnresolvedUpper: 'Unresolved peak (> 1 MΩ upper bound)',
+      peakUnresolvedLower: 'Unresolved peak (< 1 Ω lower bound)',
+      peakUnresolvedNone: 'No valid operating peak',
+      peakUnresolvedShort: 'Outside sweep',
       halfCellChartTitle: 'Half-cell electrode polarization (E_cat & E_an)',
       halfCellEquationCaption: 'V_cell = E_cat,op − E_an,op − I·R_Ω (− ΔV_res)',
       halfCellCathodeSeries: 'E_cat,op',

@@ -15,8 +15,10 @@ import {
   CURRENT_SCHEMA_VERSION,
   type ExperimentManifest,
   type MatchedMaterialCompareResult,
+  type PolarizationPeakStatus,
 } from '../../simulation/types.ts';
 import type { SimulationController } from '../../worker/useSimulationWorker.ts';
+import { formatResistanceLabel } from './ExternalLoadControl.tsx';
 import { LimitingMechanismPanel } from './LimitingMechanismPanel.tsx';
 import {
   MatchedMaterialOverlayCard,
@@ -108,6 +110,18 @@ export function ResearchAnalyzeTab({
     return `${sign}${formatFixedLocale(Math.abs(val), 3, locale)} ${t.units.volts} ${unitLabel}`;
   };
 
+  const formatOptimalLoadCell = (
+    optOhm: number | null,
+    status: PolarizationPeakStatus
+  ): string => {
+    if (status === 'resolved_interior' && optOhm !== null && Number.isFinite(optOhm)) {
+      return formatResistanceLabel(optOhm, t.units.ohms, locale);
+    }
+    if (status === 'unresolved_upper_bound') return t.research.diagnostics.peakUnresolvedUpper;
+    if (status === 'unresolved_lower_bound') return t.research.diagnostics.peakUnresolvedLower;
+    return t.research.diagnostics.peakUnresolvedNone;
+  };
+
   const handleExportJson = () => {
     if (!canSaveReference) return;
     const manifest: ExperimentManifest = {
@@ -172,7 +186,12 @@ export function ResearchAnalyzeTab({
         </button>
       </div>
 
-      <LimitingMechanismPanel diagnosis={limitingDiagnosis} t={t} locale={locale} />
+      <LimitingMechanismPanel
+        diagnosis={limitingDiagnosis}
+        peakStatus={polarizationAnalysis.peakStatus}
+        t={t}
+        locale={locale}
+      />
 
       <section className="card" data-testid="l2-profile-card">
         <h3>{t.research.diagnostics.l2Profile.title}</h3>
@@ -227,6 +246,7 @@ export function ResearchAnalyzeTab({
                 }
               : undefined
           }
+          comparePeakStatus={activeMatchedCompare?.sideB.polarizationAnalysis.peakStatus}
           voltageLabel={t.metrics.voltage}
           powerLabel={t.metrics.powerDensity}
           operatingPoint={{
@@ -241,6 +261,7 @@ export function ResearchAnalyzeTab({
             powerDensityWpm2: polarizationAnalysis.peakPowerPoint.powerDensityWpm2,
             externalResistanceOhm: polarizationAnalysis.optimalResistanceOhm,
           }}
+          peakStatus={polarizationAnalysis.peakStatus}
           anodeAreaCm2={anodeAreaCm2}
           cathodeAreaCm2={cathodeAreaCm2}
           frozenStateCaption
@@ -458,9 +479,52 @@ export function ResearchAnalyzeTab({
           </div>
           <div>
             <span>{t.metrics.internalResistance}</span>
-            <strong>
-              {formatFixedLocale(snapshot.outputs.effectiveInternalResistanceOhm, 1, locale)}{' '}
-              {t.units.ohms}
+            <strong data-testid="diag-ohmic-resistance">
+              {formatResistanceLabel(snapshot.outputs.ohmicResistanceOhm, t.units.ohms, locale)}
+            </strong>
+          </div>
+          <div>
+            <span>{t.metrics.apparentInternalResistance}</span>
+            <strong data-testid="diag-apparent-resistance">
+              {formatResistanceLabel(
+                snapshot.outputs.apparentInternalResistanceOhm,
+                t.units.ohms,
+                locale
+              )}
+            </strong>
+          </div>
+          <div>
+            <span>{t.metrics.differentialPolarizationResistance}</span>
+            <strong data-testid="diag-differential-resistance">
+              {formatResistanceLabel(
+                snapshot.outputs.differentialPolarizationResistanceOhm,
+                t.units.ohms,
+                locale
+              )}
+            </strong>
+          </div>
+          {snapshot.outputs.porousAnodeOhmicEquivalentOhm !== null && (
+            <div>
+              <span>{t.metrics.porousAnodeOhmicEquivalent}</span>
+              <strong data-testid="diag-porous-ohmic-eq">
+                {formatResistanceLabel(
+                  snapshot.outputs.porousAnodeOhmicEquivalentOhm,
+                  t.units.ohms,
+                  locale
+                )}
+              </strong>
+            </div>
+          )}
+          <div>
+            <span>{t.metrics.optimalLoadResistance}</span>
+            <strong
+              data-testid="diag-optimal-resistance"
+              data-peak-status={polarizationAnalysis.peakStatus}
+            >
+              {formatOptimalLoadCell(
+                polarizationAnalysis.optimalResistanceOhm,
+                polarizationAnalysis.peakStatus
+              )}
             </strong>
           </div>
           <div>

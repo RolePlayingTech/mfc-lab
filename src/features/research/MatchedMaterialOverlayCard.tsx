@@ -1,15 +1,21 @@
 import { memo } from 'react';
 import type { CustomCathodeProfileRevision } from '../../data/catalogs/customComponents.ts';
 import type { CustomAnodeProfileRevision } from '../../data/catalogs/customMaterials.ts';
-import { ANODE_MATERIALS, CATHODE_MATERIALS } from '../../data/catalogs/materials.ts';
+import {
+  ANODE_MATERIALS,
+  CATHODE_MATERIALS,
+  getCathodesForTopology,
+} from '../../data/catalogs/materials.ts';
 import { formatFixedLocale, formatSignedLocale } from '../../i18n/format.ts';
 import type { Locale, TranslationDictionary } from '../../i18n/types.ts';
 import type {
   MatchedMaterialCompareKind,
   MatchedMaterialCompareResult,
+  PolarizationPeakStatus,
   SimulationConfig,
 } from '../../simulation/types.ts';
 import { formatCustomMaterialDisplayName } from './customMaterialDisplay.ts';
+import { formatResistanceLabel } from './ExternalLoadControl.tsx';
 
 export type MatchedOverlayAxis = 'none' | MatchedMaterialCompareKind;
 
@@ -44,9 +50,17 @@ function formatOverlayBadgeName(
   return `${cleanName} (${formatFixedLocale(loadingMgPerCm2, 1, locale)} ${mgPerCm2Unit})`;
 }
 
-function fmtResistance(rOhm: number | null, unit: string, locale: Locale): string {
-  if (rOhm === null || !Number.isFinite(rOhm)) return '—';
-  return `${formatFixedLocale(rOhm, rOhm >= 100 ? 0 : 1, locale)} ${unit}`;
+function fmtResistance(
+  rOhm: number | null,
+  status: PolarizationPeakStatus | undefined,
+  unit: string,
+  t: TranslationDictionary,
+  locale: Locale
+): string {
+  if (status && status !== 'resolved_interior') {
+    return t.research.diagnostics.peakUnresolvedShort;
+  }
+  return formatResistanceLabel(rOhm, unit, locale);
 }
 
 export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCard({
@@ -66,7 +80,17 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
   const mc = t.research.diagnostics.matchedCompare;
   const regimes = t.research.diagnostics.regimes;
   const isL0 = config.fidelity === 'L0';
-  const materials = axis === 'anode' ? ANODE_MATERIALS : CATHODE_MATERIALS;
+  const topologyCathodes = getCathodesForTopology(config.topology);
+  const cathodeOptions =
+    axis === 'cathode' &&
+    !topologyCathodes.some((m) => m.id === compareMaterialId) &&
+    CATHODE_MATERIALS.some((m) => m.id === compareMaterialId)
+      ? [
+          ...topologyCathodes,
+          ...CATHODE_MATERIALS.filter((m) => m.id === compareMaterialId),
+        ]
+      : topologyCathodes;
+  const materials = axis === 'anode' ? ANODE_MATERIALS : cathodeOptions;
   const materialLabels =
     axis === 'anode' ? t.research.materialLabels.anodes : t.research.materialLabels.cathodes;
 
@@ -261,14 +285,18 @@ export const MatchedMaterialOverlayCard = memo(function MatchedMaterialOverlayCa
                     <td>
                       {fmtResistance(
                         result.sideA.polarizationAnalysis.optimalResistanceOhm,
+                        result.sideA.polarizationAnalysis.peakStatus,
                         t.units.ohms,
+                        t,
                         locale
                       )}
                     </td>
                     <td>
                       {fmtResistance(
                         result.sideB.polarizationAnalysis.optimalResistanceOhm,
+                        result.sideB.polarizationAnalysis.peakStatus,
                         t.units.ohms,
+                        t,
                         locale
                       )}
                     </td>

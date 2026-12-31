@@ -1,3 +1,5 @@
+import type { GeometryFitIssueCode } from '../simulation/geometryResolver.ts';
+
 export type Locale = 'en' | 'pl';
 
 export type AppMode = 'explore' | 'research';
@@ -139,6 +141,8 @@ export interface TranslationDictionary {
       wet_uncompressed: string;
       compressed_in_cell: string;
     };
+    anodeEffectiveThicknessLabel: string;
+    anodeNominalSuffix: string;
     anodeActiveFacesLabel: string;
     anodeActiveFaceOne: string;
     anodeActiveFaceTwo: string;
@@ -226,6 +230,7 @@ export interface TranslationDictionary {
       fixedNote: string;
       thicknessLawNote: string;
       schematicNote: string;
+      porousElectrolyteNote: string;
     };
     microbeSpecies: string;
     electrogenStrengths: {
@@ -298,6 +303,39 @@ export interface TranslationDictionary {
       helpProjectedArea: string;
       helpGapVsDepth: string;
       helpLiquidVsSolid: string;
+      fitErrorsTitle: string;
+      fitWarningsTitle: string;
+      restoreValidGeometry: string;
+      exactValueAriaPrefix: string;
+      maxFaceAreaHint: string;
+      fixedDepthDerivedSpacingNote: string;
+      fitIssueMessages: Record<GeometryFitIssueCode, string>;
+    };
+    externalLoadControls: {
+      exactInputLabel: string;
+      presetsGroupAria: string;
+      autoOhmicSummaryPrefix: string;
+      autoOhmicManualPrefix: string;
+      logRangeNote: string;
+    };
+    sharedLibrary: {
+      cathodeBareGroup: string;
+      cathodeCatalyzedGroup: string;
+      provenanceLiterature: string;
+      provenanceIllustrative: string;
+      bareRoleNotice: string;
+      airCathodeBareFeltCaveat: string;
+      submergedOnlyWarning: string;
+    };
+    customPersistence: {
+      bannerTitle: string;
+      sessionOnlyBadge: string;
+      sessionOnlySaveNote: string;
+      exportJsonBtn: string;
+      retrySaveBtn: string;
+      retrySucceededNote: string;
+      libraries: Record<'anode' | 'cathode' | 'membrane', string>;
+      errorKinds: Record<'denied' | 'quota' | 'serialization' | 'unknown', string>;
     };
     customMaterialActions: {
       addCustom: string;
@@ -358,6 +396,11 @@ export interface TranslationDictionary {
     bioTempActivity: string;
     bioPhActivity: string;
     internalResistance: string;
+    ohmicResistanceShort: string;
+    apparentInternalResistance: string;
+    differentialPolarizationResistance: string;
+    porousAnodeOhmicEquivalent: string;
+    optimalLoadResistance: string;
     areaToVolume: string;
     electrodeAreaRatio: string;
   };
@@ -723,6 +766,10 @@ export interface TranslationDictionary {
       fixedLoadMarkerLabel: string;
       peakPowerMarkerLabel: string;
       loadMatchPrefix: string;
+      peakUnresolvedUpper: string;
+      peakUnresolvedLower: string;
+      peakUnresolvedNone: string;
+      peakUnresolvedShort: string;
       halfCellChartTitle: string;
       halfCellEquationCaption: string;
       halfCellCathodeSeries: string;

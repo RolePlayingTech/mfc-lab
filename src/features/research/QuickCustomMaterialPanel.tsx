@@ -44,6 +44,12 @@ import {
   validateCustomAnodeProfile,
 } from '../../data/catalogs/customMaterials.ts';
 import {
+  isCustomLibrarySessionOnly,
+  type CustomLibraryKind,
+  type CustomLibraryPersistenceState,
+  type CustomLibraryPersistResult,
+} from '../../data/catalogs/customPersistence.ts';
+import {
   ANODE_MATERIALS,
   CATHODE_MATERIALS,
   createCustomAnodeDraftFromBuiltIn,
@@ -59,6 +65,7 @@ import {
   formatCustomMaterialDisplayName,
   formatCustomRevisionMetadata,
 } from './customMaterialDisplay.ts';
+import { CustomPersistenceBanner } from './CustomPersistenceBanner.tsx';
 import { downloadBlobSafe, MAX_IMPORT_FILE_BYTES } from './researchI18n.ts';
 
 export type CustomComponentTab = 'anode' | 'cathode' | 'membrane';
@@ -72,9 +79,20 @@ interface QuickCustomMaterialPanelProps {
   readonly anodeLibrary: CustomAnodeLibraryStore;
   readonly cathodeLibrary: CustomCathodeLibraryStore;
   readonly membraneLibrary: CustomMembraneLibraryStore;
-  readonly onUpdateAnodeLibrary: (next: CustomAnodeLibraryStore) => void;
-  readonly onUpdateCathodeLibrary: (next: CustomCathodeLibraryStore) => void;
-  readonly onUpdateMembraneLibrary: (next: CustomMembraneLibraryStore) => void;
+  readonly onUpdateAnodeLibrary: (
+    next: CustomAnodeLibraryStore
+  ) => CustomLibraryPersistResult | void;
+  readonly onUpdateCathodeLibrary: (
+    next: CustomCathodeLibraryStore
+  ) => CustomLibraryPersistResult | void;
+  readonly onUpdateMembraneLibrary: (
+    next: CustomMembraneLibraryStore
+  ) => CustomLibraryPersistResult | void;
+  readonly persistenceState?: CustomLibraryPersistenceState;
+  readonly onRetryPersist?: (library: CustomLibraryKind) => CustomLibraryPersistResult;
+  readonly onExportRecovery?: (library: CustomLibraryKind) => void;
+  /** Suppresses the embedded CustomPersistenceBanner when parent already renders one above. */
+  readonly suppressEmbeddedPersistenceBanner?: boolean;
   readonly onActivateCustomAnode: (rev: CustomAnodeProfileRevision) => void;
   readonly onActivateCustomCathode: (rev: CustomCathodeProfileRevision) => void;
   readonly onActivateCustomMembrane: (rev: CustomMembraneProfileRevision) => void;
@@ -526,6 +544,10 @@ export function QuickCustomMaterialPanel({
   onUpdateAnodeLibrary,
   onUpdateCathodeLibrary,
   onUpdateMembraneLibrary,
+  persistenceState,
+  onRetryPersist,
+  onExportRecovery,
+  suppressEmbeddedPersistenceBanner = false,
   onActivateCustomAnode,
   onActivateCustomCathode,
   onActivateCustomMembrane,
@@ -625,6 +647,10 @@ export function QuickCustomMaterialPanel({
   const [prevActiveTab, setPrevActiveTab] = useState<CustomComponentTab>(activeTab);
   const [formErrors, setFormErrors] = useState<readonly string[]>([]);
   const [ioNotice, setIoNotice] = useState<string | null>(null);
+  const [sessionOnlyState, setSessionOnlyState] = useState<{
+    library: CustomLibraryKind;
+    message: string;
+  } | null>(null);
   const cathodeFileRef = useRef<HTMLInputElement>(null);
   const membraneFileRef = useRef<HTMLInputElement>(null);
 
@@ -632,7 +658,17 @@ export function QuickCustomMaterialPanel({
     setPrevActiveTab(activeTab);
     setFormErrors([]);
     setIoNotice(null);
+    setSessionOnlyState(null);
   }
+
+  // Derive visible session-only notice directly from live persistenceState so retrying and
+  // succeeding on CustomPersistenceBanner clears the inline warning in the exact same render.
+  const visibleSessionOnlyNotice =
+    sessionOnlyState !== null &&
+    (persistenceState === undefined ||
+      isCustomLibrarySessionOnly(persistenceState, sessionOnlyState.library))
+      ? sessionOnlyState.message
+      : null;
 
   const handleExportCathodes = () => {
     const json = exportCustomCathodeLibraryJson(cathodeLibrary);
@@ -665,12 +701,22 @@ export function QuickCustomMaterialPanel({
       for (const rev of parsed.revisions) {
         next = upsertCustomCathodeInStore(next, rev);
       }
-      onUpdateCathodeLibrary(next);
-      setIoNotice(
-        locale === 'pl'
-          ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję katody.`
-          : `Imported ${parsed.revisions.length} verified cathode revision(s).`
-      );
+      const result = onUpdateCathodeLibrary(next);
+      if (result && result.ok === true) {
+        setSessionOnlyState(null);
+        setIoNotice(
+          locale === 'pl'
+            ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję katody.`
+            : `Imported ${parsed.revisions.length} verified cathode revision(s).`
+        );
+      } else {
+        setIoNotice(null);
+        setFormErrors([]);
+        setSessionOnlyState({
+          library: 'cathode',
+          message: t.parameters.customPersistence.sessionOnlySaveNote,
+        });
+      }
     } catch {
       setFormErrors([
         locale === 'pl' ? 'Nie udało się odczytać pliku JSON.' : 'Failed to read JSON file.',
@@ -709,12 +755,22 @@ export function QuickCustomMaterialPanel({
       for (const rev of parsed.revisions) {
         next = upsertCustomMembraneInStore(next, rev);
       }
-      onUpdateMembraneLibrary(next);
-      setIoNotice(
-        locale === 'pl'
-          ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję membrany.`
-          : `Imported ${parsed.revisions.length} verified membrane revision(s).`
-      );
+      const result = onUpdateMembraneLibrary(next);
+      if (result && result.ok === true) {
+        setSessionOnlyState(null);
+        setIoNotice(
+          locale === 'pl'
+            ? `Zaimportowano ${parsed.revisions.length} zweryfikowaną rewizję membrany.`
+            : `Imported ${parsed.revisions.length} verified membrane revision(s).`
+        );
+      } else {
+        setIoNotice(null);
+        setFormErrors([]);
+        setSessionOnlyState({
+          library: 'membrane',
+          message: t.parameters.customPersistence.sessionOnlySaveNote,
+        });
+      }
     } catch {
       setFormErrors([
         locale === 'pl' ? 'Nie udało się odczytać pliku JSON.' : 'Failed to read JSON file.',
@@ -977,10 +1033,20 @@ export function QuickCustomMaterialPanel({
     }
 
     const nextStore = upsertCustomAnodeRevisionInStore(anodeLibrary, rev);
-    onUpdateAnodeLibrary(nextStore);
+    const result = onUpdateAnodeLibrary(nextStore);
     onActivateCustomAnode(rev);
     setAnodeEditingRev(null);
     setFormErrors([]);
+    if (result && result.ok === true) {
+      setSessionOnlyState(null);
+      setIoNotice(t.parameters.customPersistence.retrySucceededNote);
+    } else {
+      setIoNotice(null);
+      setSessionOnlyState({
+        library: 'anode',
+        message: t.parameters.customPersistence.sessionOnlySaveNote,
+      });
+    }
   };
 
   const handleSaveCathode = () => {
@@ -1091,10 +1157,20 @@ export function QuickCustomMaterialPanel({
     }
 
     const nextStore = upsertCustomCathodeInStore(cathodeLibrary, rev);
-    onUpdateCathodeLibrary(nextStore);
+    const result = onUpdateCathodeLibrary(nextStore);
     onActivateCustomCathode(rev);
     setCathodeEditingRev(null);
     setFormErrors([]);
+    if (result && result.ok === true) {
+      setSessionOnlyState(null);
+      setIoNotice(t.parameters.customPersistence.retrySucceededNote);
+    } else {
+      setIoNotice(null);
+      setSessionOnlyState({
+        library: 'cathode',
+        message: t.parameters.customPersistence.sessionOnlySaveNote,
+      });
+    }
   };
 
   const handleSaveMembrane = () => {
@@ -1194,10 +1270,20 @@ export function QuickCustomMaterialPanel({
     }
 
     const nextStore = upsertCustomMembraneInStore(membraneLibrary, rev);
-    onUpdateMembraneLibrary(nextStore);
+    const result = onUpdateMembraneLibrary(nextStore);
     onActivateCustomMembrane(rev);
     setMembraneEditingRev(null);
     setFormErrors([]);
+    if (result && result.ok === true) {
+      setSessionOnlyState(null);
+      setIoNotice(t.parameters.customPersistence.retrySucceededNote);
+    } else {
+      setIoNotice(null);
+      setSessionOnlyState({
+        library: 'membrane',
+        message: t.parameters.customPersistence.sessionOnlySaveNote,
+      });
+    }
   };
 
   const parsedAlphaC = parseNum(cathodeAlpha);
@@ -1229,6 +1315,19 @@ export function QuickCustomMaterialPanel({
           {cp.closeBtn}
         </button>
       </div>
+
+      {/* Independent per-library storage failure warning & recovery actions (#65) */}
+      {!suppressEmbeddedPersistenceBanner &&
+        persistenceState &&
+        onRetryPersist &&
+        onExportRecovery && (
+          <CustomPersistenceBanner
+            persistenceState={persistenceState}
+            onRetry={onRetryPersist}
+            onExportRecovery={onExportRecovery}
+            t={t}
+          />
+        )}
 
       {/* Component Switcher: Anode / Cathode / Membrane */}
       <div className="quick-custom-tabs" role="tablist">
@@ -1302,6 +1401,12 @@ export function QuickCustomMaterialPanel({
       {ioNotice && (
         <div className="inline-info" role="status" data-testid="quick-custom-io-notice">
           {ioNotice}
+        </div>
+      )}
+
+      {visibleSessionOnlyNotice && (
+        <div className="inline-warn" role="alert" data-testid="quick-custom-session-only-notice">
+          {visibleSessionOnlyNotice}
         </div>
       )}
 
@@ -1739,9 +1844,18 @@ export function QuickCustomMaterialPanel({
                         type="button"
                         className="btn-snap"
                         onClick={() => {
-                          onUpdateAnodeLibrary(
+                          const result = onUpdateAnodeLibrary(
                             setCustomAnodeArchivedInStore(anodeLibrary, rev.profileId, true)
                           );
+                          if (!(result && result.ok === true)) {
+                            setIoNotice(null);
+                            setSessionOnlyState({
+                              library: 'anode',
+                              message: t.parameters.customPersistence.sessionOnlySaveNote,
+                            });
+                          } else {
+                            setSessionOnlyState(null);
+                          }
                           if (isActive) onDeactivateActiveAnode?.();
                         }}
                       >
@@ -2076,9 +2190,18 @@ export function QuickCustomMaterialPanel({
                         type="button"
                         className="btn-snap"
                         onClick={() => {
-                          onUpdateCathodeLibrary(
+                          const result = onUpdateCathodeLibrary(
                             setCustomCathodeArchivedInStore(cathodeLibrary, rev.profileId, true)
                           );
+                          if (!(result && result.ok === true)) {
+                            setIoNotice(null);
+                            setSessionOnlyState({
+                              library: 'cathode',
+                              message: t.parameters.customPersistence.sessionOnlySaveNote,
+                            });
+                          } else {
+                            setSessionOnlyState(null);
+                          }
                           if (isActive) onDeactivateActiveCathode?.();
                         }}
                       >
@@ -2452,9 +2575,18 @@ export function QuickCustomMaterialPanel({
                         type="button"
                         className="btn-snap"
                         onClick={() => {
-                          onUpdateMembraneLibrary(
+                          const result = onUpdateMembraneLibrary(
                             setCustomMembraneArchivedInStore(membraneLibrary, rev.profileId, true)
                           );
+                          if (!(result && result.ok === true)) {
+                            setIoNotice(null);
+                            setSessionOnlyState({
+                              library: 'membrane',
+                              message: t.parameters.customPersistence.sessionOnlySaveNote,
+                            });
+                          } else {
+                            setSessionOnlyState(null);
+                          }
                           if (isActive) onDeactivateActiveMembrane?.();
                         }}
                       >

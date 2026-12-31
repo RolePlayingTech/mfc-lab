@@ -33,6 +33,12 @@ import {
   validateCustomAnodeProfile,
 } from '../../data/catalogs/customMaterials.ts';
 import {
+  isCustomLibrarySessionOnly,
+  type CustomLibraryKind,
+  type CustomLibraryPersistenceState,
+  type CustomLibraryPersistResult,
+} from '../../data/catalogs/customPersistence.ts';
+import {
   ANODE_MATERIALS,
   createCustomAnodeDraftFromBuiltIn,
   resolveAnodeMaterial,
@@ -59,11 +65,17 @@ import {
   formatCustomMaterialCompareCsv,
 } from '../shared/exportUtils.ts';
 import { CUSTOM_MATERIALS_I18N, type CustomMaterialsDictionary } from './customMaterialsI18n.ts';
+import { CustomPersistenceBanner } from './CustomPersistenceBanner.tsx';
 import { downloadBlobSafe, MAX_IMPORT_FILE_BYTES } from './researchI18n.ts';
 
 interface CustomMaterialsPanelProps {
   library: CustomAnodeLibraryStore;
-  onUpdateLibrary: (nextStore: CustomAnodeLibraryStore) => void;
+  onUpdateLibrary: (nextStore: CustomAnodeLibraryStore) => CustomLibraryPersistResult | void;
+  persistenceState?: CustomLibraryPersistenceState;
+  onRetryPersist?: (library: CustomLibraryKind) => CustomLibraryPersistResult;
+  onExportRecovery?: (library: CustomLibraryKind) => void;
+  /** Suppresses the embedded CustomPersistenceBanner when parent already renders one above. */
+  suppressEmbeddedPersistenceBanner?: boolean;
   config: SimulationConfig;
   onActivateCustomAnode: (revision: CustomAnodeProfileRevision) => void;
   onSwitchToAirCathode?: () => void;
@@ -255,6 +267,10 @@ export function buildCandidateRevisionFromInputs(inputs: EditorCandidateInputs):
 export function CustomMaterialsPanel({
   library,
   onUpdateLibrary,
+  persistenceState,
+  onRetryPersist,
+  onExportRecovery,
+  suppressEmbeddedPersistenceBanner = false,
   config,
   onActivateCustomAnode,
   onSwitchToAirCathode,
@@ -297,6 +313,13 @@ export function CustomMaterialsPanel({
   // Import/export feedback
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [importErrors, setImportErrors] = useState<readonly string[]>([]);
+  const [sessionOnlyNotice, setSessionOnlyNotice] = useState<string | null>(null);
+
+  const visibleSessionOnlyNotice =
+    sessionOnlyNotice !== null &&
+    (persistenceState === undefined || isCustomLibrarySessionOnly(persistenceState, 'anode'))
+      ? sessionOnlyNotice
+      : null;
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const visibleRevisions = useMemo(
@@ -391,10 +414,19 @@ export function CustomMaterialsPanel({
       setEditorErrors([err instanceof Error ? err.message : String(err)]);
       return;
     }
-    onUpdateLibrary(nextStore);
+    const result = onUpdateLibrary(nextStore);
     setEditorErrors([]);
     setEditorOpen(false);
     setEditingBaseRev(null);
+    if (result && result.ok === true) {
+      setImportErrors([]);
+      setSessionOnlyNotice(null);
+      setImportSuccess(t.parameters.customPersistence.retrySucceededNote);
+    } else {
+      setImportSuccess(null);
+      setImportErrors([]);
+      setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+    }
 
     if (activateAfterSave) {
       onActivateCustomAnode(revision);
@@ -568,12 +600,19 @@ export function CustomMaterialsPanel({
       for (const rev of res.imported) {
         nextStore = upsertCustomAnodeRevisionInStore(nextStore, rev);
       }
-      onUpdateLibrary(nextStore);
+      const result = onUpdateLibrary(nextStore);
       const skippedPart =
         res.skippedDuplicates > 0
           ? ` (${res.skippedDuplicates} ${dict.importSkippedSuffix})`
           : '';
-      setImportSuccess(`${dict.importSuccessPrefix}: ${res.imported.length}${skippedPart}.`);
+      if (result && result.ok === true) {
+        setSessionOnlyNotice(null);
+        setImportSuccess(`${dict.importSuccessPrefix}: ${res.imported.length}${skippedPart}.`);
+      } else {
+        setImportSuccess(null);
+        setImportErrors([]);
+        setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+      }
     } catch {
       setImportErrors([t.warnings.invalidManifest]);
     }
@@ -603,6 +642,25 @@ export function CustomMaterialsPanel({
       <p className="catalog-note" style={{ margin: '2px 0 6px' }}>
         {dict.subtitle}
       </p>
+
+      {!suppressEmbeddedPersistenceBanner &&
+        persistenceState &&
+        onRetryPersist &&
+        onExportRecovery && (
+          <CustomPersistenceBanner
+            persistenceState={persistenceState}
+            libraries={['anode']}
+            onRetry={onRetryPersist}
+            onExportRecovery={onExportRecovery}
+            t={t}
+          />
+        )}
+
+      {visibleSessionOnlyNotice && (
+        <div className="inline-warn" role="alert" data-testid="custom-mat-session-only-notice">
+          {visibleSessionOnlyNotice}
+        </div>
+      )}
 
       {isHCell && (
         <div className="inline-info custom-mat-hcell-banner" data-testid="custom-mat-hcell-banner">
@@ -832,11 +890,17 @@ export function CustomMaterialsPanel({
                     type="button"
                     className="btn-small"
                     data-testid={`custom-mat-archive-${rev.profileId}`}
-                    onClick={() =>
-                      onUpdateLibrary(
+                    onClick={() => {
+                      const result = onUpdateLibrary(
                         setCustomAnodeArchivedInStore(library, rev.profileId, !rev.archived)
-                      )
-                    }
+                      );
+                      if (!(result && result.ok === true)) {
+                        setImportSuccess(null);
+                        setSessionOnlyNotice(t.parameters.customPersistence.sessionOnlySaveNote);
+                      } else {
+                        setSessionOnlyNotice(null);
+                      }
+                    }}
                   >
                     {rev.archived ? dict.unarchiveBtn : dict.archiveBtn}
                   </button>
