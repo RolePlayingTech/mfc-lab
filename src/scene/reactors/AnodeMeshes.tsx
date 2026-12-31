@@ -7,6 +7,7 @@ import type {
 } from '../../data/catalogs/materials.ts';
 import type { AnodeCollectorGeometry } from '../../simulation/types.ts';
 import {
+  isBareCathodeMaterial,
   type ProceduralTexturePool,
   resolveAnodeVisualKind,
   resolveCathodeVisualKind,
@@ -614,13 +615,16 @@ function GdlFloodingDroplets({
 
 /**
  * Physically realistic Air-Cathode multi-layer stack:
- * - Electrolyte-facing catalyst coating (differentiated by Pt/C, MnO2, AC, Fe-N-C, bare, etc.)
+ * - Bare/uncoated cathodes (e.g. bare carbon felt, cloth, paper, stainless mesh, foam) render
+ *   as their authentic substrate without fabricating a fake deposited catalyst film (#61).
+ * - Catalyzed cathodes (Pt/C, MnO2, AC, Fe-N-C) render a distinct electrolyte-facing catalyst coating.
  * - Sintered microporous hydrophobic PTFE Gas Diffusion Layer (darkens + hydrophobic micro-droplet
  *   sheen when flooded s_w >= 0.65)
  * - Fine woven stainless-steel current-collector screen (single alpha-tested PBR plane)
  */
 export function AirCathodeStackMesh({
   cathodeMat,
+  catalystLoadingMgPerCm2,
   gdl,
   effectiveSw,
   cathodeSide,
@@ -633,6 +637,7 @@ export function AirCathodeStackMesh({
   texturePool,
 }: {
   cathodeMat: CathodeCatalystFormulationRecord;
+  catalystLoadingMgPerCm2?: number | null;
   gdl: GasDiffusionLayerRecord;
   effectiveSw: number;
   cathodeSide: number;
@@ -644,7 +649,12 @@ export function AirCathodeStackMesh({
   quality?: GraphicsQuality;
   texturePool: ProceduralTexturePool;
 }) {
-  const catKind = resolveCathodeVisualKind(cathodeMat.id, cathodeMat.chemistryClass);
+  const isBare = isBareCathodeMaterial(cathodeMat, catalystLoadingMgPerCm2);
+  const catKind = resolveCathodeVisualKind(
+    cathodeMat.id,
+    cathodeMat.chemistryClass,
+    isBare ? cathodeMat.supportMaterial : undefined
+  );
   const catPbr = useMemo(
     () => texturePool.get(catKind, cathodeMat.color),
     [texturePool, catKind, cathodeMat.color]
@@ -678,15 +688,25 @@ export function AirCathodeStackMesh({
   const sel = selectionTint(selected, cathodeMat.color, hovered);
   const selPtfe = selectionTint(selected, gdlBaseColor, hovered);
 
-  // Differentiate noble Pt/C metallic sheen vs matte MnO2/AC catalyst finishes
-  const catalystMetalness =
-    cathodeMat.chemistryClass === 'pgm'
+  // Bare/uncoated substrates keep their true fibrous/metallic PBR; catalyzed coatings show Pt/C vs MnO2 finish
+  const isThickPorousBare =
+    isBare &&
+    (catKind === 'felt' ||
+      catKind === 'foam-carbon' ||
+      catKind === 'foam-metal' ||
+      catKind === 'granular');
+  const activeLayerThickness = isThickPorousBare ? 0.064 : 0.036;
+  const activeLayerCenterX = -0.006 - activeLayerThickness * 0.5;
+  const activeMetalness = isBare
+    ? catPbr.metalness
+    : cathodeMat.chemistryClass === 'pgm'
       ? 0.44
       : cathodeMat.chemistryClass === 'carbon'
         ? 0.14
         : catPbr.metalness;
-  const catalystRoughness =
-    cathodeMat.chemistryClass === 'pgm'
+  const activeRoughness = isBare
+    ? catPbr.roughness
+    : cathodeMat.chemistryClass === 'pgm'
       ? 0.48
       : cathodeMat.chemistryClass === 'carbon'
         ? 0.86
@@ -694,21 +714,55 @@ export function AirCathodeStackMesh({
 
   return (
     <group name="air_cathode_layers">
-      {/* Electrolyte-facing catalyst layer */}
-      <mesh position={[-0.024, 0, 0]} castShadow>
-        <boxGeometry args={[0.036, cathodeSide, cathodeSide]} />
-        <meshStandardMaterial
-          map={catPbr.map}
-          bumpMap={catPbr.bumpMap}
-          bumpScale={catPbr.bumpScale}
-          roughnessMap={catPbr.roughnessMap}
-          color={sel.color}
-          emissive={sel.emissive}
-          emissiveIntensity={sel.emissiveIntensity}
-          metalness={catalystMetalness}
-          roughness={catalystRoughness}
-        />
-      </mesh>
+      {/* Electrolyte-facing bare substrate OR deposited catalyst layer (never fabricates catalyst on bare profiles) */}
+      {isBare && catKind === 'stainless-mesh' ? (
+        <group name="air_cathode_bare_substrate" position={[-0.024, 0, 0]}>
+          <MetallicPerimeterFrame
+            x={0}
+            height={cathodeSide}
+            width={cathodeSide}
+            depthX={0.024}
+            barWidth={0.024}
+            color={selected ? '#7dd3fc' : '#cbd5e1'}
+          />
+          <mesh rotation={[0, Math.PI / 2, 0]} castShadow>
+            <planeGeometry args={[cathodeSide - 0.036, cathodeSide - 0.036]} />
+            <meshStandardMaterial
+              map={catPbr.map}
+              bumpMap={catPbr.bumpMap}
+              bumpScale={catPbr.bumpScale}
+              roughnessMap={catPbr.roughnessMap}
+              alphaMap={catPbr.alphaMap}
+              alphaTest={0.45}
+              side={THREE.DoubleSide}
+              color={sel.color}
+              emissive={sel.emissive}
+              emissiveIntensity={sel.emissiveIntensity}
+              metalness={catPbr.metalness}
+              roughness={catPbr.roughness}
+            />
+          </mesh>
+        </group>
+      ) : (
+        <mesh
+          name={isBare ? 'air_cathode_bare_substrate' : 'air_cathode_catalyst_layer'}
+          position={[activeLayerCenterX, 0, 0]}
+          castShadow
+        >
+          <boxGeometry args={[activeLayerThickness, cathodeSide, cathodeSide]} />
+          <meshStandardMaterial
+            map={catPbr.map}
+            bumpMap={catPbr.bumpMap}
+            bumpScale={catPbr.bumpScale}
+            roughnessMap={catPbr.roughnessMap}
+            color={sel.color}
+            emissive={sel.emissive}
+            emissiveIntensity={sel.emissiveIntensity}
+            metalness={activeMetalness}
+            roughness={activeRoughness}
+          />
+        </mesh>
+      )}
 
       {/* Hydrophobic PTFE gas-diffusion layer (wet sheen roughness shift when flooded) */}
       <mesh position={[0.014, 0, 0]}>
@@ -756,7 +810,9 @@ export function AirCathodeStackMesh({
 }
 
 /**
- * Submerged H-Cell Cathode Electrode Mesh with procedural catalyst / woven mesh / metal PBR.
+ * Submerged H-Cell Cathode Electrode Mesh with authentic substrate/catalyst PBR (#61).
+ * Renders bare carbon felt as a thick matte fibrous pad (for dual-felt H-Cell parity),
+ * graphite brush with radial bristles, stainless woven mesh, porous foam/granular, or coated plate.
  */
 export function SubmergedCathodeMesh({
   cathodeMat,
@@ -764,6 +820,8 @@ export function SubmergedCathodeMesh({
   halfH,
   selected,
   hovered = false,
+  quality = 'high',
+  seed = 1,
   texturePool,
 }: {
   cathodeMat: CathodeCatalystFormulationRecord;
@@ -771,16 +829,47 @@ export function SubmergedCathodeMesh({
   halfH: number;
   selected: boolean;
   hovered?: boolean;
+  quality?: GraphicsQuality;
+  seed?: number;
   texturePool: ProceduralTexturePool;
 }) {
-  const catKind = resolveCathodeVisualKind(cathodeMat.id, cathodeMat.chemistryClass);
+  const isBare = isBareCathodeMaterial(cathodeMat);
+  const isBrush =
+    cathodeMat.id.toLowerCase().includes('brush') ||
+    (isBare && cathodeMat.supportMaterial.toLowerCase().includes('brush'));
+  const catKind = resolveCathodeVisualKind(
+    cathodeMat.id,
+    cathodeMat.chemistryClass,
+    isBare ? cathodeMat.supportMaterial : undefined
+  );
   const pbr = useMemo(
-    () => texturePool.get(catKind, cathodeMat.color),
-    [texturePool, catKind, cathodeMat.color]
+    () => (isBrush ? null : texturePool.get(catKind, cathodeMat.color)),
+    [isBrush, texturePool, catKind, cathodeMat.color]
+  );
+  const retainingMeshPbr = useMemo(
+    () => (catKind === 'granular' ? texturePool.get('cathode-mesh', '#94a3b8') : null),
+    [catKind, texturePool]
   );
   const sel = selectionTint(selected, cathodeMat.color, hovered);
 
-  if (catKind === 'stainless-mesh') {
+  if (isBrush) {
+    return (
+      <group name="hcell_cathode_brush">
+        <RealisticGraphiteBrushAnode
+          electrodeSide={cathodeSide}
+          brushRadius={Math.min(0.18, Math.max(0.09, cathodeSide * 0.135))}
+          halfH={halfH}
+          baseColor={cathodeMat.color}
+          seed={seed + 313}
+          selected={selected}
+          hovered={hovered}
+          quality={quality}
+        />
+      </group>
+    );
+  }
+
+  if (catKind === 'stainless-mesh' && pbr) {
     return (
       <group name="hcell_cathode_mesh">
         <MetallicPerimeterFrame
@@ -816,22 +905,46 @@ export function SubmergedCathodeMesh({
     );
   }
 
+  const isThickFelt = catKind === 'felt';
+  const isThickPorous =
+    isThickFelt || catKind === 'foam-carbon' || catKind === 'foam-metal' || catKind === 'granular';
+  const slabThickness = isThickFelt ? 0.125 : isThickPorous ? 0.11 : 0.072;
+
   return (
-    <group name="hcell_cathode_plate">
-      <mesh castShadow>
-        <boxGeometry args={[0.072, cathodeSide, cathodeSide]} />
-        <meshStandardMaterial
-          map={pbr.map}
-          bumpMap={pbr.bumpMap}
-          bumpScale={pbr.bumpScale}
-          roughnessMap={pbr.roughnessMap}
-          color={sel.color}
-          emissive={sel.emissive}
-          emissiveIntensity={sel.emissiveIntensity}
-          metalness={pbr.metalness}
-          roughness={pbr.roughness}
+    <group name={isThickFelt ? 'hcell_cathode_felt' : `hcell_cathode_${catKind}`}>
+      {pbr && (
+        <mesh castShadow receiveShadow>
+          <boxGeometry args={[slabThickness, cathodeSide, cathodeSide]} />
+          <meshStandardMaterial
+            map={pbr.map}
+            bumpMap={pbr.bumpMap}
+            bumpScale={pbr.bumpScale}
+            roughnessMap={pbr.roughnessMap}
+            color={sel.color}
+            emissive={sel.emissive}
+            emissiveIntensity={sel.emissiveIntensity}
+            metalness={pbr.metalness}
+            roughness={pbr.roughness}
+          />
+        </mesh>
+      )}
+      {catKind === 'granular' && retainingMeshPbr && (
+        <MetallicPerimeterFrame
+          x={0}
+          height={cathodeSide + 0.014}
+          width={cathodeSide + 0.014}
+          depthX={slabThickness + 0.014}
+          barWidth={0.028}
+          color="#94a3b8"
         />
-      </mesh>
+      )}
+      {/* Top clamping clip for thick bare felt pad (no fake catalyst layer) */}
+      {isThickFelt && (
+        <mesh position={[0, cathodeSide * 0.5 + 0.018, 0]} castShadow>
+          <boxGeometry args={[slabThickness + 0.024, 0.036, cathodeSide * 0.42]} />
+          <meshStandardMaterial color="#94a3b8" metalness={0.86} roughness={0.26} />
+        </mesh>
+      )}
       <mesh position={[0, halfH * 0.5 + 0.14, 0]} castShadow>
         <cylinderGeometry args={[0.02, 0.02, halfH + 0.16, 12]} />
         <meshStandardMaterial color="#c27828" metalness={0.86} roughness={0.24} />

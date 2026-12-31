@@ -30,7 +30,10 @@ import {
 import { ProceduralTexturePool } from './materials/proceduralTextures.ts';
 import {
   CameraScaleProbe,
+  DimensionHighlight3D,
+  DimensionHighlightHud,
   DimensionScaleHud,
+  resolveDisplayedEffectiveSpacingM,
   type ScaleBarMetrics,
 } from './overlays/DimensionScale3D.tsx';
 import {
@@ -49,21 +52,27 @@ import {
   DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M,
 } from './reactors/sharedHardware.tsx';
 import { formatLocaleFixed, SCENE_COPY } from './sceneCopy.ts';
-import type {
-  CameraPreset,
-  GraphicsQuality,
-  GraphicsQualityPreference,
-  L2FieldKey,
-  ReactorPartId,
-  SceneExportHandle,
-  SceneVisualMode,
-  ShowcaseDirectorState,
-  StudioTheme,
+import {
+  type CameraPreset,
+  type GraphicsQuality,
+  type GraphicsQualityPreference,
+  type HighlightedDimension,
+  type L2FieldKey,
+  normalizeVisualMode,
+  type ReactorPartId,
+  resolveFlowVisualActivity,
+  type SceneExportHandle,
+  type SceneVisualMode,
+  type ShowcaseDirectorState,
+  type StudioTheme,
 } from './types.ts';
 import {
+  createDemandFramePump,
   detectDeviceCapabilities,
   isSoftwareWebGLRendererString,
   resolveInitialAutoQuality,
+  resolveTargetFrameIntervalMs,
+  shouldInvalidateDemandScene,
   stepDownQuality,
 } from './webglLifecycle.ts';
 import './scene-overlays.css';
@@ -92,6 +101,8 @@ export interface StudioSceneProps {
   needsWorkerRestart?: boolean;
   /** Retry solve or restart worker action */
   onRetrySync?: () => void;
+  /** Interactive reactor geometry dimension to highlight in 3D & 2D (#63/#60) */
+  highlightedDimension?: HighlightedDimension | null;
 }
 
 /**
@@ -172,6 +183,297 @@ export function ExportErrorBanner({
       >
         ×
       </button>
+    </div>
+  );
+}
+
+/**
+ * Compact, accessible 3D top HUD bar (#64 Part C):
+ * - Replaces the 4 persistent quality preset buttons (Auto/HQ/Śr./Eco) with ONE compact
+ *   accessible settings popover labeled in plain PL/EN ("Automatyczna / Wysoka / Średnia / Oszczędna"
+ *   | "Automatic / High / Medium / Eco").
+ * - Hides the persistent "Pole 1D: tylko L2 (L1)" badge in ordinary L0/L1 view; shows a concise
+ *   localized explanation ONLY when the user explicitly clicks the 1D spatial field control inside
+ *   the settings menu while in L0/L1. Never fabricates 1D fields in L0/L1.
+ */
+export interface StudioTopBarHudProps {
+  readonly fidelity: SimulationConfig['fidelity'];
+  readonly fidelityBadgeText: string;
+  readonly hasL2Profile: boolean;
+  readonly syncStatus: ReferenceStatus;
+  readonly syncError: string | null;
+  readonly needsWorkerRestart: boolean;
+  readonly onRetrySync?: () => void;
+  readonly exportError: SceneExportErrorState | null;
+  readonly onRetryExport?: (format: HardwareExportFormat) => void;
+  readonly onDismissExportError: () => void;
+  readonly activePref: GraphicsQualityPreference;
+  readonly effectiveQuality: GraphicsQuality;
+  readonly onQualityChange: (pref: GraphicsQualityPreference) => void;
+  readonly locale: 'en' | 'pl';
+  /** Optional test/SSR initial popover open state (defaults to false). */
+  readonly defaultMenuOpen?: boolean;
+  /** Optional test/SSR initial 1D-field unavailable notice state (defaults to false). */
+  readonly defaultShowL2UnavailableNotice?: boolean;
+}
+
+export function StudioTopBarHud({
+  fidelity,
+  fidelityBadgeText,
+  hasL2Profile,
+  syncStatus,
+  syncError,
+  needsWorkerRestart,
+  onRetrySync,
+  exportError,
+  onRetryExport,
+  onDismissExportError,
+  activePref,
+  effectiveQuality,
+  onQualityChange,
+  locale,
+  defaultMenuOpen = false,
+  defaultShowL2UnavailableNotice = false,
+}: StudioTopBarHudProps) {
+  const copy = SCENE_COPY[locale];
+  const [menuOpen, setMenuOpen] = useState(defaultMenuOpen);
+  const [showL2UnavailableNotice, setShowL2UnavailableNotice] = useState(
+    defaultShowL2UnavailableNotice
+  );
+  const menuWrapRef = useRef<HTMLDivElement>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement>(null);
+  const l2NoticeRef = useRef<HTMLParagraphElement>(null);
+
+  // Auto-clear on-demand L2 unavailable notice when user switches to L2
+  const effectiveShowL2Notice = fidelity !== 'L2' && showL2UnavailableNotice;
+
+  useEffect(() => {
+    if (effectiveShowL2Notice) {
+      l2NoticeRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [effectiveShowL2Notice]);
+
+  // Attach outside-click & Escape listeners ONLY while popover is open (0 idle listeners!)
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const wrap = menuWrapRef.current;
+      if (wrap && !wrap.contains(ev.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        setMenuOpen(false);
+        triggerBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const qualityOptions: ReadonlyArray<{ id: GraphicsQualityPreference; label: string }> = [
+    { id: 'auto', label: copy.qualityAuto },
+    { id: 'high', label: copy.qualityHigh },
+    { id: 'balanced', label: copy.qualityBalanced },
+    { id: 'eco', label: copy.qualityEco },
+  ];
+
+  const resolvedTierLabel =
+    effectiveQuality === 'high'
+      ? copy.qualityHigh
+      : effectiveQuality === 'balanced'
+        ? copy.qualityBalanced
+        : copy.qualityEco;
+
+  const activeChoiceLabel =
+    activePref === 'auto'
+      ? `${copy.qualityAuto} (${resolvedTierLabel})`
+      : (qualityOptions.find((q) => q.id === activePref)?.label ?? resolvedTierLabel);
+
+  return (
+    <div className="studio-top-bar">
+      <div className="studio-top-badge" data-testid="studio-fidelity-badge">
+        <span className={`studio-fidelity-dot fidelity-${fidelity}`} aria-hidden="true" />
+        <span className="studio-top-badge-text">{fidelityBadgeText}</span>
+      </div>
+
+      {syncStatus === 'updating' && (
+        <span
+          className="scene-sync-pill is-updating"
+          role="status"
+          aria-live="polite"
+          data-testid="scene-sync-status"
+          title={copy.syncUpdatingDetail}
+        >
+          {copy.syncUpdatingBadge}
+        </span>
+      )}
+      {syncStatus === 'error' && (
+        <div
+          className="scene-sync-pill is-error"
+          role="alert"
+          data-testid="scene-sync-error"
+          title={syncError ?? copy.syncErrorBadge}
+        >
+          <span>{copy.syncErrorBadge}</span>
+          {onRetrySync && (
+            <button
+              type="button"
+              className="scene-sync-retry-btn"
+              data-testid="scene-sync-retry-btn"
+              onClick={onRetrySync}
+            >
+              {needsWorkerRestart ? copy.syncRestartBtn : copy.syncRetryBtn}
+            </button>
+          )}
+        </div>
+      )}
+
+      {exportError && (
+        <ExportErrorBanner
+          error={exportError}
+          locale={locale}
+          onRetry={onRetryExport ? () => onRetryExport(exportError.format) : undefined}
+          onDismiss={onDismissExportError}
+        />
+      )}
+
+      <div className="studio-topright-hud">
+        {/* Show L2 computing indicator ONLY while L2 is actively solving; never show persistent L1/L0 clutter badge */}
+        {fidelity === 'L2' && !hasL2Profile && (
+          <span
+            className="studio-l2-unavailable-chip"
+            data-testid="l2-field-computing-chip"
+            role="status"
+          >
+            {copy.l2Computing}
+          </span>
+        )}
+
+        <div
+          ref={menuWrapRef}
+          className="studio-settings-wrap"
+          data-testid="graphics-quality-toggle"
+        >
+          <button
+            ref={triggerBtnRef}
+            type="button"
+            className={`studio-settings-trigger${menuOpen ? ' is-open' : ''}`}
+            data-testid="graphics-quality-menu-btn"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-controls="studio-quality-settings-popover"
+            aria-label={`${copy.qualityMenuAria}: ${activeChoiceLabel}`}
+            title={`${copy.qualityGroupAria}: ${activeChoiceLabel}`}
+            onClick={() => setMenuOpen((prev) => !prev)}
+          >
+            <span className="studio-settings-icon" aria-hidden="true">
+              ⚙
+            </span>
+            <span>{copy.qualityMenuBtnLabel}</span>
+          </button>
+
+          {menuOpen && (
+            <div
+              id="studio-quality-settings-popover"
+              className="studio-settings-popover"
+              role="menu"
+              aria-label={copy.qualityMenuAria}
+              data-testid="graphics-quality-menu"
+            >
+              <div className="studio-settings-header-row">
+                <div className="studio-settings-heading">{copy.qualityMenuHeading}</div>
+                <button
+                  type="button"
+                  className="studio-settings-close-btn"
+                  data-testid="graphics-quality-menu-close"
+                  aria-label={copy.qualityMenuCloseAria}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    triggerBtnRef.current?.focus();
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="studio-settings-note">{copy.qualityMenuPhysicsNote}</p>
+
+              <div className="studio-settings-options" role="group" aria-label={copy.qualityGroupAria}>
+                {qualityOptions.map((q) => {
+                  const isActive = activePref === q.id;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      className={`studio-settings-option${isActive ? ' active' : ''}`}
+                      data-testid={`graphics-quality-option-${q.id}`}
+                      onClick={() => {
+                        onQualityChange(q.id);
+                        setMenuOpen(false);
+                      }}
+                    >
+                      <span className="studio-settings-option-main">
+                        <span className="studio-settings-check" aria-hidden="true">
+                          {isActive ? '●' : '○'}
+                        </span>
+                        <span>{q.label}</span>
+                      </span>
+                      {q.id === 'auto' && (
+                        <span className="studio-settings-subtag">
+                          {copy.qualityAutoActivePrefix}: {resolvedTierLabel}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="studio-settings-divider" />
+
+              {fidelity === 'L2' ? (
+                <div className="studio-settings-l2-row is-available">
+                  <span>{copy.l2MenuTriggerLabel}</span>
+                  <span className="studio-settings-subtag">
+                    {hasL2Profile ? copy.l2MenuAvailableTag : copy.l2Computing}
+                  </span>
+                </div>
+              ) : (
+                <div className="studio-settings-l2-section">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="studio-settings-l2-btn"
+                    data-testid="l2-field-unavailable-trigger"
+                    aria-expanded={effectiveShowL2Notice}
+                    onClick={() => setShowL2UnavailableNotice((prev) => !prev)}
+                  >
+                    <span>{copy.l2MenuTriggerLabel}</span>
+                    <span className="studio-settings-subtag">{copy.l2MenuUnavailableTag}</span>
+                  </button>
+                  {effectiveShowL2Notice && (
+                    <p
+                      ref={l2NoticeRef}
+                      className="studio-settings-l2-notice"
+                      role="status"
+                      data-testid="l2-field-unavailable-notice"
+                    >
+                      {copy.l2UnavailableActionNotice}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -358,13 +660,19 @@ function computeCameraPose(
 
 /**
  * Demand-driven frame scheduler & GPU-side explode tween driver inside `<Canvas>`.
- * - Under `frameloop="demand"`, renders ZERO frames when static, reducedMotion, off-screen, or tab hidden.
+ * - Under `frameloop="demand"`, renders ZERO frames when static, zero-activity flow, reducedMotion,
+ *   off-screen, or tab hidden (`shouldInvalidateDemandScene`).
+ * - Delegates continuous animation pacing to `createDemandFramePump` so software WebGL renderers
+ *   sleep 180 ms via timer between draws (zero 60 Hz RAF spin) while hardware GPUs stay full-rate,
+ *   and cleanly cancels pending RAF + timeout on unmount or hide.
+ * - Triggers ONE crisp redraw when visibility restores (`hidden -> visible`) without idle churn.
  * - Smoothly drives `explodeAnimRef` inside `useFrame` with ZERO React state churn or ContactShadows rebakes.
  * - Adaptive frame-pacing hysteresis automatically steps down `'auto'` quality (high -> balanced -> eco)
  *   if sustained active frame times drop below target responsiveness.
  */
 function DemandFrameScheduler({
   needsContinuousFrames,
+  canInvalidate,
   targetIntervalMs,
   isSoftwareRenderer,
   autoAdaptEnabled,
@@ -376,6 +684,7 @@ function DemandFrameScheduler({
   invalidationKey,
 }: {
   needsContinuousFrames: boolean;
+  canInvalidate: boolean;
   targetIntervalMs: number;
   isSoftwareRenderer: boolean;
   autoAdaptEnabled: boolean;
@@ -390,8 +699,20 @@ function DemandFrameScheduler({
   const slowStreakRef = useRef(0);
   const lastStepDownTsRef = useRef(0);
   const lastActiveFrameTsRef = useRef<number | null>(null);
+  const canInvalidateRef = useRef(canInvalidate);
 
-  // Sync explode animation target & trigger immediate redraw on any scene prop update
+  useEffect(() => {
+    canInvalidateRef.current = canInvalidate;
+  }, [canInvalidate]);
+
+  // Reset adaptive slow streak whenever effective quality tier changes
+  useEffect(() => {
+    slowStreakRef.current = 0;
+    lastActiveFrameTsRef.current = null;
+  }, [currentQuality]);
+
+  // Sync explode animation target & trigger immediate redraw ONLY while visible/renderable
+  // (re-runs with 1 crisp redraw when tab restores or canvas scrolls back into view)
   useEffect(() => {
     if (explodeAnimRef.current) {
       explodeAnimRef.current.target = targetExplode;
@@ -399,48 +720,32 @@ function DemandFrameScheduler({
         explodeAnimRef.current.current = targetExplode;
       }
     }
-    invalidate();
-  }, [invalidationKey, targetExplode, reducedMotion, explodeAnimRef, invalidate]);
+    if (canInvalidate) {
+      invalidate();
+    }
+  }, [invalidationKey, targetExplode, reducedMotion, canInvalidate, explodeAnimRef, invalidate]);
 
   // Controlled continuous frame pump ONLY when animations are genuinely active AND visible
   useEffect(() => {
-    if (!needsContinuousFrames) {
+    if (!needsContinuousFrames || !canInvalidate) {
       lastActiveFrameTsRef.current = null;
       slowStreakRef.current = 0;
       return;
     }
 
-    let cancelled = false;
-    let rafId = 0;
-    let timerId = 0;
-    let lastDrawTs = 0;
-
-    const tick = (now: number) => {
-      if (cancelled) return;
-      if (targetIntervalMs <= 0 || now - lastDrawTs >= targetIntervalMs) {
-        lastDrawTs = now;
-        invalidate();
-        if (isSoftwareRenderer) {
-          // Yield generous breathing room on software renderers (~5.5 FPS) so UI events,
-          // compositor commits, and screenshots never starve while real GPUs stay full-rate.
-          timerId = window.setTimeout(() => {
-            if (!cancelled) {
-              rafId = window.requestAnimationFrame(tick);
-            }
-          }, 180);
-          return;
+    const pump = createDemandFramePump({
+      targetIntervalMs,
+      isSoftwareRenderer,
+      onDraw: () => {
+        if (canInvalidateRef.current) {
+          invalidate();
         }
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
+      },
+    });
     return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(timerId);
+      pump.stop();
     };
-  }, [needsContinuousFrames, targetIntervalMs, isSoftwareRenderer, invalidate]);
+  }, [needsContinuousFrames, canInvalidate, targetIntervalMs, isSoftwareRenderer, invalidate]);
 
   useFrame((_, delta) => {
     // 1. GPU-driven smooth explode tween (0 React re-renders!)
@@ -456,7 +761,9 @@ function DemandFrameScheduler({
             anim.current = anim.target;
           }
         }
-        invalidate();
+        if (canInvalidateRef.current) {
+          invalidate();
+        }
       }
     }
 
@@ -464,6 +771,7 @@ function DemandFrameScheduler({
     if (
       autoAdaptEnabled &&
       needsContinuousFrames &&
+      canInvalidateRef.current &&
       !isSoftwareRenderer &&
       currentQuality !== 'eco'
     ) {
@@ -764,9 +1072,15 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     syncError = null,
     needsWorkerRestart = false,
     onRetrySync,
+    highlightedDimension = null,
   },
   ref
 ) {
+  const normalizedVisualMode = normalizeVisualMode(visualMode);
+  const flowActivity = useMemo(
+    () => resolveFlowVisualActivity(config, snapshot, normalizedVisualMode),
+    [config, snapshot, normalizedVisualMode]
+  );
   const rootContainerRef = useRef<HTMLDivElement>(null);
   const exportGroupRef = useRef<THREE.Group>(null);
   const contextCleanupRef = useRef<(() => void) | null>(null);
@@ -1065,6 +1379,9 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
       exportOBJ: () => {
         triggerCanonicalHardwareExport('obj');
       },
+      exportHardware: (format: HardwareExportFormat) => {
+        triggerCanonicalHardwareExport(format);
+      },
       resetCamera: () => {
         setInternalResetCount((c) => c + 1);
       },
@@ -1123,22 +1440,21 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   const shadowSize = effectiveQuality === 'balanced' ? 512 : 1024;
   const envResolution = effectiveQuality === 'eco' ? 64 : 128;
 
-  // Demand-driven animation gate: ZERO GPU frames rendered when static/off-screen/hidden/reducedMotion
+  // Demand-driven animation gate: ZERO GPU frames rendered when static/zero-activity/off-screen/hidden/reducedMotion
   const autoOrbitSpeed = showcaseDirector?.autoOrbitSpeed ?? 0;
-  const hasLiveSceneAnimation =
-    overrideMicroEet
-      ? snapshot.outputs.currentDensityApm2 > 1e-6 || autoOrbitSpeed !== 0
-      : visualMode === 'flow' || autoOrbitSpeed !== 0;
-  const needsContinuousFrames =
-    !contextLost && isCanvasVisible && isTabVisible && !reducedMotion && hasLiveSceneAnimation;
-  const targetFrameIntervalMs =
+  const hasLiveSceneAnimation = overrideMicroEet
+    ? snapshot.outputs.currentDensityApm2 > 1e-6 || autoOrbitSpeed !== 0
+    : flowActivity.hasAnyActiveAnimation || autoOrbitSpeed !== 0;
+  const canInvalidate = shouldInvalidateDemandScene({
+    contextLost,
+    isTabVisible,
+    isCanvasVisible,
+  });
+  const needsContinuousFrames = canInvalidate && !reducedMotion && hasLiveSceneAnimation;
+  const targetFrameIntervalMs = resolveTargetFrameIntervalMs(
+    effectiveQuality,
     isSoftwareRenderer
-      ? 65
-      : effectiveQuality === 'eco'
-        ? 33
-        : effectiveQuality === 'balanced'
-          ? 24
-          : 0;
+  );
 
   // Single invalidation signature to wake demand-driven rendering whenever any visual state updates
   const invalidationKey = [
@@ -1147,9 +1463,16 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     config.anodeMaterialId,
     config.customAnodeProfile?.revisionId ?? '',
     config.cathodeMaterialId,
+    config.customCathodeProfile?.revisionId ?? '',
+    config.catalystLoadingMgPerCm2 ?? '',
     config.membraneMaterialId,
     config.membraneThicknessM ?? '',
     config.gdlId,
+    config.geometry.shape,
+    config.geometry.widthM,
+    config.geometry.heightM,
+    config.geometry.depthM,
+    config.gapConvention,
     config.anodeThicknessM,
     config.electrodeSpacingM,
     config.anodeAreaM2,
@@ -1160,10 +1483,11 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     snapshot.outputs.voltageV.toFixed(4),
     snapshot.biofilmCoverage.toFixed(3),
     cameraPreset,
-    visualMode,
+    normalizedVisualMode,
     studioTheme,
     selectedPart ?? '',
     hoveredPart ?? '',
+    highlightedDimension ?? '',
     activeL2Field,
     effectiveQuality,
     overrideMicroEet ? 1 : 0,
@@ -1227,21 +1551,8 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
   const touchScrollLocked = isTouchViewport && !hideDefaultHud && !touchOrbitUnlocked;
   const ecoLightBoost = effectiveQuality === 'eco' ? 0.22 : 0;
 
-  const qualityOptions: ReadonlyArray<{ id: GraphicsQualityPreference; label: string }> = [
-    { id: 'auto', label: copy.qualityAuto },
-    { id: 'high', label: copy.qualityHigh },
-    { id: 'balanced', label: copy.qualityBalanced },
-    { id: 'eco', label: copy.qualityEco },
-  ];
-
-  const resolvedTierLabel =
-    effectiveQuality === 'high'
-      ? copy.qualityHigh
-      : effectiveQuality === 'balanced'
-        ? copy.qualityBalanced
-        : copy.qualityEco;
-
   const hoveredLabel = hoveredPart ? dict.reactorParts[hoveredPart] : null;
+  const displayedEffectiveSpacingM = resolveDisplayedEffectiveSpacingM(config).effectiveGapM;
 
   // Sync canvas touch-action attribute alongside CSS class (overrides OrbitControls connect default cleanly)
   useEffect(() => {
@@ -1255,6 +1566,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
     <div
       ref={rootContainerRef}
       data-sync-status={syncStatus}
+      data-visual-mode={normalizedVisualMode}
       className={[
         'studio-scene-root',
         isLight ? 'theme-light' : 'theme-dark',
@@ -1265,133 +1577,34 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
         .filter(Boolean)
         .join(' ')}
     >
-      {/* Responsive Non-Colliding Top HUD Row (wraps cleanly on narrow mobile, zero clipping!) */}
+      {/* Responsive Non-Colliding Top HUD Row (compact accessible settings popover; zero L1 clutter badge) */}
       {!hideDefaultHud && (
-        <div className="studio-top-bar">
-          <div className="studio-top-badge" data-testid="studio-fidelity-badge">
-            <span className={`studio-fidelity-dot fidelity-${config.fidelity}`} aria-hidden="true" />
-            <span className="studio-top-badge-text">{fidelityBadgeText}</span>
-          </div>
+        <StudioTopBarHud
+          fidelity={config.fidelity}
+          fidelityBadgeText={fidelityBadgeText}
+          hasL2Profile={hasL2Profile}
+          syncStatus={syncStatus}
+          syncError={syncError}
+          needsWorkerRestart={needsWorkerRestart}
+          onRetrySync={onRetrySync}
+          exportError={exportError}
+          onRetryExport={triggerCanonicalHardwareExport}
+          onDismissExportError={handleClearExportError}
+          activePref={activePref}
+          effectiveQuality={effectiveQuality}
+          onQualityChange={handleQualityChange}
+          locale={activeLocale}
+        />
+      )}
 
-          {syncStatus === 'updating' && (
-            <span
-              className="scene-sync-pill is-updating"
-              role="status"
-              aria-live="polite"
-              data-testid="scene-sync-status"
-              title={copy.syncUpdatingDetail}
-            >
-              {copy.syncUpdatingBadge}
-            </span>
-          )}
-          {syncStatus === 'error' && (
-            <div
-              className="scene-sync-pill is-error"
-              role="alert"
-              data-testid="scene-sync-error"
-              title={syncError ?? copy.syncErrorBadge}
-            >
-              <span>{copy.syncErrorBadge}</span>
-              {onRetrySync && (
-                <button
-                  type="button"
-                  className="scene-sync-retry-btn"
-                  data-testid="scene-sync-retry-btn"
-                  onClick={onRetrySync}
-                >
-                  {needsWorkerRestart ? copy.syncRestartBtn : copy.syncRetryBtn}
-                </button>
-              )}
-            </div>
-          )}
-
-          {exportError && (
-            <ExportErrorBanner
-              error={exportError}
-              locale={activeLocale}
-              onRetry={() => triggerCanonicalHardwareExport(exportError.format)}
-              onDismiss={handleClearExportError}
-            />
-          )}
-
-          <div className="studio-topright-hud">
-            {!hasL2Profile && (
-              <span
-                className="studio-l2-unavailable-chip"
-                data-testid="l2-field-unavailable-chip"
-                title={copy.l2UnavailableTooltip}
-              >
-                {config.fidelity === 'L2'
-                  ? copy.l2Computing
-                  : `${copy.l2OnlyPrefix} (${config.fidelity})`}
-              </span>
-            )}
-            {isTouchViewport ? (
-              <div
-                className="studio-quality-group studio-quality-compact"
-                role="group"
-                aria-label={copy.qualityGroupAria}
-                data-testid="graphics-quality-toggle"
-              >
-                <button
-                  type="button"
-                  className="studio-quality-btn studio-quality-compact-btn active"
-                  aria-label={`${copy.qualityGroupAria}: ${
-                    activePref === 'auto'
-                      ? `${copy.qualityAuto} (${resolvedTierLabel})`
-                      : qualityOptions.find((q) => q.id === activePref)?.label ?? resolvedTierLabel
-                  }`}
-                  title={
-                    activePref === 'auto'
-                      ? `${copy.qualityAutoTooltipPrefix}: ${resolvedTierLabel}`
-                      : copy.qualityGroupAria
-                  }
-                  onClick={() => {
-                    const order: readonly GraphicsQualityPreference[] = [
-                      'auto',
-                      'high',
-                      'balanced',
-                      'eco',
-                    ];
-                    const nextIdx = (order.indexOf(activePref) + 1) % order.length;
-                    handleQualityChange(order[nextIdx]);
-                  }}
-                >
-                  {activePref === 'auto'
-                    ? `${copy.qualityAuto}·${resolvedTierLabel}`
-                    : qualityOptions.find((q) => q.id === activePref)?.label ?? resolvedTierLabel}
-                </button>
-              </div>
-            ) : (
-              <div
-                className="studio-quality-group"
-                role="group"
-                aria-label={copy.qualityGroupAria}
-                data-testid="graphics-quality-toggle"
-              >
-                {qualityOptions.map((q) => {
-                  const isActive = activePref === q.id;
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      className={`studio-quality-btn ${isActive ? 'active' : ''}`}
-                      aria-pressed={isActive}
-                      title={
-                        q.id === 'auto'
-                          ? `${copy.qualityAutoTooltipPrefix}: ${resolvedTierLabel}`
-                          : undefined
-                      }
-                      onClick={() => handleQualityChange(q.id)}
-                    >
-                      {q.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+      {/* Interactive Geometry Dimension Highlight Readout (#63/#60) */}
+      {!hideDefaultHud && !contextLost && !overrideMicroEet && highlightedDimension && (
+        <DimensionHighlightHud
+          config={config}
+          highlightedDimension={highlightedDimension}
+          locale={activeLocale}
+          macroScaleStatus={macroScaleStatus}
+        />
       )}
 
       {/* Lightweight Floating 3D Part Hover Discovery Chip */}
@@ -1495,7 +1708,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
           <DimensionScaleHud
             metrics={scaleMetrics}
             anodeThicknessMm={effectiveAnodeThicknessM * 1000}
-            spacingCm={config.electrodeSpacingM * 100}
+            spacingCm={displayedEffectiveSpacingM * 100}
             biofilmThicknessUm={snapshot.biofilmThicknessUm}
             biofilmCoverage={snapshot.biofilmCoverage}
             locale={activeLocale}
@@ -1528,7 +1741,8 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
             selectedPart={selectedPart}
             onSelectPart={onSelectPart}
             t={dict}
-            visualMode={visualMode}
+            visualMode={normalizedVisualMode}
+            highlightedDimension={highlightedDimension}
             syncStatus={syncStatus}
             syncError={syncError}
             needsWorkerRestart={needsWorkerRestart}
@@ -1595,7 +1809,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                 config={config}
                 snapshot={snapshot}
                 cameraPreset={cameraPreset}
-                visualMode={visualMode}
+                visualMode={normalizedVisualMode}
                 studioTheme={studioTheme}
                 selectedPart={selectedPart}
                 hoveredPart={hoveredPart}
@@ -1615,7 +1829,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
                 config={config}
                 snapshot={snapshot}
                 cameraPreset={cameraPreset}
-                visualMode={visualMode}
+                visualMode={normalizedVisualMode}
                 studioTheme={studioTheme}
                 selectedPart={selectedPart}
                 hoveredPart={hoveredPart}
@@ -1632,6 +1846,17 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
               />
             )}
           </group>
+
+          {/* Interactive 3D Dimension Highlight Arrows & Witness Lines (strictly outside export group & excluded from CAD export) */}
+          {!overrideMicroEet && highlightedDimension && (
+            <DimensionHighlight3D
+              config={config}
+              highlightedDimension={highlightedDimension}
+              cameraPreset={cameraPreset}
+              explodeOverride={explodeOverride}
+              studioTheme={studioTheme}
+            />
+          )}
 
           {/* Transient layer-2 canonical assembled hardware mount for cutaway/exploded STL/OBJ export (#42, #51) */}
           {pendingCanonicalExport && (
@@ -1667,6 +1892,7 @@ export const StudioScene = forwardRef<SceneExportHandle, StudioSceneProps>(funct
 
           <DemandFrameScheduler
             needsContinuousFrames={needsContinuousFrames}
+            canInvalidate={canInvalidate}
             targetIntervalMs={targetFrameIntervalMs}
             isSoftwareRenderer={isSoftwareRenderer}
             autoAdaptEnabled={activePref === 'auto'}

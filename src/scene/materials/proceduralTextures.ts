@@ -163,14 +163,92 @@ export function resolveAnodeVisualKind(
   }
 }
 
+/**
+ * Resolves any built-in or custom cathode record into its authentic procedural PBR class (#61).
+ * Bare carbon felt, paper, graphite plate, carbon/nickel foam, biochar, cloth, and stainless mesh
+ * render with their actual substrate texture — never inventing a fake catalyst coating layer.
+ */
 export function resolveCathodeVisualKind(
   materialId: string,
-  chemistryClass: CathodeChemistryClass
+  chemistryClass: CathodeChemistryClass,
+  bareSupportMaterial?: string
 ): ProceduralMaterialKind {
-  if (materialId === 'stainless-cathode') return 'stainless-mesh';
-  if (chemistryClass === 'bare_metal') return 'cathode-metal';
-  if (materialId === 'plain-carbon') return 'cloth';
+  const id = materialId.toLowerCase();
+  if (id === 'stainless-cathode' || id.includes('stainless') || id.includes('ss-mesh')) {
+    return 'stainless-mesh';
+  }
+  if (id.includes('nickel-foam') || id.includes('ni-foam')) {
+    return 'foam-metal';
+  }
+  if (id.includes('felt')) {
+    return 'felt';
+  }
+  if (id.includes('paper')) {
+    return 'paper';
+  }
+  if (id.includes('graphite-plate') || id.includes('planar')) {
+    return 'planar';
+  }
+  if (id.includes('carbon-foam') || id.includes('foam')) {
+    return 'foam-carbon';
+  }
+  if (id.includes('biochar') || id.includes('granular')) {
+    return 'granular';
+  }
+  if (
+    id === 'plain-carbon' ||
+    (id.includes('cloth') && (id.includes('bare') || chemistryClass === 'carbon'))
+  ) {
+    return 'cloth';
+  }
+  // Bare/uncoated custom cathodes carry substrate identity in `supportMaterial` (e.g. "carbon felt")
+  if (bareSupportMaterial) {
+    const sup = bareSupportMaterial.toLowerCase();
+    if (sup.includes('stainless') || sup.includes('mesh') || sup.includes('siatka')) {
+      return 'stainless-mesh';
+    }
+    if (sup.includes('nickel foam') || sup.includes('ni foam')) return 'foam-metal';
+    if (sup.includes('felt') || sup.includes('filc')) return 'felt';
+    if (sup.includes('paper') || sup.includes('papier')) return 'paper';
+    if (sup.includes('graphite plate') || sup.includes('płyta')) return 'planar';
+    if (sup.includes('foam') || sup.includes('piana')) return 'foam-carbon';
+    if (sup.includes('biochar') || sup.includes('granular')) return 'granular';
+    if (sup.includes('cloth') || sup.includes('tkanina')) return 'cloth';
+  }
+  if (chemistryClass === 'bare_metal') {
+    return 'cathode-metal';
+  }
   return 'cathode-catalyst';
+}
+
+/**
+ * Distinguishes uncoated/bare monolithic or fibrous cathodes (no deposited catalyst layer)
+ * from catalyst-coated cathodes so 3D and 2D never fabricate a fake catalyst film (#61).
+ */
+export function isBareCathodeMaterial(
+  cathodeMat: {
+    readonly id: string;
+    readonly chemistryClass: CathodeChemistryClass;
+    readonly referenceLoadingMgPerCm2?: { readonly value: number | null } | null;
+  },
+  catalystLoadingMgPerCm2?: number | null
+): boolean {
+  if (
+    catalystLoadingMgPerCm2 !== undefined &&
+    (catalystLoadingMgPerCm2 === null || catalystLoadingMgPerCm2 <= 0)
+  ) {
+    return true;
+  }
+  if (cathodeMat.referenceLoadingMgPerCm2 && cathodeMat.referenceLoadingMgPerCm2.value === null) {
+    return true;
+  }
+  const id = cathodeMat.id.toLowerCase();
+  return (
+    id === 'plain-carbon' ||
+    id === 'stainless-cathode' ||
+    id.startsWith('bare-') ||
+    cathodeMat.chemistryClass === 'bare_metal'
+  );
 }
 
 function drawClothTwill(

@@ -1,10 +1,15 @@
+import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { createCustomCathodeProfile } from '../../src/data/catalogs/customComponents.ts';
+import { createCustomCathodeDraftFromBuiltIn } from '../../src/data/catalogs/materials.ts';
 import {
   AIR_CATHODE_MFC_PRESET,
   DUAL_CHAMBER_HCELL_PRESET,
 } from '../../src/data/presets.ts';
+import { PART_EXPLANATIONS } from '../../src/features/lab/partExplanations.ts';
+import { dictionaries } from '../../src/i18n/index.ts';
 import {
   AIR_CATHODE_SCENE_UNITS_PER_METER,
   createHardwareExportController,
@@ -16,18 +21,26 @@ import {
   type StlExporterModule,
 } from '../../src/scene/exporters.ts';
 import {
+  isBareCathodeMaterial,
+  resolveCathodeVisualKind,
+} from '../../src/scene/materials/proceduralTextures.ts';
+import {
+  computeDimensionHighlight3DGeometry,
   computePixelsPerSceneUnit,
   computeScaleBarMetrics,
+  DimensionHighlightHud,
   DimensionScaleHud,
   formatMacroLength,
   formatMicroLengthUm,
   formatScaleBarLength,
   NICE_MACRO_METERS,
   NICE_MICRO_UM,
+  resolveHighlightedDimensionDescriptor,
   resolveLiveOrbitTarget,
   selectDynamicScaleCandidate,
 } from '../../src/scene/overlays/DimensionScale3D.tsx';
 import { extractL2FieldMeta } from '../../src/scene/overlays/l2Colormaps.ts';
+import { Reactor2DFallback } from '../../src/scene/Reactor2DFallback.tsx';
 import {
   computeBrushBristleMatrices,
   computeBrushBristleSpecs,
@@ -40,7 +53,19 @@ import {
   DUAL_CHAMBER_SCENE_SCALE_UNITS_PER_M,
 } from '../../src/scene/reactors/sharedHardware.tsx';
 import { formatLocaleFixed, SCENE_COPY } from '../../src/scene/sceneCopy.ts';
-import { ExportErrorBanner } from '../../src/scene/StudioScene.tsx';
+import { ExportErrorBanner, StudioTopBarHud } from '../../src/scene/StudioScene.tsx';
+import {
+  type HighlightedDimension,
+  normalizeVisualMode,
+  resolveFlowVisualActivity,
+  SCENE_VISUAL_MODES,
+} from '../../src/scene/types.ts';
+import {
+  createDemandFramePump,
+  resolveTargetFrameIntervalMs,
+  shouldInvalidateDemandScene,
+  SOFTWARE_FRAME_YIELD_MS,
+} from '../../src/scene/webglLifecycle.ts';
 import {
   buildSnapshot,
   cloneConfig,
@@ -1740,5 +1765,659 @@ describe('Polish decimal formatting parity in l2Colormaps', () => {
       expect(metaPl.formatValue(metaPl.min)).not.toMatch(/\d\.\d/);
       expect(metaPl.formatValue(metaPl.max)).not.toMatch(/\d\.\d/);
     }
+  });
+});
+
+describe('Iteration 2026-12-31 regressions (#64 Part C, #63/#60, #61)', () => {
+  it('#64 Part C: uses plain localized PL/EN graphics quality labels instead of technical abbreviations', () => {
+    expect(SCENE_COPY.pl.qualityAuto).toBe('Automatyczna');
+    expect(SCENE_COPY.pl.qualityHigh).toBe('Wysoka');
+    expect(SCENE_COPY.pl.qualityBalanced).toBe('Średnia');
+    expect(SCENE_COPY.pl.qualityEco).toBe('Oszczędna');
+
+    expect(SCENE_COPY.en.qualityAuto).toBe('Automatic');
+    expect(SCENE_COPY.en.qualityHigh).toBe('High');
+    expect(SCENE_COPY.en.qualityBalanced).toBe('Medium');
+    expect(SCENE_COPY.en.qualityEco).toBe('Eco');
+  });
+
+  it('#61: resolves bare carbon felt and cross-role bare cathodes to authentic material PBR (never fake catalyst ink)', () => {
+    expect(resolveCathodeVisualKind('bare-carbon-felt', 'carbon')).toBe('felt');
+    expect(resolveCathodeVisualKind('bare-carbon-paper', 'carbon')).toBe('paper');
+    expect(resolveCathodeVisualKind('bare-graphite-plate', 'carbon')).toBe('planar');
+    expect(resolveCathodeVisualKind('bare-carbon-foam', 'carbon')).toBe('foam-carbon');
+    expect(resolveCathodeVisualKind('bare-biochar-cathode', 'carbon')).toBe('granular');
+    expect(resolveCathodeVisualKind('bare-nickel-foam', 'bare_metal')).toBe('foam-metal');
+    expect(resolveCathodeVisualKind('plain-carbon', 'carbon')).toBe('cloth');
+    expect(resolveCathodeVisualKind('stainless-cathode', 'bare_metal')).toBe('stainless-mesh');
+    expect(resolveCathodeVisualKind('pt-c', 'pgm')).toBe('cathode-catalyst');
+  });
+
+  it('#64 Part C: normalizes legacy biofilm mode to static and gates 2D flow animations by current & physical liquid flow (batch vs continuous)', () => {
+    const batchActiveCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      flowRateM3PerS: 0,
+      externalResistanceOhm: 150,
+    };
+    const batchActiveSnap = buildSnapshot(
+      createDevelopedReferenceState(batchActiveCfg),
+      batchActiveCfg,
+      'reference'
+    );
+
+    const legacyBiofilmHtml = renderToStaticMarkup(
+      createElement(Reactor2DFallback, {
+        config: batchActiveCfg,
+        snapshot: batchActiveSnap,
+        studioTheme: 'light',
+        selectedPart: null,
+        onSelectPart: () => {},
+        t: dictionaries.pl,
+        visualMode: 'biofilm',
+      })
+    );
+    expect(legacyBiofilmHtml).toContain('data-visual-mode="static"');
+    expect(legacyBiofilmHtml).toContain('data-flow-electrons="false"');
+    expect(legacyBiofilmHtml).toContain('data-flow-liquid="false"');
+    expect(legacyBiofilmHtml).not.toContain('fallback-2d-flow-dash');
+
+    const batchFlowHtml = renderToStaticMarkup(
+      createElement(Reactor2DFallback, {
+        config: batchActiveCfg,
+        snapshot: batchActiveSnap,
+        studioTheme: 'light',
+        selectedPart: null,
+        onSelectPart: () => {},
+        t: dictionaries.en,
+        visualMode: 'flow',
+      })
+    );
+    expect(batchFlowHtml).toContain('data-visual-mode="flow"');
+    expect(batchFlowHtml).toContain('data-flow-electrons="true"');
+    expect(batchFlowHtml).toContain('data-flow-liquid="false"');
+
+    const ocvContinuousCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      flowRateM3PerS: 1e-8,
+      externalResistanceOhm: Number.POSITIVE_INFINITY,
+    };
+    const ocvContinuousSnap = buildSnapshot(
+      createDevelopedReferenceState(ocvContinuousCfg),
+      ocvContinuousCfg,
+      'reference'
+    );
+    const ocvContinuousHtml = renderToStaticMarkup(
+      createElement(Reactor2DFallback, {
+        config: ocvContinuousCfg,
+        snapshot: ocvContinuousSnap,
+        studioTheme: 'light',
+        selectedPart: null,
+        onSelectPart: () => {},
+        t: dictionaries.en,
+        visualMode: 'flow',
+      })
+    );
+    expect(ocvContinuousHtml).toContain('data-flow-electrons="false"');
+    expect(ocvContinuousHtml).toContain('data-flow-ions="false"');
+    expect(ocvContinuousHtml).toContain('data-flow-liquid="true"');
+    expect(ocvContinuousHtml).not.toContain('fallback-2d-flow-dash"');
+  });
+
+  it('#63/#60: formats millimetre-scale spacing accurately (<10 mm in mm, never rounded 0.3 cm) in DimensionScaleHud', () => {
+    const htmlPl = renderToStaticMarkup(
+      DimensionScaleHud({
+        metrics: {
+          available: true,
+          label: '1 cm',
+          barWidthPx: 80,
+          physicalLengthM: 0.01,
+          isMicro: false,
+          isSchematicMicro: false,
+        },
+        anodeThicknessMm: 6.4,
+        spacingCm: 0.25, // 2.5 mm Ahn & Logan 2013 SEA gap
+        biofilmThicknessUm: 65,
+        biofilmCoverage: 0.65,
+        locale: 'pl',
+      })
+    );
+    expect(htmlPl).toContain('2,5 mm');
+    expect(htmlPl).not.toContain('0,3 cm');
+  });
+
+  it('#64 Part C: StudioTopBarHud replaces 4 persistent quality buttons with compact popover and hides L2-only chip in L1 unless explicitly requested', () => {
+    // 1. Default closed state in L1 (PL): single compact menu trigger, NO persistent 4-button strip, NO L2-only badge
+    const closedL1Pl = renderToStaticMarkup(
+      createElement(StudioTopBarHud, {
+        fidelity: 'L1',
+        fidelityBadgeText: 'Referencja na żywo · L1 Sprzężony',
+        hasL2Profile: false,
+        syncStatus: 'ready',
+        syncError: null,
+        needsWorkerRestart: false,
+        exportError: null,
+        onDismissExportError: () => {},
+        activePref: 'auto',
+        effectiveQuality: 'high',
+        onQualityChange: () => {},
+        locale: 'pl',
+      })
+    );
+    expect(closedL1Pl).toContain('data-testid="graphics-quality-menu-btn"');
+    expect(closedL1Pl).toContain(SCENE_COPY.pl.qualityMenuBtnLabel);
+    expect(closedL1Pl).not.toContain('data-testid="graphics-quality-menu"');
+    expect(closedL1Pl).not.toContain('data-testid="l2-field-unavailable-chip"');
+    expect(closedL1Pl).not.toContain('Pole 1D: tylko L2');
+    expect(closedL1Pl).not.toContain('data-testid="l2-field-unavailable-notice"');
+
+    // 2. Open popover in L1 (PL & EN): plain quality labels + 1D field item (explanation hidden until clicked)
+    for (const locale of ['pl', 'en'] as const) {
+      const openUnclicked = renderToStaticMarkup(
+        createElement(StudioTopBarHud, {
+          fidelity: 'L1',
+          fidelityBadgeText: 'Live Reference · L1',
+          hasL2Profile: false,
+          syncStatus: 'ready',
+          syncError: null,
+          needsWorkerRestart: false,
+          exportError: null,
+          onDismissExportError: () => {},
+          activePref: 'auto',
+          effectiveQuality: 'balanced',
+          onQualityChange: () => {},
+          locale,
+          defaultMenuOpen: true,
+        })
+      );
+      expect(openUnclicked).toContain('data-testid="graphics-quality-menu"');
+      expect(openUnclicked).toContain('data-testid="graphics-quality-option-auto"');
+      expect(openUnclicked).toContain('data-testid="graphics-quality-option-high"');
+      expect(openUnclicked).toContain('data-testid="graphics-quality-option-balanced"');
+      expect(openUnclicked).toContain('data-testid="graphics-quality-option-eco"');
+      expect(openUnclicked).toContain(SCENE_COPY[locale].qualityAuto);
+      expect(openUnclicked).toContain(SCENE_COPY[locale].qualityHigh);
+      expect(openUnclicked).toContain(SCENE_COPY[locale].qualityBalanced);
+      expect(openUnclicked).toContain(SCENE_COPY[locale].qualityEco);
+      expect(openUnclicked).toContain('data-testid="l2-field-unavailable-trigger"');
+      expect(openUnclicked).not.toContain('data-testid="l2-field-unavailable-notice"');
+
+      // Explicit click reveals concise localized explanation without fabricating 1D field
+      const openClicked = renderToStaticMarkup(
+        createElement(StudioTopBarHud, {
+          fidelity: 'L0',
+          fidelityBadgeText: 'Live Reference · L0',
+          hasL2Profile: false,
+          syncStatus: 'ready',
+          syncError: null,
+          needsWorkerRestart: false,
+          exportError: null,
+          onDismissExportError: () => {},
+          activePref: 'eco',
+          effectiveQuality: 'eco',
+          onQualityChange: () => {},
+          locale,
+          defaultMenuOpen: true,
+          defaultShowL2UnavailableNotice: true,
+        })
+      );
+      expect(openClicked).toContain('data-testid="l2-field-unavailable-notice"');
+      expect(openClicked).toContain(SCENE_COPY[locale].l2UnavailableActionNotice);
+    }
+
+    // 3. L2 actively computing shows honest computing status chip (never L0/L1 unavailable trigger)
+    const computingL2 = renderToStaticMarkup(
+      createElement(StudioTopBarHud, {
+        fidelity: 'L2',
+        fidelityBadgeText: 'Live Reference · L2',
+        hasL2Profile: false,
+        syncStatus: 'updating',
+        syncError: null,
+        needsWorkerRestart: false,
+        exportError: null,
+        onDismissExportError: () => {},
+        activePref: 'auto',
+        effectiveQuality: 'high',
+        onQualityChange: () => {},
+        locale: 'en',
+        defaultMenuOpen: true,
+      })
+    );
+    expect(computingL2).toContain('data-testid="l2-field-computing-chip"');
+    expect(computingL2).not.toContain('data-testid="l2-field-unavailable-trigger"');
+  });
+
+  it('#64 Part C: normalizeVisualMode and resolveFlowVisualActivity enforce 2 modes, legacy migration, and zero-current/batch gating', () => {
+    expect(SCENE_VISUAL_MODES).toEqual(['static', 'flow']);
+    expect(normalizeVisualMode('static')).toBe('static');
+    expect(normalizeVisualMode('flow')).toBe('flow');
+    expect(normalizeVisualMode('biofilm')).toBe('static');
+    expect(normalizeVisualMode(undefined)).toBe('flow');
+    expect(normalizeVisualMode('unknown-legacy', 'static')).toBe('static');
+
+    const baseContinuousActive = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      flowRateM3PerS: 2e-8,
+      externalResistanceOhm: 150,
+    };
+    const activeSnap = buildSnapshot(
+      createDevelopedReferenceState(baseContinuousActive),
+      baseContinuousActive,
+      'reference'
+    );
+
+    // Static & legacy 'biofilm': ZERO animation regardless of current or liquid flow
+    for (const mode of ['static', 'biofilm'] as const) {
+      const act = resolveFlowVisualActivity(baseContinuousActive, activeSnap, mode);
+      expect(act.visualMode).toBe('static');
+      expect(act.electronPulses).toBe(false);
+      expect(act.ionTransport).toBe(false);
+      expect(act.liquidFlow).toBe(false);
+      expect(act.ambientOxygenPlumes).toBe(false);
+      expect(act.oxygenCrossover).toBe(false);
+      expect(act.cathodeAerationBubbles).toBe(false);
+      expect(act.hasAnyActiveAnimation).toBe(false);
+    }
+
+    // Flow + continuous + active current: electrons, ions, liquid all active
+    const contFlow = resolveFlowVisualActivity(baseContinuousActive, activeSnap, 'flow');
+    expect(contFlow.electronPulses).toBe(true);
+    expect(contFlow.ionTransport).toBe(true);
+    expect(contFlow.liquidFlow).toBe(true);
+    expect(contFlow.hasAnyActiveAnimation).toBe(true);
+
+    // Flow + batch (Q = 0) + active current: electrons/ions ON, liquid tracers strictly OFF
+    const batchCfg = { ...baseContinuousActive, flowRateM3PerS: 0 };
+    const batchFlow = resolveFlowVisualActivity(batchCfg, activeSnap, 'flow');
+    expect(batchFlow.electronPulses).toBe(true);
+    expect(batchFlow.ionTransport).toBe(true);
+    expect(batchFlow.liquidFlow).toBe(false);
+
+    // Flow + batch (Q = 0) + OCV (I = 0) + L0 (zero O2 crossover): zero idle continuous animation
+    const l0OcvBatchCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      fidelity: 'L0' as const,
+      flowRateM3PerS: 0,
+      externalResistanceOhm: Number.POSITIVE_INFINITY,
+    };
+    const l0OcvSnap = buildSnapshot(
+      createDevelopedReferenceState(l0OcvBatchCfg),
+      l0OcvBatchCfg,
+      'reference'
+    );
+    const l0Idle = resolveFlowVisualActivity(l0OcvBatchCfg, l0OcvSnap, 'flow');
+    expect(l0Idle.electronPulses).toBe(false);
+    expect(l0Idle.ionTransport).toBe(false);
+    expect(l0Idle.liquidFlow).toBe(false);
+    expect(l0Idle.hasAnyActiveAnimation).toBe(false);
+  });
+
+  it('#63/#60: highlights all 5 geometry dimensions accurately in 3D & 2D across rectangular/cylindrical, both topologies, both gap conventions, and discloses visual clamping', () => {
+    // 1. Reproduce Issue #63 owner fixture: 7.5 x 7.5 x 5.5 cm, d = 8 mm, L_a = 6.4 mm
+    const ownerCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+      electrodeSpacingM: 0.008,
+      geometry: { shape: 'rectangular' as const, widthM: 0.075, heightM: 0.075, depthM: 0.055 },
+    };
+    const ownerSnap = buildSnapshot(createDevelopedReferenceState(ownerCfg), ownerCfg, 'reference');
+    const ownerLayout = computeAirCathodeLayout(ownerCfg, 'overview');
+
+    const depthDescPl = resolveHighlightedDimensionDescriptor(
+      ownerCfg,
+      'depth',
+      'pl',
+      ownerLayout.scaleStatus
+    );
+    const spacingDescPl = resolveHighlightedDimensionDescriptor(
+      ownerCfg,
+      'spacing',
+      'pl',
+      ownerLayout.scaleStatus
+    );
+    const thickDescPl = resolveHighlightedDimensionDescriptor(
+      ownerCfg,
+      'anodeThickness',
+      'pl',
+      ownerLayout.scaleStatus
+    );
+
+    expect(depthDescPl.shortValue).toBe('5,5 cm');
+    expect(depthDescPl.formattedValue).toBe('5,5 cm (55 mm)');
+    expect(spacingDescPl.shortValue).toBe('8,0 mm');
+    expect(thickDescPl.shortValue).toBe('6,4 mm');
+
+    // Verify 3D spans strictly distinguish wall-to-wall chamber depth, active-surface gap, and anode thickness
+    const depthGeom = computeDimensionHighlight3DGeometry(ownerCfg, 'depth');
+    const spacingGeom = computeDimensionHighlight3DGeometry(ownerCfg, 'spacing');
+    const thickGeom = computeDimensionHighlight3DGeometry(ownerCfg, 'anodeThickness');
+    expect(depthGeom.end[0] - depthGeom.start[0]).toBeCloseTo(ownerLayout.chamberLenX, 5);
+    expect(thickGeom.end[0] - thickGeom.start[0]).toBeCloseTo(ownerLayout.anodeHalfX * 2, 5);
+    expect(spacingGeom.start[0]).toBeCloseTo(ownerLayout.anodeX + ownerLayout.anodeHalfX, 5);
+    expect(spacingGeom.end[0] - spacingGeom.start[0]).toBeLessThan(depthGeom.end[0] - depthGeom.start[0]);
+
+    // 2. Reproduce Issue #60 Ahn & Logan 2013 SEA 2.5 mm gap -> exact 2.5 mm + explicit 3D clamping disclosure
+    const sea25Cfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+      electrodeSpacingM: 0.0025,
+    };
+    const seaLayout = computeAirCathodeLayout(sea25Cfg, 'overview');
+    const seaHudPl = renderToStaticMarkup(
+      createElement(DimensionHighlightHud, {
+        config: sea25Cfg,
+        highlightedDimension: 'spacing',
+        locale: 'pl',
+        macroScaleStatus: seaLayout.scaleStatus,
+      })
+    );
+    expect(seaHudPl).toContain('data-testid="dimension-highlight-hud"');
+    expect(seaHudPl).toContain('data-highlighted-dimension="spacing"');
+    expect(seaHudPl).toContain('data-dimension-clamped="true"');
+    expect(seaHudPl).toContain('2,5 mm');
+    expect(seaHudPl).toContain('data-testid="dimension-highlight-clamp-notice"');
+
+    // 3. Reproduce Issue #64 asymmetric 35 x 14 x 2 cm chamber -> clamped width/height/depth disclosed
+    const asymCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      geometry: { shape: 'rectangular' as const, widthM: 0.35, heightM: 0.14, depthM: 0.02 },
+    };
+    const asymLayout = computeAirCathodeLayout(asymCfg, 'overview');
+    const asymWidthEn = resolveHighlightedDimensionDescriptor(
+      asymCfg,
+      'width',
+      'en',
+      asymLayout.scaleStatus
+    );
+    expect(asymWidthEn.formattedValue).toBe('35.0 cm (350 mm)');
+    expect(asymWidthEn.isClampedIn3D).toBe(true);
+    expect(asymWidthEn.clampDisclosure).toContain('35.0 cm');
+
+    // 4. Cylindrical chamber clarifies width = diameter (⌀)
+    const cylCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      geometry: { shape: 'cylindrical' as const, widthM: 0.08, heightM: 0.12, depthM: 0.08 },
+    };
+    const cylWidthEn = resolveHighlightedDimensionDescriptor(cylCfg, 'width', 'en');
+    expect(cylWidthEn.axis).toBe('D');
+    expect(cylWidthEn.isCylindrical).toBe(true);
+    expect(cylWidthEn.title).toContain('diameter');
+    expect(cylWidthEn.shortValue).toBe('8.0 cm');
+
+    // 5. fixed_chamber_depth: tight 2.0 mm gap (no silent 3 mm floor!) AND overlap detection
+    const fixedTightCfg = {
+      ...cloneConfig(AIR_CATHODE_MFC_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      gapConvention: 'fixed_chamber_depth' as const,
+      anodeThicknessM: 0.01,
+      geometry: { shape: 'rectangular' as const, widthM: 0.075, heightM: 0.075, depthM: 0.012 },
+    };
+    const fixedTightDesc = resolveHighlightedDimensionDescriptor(fixedTightCfg, 'spacing', 'en');
+    expect(fixedTightDesc.isOverlapping).toBe(false);
+    expect(fixedTightDesc.shortValue).toBe('2.0 mm');
+
+    const fixedOverlapCfg = {
+      ...fixedTightCfg,
+      geometry: { shape: 'rectangular' as const, widthM: 0.075, heightM: 0.075, depthM: 0.008 },
+    };
+    const fixedOverlapDesc = resolveHighlightedDimensionDescriptor(fixedOverlapCfg, 'spacing', 'en');
+    expect(fixedOverlapDesc.isOverlapping).toBe(true);
+    expect(fixedOverlapDesc.distinctionNote).toContain('overlap');
+
+    // 6. Dual-Chamber H-Cell: depth spans strictly the anode chamber, and 2D highlights all 5 dims
+    const hcellCfg = cloneConfig(DUAL_CHAMBER_HCELL_PRESET);
+    const hcellSnap = buildSnapshot(createDevelopedReferenceState(hcellCfg), hcellCfg, 'reference');
+    const hcellLayout = computeDualChamberLayout(hcellCfg, 'overview');
+    const hcellDepthGeom = computeDimensionHighlight3DGeometry(hcellCfg, 'depth');
+    expect(hcellDepthGeom.end[0] - hcellDepthGeom.start[0]).toBeCloseTo(
+      hcellLayout.halfCellLenX,
+      5
+    );
+
+    const allDims: readonly HighlightedDimension[] = [
+      'width',
+      'height',
+      'depth',
+      'spacing',
+      'anodeThickness',
+    ];
+    for (const dim of allDims) {
+      for (const [cfg, snap, dict] of [
+        [ownerCfg, ownerSnap, dictionaries.pl],
+        [hcellCfg, hcellSnap, dictionaries.en],
+      ] as const) {
+        const html = renderToStaticMarkup(
+          createElement(Reactor2DFallback, {
+            config: cfg,
+            snapshot: snap,
+            studioTheme: 'dark',
+            selectedPart: null,
+            onSelectPart: () => {},
+            t: dict,
+            highlightedDimension: dim,
+          })
+        );
+        expect(html).toContain(`data-testid="fallback-2d-dimension-highlight"`);
+        expect(html).toContain(`data-highlighted-dimension="${dim}"`);
+        expect(html).toContain(`data-testid="fallback-2d-dimension-callout"`);
+      }
+    }
+  });
+
+  it('#61: renders bare carbon felt cathode in dual-felt H-Cell 2D fallback & detects bare cathodes without fake catalyst coating', () => {
+    const bareFeltDraft = createCustomCathodeDraftFromBuiltIn('plain-carbon', 'Bare carbon felt');
+    const bareFeltProfile = createCustomCathodeProfile({
+      ...bareFeltDraft,
+      supportMaterial: 'Carbon felt (uncoated)',
+      chemistryClass: 'carbon',
+      solverParameters: {
+        ...bareFeltDraft.solverParameters,
+        referenceLoadingMgPerCm2: {
+          ...bareFeltDraft.solverParameters.referenceLoadingMgPerCm2,
+          value: null,
+          status: 'unknown',
+        },
+      },
+    });
+
+    expect(
+      isBareCathodeMaterial(
+        {
+          id: 'bare-carbon-felt',
+          chemistryClass: 'carbon',
+          referenceLoadingMgPerCm2: { value: null },
+        },
+        null
+      )
+    ).toBe(true);
+    expect(
+      isBareCathodeMaterial(
+        {
+          id: 'pt-c',
+          chemistryClass: 'pgm',
+          referenceLoadingMgPerCm2: { value: 0.5 },
+        },
+        0.5
+      )
+    ).toBe(false);
+    expect(resolveCathodeVisualKind(bareFeltProfile.profileId, 'carbon', 'Carbon felt')).toBe(
+      'felt'
+    );
+
+    const dualFeltHCellCfg = {
+      ...cloneConfig(DUAL_CHAMBER_HCELL_PRESET),
+      anodeMaterialId: 'carbon-felt',
+      anodeThicknessM: 0.0064,
+      cathodeMaterialId: bareFeltProfile.profileId,
+      customCathodeProfile: bareFeltProfile,
+      catalystLoadingMgPerCm2: null,
+    };
+    const dualFeltSnap = buildSnapshot(
+      createDevelopedReferenceState(dualFeltHCellCfg),
+      dualFeltHCellCfg,
+      'reference'
+    );
+    const html2d = renderToStaticMarkup(
+      createElement(Reactor2DFallback, {
+        config: dualFeltHCellCfg,
+        snapshot: dualFeltSnap,
+        studioTheme: 'light',
+        selectedPart: null,
+        onSelectPart: () => {},
+        t: dictionaries.pl,
+      })
+    );
+    expect(html2d).toContain('data-testid="fallback-2d-cathode"');
+    expect(html2d).toContain('data-cathode-visual-kind="felt"');
+    expect(html2d).toContain('fill="url(#pat-2d-cathode-felt)"');
+    expect(html2d).toContain('width="32"');
+    expect(PART_EXPLANATIONS.pl.cathodeElectrode).toContain('filc');
+    expect(PART_EXPLANATIONS.en.cathodeElectrode).toContain('carbon felt');
+  });
+
+  it('#64 Part C: OBJ/STL export propagates active clampedDimensions metadata and excludes 3D dimension highlight overlays', async () => {
+    const root = new THREE.Group();
+    root.name = 'air_cathode_mfc_reactor';
+    root.userData = {
+      reactorScaleUnitsPerM: AIR_CATHODE_SCENE_SCALE_UNITS_PER_M,
+      clampedDimensions: ['chamberWidth', 'electrodeSpacing'],
+    };
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshStandardMaterial();
+    const hardwareMesh = new THREE.Mesh(boxGeo, mat);
+    hardwareMesh.name = 'chamber_body';
+    root.add(hardwareMesh);
+
+    const dimOverlay = new THREE.Group();
+    dimOverlay.name = 'dimension_highlight_spacing';
+    dimOverlay.userData = { excludeFromCadExport: true };
+    const arrowGeo = new THREE.ConeGeometry(0.05, 0.1, 8);
+    const arrowMesh = new THREE.Mesh(arrowGeo, mat);
+    arrowMesh.name = 'dimension_arrow_tip';
+    dimOverlay.add(arrowMesh);
+    root.add(dimOverlay);
+
+    const obj = await serializeHardwareToOBJ(root, { units: 'mm' });
+    expect(obj.stats.isClamped).toBe(true);
+    expect(obj.stats.clampedDimensions).toEqual(['chamberWidth', 'electrodeSpacing']);
+    expect(obj.stats.meshCount).toBe(1);
+    expect(obj.stats.skippedExcludedCount).toBe(1);
+    expect(obj.data).toContain('# Clamped visual dimensions: chamberWidth, electrodeSpacing');
+    expect(obj.data).not.toContain('dimension_arrow_tip');
+
+    boxGeo.dispose();
+    arrowGeo.dispose();
+    mat.dispose();
+  });
+
+  it('Roadmap Audit #3: createDemandFramePump separates software 180 ms yield from RAF cadence, paces hardware tiers, gates hidden tabs, and cancels cleanly on unmount', () => {
+    expect(SOFTWARE_FRAME_YIELD_MS).toBe(180);
+    expect(resolveTargetFrameIntervalMs('high', false)).toBe(0);
+    expect(resolveTargetFrameIntervalMs('balanced', false)).toBe(24);
+    expect(resolveTargetFrameIntervalMs('eco', false)).toBe(33);
+    expect(resolveTargetFrameIntervalMs('high', true)).toBe(180);
+
+    // Visibility / tab-hide / context-loss gate
+    expect(
+      shouldInvalidateDemandScene({ contextLost: false, isTabVisible: true, isCanvasVisible: true })
+    ).toBe(true);
+    expect(
+      shouldInvalidateDemandScene({ contextLost: false, isTabVisible: false, isCanvasVisible: true })
+    ).toBe(false);
+    expect(
+      shouldInvalidateDemandScene({ contextLost: false, isTabVisible: true, isCanvasVisible: false })
+    ).toBe(false);
+    expect(
+      shouldInvalidateDemandScene({ contextLost: true, isTabVisible: true, isCanvasVisible: true })
+    ).toBe(false);
+
+    // Deterministic fake RAF + fake setTimeout harness
+    const simulate = (isSoftwareRenderer: boolean, targetIntervalMs: number, durationMs: number) => {
+      let nextId = 1;
+      const pendingRafs = new Map<number, FrameRequestCallback>();
+      const pendingTimers = new Map<number, { due: number; cb: () => void }>();
+      let draws = 0;
+
+      const pump = createDemandFramePump({
+        isSoftwareRenderer,
+        targetIntervalMs,
+        onDraw: () => {
+          draws += 1;
+        },
+        requestAnimationFrame: (cb) => {
+          const id = nextId++;
+          pendingRafs.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id) => {
+          pendingRafs.delete(id);
+        },
+        setTimeout: (cb, ms) => {
+          const id = nextId++;
+          pendingTimers.set(id, { due: now + ms, cb });
+          return id;
+        },
+        clearTimeout: (id) => {
+          pendingTimers.delete(id);
+        },
+      });
+
+      let now = 0;
+      const stepMs = 1000 / 60;
+      while (now <= durationMs) {
+        for (const [id, t] of [...pendingTimers.entries()]) {
+          if (t.due <= now) {
+            pendingTimers.delete(id);
+            t.cb();
+          }
+        }
+        const rafBatch = [...pendingRafs.entries()];
+        pendingRafs.clear();
+        for (const [, cb] of rafBatch) {
+          cb(now);
+        }
+        now += stepMs;
+      }
+
+      const statsBeforeStop = pump.getStats();
+      pump.stop();
+      const pendingAfterStop = pendingRafs.size + pendingTimers.size;
+      // Advance another 500 ms — must trigger ZERO post-stop draws
+      const drawsAtStop = draws;
+      for (const [, t] of [...pendingTimers.entries()]) t.cb();
+      for (const [, cb] of [...pendingRafs.entries()]) cb(now + 200);
+
+      return {
+        statsBeforeStop,
+        pendingAfterStop,
+        postStopDraws: draws - drawsAtStop,
+        activeAfterStop: pump.getStats().active,
+      };
+    };
+
+    // 1. Software renderer over 1000 ms: sleeps 180 ms via timer between draws -> ~6 RAF callbacks & ~6 draws (ZERO 60 Hz spin!)
+    const sw = simulate(true, SOFTWARE_FRAME_YIELD_MS, 1000);
+    expect(sw.statsBeforeStop.submittedDraws).toBeGreaterThanOrEqual(5);
+    expect(sw.statsBeforeStop.submittedDraws).toBeLessThanOrEqual(7);
+    expect(sw.statsBeforeStop.rafCallbacks).toBe(sw.statsBeforeStop.submittedDraws);
+    expect(sw.pendingAfterStop).toBe(0);
+    expect(sw.postStopDraws).toBe(0);
+    expect(sw.activeAfterStop).toBe(false);
+
+    // 2. Hardware GPU 'high' (0 ms interval): submits every RAF (~60/s)
+    const hwHigh = simulate(false, 0, 1000);
+    expect(hwHigh.statsBeforeStop.submittedDraws).toBe(hwHigh.statsBeforeStop.rafCallbacks);
+    expect(hwHigh.statsBeforeStop.submittedDraws).toBeGreaterThanOrEqual(58);
+    expect(hwHigh.pendingAfterStop).toBe(0);
+    expect(hwHigh.postStopDraws).toBe(0);
+
+    // 3. Hardware GPU 'balanced' (24 ms interval): browser RAF ~60/s, submitted draws ~30/s
+    const hwBal = simulate(false, 24, 1000);
+    expect(hwBal.statsBeforeStop.rafCallbacks).toBeGreaterThanOrEqual(58);
+    expect(hwBal.statsBeforeStop.submittedDraws).toBeLessThanOrEqual(35);
+    expect(hwBal.statsBeforeStop.submittedDraws).toBeGreaterThanOrEqual(25);
+    expect(hwBal.pendingAfterStop).toBe(0);
+    expect(hwBal.postStopDraws).toBe(0);
   });
 });

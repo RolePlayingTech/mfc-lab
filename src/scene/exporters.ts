@@ -57,6 +57,8 @@ export interface HardwareExportStats {
   readonly sceneUnitsPerMeter: number;
   readonly unitScaleFactor: number;
   readonly topologyName: string;
+  readonly isClamped: boolean;
+  readonly clampedDimensions: readonly string[];
 }
 
 export interface ExtractedHardwareAssembly {
@@ -188,9 +190,10 @@ function resolveNodeExportName(node: THREE.Object3D, root: THREE.Object3D, fallb
 function resolveExportScaleMetadata(
   root: THREE.Object3D,
   options?: HardwareExportOptions
-): { sceneUnitsPerMeter: number; topologyName: string } {
+): { sceneUnitsPerMeter: number; topologyName: string; clampedDimensions: readonly string[] } {
   let detectedScale: number | null = null;
   let detectedReactorTopology = '';
+  let detectedClampedDimensions: string[] = [];
   const fallbackRootName = root.name?.trim() || '';
 
   const inspect = (node: THREE.Object3D): void => {
@@ -198,6 +201,14 @@ function resolveExportScaleMetadata(
     const udScale = node.userData?.reactorScaleUnitsPerM;
     if (detectedScale === null && typeof udScale === 'number' && Number.isFinite(udScale) && udScale > 0) {
       detectedScale = udScale;
+    }
+    const udClamped = node.userData?.clampedDimensions;
+    if (
+      detectedClampedDimensions.length === 0 &&
+      Array.isArray(udClamped) &&
+      udClamped.length > 0
+    ) {
+      detectedClampedDimensions = udClamped.filter((v): v is string => typeof v === 'string' && v.length > 0);
     }
     const lowerName = (node.name ?? '').toLowerCase();
     if (lowerName.includes('dual_chamber') || lowerName.includes('hcell')) {
@@ -233,7 +244,7 @@ function resolveExportScaleMetadata(
   const topologyName = sanitizeObjName(
     detectedReactorTopology || fallbackRootName || 'reactor_hardware'
   );
-  return { sceneUnitsPerMeter, topologyName };
+  return { sceneUnitsPerMeter, topologyName, clampedDimensions: detectedClampedDimensions };
 }
 
 /**
@@ -393,7 +404,10 @@ export function extractHardwareExportAssembly(
   options?: HardwareExportOptions
 ): ExtractedHardwareAssembly {
   const units: ExportLengthUnit = options?.units ?? 'mm';
-  const { sceneUnitsPerMeter, topologyName } = resolveExportScaleMetadata(root, options);
+  const { sceneUnitsPerMeter, topologyName, clampedDimensions } = resolveExportScaleMetadata(
+    root,
+    options
+  );
   const unitScaleFactor = units === 'mm' ? 1000 / sceneUnitsPerMeter : 1 / sceneUnitsPerMeter;
   const unitScaleMatrix = new THREE.Matrix4().makeScale(
     unitScaleFactor,
@@ -518,6 +532,8 @@ export function extractHardwareExportAssembly(
     sceneUnitsPerMeter,
     unitScaleFactor,
     topologyName,
+    isClamped: clampedDimensions.length > 0,
+    clampedDimensions,
   };
 
   let disposed = false;
@@ -543,14 +559,22 @@ export function buildObjMetadataHeader(stats: HardwareExportStats): string {
     stats.units === 'mm'
       ? `1 scene unit = ${stats.unitScaleFactor.toFixed(3)} mm`
       : `1 scene unit = ${stats.unitScaleFactor.toFixed(6)} m`;
-  return [
+  const lines = [
     `# MFC Lab — ${SCENE_COPY.en.exportSchematicDisclaimer}`,
     `# Units: ${stats.units} (${unitConversion}; nominal reactor scale = ${stats.sceneUnitsPerMeter} scene units/m)`,
     '# Scope: Hardware-only geometry (biofilm, fluids, flow particles, L2 slices, and hidden nodes excluded)',
     '# Fidelity note: Simplified/clamped schematic geometry for interactive visualization, not manufacturing tolerances',
+  ];
+  if (stats.isClamped && stats.clampedDimensions.length > 0) {
+    lines.push(
+      `# Clamped visual dimensions: ${stats.clampedDimensions.join(', ')} (physical config dimensions remain nominal)`
+    );
+  }
+  lines.push(
     `# Topology: ${stats.topologyName}`,
-    `# Summary: ${stats.meshCount} meshes, ${stats.instancedMeshCount} instanced groups (${stats.expandedInstanceCount} expanded instances), ${stats.triangleCount} triangles`,
-  ].join('\n');
+    `# Summary: ${stats.meshCount} meshes, ${stats.instancedMeshCount} instanced groups (${stats.expandedInstanceCount} expanded instances), ${stats.triangleCount} triangles`
+  );
+  return lines.join('\n');
 }
 
 /**

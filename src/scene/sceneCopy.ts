@@ -12,11 +12,39 @@ export interface SceneCopyStrings {
   readonly l2Computing: string;
   readonly l2OnlyPrefix: string;
   readonly qualityGroupAria: string;
+  readonly qualityMenuBtnLabel: string;
+  readonly qualityMenuAria: string;
+  readonly qualityMenuHeading: string;
+  readonly qualityMenuCloseAria: string;
+  readonly qualityMenuPhysicsNote: string;
+  readonly qualityAutoActivePrefix: string;
   readonly qualityAuto: string;
   readonly qualityHigh: string;
   readonly qualityBalanced: string;
   readonly qualityEco: string;
   readonly qualityAutoTooltipPrefix: string;
+  readonly l2MenuTriggerLabel: string;
+  readonly l2MenuAvailableTag: string;
+  readonly l2MenuUnavailableTag: string;
+  readonly l2UnavailableActionNotice: string;
+  readonly dimWidthRectTitle: string;
+  readonly dimWidthCylTitle: string;
+  readonly dimHeightRectTitle: string;
+  readonly dimHeightCylTitle: string;
+  readonly dimDepthRectTitle: string;
+  readonly dimDepthCylTitle: string;
+  readonly dimSpacingTitle: string;
+  readonly dimAnodeThicknessTitle: string;
+  readonly dimDepthDistinctionNote: string;
+  readonly dimSpacingConstantGapNote: string;
+  readonly dimSpacingFixedDepthNote: string;
+  readonly dimSpacingOverlapNote: string;
+  readonly dimAnodeThicknessNote: string;
+  readonly dimWidth2dNormalNote: string;
+  readonly dimCylindricalNote: string;
+  readonly dimClampedPrefix: string;
+  readonly dimSchematic2dNote: string;
+  readonly fallback2dLiquidFlow: string;
   readonly l2HudTitle: string;
   readonly l2FieldSelectorAria: string;
   readonly l2Off: string;
@@ -168,11 +196,44 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     l2Computing: 'Computing 1D L2 profile…',
     l2OnlyPrefix: '1D Field: L2 only',
     qualityGroupAria: '3D graphics quality',
-    qualityAuto: 'Auto',
-    qualityHigh: 'HQ',
-    qualityBalanced: 'Bal',
+    qualityMenuBtnLabel: 'Quality',
+    qualityMenuAria: '3D view and graphics quality settings',
+    qualityMenuHeading: '3D graphics quality',
+    qualityMenuCloseAria: 'Close 3D quality settings',
+    qualityMenuPhysicsNote:
+      'Visual detail and smoothness only — never alters scientific calculations.',
+    qualityAutoActivePrefix: 'Active',
+    qualityAuto: 'Automatic',
+    qualityHigh: 'High',
+    qualityBalanced: 'Medium',
     qualityEco: 'Eco',
     qualityAutoTooltipPrefix: 'Adaptive quality',
+    l2MenuTriggerLabel: '1D spatial field (3D)',
+    l2MenuAvailableTag: 'Active (L2)',
+    l2MenuUnavailableTag: 'L2 only',
+    l2UnavailableActionNotice:
+      'The 3D 1D spatial field slice requires Model Level L2 (1D Porous Anode). L0 and L1 never fabricate spatial gradients.',
+    dimWidthRectTitle: 'Anode chamber width (Z axis)',
+    dimWidthCylTitle: 'Anode chamber diameter (⌀)',
+    dimHeightRectTitle: 'Anode chamber height (Y axis)',
+    dimHeightCylTitle: 'Anode chamber height (Y axis)',
+    dimDepthRectTitle: 'Anode chamber depth (X axis, wall-to-wall)',
+    dimDepthCylTitle: 'Cylindrical chamber diameter (depth = ⌀)',
+    dimSpacingTitle: 'Electrode gap: active anode face ↔ cathode (X axis)',
+    dimAnodeThicknessTitle: 'Anode material thickness (X axis, collector → active face)',
+    dimDepthDistinctionNote:
+      'Internal anode chamber wall-to-wall span — distinct from electrode gap and anode thickness.',
+    dimSpacingConstantGapNote: 'Constant active-surface gap (independent of chamber depth).',
+    dimSpacingFixedDepthNote:
+      'Fixed chamber depth: effective liquid gap = chamber depth − anode thickness.',
+    dimSpacingOverlapNote: 'Electrode overlap: anode thickness meets or exceeds chamber depth.',
+    dimAnodeThicknessNote: 'Physical electrode thickness — separate from living biofilm layer.',
+    dimWidth2dNormalNote: 'Axis perpendicular to 2D cross-section (into screen).',
+    dimCylindricalNote:
+      'Cylindrical anode chamber: width sets diameter (⌀), height sets axial length.',
+    dimClampedPrefix: 'Visual proportion clamped in 3D — solver uses exact',
+    dimSchematic2dNote: '2D view is a schematic cross-section — solver uses exact value shown.',
+    fallback2dLiquidFlow: 'Feed flow Q',
     l2HudTitle: '1D Computed L2 Profile',
     l2FieldSelectorAria: 'L2 1D field selector',
     l2Off: 'Off',
@@ -240,11 +301,44 @@ export const SCENE_COPY: Readonly<Record<Locale, SceneCopyStrings>> = {
     l2Computing: 'Obliczanie profilu 1D L2…',
     l2OnlyPrefix: 'Pole 1D: tylko L2',
     qualityGroupAria: 'Jakość grafiki 3D',
-    qualityAuto: 'Auto',
-    qualityHigh: 'HQ',
-    qualityBalanced: 'Śr.',
-    qualityEco: 'Eco',
+    qualityMenuBtnLabel: 'Jakość',
+    qualityMenuAria: 'Ustawienia widoku i jakości grafiki 3D',
+    qualityMenuHeading: 'Jakość grafiki 3D',
+    qualityMenuCloseAria: 'Zamknij ustawienia jakości 3D',
+    qualityMenuPhysicsNote:
+      'Wpływa wyłącznie na grafikę i płynność — nie zmienia obliczeń naukowych.',
+    qualityAutoActivePrefix: 'Aktywnie',
+    qualityAuto: 'Automatyczna',
+    qualityHigh: 'Wysoka',
+    qualityBalanced: 'Średnia',
+    qualityEco: 'Oszczędna',
     qualityAutoTooltipPrefix: 'Jakość adaptacyjna',
+    l2MenuTriggerLabel: 'Pole przestrzenne 1D (3D)',
+    l2MenuAvailableTag: 'Aktywne (L2)',
+    l2MenuUnavailableTag: 'Tylko L2',
+    l2UnavailableActionNotice:
+      'Przekrój pola przestrzennego 1D w 3D wymaga Poziomu modelu L2 (Porowata anoda 1D). Modele L0 i L1 nie tworzą sztucznych gradientów przestrzennych.',
+    dimWidthRectTitle: 'Szerokość komory anodowej (oś Z)',
+    dimWidthCylTitle: 'Średnica komory anodowej (⌀)',
+    dimHeightRectTitle: 'Wysokość komory anodowej (oś Y)',
+    dimHeightCylTitle: 'Wysokość komory cylindrycznej (oś Y)',
+    dimDepthRectTitle: 'Głębokość komory anodowej (oś X, między ścianami)',
+    dimDepthCylTitle: 'Średnica komory cylindrycznej (głębokość = ⌀)',
+    dimSpacingTitle: 'Rozstaw elektrod: powierzchnia czynna anody ↔ katoda (oś X)',
+    dimAnodeThicknessTitle: 'Grubość materiału anody (oś X, kolektor → powierzchnia czynna)',
+    dimDepthDistinctionNote:
+      'Wewnętrzny wymiar komory anodowej od ściany do ściany — odrębny od rozstawu elektrod i grubości anody.',
+    dimSpacingConstantGapNote: 'Stały odstęp powierzchni czynnej (niezależny od głębokości komory).',
+    dimSpacingFixedDepthNote:
+      'Stała głębokość komory: efektywny odstęp cieczy = głębokość komory − grubość anody.',
+    dimSpacingOverlapNote: 'Kolizja elektrod: grubość anody osiąga lub przekracza głębokość komory.',
+    dimAnodeThicknessNote: 'Fizyczna grubość materiału elektrody — odrębna od warstwy biofilmu.',
+    dimWidth2dNormalNote: 'Oś prostopadła do przekroju 2D (w głąb ekranu).',
+    dimCylindricalNote:
+      'Cylindryczna komora anodowa: szerokość określa średnicę (⌀), a wysokość długość osiową.',
+    dimClampedPrefix: 'Proporcja wizualna ograniczona w 3D — solver używa dokładnych',
+    dimSchematic2dNote: 'Widok 2D jest schematycznym przekrojem — solver używa dokładnej wartości.',
+    fallback2dLiquidFlow: 'Przepływ Q',
     l2HudTitle: 'Obliczony profil 1D L2',
     l2FieldSelectorAria: 'Wybór pola L2 1D',
     l2Off: 'Wył.',
