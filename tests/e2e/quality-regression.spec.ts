@@ -103,7 +103,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     const initialPower = (await refPowerLocator.innerText()).trim();
     const initialSvgText = (await page.locator('.fallback-2d-svg').textContent()) ?? '';
 
-    await page.getByTestId('r-ext-slider').fill('600');
+    await page.getByTestId('r-ext-input').fill('600');
     await expect(refPowerLocator).not.toHaveText(initialPower);
     const updatedPower = (await refPowerLocator.innerText()).trim();
     await expect(page.locator('.fallback-2d-svg')).toContainText(updatedPower.replace(/\s+/g, ' '));
@@ -196,7 +196,7 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     // Lab controls remain fully interactive after fallback recovery
     const refPowerLocator = page.locator('[data-metric-id="powerDensity"] .prediction-value');
     const beforePower = (await refPowerLocator.innerText()).trim();
-    await page.getByTestId('r-ext-slider').fill('500');
+    await page.getByTestId('r-ext-input').fill('500');
     await expect(refPowerLocator).not.toHaveText(beforePower);
     expect(pageErrors, `Uncaught pageerrors during WebGLErrorBoundary recovery: ${pageErrors.join(' | ')}`).toEqual([]);
   });
@@ -290,13 +290,11 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await page.getByRole('tab', { name: 'Parameters' }).click();
     await page.getByTestId('initial-cod-slider').fill('1600');
     await page.locator('#select-cathode-material').selectOption('mno2');
-    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await page.getByTestId('r-ext-ocv-toggle').click();
 
-    await expect(page.getByRole('button', { name: 'OCV (∞ Ω)' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
+    await expect(page.getByTestId('r-ext-ocv-toggle')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('r-ext-slider')).toBeDisabled();
+    await expect(page.getByTestId('r-ext-input')).toBeDisabled();
     await expect(refCurrentLoc).toContainText('0.00 A/m²');
     await expect(refPowerLoc).toContainText('0.0 mW/m²');
     const expectedOcvVoltage = (await refVoltageLoc.innerText()).trim();
@@ -332,11 +330,9 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     await expect(refVoltageLoc).toHaveText(expectedOcvVoltage);
 
     await page.getByRole('tab', { name: 'Parameters' }).click();
-    await expect(page.getByRole('button', { name: 'OCV (∞ Ω)' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
+    await expect(page.getByTestId('r-ext-ocv-toggle')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('r-ext-slider')).toBeDisabled();
+    await expect(page.getByTestId('r-ext-input')).toBeDisabled();
     await expect(page.getByTestId('initial-cod-slider')).toHaveValue('1600');
     await expect(page.locator('#select-cathode-material')).toHaveValue('mno2');
 
@@ -381,24 +377,30 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
       '300',
       '650',
     ];
-    const slider = page.getByTestId('r-ext-slider');
+    const rInput = page.getByTestId('r-ext-input');
     for (const val of sweepValues) {
-      await slider.fill(val);
+      await rInput.fill(val);
     }
 
     const refVoltageLoc = page.locator('[data-metric-id="voltage"] .prediction-value');
     const refCurrentLoc = page.locator('[data-metric-id="currentDensity"] .prediction-value');
     const refPowerLoc = page.locator('[data-metric-id="powerDensity"] .prediction-value');
 
-    await expect(slider).toHaveValue('650');
-    await page.waitForTimeout(450);
+    await expect(rInput).toHaveValue('650');
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.live-prediction-bar')?.getAttribute('aria-busy') === 'false' &&
+        !document.querySelector('[data-testid="live-updating-pill"]'),
+      { timeout: 10_000 }
+    );
+    await page.waitForTimeout(250);
 
     const settledVoltage = (await refVoltageLoc.innerText()).trim();
     const settledCurrent = (await refCurrentLoc.innerText()).trim();
     const settledPower = (await refPowerLoc.innerText()).trim();
 
     // Re-verify after another settle window to confirm zero stale-reply snap-back
-    await page.waitForTimeout(450);
+    await page.waitForTimeout(350);
     await expect(refVoltageLoc).toHaveText(settledVoltage);
     await expect(refCurrentLoc).toHaveText(settledCurrent);
     await expect(refPowerLoc).toHaveText(settledPower);
@@ -414,9 +416,9 @@ test.describe('MFC Lab Quality Baseline & Cross-Cutting Regressions (Issue #13)'
     expect(Math.abs(pValMw - vVal * jVal * 1000)).toBeLessThan(6);
 
     // Confirm exact match against an isolated single-step settle at 650 Ω
-    await slider.fill('640');
+    await rInput.fill('640');
     await page.waitForTimeout(200);
-    await slider.fill('650');
+    await rInput.fill('650');
     await page.waitForTimeout(250);
     await expect(refVoltageLoc).toHaveText(settledVoltage);
     await expect(refCurrentLoc).toHaveText(settledCurrent);

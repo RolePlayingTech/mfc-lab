@@ -79,7 +79,13 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
 
     await expect(page.getByTestId('custom-mat-editor')).toHaveCount(0);
     await expect(page.getByTestId('active-custom-anode-badge')).toBeVisible();
-    await expect(page.getByTestId('active-custom-anode-badge')).toContainText('rev 1');
+    await expect(page.getByTestId('active-custom-anode-badge')).toHaveAttribute(
+      'data-revision-id',
+      /^rev-1-/
+    );
+    await expect(page.getByTestId('active-custom-anode-details')).not.toHaveAttribute('open', '');
+    expect(await page.getByTestId('active-custom-anode-badge').innerText()).not.toContain('rev-1-');
+    await expect(page.locator('#select-anode-material option:checked')).toHaveText('Lab Pomace Biochar');
 
     const refPower = page.locator('[data-metric-id="powerDensity"] .prediction-value');
     await expect(refPower).toBeVisible();
@@ -88,7 +94,10 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     // 4. Activate in L2 porous-anode spatial fidelity
     await page.locator('button[data-fidelity="L2"]').click();
     await expect(page.locator('button[data-fidelity="L2"]')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByTestId('active-custom-anode-badge')).toContainText('rev 1');
+    await expect(page.getByTestId('active-custom-anode-badge')).toHaveAttribute(
+      'data-revision-id',
+      /^rev-1-/
+    );
     await expect(refPower).toContainText(/\d/);
 
     // 5. Run inline Matched Reference Comparison against built-in reference
@@ -100,7 +109,7 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     await expect(page.getByTestId('custom-mat-compare-card')).toBeVisible();
     await expect(page.getByTestId('custom-mat-compare-table')).toBeVisible();
 
-    // 6. Save a reference run pinned to rev-1
+    // 6. Save a reference run pinned to rev-1 (exact name in visible UI; immutable revision on data-* & optional details)
     await page.getByRole('tab', { name: /^Runs & A\/B/ }).click();
     const saveRunBtn = page.getByRole('button', { name: /\+ Save reference snapshot/ });
     await expect(saveRunBtn).toBeEnabled({ timeout: 15_000 });
@@ -110,7 +119,8 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
       hasText: 'Lab Pomace Biochar',
     });
     await expect(savedRunItem).toBeVisible();
-    await expect(savedRunItem).toContainText('rev-1');
+    await expect(savedRunItem).toHaveAttribute('data-custom-anode-revision-id', /^rev-1-/);
+    await expect(savedRunItem).not.toContainText('[rev-1');
 
     // 7. Edit custom material to mint rev-2; verify historical saved run stays pinned to rev-1!
     await page.getByRole('tab', { name: 'Parameters', exact: true }).click();
@@ -123,13 +133,19 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     await page.getByTestId('custom-mat-input-exchangeCurrentDensityApm2').fill('0.008');
     await page.getByTestId('custom-mat-save-activate-btn').click();
 
-    await expect(page.getByTestId('active-custom-anode-badge')).toContainText('rev 2');
+    await expect(page.getByTestId('active-custom-anode-badge')).toHaveAttribute(
+      'data-revision-id',
+      /^rev-2-/
+    );
 
-    // Check historical run immutability
+    // Check historical run immutability via immutable attribute & optional details disclosure
     await page.getByRole('tab', { name: /^Runs & A\/B/ }).click();
     await expect(savedRunItem).toBeVisible();
-    await expect(savedRunItem).toContainText('rev-1');
-    await expect(savedRunItem).not.toContainText('rev-2');
+    await expect(savedRunItem).toHaveAttribute('data-custom-anode-revision-id', /^rev-1-/);
+    const savedDetails = savedRunItem.locator('[data-testid^="saved-run-rev-details-"]');
+    await savedDetails.locator('summary').click();
+    await expect(savedDetails).toContainText('rev-1');
+    await expect(savedDetails).not.toContainText('rev-2');
 
     // 8. Export validated JSON, reject malformed import, and idempotently re-import valid JSON
     await page.getByRole('tab', { name: 'Parameters', exact: true }).click();
@@ -168,13 +184,18 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     });
     await expect(page.getByTestId('custom-mat-import-success')).toBeVisible();
 
-    // 9. Verify Polish ("Moje materiały") localization and decimal comma formatting
+    // 9. Verify Polish ("Moje materiały") localization, exact name without inline rev suffix, and comma decimals
     await page.getByRole('button', { name: 'PL', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
     await expect(workbench).toContainText('Moje materiały');
     await expect(workbench).toContainText('Tylko lokalnie');
     await expect(page.getByTestId('active-custom-anode-badge')).toContainText('Własna anoda');
-    await expect(page.getByTestId('active-custom-anode-badge')).toContainText('rew. 2');
+    await expect(page.getByTestId('active-custom-anode-badge')).toHaveAttribute(
+      'data-revision-id',
+      /^rev-2-/
+    );
+    await page.getByTestId('active-custom-anode-details').locator('summary').click();
+    await expect(page.getByTestId('active-custom-anode-details')).toContainText('rev-2');
     // Thickness display in Polish uses comma decimals (e.g. "4,00 mm")
     const rev2Card = page.locator('[data-testid^="custom-mat-card-"]', {
       hasText: 'Lab Pomace Biochar v2',
@@ -383,10 +404,23 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
       if (lang === 'en') {
         await page.getByTestId('custom-mat-template-btn').click();
         await expect(page.getByTestId('custom-mat-editor')).toBeVisible();
-        await page.getByTestId('custom-mat-name-input').fill('Responsive Native Sample');
+        await page.getByTestId('custom-mat-name-input').fill('filc węglowy');
         await page.getByTestId('custom-mat-save-activate-btn').click();
         await expect(page.getByTestId('custom-mat-editor')).toHaveCount(0);
         await expect(page.getByTestId('active-custom-anode-badge')).toBeVisible();
+        // #64 Part B: exact user-entered name with zero visible (rev-...) suffix in ordinary selector/badge
+        await expect(page.locator('#select-anode-material option:checked')).toHaveText('filc węglowy');
+        await expect(page.getByTestId('active-custom-anode-details')).not.toHaveAttribute('open', '');
+        expect(await page.getByTestId('active-custom-anode-badge').innerText()).not.toContain('rev-');
+
+        // #60: exact 2.5 mm spacing input works cleanly across mobile/tablet/desktop viewports
+        const spacingInput = page.getByTestId('electrode-spacing-input');
+        await spacingInput.scrollIntoViewIfNeeded();
+        await spacingInput.fill('2.5');
+        await spacingInput.press('Enter');
+        await expect(page.getByTestId('porous-volume-readout')).toContainText('2.5 mm', {
+          timeout: 10_000,
+        });
       }
 
       const overflowPx = await page.evaluate(
@@ -410,5 +444,163 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     }
 
     expect(errors, `Errors on ${testInfo.project.name}: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('Issue #65 & #64B: handles denied localStorage and QuotaExceededError across anode/cathode/membrane, simultaneous failures clearing independently, JSON recovery export, retry + reload preservation without duplicates (EN & PL)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`[console.error] ${msg.text()}`);
+    });
+    page.on('pageerror', (err) => errors.push(`[pageerror] ${err.message}`));
+
+    await forceNoWebGL(page);
+    await page.addInitScript(() => {
+      // Controllable per-key Storage.prototype.setItem fault injector (persists across reloads via window.name)
+      const origSetItem = Storage.prototype.setItem;
+      const g = window as unknown as {
+        __mfcFaults?: Record<string, 'quota' | 'denied' | null>;
+      };
+      g.__mfcFaults = {};
+      Storage.prototype.setItem = function (key: string, value: string) {
+        const mode = g.__mfcFaults?.[key];
+        if (mode === 'quota') {
+          throw new DOMException('Simulated QuotaExceededError', 'QuotaExceededError');
+        }
+        if (mode === 'denied') {
+          throw new DOMException('Simulated SecurityError (storage denied)', 'SecurityError');
+        }
+        return origSetItem.call(this, key, value);
+      };
+    });
+
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.evaluate(() => {
+      window.localStorage.removeItem('mfc-lab-custom-anodes-v1');
+      window.localStorage.removeItem('mfc-lab-custom-cathodes-v1');
+      window.localStorage.removeItem('mfc-lab-custom-membranes-v1');
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await ensureLabSectionVisible(page);
+
+    // 1. Persist a baseline custom anode cleanly FIRST so we can prove prior revision survives later failed writes
+    await page.getByTestId('open-custom-anode-btn').click();
+    await expect(page.getByTestId('quick-custom-material-panel')).toBeVisible();
+    await page.getByTestId('quick-anode-fill-template').click();
+    await page.getByTestId('quick-anode-name').fill('Persisted Baseline Felt');
+    await page.getByTestId('quick-anode-save-btn').click();
+    await expect(page.getByTestId('custom-persistence-warning-anode')).toHaveCount(0);
+    await expect(page.locator('#select-anode-material option:checked')).toHaveText('Persisted Baseline Felt');
+
+    // 2. Inject SIMULTANEOUS faults: QuotaExceededError on anode AND SecurityError (denied) on cathode!
+    await page.evaluate(() => {
+      const g = window as unknown as { __mfcFaults: Record<string, 'quota' | 'denied' | null> };
+      g.__mfcFaults['mfc-lab-custom-anodes-v1'] = 'quota';
+      g.__mfcFaults['mfc-lab-custom-cathodes-v1'] = 'denied';
+    });
+
+    // Attempt to save exact Polish user name "filc węglowy" while anode quota fails
+    await page.getByTestId('quick-anode-fill-template').click();
+    await page.getByTestId('quick-anode-name').fill('filc węglowy');
+    await page.getByTestId('quick-anode-save-btn').click();
+
+    await expect(page.getByTestId('custom-persistence-warning-anode')).toBeVisible();
+    await expect(page.getByTestId('quick-custom-session-only-notice')).toBeVisible();
+    await expect(page.getByTestId('quick-custom-io-notice')).toHaveCount(0);
+    await expect(page.locator('#select-anode-material option:checked')).toHaveText('filc węglowy');
+
+    // Switch Quick tab to Cathode and save while cathode storage is denied -> BOTH banners visible simultaneously!
+    await page.getByTestId('quick-custom-tab-cathode').click();
+    await page.getByTestId('quick-cathode-fill-template').click();
+    await page.getByTestId('quick-cathode-name').fill('katoda węglowa');
+    await page.getByTestId('quick-cathode-save-btn').click();
+
+    await expect(page.getByTestId('custom-persistence-warning-anode')).toBeVisible();
+    await expect(page.getByTestId('custom-persistence-warning-cathode')).toBeVisible();
+
+    // Verify Polish localization of simultaneous session-only warnings
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.getByTestId('custom-persistence-warning-anode')).toContainText(/limit|tylko w tej sesji|zapis/i);
+    await expect(page.getByTestId('custom-persistence-warning-cathode')).toContainText(/zablokowan|tylko w tej sesji|zapis/i);
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+
+    // 3. Export recovery JSON for failed anode library -> verify exact name & immutable revision inside bundle
+    const [recoveryDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('custom-persistence-export-anode').click(),
+    ]);
+    const recPath = await recoveryDownload.path();
+    expect(recPath).toBeTruthy();
+    const recJson = await fs.readFile(recPath!, 'utf8');
+    expect(recJson).toContain('filc węglowy');
+    expect(recJson).toContain('mfc-lab-custom-anode-library');
+
+    // 4. Clear fault ONLY for cathode and click Retry -> cathode warning clears while anode warning STAYS visible!
+    await page.evaluate(() => {
+      const g = window as unknown as { __mfcFaults: Record<string, 'quota' | 'denied' | null> };
+      g.__mfcFaults['mfc-lab-custom-cathodes-v1'] = null;
+    });
+    await page.getByTestId('custom-persistence-retry-cathode').click();
+    await expect(page.getByTestId('custom-persistence-warning-cathode')).toHaveCount(0);
+    await expect(page.getByTestId('custom-persistence-warning-anode')).toBeVisible();
+
+    // 5. Trigger QuotaExceededError on membrane library, verify banner, then clear and retry cleanly
+    await page.evaluate(() => {
+      const g = window as unknown as { __mfcFaults: Record<string, 'quota' | 'denied' | null> };
+      g.__mfcFaults['mfc-lab-custom-membranes-v1'] = 'quota';
+    });
+    await page.getByTestId('quick-custom-tab-membrane').click();
+    await page.getByTestId('quick-membrane-fill-template').click();
+    await page.getByTestId('quick-membrane-name').fill('separator ceramiczny');
+    await page.getByTestId('quick-membrane-save-btn').click();
+    await expect(page.getByTestId('custom-persistence-warning-membrane')).toBeVisible();
+    await expect(page.getByTestId('custom-persistence-warning-anode')).toBeVisible();
+
+    await page.evaluate(() => {
+      const g = window as unknown as { __mfcFaults: Record<string, 'quota' | 'denied' | null> };
+      g.__mfcFaults['mfc-lab-custom-membranes-v1'] = null;
+    });
+    await page.getByTestId('custom-persistence-retry-membrane').click();
+    await expect(page.getByTestId('custom-persistence-warning-membrane')).toHaveCount(0);
+
+    // 6. Verify prior persisted anode revision ("Persisted Baseline Felt") is STILL intact in storage before anode retry!
+    const storedBeforeRetry = await page.evaluate(
+      () => window.localStorage.getItem('mfc-lab-custom-anodes-v1') ?? ''
+    );
+    expect(storedBeforeRetry).toContain('Persisted Baseline Felt');
+    expect(storedBeforeRetry).not.toContain('filc węglowy');
+
+    // 7. Clear anode fault, click Retry -> warning & inline session-only notice clear -> reload -> verify exact persistence with zero duplicates!
+    await page.getByTestId('quick-custom-tab-anode').click();
+    await page.evaluate(() => {
+      const g = window as unknown as { __mfcFaults: Record<string, 'quota' | 'denied' | null> };
+      g.__mfcFaults['mfc-lab-custom-anodes-v1'] = null;
+    });
+    await page.getByTestId('custom-persistence-retry-anode').click();
+    await expect(page.getByTestId('custom-persistence-warning-anode')).toHaveCount(0);
+    await expect(page.getByTestId('quick-custom-session-only-notice')).toHaveCount(0);
+
+    const revIdBeforeReload = await page
+      .getByTestId('active-custom-anode-badge')
+      .getAttribute('data-revision-id');
+    expect(revIdBeforeReload).toBeTruthy();
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await ensureLabSectionVisible(page);
+
+    // Verify all 3 libraries survived reload cleanly with exact names and zero duplicate profiles
+    const anodeOptions = await page.locator('#select-anode-material option').allTextContents();
+    expect(anodeOptions.filter((t) => t.trim() === 'filc węglowy')).toHaveLength(1);
+    expect(anodeOptions.filter((t) => t.trim() === 'Persisted Baseline Felt')).toHaveLength(1);
+    const cathodeOptions = await page.locator('#select-cathode-material option').allTextContents();
+    expect(cathodeOptions.filter((t) => t.trim() === 'katoda węglowa')).toHaveLength(1);
+    const membraneOptions = await page.locator('#select-membrane-type option').allTextContents();
+    expect(membraneOptions.filter((t) => t.trim() === 'separator ceramiczny')).toHaveLength(1);
+
+    expect(errors).toEqual([]);
   });
 });

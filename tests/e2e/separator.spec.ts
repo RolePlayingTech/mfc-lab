@@ -97,6 +97,16 @@ test.describe('Air-Cathode separator selection and thickness (Issue #23)', () =>
     await expect(page.getByTestId('separator-thickness-value')).toHaveText('51 µm');
     await select.selectOption('ceramic-terracotta');
     await expect(page.getByTestId('separator-thickness-value')).toHaveText('4 mm');
+    // Issue #62: porous ceramic ASR scales inversely with electrolyte conductivity
+    const ceramicAsrHighSigma = (await page.getByTestId('separator-asr').textContent()) ?? '';
+    await page.getByTestId('conductivity-slider').fill('0.2');
+    await expect(page.getByTestId('separator-asr')).not.toHaveText(ceramicAsrHighSigma, {
+      timeout: 10_000,
+    });
+    await page.getByTestId('conductivity-slider').fill('0.8');
+    await expect(page.getByTestId('separator-asr')).toHaveText(ceramicAsrHighSigma, {
+      timeout: 10_000,
+    });
     await slider.fill('0.0085');
     await expect(page.getByTestId('separator-thickness-value')).toHaveText('8.5 mm');
 

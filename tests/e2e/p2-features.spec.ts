@@ -88,8 +88,7 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
     await page.locator('#dynamic-experiment button[data-exp-milestone="7"]').click();
     await expect(page.getByTestId('exp-clock')).toContainText('7d', { timeout: 10_000 });
 
-    const rSlider = page.getByLabel('External load resistance');
-    await rSlider.fill('400');
+    await page.getByTestId('r-ext-input').fill('400');
     await expect(page.getByTestId('config-drift-banner')).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('drift-apply-intervention').click();
     await expect(page.getByTestId('exp-events-list')).toBeVisible({ timeout: 10_000 });
@@ -309,8 +308,7 @@ test.describe('MFC Lab P2 Research Suite & Showcase Mode E2E (Issues #10, #11, #
     await seekSlider.fill('8');
     await expect(page.getByTestId('exp-clock')).toContainText('8d', { timeout: 10_000 });
 
-    const rSlider = page.getByLabel('External load resistance');
-    await rSlider.fill('360');
+    await page.getByTestId('r-ext-input').fill('360');
     await expect(page.getByTestId('config-drift-banner')).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('drift-apply-intervention').click();
     await expect(page.getByTestId('exp-events-list')).toContainText('E1', { timeout: 10_000 });

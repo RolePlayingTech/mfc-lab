@@ -93,10 +93,11 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
       `[PERF] Frame-time (headless WebGL): p50=${frameMetrics.p50.toFixed(1)}ms, p95=${frameMetrics.p95.toFixed(1)}ms`
     );
 
-    // 2. Verify dynamic STL export produces non-empty binary download
+    // 2. Verify dynamic STL export via consolidated Export 3D menu produces non-empty binary download
+    await page.getByTestId('export-3d-menu-btn').click();
     const [stlDownload] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: 'Export STL' }).click(),
+      page.getByTestId('export-stl-btn').click(),
     ]);
     expect(stlDownload.suggestedFilename()).toContain('.stl');
     const stlPath = await stlDownload.path();
@@ -112,10 +113,10 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     const initialRefPowerText = await page
       .locator('[data-metric-id="powerDensity"] .prediction-value')
       .innerText();
-    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await page.getByTestId('r-ext-ocv-toggle').click();
     await expect(page.locator('[data-metric-id="currentDensity"] .prediction-value')).toContainText('0.00 A/m²');
     await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).toContainText('0.0 mW/m²');
-    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await page.getByTestId('r-ext-ocv-toggle').click();
     await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).toHaveText(initialRefPowerText);
 
     const deriveCheckbox = page.locator('.checkbox-row input[type="checkbox"]');
@@ -199,7 +200,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await expect(page.getByTestId('exp-clock')).toContainText('8d');
 
     // Edit Band 1 R_ext while Band 2 is paused at Day 8 -> Band 1 updates immediately, Band 2 shows Drift Banner!
-    await page.getByTestId('r-ext-slider').fill('480');
+    await page.getByTestId('r-ext-input').fill('480');
     await expect(page.locator('[data-metric-id="powerDensity"] .prediction-value')).not.toHaveText(
       initialRefPowerText,
       { timeout: 10_000 }
@@ -466,14 +467,17 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     const anodeAreaSlider = page.getByTestId('anode-area-slider');
     const cathodeAreaSlider = page.getByTestId('cathode-area-slider');
-    const areaRatioChip = page.getByTestId('area-ratio-chip');
     const refPowerVal = page.locator('[data-metric-id="powerDensity"] .prediction-value');
-    await expect(areaRatioChip).toContainText('1.00');
+    // #64 Part A: Ac/Aa ratio moved from everyday controls into Analyze diagnostics
+    await expect(page.getByTestId('area-ratio-chip')).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('diagnostics-area-ratio')).toContainText('1.00');
+    await page.getByRole('tab', { name: 'Parameters' }).click();
 
     // 2. Cathode masking check: compare graphite-brush vs graphite-plate at large vs small cathode area
     await page.locator('#select-surface-treatment').selectOption('none');
     await cathodeAreaSlider.fill('50');
-    await expect(areaRatioChip).toContainText('2.00');
+    await expect(page.getByTestId('cathode-area-input')).toHaveValue('50');
     await page.locator('#select-anode-material').selectOption('graphite-brush');
     await page.waitForTimeout(250);
     const brushLargeText = (await refPowerVal.innerText()).trim();
@@ -484,7 +488,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     const gainLargeCat = pBrushLargeCat - pPlateLargeCat;
 
     await cathodeAreaSlider.fill('5');
-    await expect(areaRatioChip).toContainText('0.20');
+    await expect(page.getByTestId('cathode-area-input')).toHaveValue('5');
     await page.locator('#select-anode-material').selectOption('graphite-brush');
     await page.waitForTimeout(250);
     const pBrushSmallCat = parseFloat(await refPowerVal.innerText());
@@ -497,7 +501,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     // Match areas back to 25 cm² and restore default brush + heat-450
     await anodeAreaSlider.fill('25');
     await page.getByTestId('match-areas-btn').click();
-    await expect(areaRatioChip).toContainText('1.00');
+    await expect(page.getByTestId('cathode-area-input')).toHaveValue('25');
     await page.locator('#select-anode-material').selectOption('graphite-brush');
     await page.locator('#select-surface-treatment').selectOption('heat-450');
 
@@ -852,7 +856,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
 
     // 2. Regime switches: OCV (∞ Ω) and Flooded GDL (s_w = 0.85 -> cathode_o2_transport_limited)
     await page.getByRole('tab', { name: 'Parameters' }).click();
-    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await page.getByTestId('r-ext-ocv-toggle').click();
     await expect(page.getByTestId('limiting-regime-chip')).toHaveAttribute(
       'data-regime-id',
       'open_circuit'
@@ -865,7 +869,7 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     await expect(page.getByTestId('insensitivity-explainer')).toContainText('zero current');
 
     await page.getByRole('tab', { name: 'Parameters' }).click();
-    await page.getByRole('button', { name: 'OCV (∞ Ω)' }).click();
+    await page.getByTestId('r-ext-ocv-toggle').click();
 
     const overridesDrawer = page.getByTestId('cathode-overrides-drawer');
     await overridesDrawer.locator('summary').click();
@@ -1345,5 +1349,206 @@ test.describe('MFC Lab Studio — Issue #1 & #2 Full Dual-Domain E2E Verificatio
     expect(hasHorizOverflow).toBe(false);
 
     expect(errors, `Issue #9 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  test('Issues #60, #61, #62, #63, #64 & #33: exact mm spacing (1..100 mm & 2.5 mm), bare carbon felt cathode, auto R_Ω & 1 Ω–1 MΩ load, physical fit & 3D/2D dimension highlighting, 2-state compression, 2 visual modes, compact quality menu & single STL/OBJ export menu (EN & PL)', async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`[console.error] ${msg.text()}`);
+    });
+    page.on('pageerror', (err) => errors.push(`[pageerror] ${err.message}`));
+
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.waitForSelector('canvas', { timeout: 20_000 });
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+
+    // --- #64 Part A & C + #33: 2 visual modes, compact quality menu, hidden L1 1D-field badge, single 3D export menu ---
+    const visualModeButtons = page.getByTestId('visual-mode-toggle').locator('button');
+    await expect(visualModeButtons).toHaveCount(2);
+    await expect(page.getByTestId('visual-mode-toggle')).toContainText('Static');
+    await expect(page.getByTestId('visual-mode-toggle')).toContainText('Flow');
+    await expect(page.getByTestId('visual-mode-toggle')).not.toContainText(/Biofilm/i);
+
+    // Persistent L1 1D-field badge must be hidden until explicitly clicked inside settings popover
+    await expect(page.getByTestId('l2-field-unavailable-notice')).toHaveCount(0);
+    await page.getByTestId('graphics-quality-menu-btn').click();
+    await expect(page.getByTestId('graphics-quality-menu')).toBeVisible();
+    await expect(page.getByTestId('graphics-quality-option-auto')).toContainText('Automatic');
+    await page.getByTestId('l2-field-unavailable-trigger').click();
+    await expect(page.getByTestId('l2-field-unavailable-notice')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('graphics-quality-menu')).toHaveCount(0);
+
+    // Single Export 3D menu exports BOTH STL and OBJ with schematic disclaimer
+    await page.getByTestId('export-3d-menu-btn').click();
+    await expect(page.getByTestId('export-3d-disclaimer')).toBeVisible();
+    const [objDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-obj-btn').click(),
+    ]);
+    expect(objDownload.suggestedFilename()).toContain('.obj');
+    const objPath = await objDownload.path();
+    expect(objPath && fs.statSync(objPath).size).toBeGreaterThan(500);
+
+    // Expanded Geometry section hides grey summary; collapsed shows concise effective summary
+    await expect(page.getByTestId('setup-section-summary-geometry')).toHaveCount(0);
+    await expect(page.getByTestId('geometry-group-chamber')).toBeVisible();
+    await expect(page.getByTestId('geometry-group-electrodes')).toBeVisible();
+    await expect(page.getByTestId('setup-card-geometry')).not.toContainText('(A_a)');
+    await expect(page.getByTestId('setup-card-geometry')).not.toContainText('(L_a)');
+    await page.getByTestId('setup-section-toggle-geometry').click();
+    await expect(page.getByTestId('setup-section-summary-geometry')).toBeVisible();
+    await expect(page.getByTestId('setup-section-summary-geometry')).toContainText(/mL/i);
+    await page.getByTestId('setup-section-toggle-geometry').click();
+
+    // --- #60: Exact millimetre spacing domain (1, 2, 2.5, 3, 6, 8, 100 mm) without silent clamping ---
+    const spacingInput = page.getByTestId('electrode-spacing-input');
+    const volumeReadout = page.getByTestId('porous-volume-readout');
+    const ohmicChip = page.getByTestId('live-ohmic-resistance-chip');
+
+    const spacingCheckpoints = [
+      { mm: '1', expectedText: '1.0 mm' },
+      { mm: '2', expectedText: '2.0 mm' },
+      { mm: '2.5', expectedText: '2.5 mm' },
+      { mm: '3', expectedText: '3.0 mm' },
+      { mm: '6', expectedText: '6.0 mm' },
+      { mm: '8', expectedText: '8.0 mm' },
+      { mm: '100', expectedText: '100.0 mm' },
+    ];
+    let ohmicAt2p5 = 0;
+    let ohmicAt100 = 0;
+    for (const cp of spacingCheckpoints) {
+      await spacingInput.click();
+      await spacingInput.fill(cp.mm);
+      await spacingInput.press('Enter');
+      await expect(volumeReadout).toContainText(cp.expectedText, { timeout: 10_000 });
+      if (cp.mm === '2.5') {
+        // Focusing/editing spacing activates 3D dimension highlight HUD showing exact 2.5 mm
+        await expect(page.getByTestId('dimension-highlight-hud')).toBeVisible();
+        await expect(page.getByTestId('dimension-highlight-value')).toContainText('2.5 mm');
+        const txt = (await ohmicChip.innerText()).replace(',', '.');
+        ohmicAt2p5 = Number(txt.match(/(\d+(?:\.\d+)?)\s*Ω/)?.[1] ?? 0);
+      }
+      if (cp.mm === '100') {
+        const txt = (await ohmicChip.innerText()).replace(',', '.');
+        ohmicAt100 = Number(txt.match(/(\d+(?:\.\d+)?)\s*Ω/)?.[1] ?? 0);
+      }
+    }
+    expect(ohmicAt100).toBeGreaterThan(ohmicAt2p5);
+    await spacingInput.fill('20');
+    await spacingInput.press('Enter');
+    await expect(volumeReadout).toContainText('20.0 mm');
+
+    // --- #63: 7.5×7.5×5.5 cm volume, 4×4 cm + 120 cm² physical fit rejection & restore, 35×14×2 cm + 490 cm², 2-state compression ---
+    await expect(page.getByTestId('chamber-volume-readout')).toContainText('309.4 mL');
+    await page.getByTestId('chamber-width-input').fill('4');
+    await page.getByTestId('chamber-width-input').press('Enter');
+    await page.getByTestId('chamber-height-input').fill('4');
+    await page.getByTestId('chamber-height-input').press('Enter');
+    await page.getByTestId('cathode-area-input').fill('120');
+    await page.getByTestId('cathode-area-input').press('Enter');
+    await expect(page.getByTestId('geometry-fit-errors')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('geometry-restore-valid-btn').click();
+    await expect(page.getByTestId('geometry-fit-errors')).toHaveCount(0);
+
+    // Realistic asymmetric chamber (35×14×2 cm, 490 cm² — Molecules 2022) accepted cleanly
+    await page.getByTestId('chamber-width-input').fill('35');
+    await page.getByTestId('chamber-width-input').press('Enter');
+    await page.getByTestId('chamber-height-input').fill('14');
+    await page.getByTestId('chamber-height-input').press('Enter');
+    await page.getByTestId('chamber-depth-input').fill('2');
+    await page.getByTestId('chamber-depth-input').press('Enter');
+    await page.getByTestId('anode-area-input').fill('490');
+    await page.getByTestId('anode-area-input').press('Enter');
+    await page.getByTestId('cathode-area-input').fill('490');
+    await page.getByTestId('cathode-area-input').press('Enter');
+    await expect(page.getByTestId('geometry-fit-errors')).toHaveCount(0);
+    await expect(page.getByTestId('chamber-volume-readout')).toContainText('980');
+
+    // Restore standard 7.5×7.5×5.5 cm / 25 cm² and verify 2-state compression toggle (shown on felt, hidden on rigid plate)
+    await page.getByTestId('anode-area-input').fill('25');
+    await page.getByTestId('anode-area-input').press('Enter');
+    await page.getByTestId('cathode-area-input').fill('25');
+    await page.getByTestId('cathode-area-input').press('Enter');
+    await page.getByTestId('chamber-width-input').fill('7.5');
+    await page.getByTestId('chamber-width-input').press('Enter');
+    await page.getByTestId('chamber-height-input').fill('7.5');
+    await page.getByTestId('chamber-height-input').press('Enter');
+    await page.getByTestId('chamber-depth-input').fill('5.5');
+    await page.getByTestId('chamber-depth-input').press('Enter');
+
+    await page.locator('#select-anode-material').selectOption('graphite-plate');
+    await expect(page.getByTestId('anode-thickness-state-toggle')).toHaveCount(0);
+    await page.locator('#select-anode-material').selectOption('carbon-felt');
+    const compToggle = page.getByTestId('anode-thickness-state-toggle');
+    await expect(compToggle).toBeVisible();
+    await expect(compToggle.locator('button')).toHaveCount(2);
+    await compToggle.locator('button[data-compression-state="compressed"]').click();
+    await expect(
+      compToggle.locator('button[data-compression-state="compressed"]')
+    ).toHaveAttribute('aria-pressed', 'true');
+    await compToggle.locator('button[data-compression-state="uncompressed"]').click();
+
+    // 2D fallback dimension highlight parity when switching to 2D schematic view
+    await page.locator('.top-2d-toggle').click();
+    await expect(page.locator('.fallback-2d-svg')).toBeVisible();
+    await spacingInput.focus();
+    await expect(page.getByTestId('fallback-2d-dimension-callout')).toBeVisible();
+    await expect(page.getByTestId('fallback-2d-dimension-highlight')).toBeVisible();
+    await page.locator('.top-2d-toggle').click();
+    await page.waitForSelector('canvas', { timeout: 20_000 });
+
+    // --- #61: Shared electrode material library — bare carbon felt cathode + dual-felt H-Cell ---
+    const cathodeSelect = page.locator('#select-cathode-material');
+    const refPower = page.locator('[data-metric-id="powerDensity"] .prediction-value');
+    const ptcPower = (await refPower.innerText()).trim();
+    await cathodeSelect.selectOption('bare-carbon-felt');
+    await expect(page.getByTestId('loading-na-note')).toBeVisible();
+    await expect(page.getByTestId('cathode-shared-provenance-notice')).toBeVisible();
+    await expect(page.getByTestId('cathode-topology-caveat')).toBeVisible();
+    await expect(refPower).not.toHaveText(ptcPower, { timeout: 10_000 });
+
+    // Dual carbon felt in H-Cell (PL & EN)
+    await page.getByRole('button', { name: 'Dual-Chamber H-Cell' }).click();
+    await page.locator('#select-anode-material').selectOption('carbon-felt');
+    await cathodeSelect.selectOption('bare-carbon-felt');
+    await expect(page.getByTestId('loading-na-note')).toBeVisible();
+    await page.getByRole('button', { name: 'PL', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    await expect(page.getByTestId('visual-mode-toggle')).toContainText('Statyczny');
+    await expect(page.getByTestId('visual-mode-toggle')).toContainText('Przepływ');
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.getByRole('button', { name: 'Air-Cathode MFC' }).click();
+
+    // --- #62: Auto internal resistance + wide-range 1 Ω–1 MΩ presets + distinct Analyze resistance ledger ---
+    await expect(page.getByTestId('auto-internal-resistance-summary')).toBeVisible();
+    await expect(ohmicChip).toContainText(/Ω/);
+    for (const preset of [10, 100000, 1000000]) {
+      await page.getByTestId(`r-ext-preset-${preset}`).click();
+      await expect(page.getByTestId(`r-ext-preset-${preset}`)).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    }
+    await page.getByTestId('r-ext-preset-1000').click();
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('diag-ohmic-resistance')).toContainText(/Ω/);
+    await expect(page.getByTestId('diag-apparent-resistance')).toContainText(/Ω/);
+    await expect(page.getByTestId('diag-differential-resistance')).toContainText(/Ω/);
+    await expect(page.getByTestId('diag-optimal-resistance')).toBeVisible();
+
+    // At OCV, apparent and differential resistances are honestly unavailable ('—') while ohmic R_Ω stays defined
+    await page.getByRole('tab', { name: 'Parameters' }).click();
+    await page.getByTestId('r-ext-ocv-toggle').click();
+    await page.getByRole('tab', { name: 'Analyze' }).click();
+    await expect(page.getByTestId('diag-ohmic-resistance')).toContainText(/Ω/);
+    await expect(page.getByTestId('diag-apparent-resistance')).toContainText('—');
+    await expect(page.getByTestId('diag-differential-resistance')).toContainText('—');
+
+    expect(errors, `Wave 3 #60-#64 E2E emitted errors: ${errors.join(' | ')}`).toEqual([]);
   });
 });

@@ -500,9 +500,9 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await maybeShot(page, '02-controls-lab-en.png');
 
     const kpiPowerBefore = (await page.getByTestId('mobile-kpi-power').innerText()).trim();
-    const rExtSlider = page.getByTestId('r-ext-slider');
-    await rExtSlider.scrollIntoViewIfNeeded();
-    await rExtSlider.fill('600');
+    const rExtInput = page.getByTestId('r-ext-input');
+    await rExtInput.scrollIntoViewIfNeeded();
+    await rExtInput.fill('600');
     await expect(page.getByTestId('mobile-kpi-power')).not.toHaveText(kpiPowerBefore, {
       timeout: 10_000,
     });
@@ -568,7 +568,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
 
     // State continuity check: R_ext edited to 600 Ω persists across Reactor/Experiment/Lab switches
     await page.getByTestId('mobile-nav-lab').click();
-    await expect(page.getByTestId('r-ext-slider')).toHaveValue('600');
+    await expect(page.getByTestId('r-ext-input')).toHaveValue('600');
 
     // Showcase Ch 3 (Micro-EET) on mobile/portrait: ZERO collision between .sc-topbar & .sc-honesty-slot
     await page.getByTestId('mobile-nav-reactor').click();
@@ -663,7 +663,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     // Native split-layout tablet landscape check (1024x768) without repeating the phone matrix 4x
     if (nativeVp.width >= 900) {
       await page.getByRole('button', { name: 'EN', exact: true }).click();
-      await page.getByTestId('r-ext-slider').fill('520');
+      await page.getByTestId('r-ext-input').fill('520');
       const diag = page.getByTestId('build-diagnostics-id');
       await expect(diag).toContainText(`${nativeVp.width}×${nativeVp.height}`);
       await expect(diag).toHaveAttribute('data-layout-mode', 'split');
@@ -671,7 +671,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
 
       await page.getByRole('button', { name: 'PL', exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
-      await expect(page.getByTestId('r-ext-slider')).toHaveValue('520');
+      await expect(page.getByTestId('r-ext-input')).toHaveValue('520');
       await assertNoHorizontalOverflow(page, `${testInfo.project.name} 2D PL split`);
       await assertUnclippedVisibleLabels(
         page,
@@ -686,7 +686,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
     await expect(page.getByTestId('mobile-nav-lab')).toBeVisible();
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await page.getByTestId('mobile-nav-lab').click();
-    await page.getByTestId('r-ext-slider').fill('520');
+    await page.getByTestId('r-ext-input').fill('520');
     await page.getByTestId('mobile-nav-reactor').click();
 
     // Run full #29 6-viewport phone width matrix in `mobile-portrait`; verify native viewport cleanly in other compact projects
@@ -762,7 +762,7 @@ test.describe('Mobile & Tablet Full-Fledged Lab Ergonomics (@mobile @tablet @res
         '.workbench-tabs button',
         `${testInfo.project.name} ${vpSpec.label} PL Lab tabs`
       );
-      await expect(page.getByTestId('r-ext-slider')).toHaveValue('520');
+      await expect(page.getByTestId('r-ext-input')).toHaveValue('520');
 
       await page.getByTestId('mobile-nav-experiment').click();
       await assertMutuallyExclusiveCompactWorkspaces(page, 'experiment', `${testInfo.project.name} ${vpSpec.label}`);

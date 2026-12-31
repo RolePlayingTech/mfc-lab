@@ -2454,9 +2454,12 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
         { timeout: 15_000 }
       );
       return page.evaluate(() => {
-        const sliderEl = document.querySelector('[data-testid="r-ext-slider"]');
+        const sliderEl = document.querySelector('[data-testid="r-ext-input"]') ??
+          document.querySelector('[data-testid="r-ext-slider"]');
         const resistanceReadout =
-          sliderEl?.closest('.slider-field')?.querySelector('.slider-header strong')?.textContent?.trim() ?? '';
+          document.querySelector('[data-testid="r-ext-value-readout"]')?.textContent?.trim() ??
+          sliderEl?.closest('.slider-field')?.querySelector('.slider-header strong')?.textContent?.trim() ??
+          '';
         const powerText =
           document.querySelector('[data-metric-id="powerDensity"] .prediction-value')?.textContent?.trim() ?? '';
         const voltageText =
@@ -2490,12 +2493,13 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
       });
     };
 
-    // 1. Rapid slider edits: separate UI input-to-next-paint from worker settlement; verify final state matches
+    // 1. Rapid load edits: separate UI input-to-next-paint from worker settlement; verify final state matches
     const sliderValues = [200, 350, 500, 650, 800, 950, 1100, 1250, 1400, 1200, 1000, 850, 700, 550, 420];
     const sliderWinStart = await page.evaluate(() => performance.now());
     const sliderPaintMs = [];
     const sliderSettleMs = [];
-    const slider = page.getByTestId('r-ext-slider');
+    const hasExactLoadInput = (await page.getByTestId('r-ext-input').count()) > 0;
+    const slider = hasExactLoadInput ? page.getByTestId('r-ext-input') : page.getByTestId('r-ext-slider');
     const powerEl = page.locator('[data-metric-id="powerDensity"] .prediction-value');
     let powerBeforeFinalSliderEdit = '';
 
