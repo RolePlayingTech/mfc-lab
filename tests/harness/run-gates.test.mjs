@@ -250,7 +250,7 @@ test('static smoke verifies all assets, rejects external refs, and requires exac
   const csp = run();
   assert.notEqual(csp.status, 0);
   assert.match(csp.stderr, /CSP must exactly match/);
-  fs.writeFileSync(path.join(tmp, '_headers'), header.replace('/*\n', '/wrong\n'));
+  fs.writeFileSync(path.join(tmp, '_headers'), header.replace(/^\/\*\r?\n/m, '/wrong\n'));
   assert.match(run().stderr, /scope policy to all paths/);
 });
 

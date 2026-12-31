@@ -2,12 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  REQUIRED_SCENE_WINDOW_KEYS,
+  REQUIRED_WORKER_SEEK_KEYS,
   analyzeResourceSeries,
   classifyWebGLRenderer,
+  evaluateInteractiveResponsiveness,
   evaluateMemoryAndDisposal,
   evaluateOverallPerfReport,
   evaluateRendererProfileVerdict,
   evaluateRetiredContexts,
+  getPerfReportExitCode,
   isSoftwareRendererString,
   parsePerfArgs,
   summarizeSeries,
@@ -667,4 +671,404 @@ test('evaluateMemoryAndDisposal catches FBO/RBO leaks, sustained slow geometry/t
   assert.equal(sawtooth.passed, false);
   assert.equal(sawtooth.sustainedGrowth, true);
   assert.equal(sawtooth.n, 6);
+});
+
+test('ROADMAP audit #1: evaluateRendererProfileVerdict rejects partial/incomplete evidence, failed memory with empty details, invalid sample counts, and only lists genuinely evaluated budgets', () => {
+  const swClass = classifyWebGLRenderer({ unmaskedRenderer: 'SwiftShader' });
+  const hwClass = classifyWebGLRenderer({
+    unmaskedVendor: 'Google Inc. (NVIDIA)',
+    unmaskedRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4050 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)',
+  });
+  const healthyMem = evaluateMemoryAndDisposal(makeHealthyLeakSamples());
+  const healthyCold2D = { readyMs: 185, errors: [], lazy3dFetched: [] };
+
+  // Required keys must be derived from the collector specifications
+  assert.deepEqual(REQUIRED_SCENE_WINDOW_KEYS, [
+    'airCathodeIdle',
+    'airCathodeOrbit',
+    'airCathodePlayback',
+    'hCellIdle',
+    'hCellPlayback',
+  ]);
+  assert.deepEqual(REQUIRED_WORKER_SEEK_KEYS, [
+    'airCathode30d',
+    'airCathode60d',
+    'hCell30d',
+    'hCell60d',
+  ]);
+
+  // 1. Exact ROADMAP audit #1 replay: 1 valid scene, passing memory flag, no coldLoad2D, only 60-day seek
+  const auditReplay = evaluateRendererProfileVerdict({
+    profileId: 'swiftshader',
+    classification: swClass,
+    coldLoad2D: null,
+    frameAndDrawCalls: { airCathodeIdle: makeHealthyFrameWindows(16.7).airCathodeIdle },
+    workerSeekLiveBrowser: { airCathode60d: makeHealthyWorkerSeek().airCathode60d },
+    memoryEvaluation: { passed: true, sampleCount: 6, cycles: 5, failures: [] },
+  });
+  assert.equal(auditReplay.verdict, 'FAIL', 'partial evidence must NEVER return PASS');
+  assert.equal(auditReplay.gatesPassed, false);
+  assert.equal(
+    auditReplay.evaluatedBudgets.includes('worker_seek_30d_p95_60s'),
+    false,
+    'must NOT list worker_seek_30d_p95_60s when 30d seek was absent'
+  );
+  assert.equal(auditReplay.untestedBudgets.includes('worker_seek_30d_p95_60s'), true);
+  assert.equal(auditReplay.unavailableMetrics.includes('coldLoad2D'), true);
+  assert.equal(auditReplay.unavailableMetrics.includes('frameAndDrawCalls.airCathodeOrbit'), true);
+  assert.equal(auditReplay.unavailableMetrics.includes('frameAndDrawCalls.hCellIdle'), true);
+  assert.equal(auditReplay.unavailableMetrics.includes('workerSeekLiveBrowser.airCathode30d'), true);
+  assert.equal(auditReplay.unavailableMetrics.includes('workerSeekLiveBrowser.hCell30d'), true);
+
+  const auditReplayReport = evaluateOverallPerfReport({
+    rendererMode: 'swiftshader',
+    bundle: OK_BUNDLE,
+    profiles: [{ profileId: 'swiftshader', ...auditReplay }],
+  });
+  assert.equal(auditReplayReport.overallVerdict, 'FAIL');
+  assert.equal(auditReplayReport.overallPassed, false);
+  assert.equal(getPerfReportExitCode(auditReplayReport), 1);
+
+  // 2. Missing or malformed coldLoad2D fails closed and does not claim cold-load budget evaluated
+  for (const badCold of [null, undefined, {}, { errors: null, lazy3dFetched: [] }, { errors: [], lazy3dFetched: [], readyMs: -1 }]) {
+    const v = evaluateRendererProfileVerdict({
+      profileId: 'hardware',
+      classification: hwClass,
+      coldLoad2D: badCold,
+      frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+      workerSeekLiveBrowser: makeHealthyWorkerSeek(),
+      memoryEvaluation: healthyMem,
+    });
+    assert.equal(v.verdict, 'FAIL', `bad coldLoad2D=${JSON.stringify(badCold)} must fail`);
+    assert.equal(v.unavailableMetrics.includes('coldLoad2D'), true);
+    assert.equal(v.evaluatedBudgets.includes('cold_load_2d_no_webgl_isolation'), false);
+  }
+
+  // 3. Incomplete scenes fail closed and omit hardware_desktop_60fps_p95_20ms from evaluatedBudgets
+  const partialFrames = makeHealthyFrameWindows(16.6);
+  delete partialFrames.hCellPlayback;
+  const incompleteScenesHw = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: partialFrames,
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(),
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(incompleteScenesHw.verdict, 'FAIL');
+  assert.equal(incompleteScenesHw.unavailableMetrics.includes('frameAndDrawCalls.hCellPlayback'), true);
+  assert.equal(
+    incompleteScenesHw.evaluatedBudgets.includes('hardware_desktop_60fps_p95_20ms'),
+    false,
+    'incomplete hardware scenes must not claim full desktop 60fps budget evaluated'
+  );
+  assert.equal(incompleteScenesHw.untestedBudgets.includes('hardware_desktop_60fps_p95_20ms'), true);
+
+  // 4. Missing required topology/duration or mismatched days in workerSeekLiveBrowser fails closed
+  const missingHcell30d = makeHealthyWorkerSeek();
+  delete missingHcell30d.hCell30d;
+  const missingTopoVerdict = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+    workerSeekLiveBrowser: missingHcell30d,
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(missingTopoVerdict.verdict, 'FAIL');
+  assert.equal(missingTopoVerdict.unavailableMetrics.includes('workerSeekLiveBrowser.hCell30d'), true);
+  assert.equal(missingTopoVerdict.evaluatedBudgets.includes('worker_seek_30d_p95_60s'), false);
+
+  const mismatchedDays = makeHealthyWorkerSeek();
+  mismatchedDays.airCathode30d = { ...mismatchedDays.airCathode30d, days: 60 };
+  const mismatchedDaysVerdict = evaluateRendererProfileVerdict({
+    profileId: 'swiftshader',
+    classification: swClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: makeHealthyFrameWindows(16.7),
+    workerSeekLiveBrowser: mismatchedDays,
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(mismatchedDaysVerdict.verdict, 'FAIL');
+  assert.match(mismatchedDaysVerdict.gateFailures.join('\n'), /days=60.*expected 30/);
+
+  // 5. Invalid sample counts fail closed (negative, fractional, mismatched sampleSize, truncated seek runs)
+  const badFrameSamples = makeHealthyFrameWindows(16.6);
+  badFrameSamples.airCathodeOrbit = {
+    ...badFrameSamples.airCathodeOrbit,
+    sampleSize: 40,
+    frameTimeMs: { ...badFrameSamples.airCathodeOrbit.frameTimeMs, n: 12, count: 12 },
+  };
+  const badFrameCountVerdict = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: badFrameSamples,
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(),
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(badFrameCountVerdict.verdict, 'FAIL');
+  assert.equal(badFrameCountVerdict.unavailableMetrics.includes('frameAndDrawCalls.airCathodeOrbit'), true);
+
+  const badSeekSamples = makeHealthyWorkerSeek();
+  badSeekSamples.hCell30d = {
+    ...badSeekSamples.hCell30d,
+    runs: 3,
+    n: 1,
+    latencyMs: summarizeSeries([180]),
+  };
+  const badSeekCountVerdict = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+    workerSeekLiveBrowser: badSeekSamples,
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(badSeekCountVerdict.verdict, 'FAIL');
+  assert.equal(badSeekCountVerdict.unavailableMetrics.includes('workerSeekLiveBrowser.hCell30d'), true);
+
+  // 6. Failed memory with empty failure details MUST FAIL (never silently pass!)
+  for (const emptyFailMem of [
+    { passed: false, sampleCount: 6, cycles: 5, failures: [] },
+    { passed: false, sampleCount: 6, cycles: 5, failures: ['', '   '] },
+    { passed: false, sampleCount: 6, cycles: 5, failures: null },
+    { passed: true, sampleCount: 1, cycles: 0, failures: [] },
+    { passed: true, failures: [] },
+  ]) {
+    const v = evaluateRendererProfileVerdict({
+      profileId: 'hardware',
+      classification: hwClass,
+      coldLoad2D: healthyCold2D,
+      frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+      workerSeekLiveBrowser: makeHealthyWorkerSeek(),
+      memoryEvaluation: emptyFailMem,
+    });
+    assert.equal(v.verdict, 'FAIL', `invalid/failed memory ${JSON.stringify(emptyFailMem)} must FAIL`);
+    assert.equal(v.gatesPassed, false);
+    assert.ok(v.gateFailures.length > 0);
+  }
+
+  // 7. Complete positive controls for both hardware and software pass cleanly and produce exit code 0
+  const completeHw = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(112),
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(completeHw.verdict, 'PASS');
+  assert.equal(completeHw.evaluatedBudgets.includes('cold_load_2d_no_webgl_isolation'), true);
+  assert.equal(completeHw.evaluatedBudgets.includes('hardware_desktop_60fps_p95_20ms'), true);
+  assert.equal(completeHw.evaluatedBudgets.includes('worker_seek_30d_p95_60s'), true);
+  assert.equal(completeHw.evaluatedBudgets.includes('memory_and_webgl_disposal_and_retired_contexts'), true);
+
+  const completeSw = evaluateRendererProfileVerdict({
+    profileId: 'swiftshader',
+    classification: swClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: makeHealthyFrameWindows(66.7),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(157),
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(completeSw.verdict, 'PASS');
+  assert.equal(completeSw.evaluatedBudgets.includes('hardware_desktop_60fps_p95_20ms'), false);
+  assert.equal(completeSw.untestedBudgets.includes('hardware_desktop_60fps_p95_20ms'), true);
+
+  const completeBothReport = evaluateOverallPerfReport({
+    rendererMode: 'both',
+    bundle: OK_BUNDLE,
+    profiles: [
+      { profileId: 'swiftshader', ...completeSw },
+      { profileId: 'hardware', ...completeHw },
+    ],
+  });
+  assert.equal(completeBothReport.overallVerdict, 'PASS');
+  assert.equal(completeBothReport.overallPassed, true);
+  assert.equal(getPerfReportExitCode(completeBothReport), 0);
+  // Verified hardware evaluated desktop 60fps, so overall untestedBudgets must NOT falsely claim it untested
+  assert.equal(completeBothReport.untestedBudgets.includes('hardware_desktop_60fps_p95_20ms'), false);
+
+  // Slow 30d seek (70000ms) fails with worker_seek_30d_p95_60s listed as evaluated and exit code 1
+  const slow30dHw = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: healthyCold2D,
+    frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(70_000),
+    memoryEvaluation: healthyMem,
+  });
+  assert.equal(slow30dHw.verdict, 'FAIL');
+  assert.equal(slow30dHw.evaluatedBudgets.includes('worker_seek_30d_p95_60s'), true);
+  const slow30dReport = evaluateOverallPerfReport({
+    rendererMode: 'hardware',
+    bundle: OK_BUNDLE,
+    profiles: [{ profileId: 'hardware', ...slow30dHw }],
+  });
+  assert.equal(getPerfReportExitCode(slow30dReport), 1);
+});
+
+test('interactive responsiveness evaluator validates all scenarios, final state integrity, diagnostic 200ms target, and --gpu-preference CLI option', () => {
+  assert.equal(parsePerfArgs([]).gpuPreference, 'default');
+  assert.equal(parsePerfArgs(['--gpu-preference', 'high-performance']).gpuPreference, 'high-performance');
+  assert.throws(() => parsePerfArgs(['--gpu-preference', 'invalid']), /Invalid --gpu-preference/);
+
+  const healthyInteractive = {
+    coldLoadBytes: {
+      twoDWireBytes: 392_138,
+      twoDRawBytes: 1_419_879,
+      twoDLazy3dWireBytes: 0,
+      twoDTimeToUsableControlsMs: 247.2,
+      threeDWireBytes: 678_910,
+      threeDLazy3dWireBytes: 286_265,
+      threeDLazy3dRawBytes: 1_028_096,
+      threeDTimeToUsableControlsMs: 216.0,
+    },
+    scenarios: {
+      rapidSliderEdits: {
+        inputToNextPaintMs: summarizeSeries([28, 30, 32, 35, 43]),
+        workerSettlementMs: summarizeSeries([31, 32, 33]),
+        longTasks: { count: 0, maxMs: 0, totalBlockingTimeMs: 0 },
+        finalDisplayedStateMatches: true,
+      },
+      panelTabChanges: {
+        inputToNextPaintMs: summarizeSeries([60, 65, 70, 95]),
+        longTasks: { count: 0, maxMs: 0, totalBlockingTimeMs: 0 },
+      },
+      switches2D3D: {
+        inputToNextPaintMs: summarizeSeries([64, 70, 82, 98]),
+        longTasks: { count: 0, maxMs: 0, totalBlockingTimeMs: 0 },
+      },
+      duringWorkerRequests: {
+        inputToNextPaintMs: summarizeSeries([30, 45, 80, 115]),
+        longTasks: { count: 0, maxMs: 0, totalBlockingTimeMs: 0 },
+        finalDisplayedStateMatches: true,
+      },
+    },
+    openResetCloseLifecycle: {
+      cycles: 5,
+      sampleCount: 6,
+      deltas: {
+        jsHeapUsedDeltaMB: 0.4,
+        domNodesDelta: 0,
+        jsEventListenersDelta: 0,
+        activeWorkersDelta: 0,
+        disconnectedLiveGlContextsEnd: 0,
+      },
+    },
+  };
+
+  const passRes = evaluateInteractiveResponsiveness(healthyInteractive);
+  assert.equal(passRes.passed, true, passRes.failures.join('; '));
+  assert.equal(passRes.diagnosticTargetMet, true);
+  assert.deepEqual(passRes.diagnosticWarnings, []);
+
+  // Final displayed state mismatch MUST fail hard
+  const staleState = structuredClone(healthyInteractive);
+  staleState.scenarios.rapidSliderEdits.finalDisplayedStateMatches = false;
+  const staleRes = evaluateInteractiveResponsiveness(staleState);
+  assert.equal(staleRes.passed, false);
+  assert.match(staleRes.failures.join('\n'), /finalDisplayedStateMatches/);
+
+  // Slow input feedback (> 200 ms diagnostic target) records diagnostic warning without hiding measurement
+  const slowFeedback = structuredClone(healthyInteractive);
+  slowFeedback.scenarios.panelTabChanges.inputToNextPaintMs = summarizeSeries([180, 220, 260]);
+  const slowRes = evaluateInteractiveResponsiveness(slowFeedback);
+  assert.equal(slowRes.passed, true);
+  assert.equal(slowRes.diagnosticTargetMet, false);
+  assert.match(slowRes.diagnosticWarnings.join('\n'), /panelTabChanges.*200ms/);
+
+  // Missing scenario fails closed
+  const missingScenario = structuredClone(healthyInteractive);
+  delete missingScenario.scenarios.duringWorkerRequests;
+  const missingRes = evaluateInteractiveResponsiveness(missingScenario);
+  assert.equal(missingRes.passed, false);
+  assert.match(missingRes.failures.join('\n'), /duringWorkerRequests/);
+
+  // Partial/empty or non-finite openResetCloseLifecycle.deltas MUST fail closed (never silently PASS!)
+  const emptyLifecycleDeltas = structuredClone(healthyInteractive);
+  emptyLifecycleDeltas.openResetCloseLifecycle.deltas = {};
+  const emptyDeltasRes = evaluateInteractiveResponsiveness(emptyLifecycleDeltas);
+  assert.equal(emptyDeltasRes.passed, false, 'empty openResetCloseLifecycle.deltas must NOT pass');
+  assert.equal(emptyDeltasRes.diagnosticTargetMet, false);
+  for (const field of [
+    'jsHeapUsedDeltaMB',
+    'domNodesDelta',
+    'jsEventListenersDelta',
+    'activeWorkersDelta',
+    'disconnectedLiveGlContextsEnd',
+  ]) {
+    assert.equal(
+      emptyDeltasRes.unavailableMetrics.includes(`openResetCloseLifecycle.deltas.${field}`),
+      true,
+      `missing ${field} must appear in unavailableMetrics`
+    );
+  }
+
+  const invalidLifecycleDeltas = structuredClone(healthyInteractive);
+  invalidLifecycleDeltas.openResetCloseLifecycle.deltas.jsHeapUsedDeltaMB = Number.NaN;
+  invalidLifecycleDeltas.openResetCloseLifecycle.deltas.disconnectedLiveGlContextsEnd = -1;
+  const invalidDeltasRes = evaluateInteractiveResponsiveness(invalidLifecycleDeltas);
+  assert.equal(invalidDeltasRes.passed, false);
+  assert.equal(
+    invalidDeltasRes.unavailableMetrics.includes('openResetCloseLifecycle.deltas.jsHeapUsedDeltaMB'),
+    true
+  );
+  assert.equal(
+    invalidDeltasRes.unavailableMetrics.includes('openResetCloseLifecycle.deltas.disconnectedLiveGlContextsEnd'),
+    true
+  );
+
+  // Integration with evaluateRendererProfileVerdict + getPerfReportExitCode
+  const hwClass = classifyWebGLRenderer({
+    unmaskedVendor: 'Google Inc. (NVIDIA)',
+    unmaskedRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4050 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)',
+  });
+  const healthyMem = evaluateMemoryAndDisposal(makeHealthyLeakSamples());
+  const hwWithInteractive = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: { readyMs: 180, errors: [], lazy3dFetched: [] },
+    frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(112),
+    memoryEvaluation: healthyMem,
+    interactiveResponsiveness: healthyInteractive,
+  });
+  assert.equal(hwWithInteractive.verdict, 'PASS');
+  assert.equal(
+    hwWithInteractive.evaluatedBudgets.includes('interactive_responsiveness_diagnostic_p95_200ms'),
+    true
+  );
+  assert.equal(
+    getPerfReportExitCode(
+      evaluateOverallPerfReport({
+        rendererMode: 'hardware',
+        bundle: OK_BUNDLE,
+        profiles: [{ profileId: 'hardware', ...hwWithInteractive }],
+      })
+    ),
+    0
+  );
+
+  const hwWithStaleInteractive = evaluateRendererProfileVerdict({
+    profileId: 'hardware',
+    classification: hwClass,
+    coldLoad2D: { readyMs: 180, errors: [], lazy3dFetched: [] },
+    frameAndDrawCalls: makeHealthyFrameWindows(16.6),
+    workerSeekLiveBrowser: makeHealthyWorkerSeek(112),
+    memoryEvaluation: healthyMem,
+    interactiveResponsiveness: staleState,
+  });
+  assert.equal(hwWithStaleInteractive.verdict, 'FAIL');
+  assert.equal(
+    getPerfReportExitCode(
+      evaluateOverallPerfReport({
+        rendererMode: 'hardware',
+        bundle: OK_BUNDLE,
+        profiles: [{ profileId: 'hardware', ...hwWithStaleInteractive }],
+      })
+    ),
+    1
+  );
 });

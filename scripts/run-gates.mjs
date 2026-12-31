@@ -299,6 +299,17 @@ async function run(command, logFile, extraEnv = {}, capture = false) {
   return { code, seconds, tail, stdout, spawnError };
 }
 
+function canonicalPath(p) {
+  const resolved = path.resolve(p);
+  try {
+    return typeof fs.realpathSync.native === 'function'
+      ? fs.realpathSync.native(resolved)
+      : fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 async function checkIdentity(label) {
   const entries = [
     ['root', git('rev-parse', '--show-toplevel')],
@@ -320,7 +331,13 @@ async function checkIdentity(label) {
   const sha = values.sha.trim();
   const branch = values.branch.trim();
   const hiddenIndex = values.index.split('\0').some((entry) => /^[a-zS] /.test(entry));
-  const valid = !hiddenIndex && /^[0-9a-f]{40,64}$/.test(sha) && branch && path.resolve(values.root.trim()) === path.resolve(root);
+  const rootCanonical = canonicalPath(root);
+  const gitRootCanonical = canonicalPath(values.root.trim());
+  const sameRoot =
+    process.platform === 'win32'
+      ? gitRootCanonical.toLowerCase() === rootCanonical.toLowerCase()
+      : gitRootCanonical === rootCanonical;
+  const valid = !hiddenIndex && /^[0-9a-f]{40,64}$/.test(sha) && branch && sameRoot;
   const result = { label, ok: Boolean(valid), sha, branch, dirty: values.status.length !== 0,
     ...(!valid ? { reason: hiddenIndex ? 'index contains assume-unchanged or skip-worktree entries' : 'run from repository root with a valid commit/branch' } : {}) };
   identityChecks.push(result);

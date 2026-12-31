@@ -294,7 +294,7 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     expect(errors).toEqual([]);
   });
 
-  test('renders cleanly with zero horizontal overflow and touch-friendly controls on mobile viewport (EN & PL)', async ({
+  test('renders cleanly with zero horizontal overflow and touch-friendly controls in WebGL-disabled 390×844 fallback (EN & PL)', async ({
     page,
   }) => {
     test.setTimeout(90_000);
@@ -340,5 +340,75 @@ test.describe('Custom Air-Cathode Anode Workbench E2E (Issue #45)', () => {
     }
 
     expect(errors).toEqual([]);
+  });
+
+  test('@responsive custom anode workbench runs cleanly across native viewports and touch settings with live WebGL (EN & PL)', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`[console.error] ${msg.text()}`);
+    });
+    page.on('pageerror', (err) => errors.push(`[pageerror] ${err.message}`));
+
+    const nativeVp = page.viewportSize() ?? { width: 1440, height: 900 };
+    const isNarrowTouch = nativeVp.width <= 899;
+
+    await page.addInitScript(() => {
+      try {
+        window.localStorage.removeItem('mfc-lab-custom-anodes-v1');
+      } catch {
+        // Ignore restricted storage contexts.
+      }
+    });
+
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.waitForSelector('header.top-bar', { timeout: 25_000 });
+    await page.waitForSelector('canvas', { timeout: 25_000 });
+
+    for (const lang of ['en', 'pl'] as const) {
+      await page.getByRole('button', { name: lang.toUpperCase(), exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', lang);
+      await ensureLabSectionVisible(page);
+
+      const openBtn = page.getByTestId('open-custom-materials-btn');
+      await expect(openBtn).toBeVisible();
+      if ((await openBtn.getAttribute('aria-expanded')) !== 'true') {
+        await openBtn.click();
+      }
+      const workbench = page.getByTestId('custom-materials-workbench');
+      await expect(workbench).toBeVisible();
+
+      if (lang === 'en') {
+        await page.getByTestId('custom-mat-template-btn').click();
+        await expect(page.getByTestId('custom-mat-editor')).toBeVisible();
+        await page.getByTestId('custom-mat-name-input').fill('Responsive Native Sample');
+        await page.getByTestId('custom-mat-save-activate-btn').click();
+        await expect(page.getByTestId('custom-mat-editor')).toHaveCount(0);
+        await expect(page.getByTestId('active-custom-anode-badge')).toBeVisible();
+      }
+
+      const overflowPx = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(
+        overflowPx,
+        `horizontal overflow on ${testInfo.project.name} (${nativeVp.width}×${nativeVp.height}, ${lang})`
+      ).toBeLessThanOrEqual(1);
+
+      if (isNarrowTouch) {
+        for (const testId of ['open-custom-materials-btn', 'custom-mat-new-blank', 'custom-mat-template-btn']) {
+          const box = await page.getByTestId(testId).boundingBox();
+          expect(box, `${testId} bounding box missing on ${testInfo.project.name}`).not.toBeNull();
+          expect(
+            box!.height,
+            `${testId} touch target height < 44px on ${testInfo.project.name} (${lang})`
+          ).toBeGreaterThanOrEqual(43.5);
+        }
+      }
+    }
+
+    expect(errors, `Errors on ${testInfo.project.name}: ${errors.join(' | ')}`).toEqual([]);
   });
 });
