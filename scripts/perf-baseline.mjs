@@ -1048,23 +1048,47 @@ export function evaluateInteractiveResponsiveness(interactiveInput, customBudget
       unavailableMetrics.push('openResetCloseLifecycle.deltas');
       failures.push('interactiveResponsiveness.openResetCloseLifecycle.deltas missing');
     } else {
-      if (typeof d.activeWorkersDelta === 'number' && d.activeWorkersDelta > 0) {
+      const requiredSignedDeltas = [
+        'jsHeapUsedDeltaMB',
+        'domNodesDelta',
+        'jsEventListenersDelta',
+        'activeWorkersDelta',
+      ];
+      for (const field of requiredSignedDeltas) {
+        if (typeof d[field] !== 'number' || !Number.isFinite(d[field])) {
+          unavailableMetrics.push(`openResetCloseLifecycle.deltas.${field}`);
+          failures.push(`interactiveResponsiveness.openResetCloseLifecycle.deltas.${field} missing or non-finite`);
+        }
+      }
+      if (!isNonNegativeFinite(d.disconnectedLiveGlContextsEnd)) {
+        unavailableMetrics.push('openResetCloseLifecycle.deltas.disconnectedLiveGlContextsEnd');
+        failures.push(
+          `interactiveResponsiveness.openResetCloseLifecycle.deltas.disconnectedLiveGlContextsEnd missing or invalid (${String(d.disconnectedLiveGlContextsEnd)})`
+        );
+      }
+
+      if (typeof d.activeWorkersDelta === 'number' && Number.isFinite(d.activeWorkersDelta) && d.activeWorkersDelta > 0) {
         failures.push(`openResetCloseLifecycle: leaked active workers (+${d.activeWorkersDelta})`);
       }
-      if (typeof d.domNodesDelta === 'number' && d.domNodesDelta > DEFAULT_DISPOSAL_BUDGETS.domNodesDelta) {
+      if (
+        typeof d.domNodesDelta === 'number' &&
+        Number.isFinite(d.domNodesDelta) &&
+        d.domNodesDelta > DEFAULT_DISPOSAL_BUDGETS.domNodesDelta
+      ) {
         diagnosticWarnings.push(
           `openResetCloseLifecycle: domNodesDelta=+${d.domNodesDelta} > ${DEFAULT_DISPOSAL_BUDGETS.domNodesDelta}`
         );
       }
       if (
         typeof d.jsEventListenersDelta === 'number' &&
+        Number.isFinite(d.jsEventListenersDelta) &&
         d.jsEventListenersDelta > DEFAULT_DISPOSAL_BUDGETS.jsEventListenersDelta
       ) {
         diagnosticWarnings.push(
           `openResetCloseLifecycle: jsEventListenersDelta=+${d.jsEventListenersDelta} > ${DEFAULT_DISPOSAL_BUDGETS.jsEventListenersDelta}`
         );
       }
-      if (typeof d.disconnectedLiveGlContextsEnd === 'number' && d.disconnectedLiveGlContextsEnd > 0) {
+      if (isNonNegativeFinite(d.disconnectedLiveGlContextsEnd) && d.disconnectedLiveGlContextsEnd > 0) {
         diagnosticWarnings.push(
           `openResetCloseLifecycle: disconnectedLiveGlContextsEnd=${d.disconnectedLiveGlContextsEnd}`
         );
@@ -2412,6 +2436,60 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
     await page.waitForFunction(() => document.documentElement.lang === 'en', { timeout: 10_000 });
     await waitForNextBrowserPaint(page);
 
+    // Helper to read worker-settled live prediction metrics & resistance readout
+    const readSettledLiveState = async () => {
+      await page.waitForFunction(
+        () => {
+          const bar = document.querySelector('.live-prediction-bar');
+          const pill = document.querySelector('[data-testid="live-updating-pill"]');
+          const power = document.querySelector('[data-metric-id="powerDensity"] .prediction-value');
+          return Boolean(
+            bar &&
+              bar.getAttribute('aria-busy') === 'false' &&
+              !pill &&
+              power &&
+              /\d/.test(power.textContent ?? '')
+          );
+        },
+        { timeout: 15_000 }
+      );
+      return page.evaluate(() => {
+        const sliderEl = document.querySelector('[data-testid="r-ext-slider"]');
+        const resistanceReadout =
+          sliderEl?.closest('.slider-field')?.querySelector('.slider-header strong')?.textContent?.trim() ?? '';
+        const powerText =
+          document.querySelector('[data-metric-id="powerDensity"] .prediction-value')?.textContent?.trim() ?? '';
+        const voltageText =
+          document.querySelector('[data-metric-id="voltage"] .prediction-value')?.textContent?.trim() ?? '';
+        const currentText =
+          document.querySelector('[data-metric-id="currentDensity"] .prediction-value')?.textContent?.trim() ?? '';
+        const normText = document.querySelector('[data-testid="normalization-pill"]')?.textContent ?? '';
+        const barBusy = document.querySelector('.live-prediction-bar')?.getAttribute('aria-busy');
+        const updatingPillPresent = Boolean(document.querySelector('[data-testid="live-updating-pill"]'));
+        const parseNum = (s) => {
+          const m = s.replace(',', '.').match(/-?\d+(?:\.\d+)?/);
+          return m ? Number(m[0]) : null;
+        };
+        const areaMatch = normText.replace(',', '.').match(/A\s*a\s*=\s*(\d+(?:\.\d+)?)\s*cm/i);
+        const anodeAreaCm2 = areaMatch ? Number(areaMatch[1]) : 25;
+        const voltageV = parseNum(voltageText);
+        const currentDensityApm2 = parseNum(currentText);
+        const currentA =
+          voltageV !== null && currentDensityApm2 !== null ? currentDensityApm2 * (anodeAreaCm2 * 1e-4) : null;
+        const impliedResistanceOhm =
+          voltageV !== null && currentA !== null && currentA > 1e-9 ? voltageV / currentA : null;
+        return {
+          sliderValue: sliderEl && 'value' in sliderEl ? String(sliderEl.value) : '',
+          resistanceReadout,
+          powerText,
+          voltageText,
+          currentText,
+          impliedResistanceOhm: impliedResistanceOhm !== null ? Math.round(impliedResistanceOhm * 10) / 10 : null,
+          settled: barBusy === 'false' && !updatingPillPresent,
+        };
+      });
+    };
+
     // 1. Rapid slider edits: separate UI input-to-next-paint from worker settlement; verify final state matches
     const sliderValues = [200, 350, 500, 650, 800, 950, 1100, 1250, 1400, 1200, 1000, 850, 700, 550, 420];
     const sliderWinStart = await page.evaluate(() => performance.now());
@@ -2419,9 +2497,14 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
     const sliderSettleMs = [];
     const slider = page.getByTestId('r-ext-slider');
     const powerEl = page.locator('[data-metric-id="powerDensity"] .prediction-value');
+    let powerBeforeFinalSliderEdit = '';
 
     for (let idx = 0; idx < sliderValues.length; idx++) {
       const val = sliderValues[idx];
+      if (idx === sliderValues.length - 1) {
+        const preFinal = await readSettledLiveState();
+        powerBeforeFinalSliderEdit = preFinal.powerText;
+      }
       const prevPower = (await powerEl.innerText()).trim();
       const tStart = await page.evaluate(() => performance.now());
       await slider.fill(String(val));
@@ -2432,8 +2515,15 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
         await page.waitForFunction(
           (prev) => {
             const el = document.querySelector('[data-metric-id="powerDensity"] .prediction-value');
-            const updating = document.querySelector('[data-testid="live-updating-badge"]');
-            return Boolean(el && el.textContent?.trim() !== prev && !updating);
+            const bar = document.querySelector('.live-prediction-bar');
+            const pill = document.querySelector('[data-testid="live-updating-pill"]');
+            return Boolean(
+              el &&
+                el.textContent?.trim() !== prev &&
+                bar &&
+                bar.getAttribute('aria-busy') === 'false' &&
+                !pill
+            );
           },
           prevPower,
           { timeout: 10_000 }
@@ -2442,8 +2532,18 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
         sliderSettleMs.push(tSettled - tStart);
       }
     }
-    const finalSliderValue = await slider.inputValue();
-    const finalPowerText = (await powerEl.innerText()).trim();
+    const finalSliderSettled = await readSettledLiveState();
+    const sliderOhmConsistent =
+      finalSliderSettled.impliedResistanceOhm !== null &&
+      Math.abs(finalSliderSettled.impliedResistanceOhm - 420) / 420 <= 0.1;
+    const sliderFinalStateMatches = Boolean(
+      finalSliderSettled.settled &&
+        finalSliderSettled.sliderValue === '420' &&
+        /\b420\b/.test(finalSliderSettled.resistanceReadout) &&
+        /\d/.test(finalSliderSettled.powerText) &&
+        finalSliderSettled.powerText !== powerBeforeFinalSliderEdit &&
+        sliderOhmConsistent
+    );
     const sliderWinEnd = await page.evaluate(() => performance.now());
     const sliderLt = summarizeLongTaskWindow(
       await page.evaluate(() => window.__mfcLongTasks ?? []),
@@ -2501,7 +2601,12 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
     const workerWinStart = await page.evaluate(() => performance.now());
     const duringWorkerPaintMs = [];
     const workerSliderTargets = [300, 750, 1150, 620];
+    let powerBeforeFinalWorkerEdit = '';
     for (let i = 0; i < workerSliderTargets.length; i++) {
+      if (i === workerSliderTargets.length - 1) {
+        const preFinalWorker = await readSettledLiveState();
+        powerBeforeFinalWorkerEdit = preFinalWorker.powerText;
+      }
       await page.getByTestId('exp-reset').click();
       await page.waitForFunction(
         () => document.querySelector('[data-testid="exp-clock"]')?.textContent?.includes('0d 0.0h'),
@@ -2525,7 +2630,35 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
         { timeout: 30_000 }
       );
     }
-    const workerFinalSliderValue = await slider.inputValue();
+    // Verify worker settled and displayed live metrics actually match final 620 Ω input (not stale 1150 Ω)
+    await page.waitForFunction(
+      (prevPower) => {
+        const el = document.querySelector('[data-metric-id="powerDensity"] .prediction-value');
+        const bar = document.querySelector('.live-prediction-bar');
+        const pill = document.querySelector('[data-testid="live-updating-pill"]');
+        return Boolean(
+          el &&
+            el.textContent?.trim() !== prevPower &&
+            bar &&
+            bar.getAttribute('aria-busy') === 'false' &&
+            !pill
+        );
+      },
+      powerBeforeFinalWorkerEdit,
+      { timeout: 15_000 }
+    );
+    const workerFinalSettled = await readSettledLiveState();
+    const workerOhmConsistent =
+      workerFinalSettled.impliedResistanceOhm !== null &&
+      Math.abs(workerFinalSettled.impliedResistanceOhm - 620) / 620 <= 0.1;
+    const workerFinalStateMatches = Boolean(
+      workerFinalSettled.settled &&
+        workerFinalSettled.sliderValue === '620' &&
+        /\b620\b/.test(workerFinalSettled.resistanceReadout) &&
+        /\d/.test(workerFinalSettled.powerText) &&
+        workerFinalSettled.powerText !== powerBeforeFinalWorkerEdit &&
+        workerOhmConsistent
+    );
     await page.locator('#dynamic-experiment button[data-duration="30"]').click();
     await page.getByTestId('exp-reset').click();
     await page.waitForFunction(
@@ -2628,9 +2761,12 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
           workerSettlementMs: summarizeSeries(sliderSettleMs),
           longTasks: sliderLt,
           expectedFinalSliderValue: '420',
-          actualFinalSliderValue: finalSliderValue,
-          finalDisplayedStateMatches: finalSliderValue === '420' && /\d/.test(finalPowerText),
-          finalPowerText,
+          actualFinalSliderValue: finalSliderSettled.sliderValue,
+          displayedResistanceReadout: finalSliderSettled.resistanceReadout,
+          impliedResistanceOhm: finalSliderSettled.impliedResistanceOhm,
+          powerBeforeFinalEdit: powerBeforeFinalSliderEdit,
+          finalPowerText: finalSliderSettled.powerText,
+          finalDisplayedStateMatches: sliderFinalStateMatches,
         },
         panelTabChanges: {
           inputToNextPaintMs: summarizeSeries(tabPaintMs),
@@ -2646,8 +2782,12 @@ async function measureInteractiveResponsiveness(browser, baseUrl, coldLoad2D) {
           inputToNextPaintMs: summarizeSeries(duringWorkerPaintMs),
           longTasks: workerLt,
           expectedFinalSliderValue: '620',
-          actualFinalSliderValue: workerFinalSliderValue,
-          finalDisplayedStateMatches: workerFinalSliderValue === '620',
+          actualFinalSliderValue: workerFinalSettled.sliderValue,
+          displayedResistanceReadout: workerFinalSettled.resistanceReadout,
+          impliedResistanceOhm: workerFinalSettled.impliedResistanceOhm,
+          powerBeforeFinalEdit: powerBeforeFinalWorkerEdit,
+          finalPowerText: workerFinalSettled.powerText,
+          finalDisplayedStateMatches: workerFinalStateMatches,
         },
       },
       openResetCloseLifecycle: {

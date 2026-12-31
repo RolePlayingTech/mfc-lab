@@ -986,6 +986,40 @@ test('interactive responsiveness evaluator validates all scenarios, final state 
   assert.equal(missingRes.passed, false);
   assert.match(missingRes.failures.join('\n'), /duringWorkerRequests/);
 
+  // Partial/empty or non-finite openResetCloseLifecycle.deltas MUST fail closed (never silently PASS!)
+  const emptyLifecycleDeltas = structuredClone(healthyInteractive);
+  emptyLifecycleDeltas.openResetCloseLifecycle.deltas = {};
+  const emptyDeltasRes = evaluateInteractiveResponsiveness(emptyLifecycleDeltas);
+  assert.equal(emptyDeltasRes.passed, false, 'empty openResetCloseLifecycle.deltas must NOT pass');
+  assert.equal(emptyDeltasRes.diagnosticTargetMet, false);
+  for (const field of [
+    'jsHeapUsedDeltaMB',
+    'domNodesDelta',
+    'jsEventListenersDelta',
+    'activeWorkersDelta',
+    'disconnectedLiveGlContextsEnd',
+  ]) {
+    assert.equal(
+      emptyDeltasRes.unavailableMetrics.includes(`openResetCloseLifecycle.deltas.${field}`),
+      true,
+      `missing ${field} must appear in unavailableMetrics`
+    );
+  }
+
+  const invalidLifecycleDeltas = structuredClone(healthyInteractive);
+  invalidLifecycleDeltas.openResetCloseLifecycle.deltas.jsHeapUsedDeltaMB = Number.NaN;
+  invalidLifecycleDeltas.openResetCloseLifecycle.deltas.disconnectedLiveGlContextsEnd = -1;
+  const invalidDeltasRes = evaluateInteractiveResponsiveness(invalidLifecycleDeltas);
+  assert.equal(invalidDeltasRes.passed, false);
+  assert.equal(
+    invalidDeltasRes.unavailableMetrics.includes('openResetCloseLifecycle.deltas.jsHeapUsedDeltaMB'),
+    true
+  );
+  assert.equal(
+    invalidDeltasRes.unavailableMetrics.includes('openResetCloseLifecycle.deltas.disconnectedLiveGlContextsEnd'),
+    true
+  );
+
   // Integration with evaluateRendererProfileVerdict + getPerfReportExitCode
   const hwClass = classifyWebGLRenderer({
     unmaskedVendor: 'Google Inc. (NVIDIA)',
