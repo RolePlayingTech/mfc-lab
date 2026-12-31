@@ -1,5 +1,28 @@
 # Product vision and implementation roadmap
 
+## Iteration 2026-12-31
+
+Static review baseline [3b7d33a](https://github.com/RolePlayingTech/mfc-lab/commit/3b7d33a1ed51a84ff27fcead58d3cb3be99a3459). This is a work order, not a release report. Read the full issue criteria and recent comments. Retain the existing workspace and both reactor types. Use one integration owner for ResearchPanel and one shared set of fixtures across UI, workers and exports.
+
+| Order | Work and evidence required for handoff |
+| --- | --- |
+| 1 · #65 → #45 | Reproduce discarded persistence failures in ResearchPanel.tsx:497–510. Test anode object vs cathode/membrane boolean results. Demonstrate retry, export and reload. Inventory existing custom editors and comparison coverage before adding anything to #45. |
+| 2 · #63 + #60 | Reconcile ResearchPanel.tsx:2657, sweeps.ts, engine.ts:1242/1638 and l2PorousAnode.ts:278–279. UI minimum 8 mm and internal floors of 1/3 mm can give different interpretations of the same input. Define dimensions and units once. Test boundaries on either side of each limit, impossible fits, legacy imports and both depth modes. Compare requested and resolved geometry across UI, sweep, worker, 3D and export. Reject impossible states before dispatch and on worker entry. |
+| 3 · #61 + #45 | Reuse existing profiles and IDs. Verify role-specific defaults and provenance, exact user names, duplicate names, old revisions, JSON round-trip and comparison after reload. Avoid duplicating the custom editors. |
+| 4 · #62 | Audit the meaning of effectiveInternalResistanceOhm (engine.ts:2241 and other branches assign rOhmic). Check all consumers before changing semantics. Distinguish reported ohmic losses from operating-point estimates. Test missing values, zero current, unit labels, legacy exports and consistency across views. Keep estimates explicitly illustrative pending #43. |
+| 5 · #64 + #33 | Capture before/after PL and EN desktop and compact mobile journeys. Verify keyboard/touch, user names, two visual modes, fallback and both export formats from one menu. Check files against the frozen run. Review performance and preserve advanced access. |
+
+**Scope control.** Start with 1–2. Continue in order when their acceptance checks pass. Keep incomplete issues open. ResearchPanel (3,361 lines) and QuickCustomMaterialPanel (2,460 lines) already mix many responsibilities. Extract only touched, tested persistence and validation boundaries. Avoid a simultaneous rewrite.
+
+**Independent work and outstanding evidence**
+
+- #59 can proceed independently. index.html has canonical and OG text but an empty root and no share image. Check initial HTML without JS, language, image response, CSP and app startup.
+- #25/#29 share one physical mobile verification matrix. Record browser, viewport, orientation, served SHA and screenshots. #28 needs actual Firefox/WebKit results and hardware GPU evidence. Keep emulation separate.
+- #48 tracks privileged host installation per the latest comment. See AGENTS.md §7. #49 is an older report, not a feature request.
+- #43 requires independent measurements. Track #26 and #44 against that evidence. #27 has partial implementation per its thread. Inventory remaining claims separately. Defer #34 and #14 until the core workflow is stable.
+
+**Verification.** Run npm run verify for feedback, then node scripts/run-gates.mjs on the clean integrated SHA per AGENTS.md. Add --perf for rendering/performance changes and --xbrowser for #28. Attach summary.json, named project results, screenshots and untested items. No production status follows from documentation edits.
+
 ## Historical delivery baseline (2026-12-14)
 The [GitHub Issues backlog](https://github.com/RolePlayingTech/mfc-lab/issues) is the actionable plan. [AGENTS.md](../AGENTS.md) is mandatory for every iteration. The older milestone sequence below is historical design context, not a current completion checklist. Built-in demonstration presets remain **illustrative** until calibrated and validated on held-out experimental data; Air-Cathode MFC is prioritized while preserving full Dual-Chamber H-Cell regression coverage.
 
@@ -22,7 +45,7 @@ All **P0 issues** (`#1`, `#2`, `#15`, `#16`), **P1 issues** (`#3`–`#9`, `#13`,
 
 The original issue bodies mapped the historical 45 discussion identifiers (MFC-01–45) into 14 work packages; IDs are discussion references, not GitHub issue numbers. Dependencies are not a demand to complete entire large issues before useful smaller vertical slices. Update issues with evidence and remaining work; do not close merely on documentation. Quality gates apply continuously, not only to #13.
 
-## Next iteration — 2026-12-20
+## Previous iteration — 2026-12-20
 
 Owner-approved priorities following the independent review. This is a proposed order and dependency map, **not a statement that the open work is implemented**. GitHub issues are the current source of truth; check their status and current main before starting.
 
